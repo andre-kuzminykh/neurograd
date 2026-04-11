@@ -1,0 +1,1085 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Нейроград — открытая сеть децентрализованного обучения русскоязычной модели мира</title>
+    <meta name="description" content="Нейроград объединяет исследователей, инженеров, владельцев вычислительных мощностей, валидаторов и партнёров для создания открытой русскоязычной модели мира и безопасной инфраструктуры её обучения.">
+    
+    <!-- Подключение шрифта Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Иконки Lucide -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+
+    <!-- Настройка темы Tailwind -->
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                    colors: {
+                        'ng-white': '#FFFFFF',
+                        'ng-blue-lightest': '#EEF6FF',
+                        'ng-blue-light': '#DCEEFF',
+                        'ng-blue-accent': '#5AA9FF',
+                        'ng-blue-deep': '#2F80ED',
+                        'ng-gray-light': '#F5F7FA',
+                        'ng-graphite': '#1F2937',
+                        'ng-gray-text': '#6B7280',
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        /* Сброс и базовые настройки */
+        html, body {
+            height: 100%;
+            margin: 0;
+            overflow: hidden; /* Скрываем стандартный скролл страницы */
+            background-color: #FFFFFF;
+            color: #1F2937;
+        }
+
+        /* Контейнер для полноэкранных слайдов */
+        .snap-container {
+            height: 100vh;
+            overflow-y: scroll;
+            scroll-snap-type: y mandatory;
+            scroll-behavior: smooth;
+        }
+
+        /* Настройки слайда */
+        .slide {
+            height: 100vh;
+            width: 100%;
+            scroll-snap-align: start;
+            scroll-snap-stop: always;
+            position: relative;
+            padding-top: 72px; /* Высота шапки */
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+        }
+
+        /* Контейнер контента внутри слайда */
+        .slide-content {
+            width: 100%;
+            max-width: 1280px;
+            margin: 0 auto;
+            padding: 2rem;
+            max-height: calc(100vh - 72px);
+            overflow-y: auto; /* Внутренний скролл, если контент не влезает */
+        }
+
+        /* Кастомизация скроллбара */
+        ::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #cbd5e1;
+            border-radius: 10px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #94a3b8;
+        }
+
+        /* Анимации и визуальные эффекты */
+        #network-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 0;
+            opacity: 0.6;
+            pointer-events: none;
+        }
+
+        .glass-header {
+            background: rgba(255, 255, 255, 0.85);
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+            border-bottom: 1px solid rgba(229, 231, 235, 0.5);
+        }
+
+        .card-hover {
+            transition: all 0.3s ease;
+        }
+        .card-hover:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 10px 25px -5px rgba(90, 169, 255, 0.15), 0 8px 10px -6px rgba(90, 169, 255, 0.1);
+        }
+
+        /* Скрытие элементов аккордеона */
+        details > summary {
+            list-style: none;
+        }
+        details > summary::-webkit-details-marker {
+            display: none;
+        }
+    </style>
+</head>
+<body class="antialiased font-sans">
+
+    <!-- Шапка -->
+    <header class="fixed top-0 left-0 w-full z-50 glass-header transition-all duration-300">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="flex justify-between items-center h-[72px]">
+                <!-- Логотип -->
+                <div class="flex-shrink-0 flex items-center cursor-pointer" onclick="scrollToSlide('slide-1')">
+                    <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-ng-blue-accent to-ng-blue-deep flex items-center justify-center mr-3">
+                        <i data-lucide="network" class="text-white w-5 h-5"></i>
+                    </div>
+                    <span class="font-bold text-xl tracking-tight text-ng-graphite">Нейроград</span>
+                </div>
+
+                <!-- Навигация (Desktop) -->
+                <nav class="hidden md:flex space-x-8">
+                    <a href="#slide-3" class="text-sm font-medium text-ng-gray-text hover:text-ng-blue-deep transition-colors" onclick="scrollToSlide('slide-3'); return false;">О проекте</a>
+                    <a href="#slide-4" class="text-sm font-medium text-ng-gray-text hover:text-ng-blue-deep transition-colors" onclick="scrollToSlide('slide-4'); return false;">Как работает</a>
+                    <a href="#slide-5" class="text-sm font-medium text-ng-gray-text hover:text-ng-blue-deep transition-colors" onclick="scrollToSlide('slide-5'); return false;">Роли</a>
+                    <a href="#slide-6" class="text-sm font-medium text-ng-gray-text hover:text-ng-blue-deep transition-colors" onclick="scrollToSlide('slide-6'); return false;">Безопасность</a>
+                    <a href="#slide-8" class="text-sm font-medium text-ng-gray-text hover:text-ng-blue-deep transition-colors" onclick="scrollToSlide('slide-8'); return false;">Этапы</a>
+                </nav>
+
+                <!-- Кнопка действия -->
+                <div class="hidden md:flex items-center">
+                    <button onclick="openModal('joinModal')" class="bg-ng-blue-deep hover:bg-blue-700 text-white px-5 py-2 rounded-full text-sm font-medium transition-colors shadow-sm">
+                        Присоединиться
+                    </button>
+                </div>
+
+                <!-- Мобильное меню (Кнопка) -->
+                <div class="md:hidden flex items-center">
+                    <button id="mobile-menu-btn" class="text-ng-gray-text hover:text-ng-graphite focus:outline-none">
+                        <i data-lucide="menu" class="w-6 h-6"></i>
+                    </button>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Мобильное меню (Контент) -->
+        <div id="mobile-menu" class="hidden md:hidden bg-white border-t border-gray-100 px-4 pt-2 pb-4 shadow-lg absolute w-full">
+            <a href="#slide-3" class="block px-3 py-2 rounded-md text-base font-medium text-ng-gray-text hover:text-ng-blue-deep hover:bg-ng-blue-lightest" onclick="closeMobileMenu(); scrollToSlide('slide-3'); return false;">О проекте</a>
+            <a href="#slide-4" class="block px-3 py-2 rounded-md text-base font-medium text-ng-gray-text hover:text-ng-blue-deep hover:bg-ng-blue-lightest" onclick="closeMobileMenu(); scrollToSlide('slide-4'); return false;">Как работает</a>
+            <a href="#slide-5" class="block px-3 py-2 rounded-md text-base font-medium text-ng-gray-text hover:text-ng-blue-deep hover:bg-ng-blue-lightest" onclick="closeMobileMenu(); scrollToSlide('slide-5'); return false;">Роли</a>
+            <a href="#slide-8" class="block px-3 py-2 rounded-md text-base font-medium text-ng-gray-text hover:text-ng-blue-deep hover:bg-ng-blue-lightest" onclick="closeMobileMenu(); scrollToSlide('slide-8'); return false;">Этапы</a>
+            <button onclick="closeMobileMenu(); openModal('joinModal')" class="mt-4 w-full bg-ng-blue-deep text-white px-5 py-3 rounded-xl text-base font-medium">
+                Присоединиться
+            </button>
+        </div>
+    </header>
+
+    <!-- Основной контейнер слайдов -->
+    <main class="snap-container" id="main-container">
+
+        <!-- 1. Первый экран -->
+        <section id="slide-1" class="slide bg-ng-white">
+            <canvas id="network-canvas"></canvas>
+            <div class="slide-content relative z-10 text-center flex flex-col justify-center min-h-[70vh]">
+                <div class="inline-flex items-center space-x-2 bg-ng-blue-lightest text-ng-blue-deep px-4 py-1.5 rounded-full text-xs font-semibold tracking-wide uppercase mb-6 mx-auto">
+                    <span class="w-2 h-2 rounded-full bg-ng-blue-accent animate-pulse"></span>
+                    <span>Открытая модель. Децентрализованное обучение.</span>
+                </div>
+                
+                <h1 class="text-4xl md:text-5xl lg:text-7xl font-bold tracking-tight text-ng-graphite mb-6 max-w-5xl mx-auto leading-tight">
+                    Строим открытую русскоязычную модель мира. <span class="text-ng-blue-deep">Вместе.</span>
+                </h1>
+                
+                <p class="mt-4 text-lg md:text-xl text-ng-gray-text max-w-3xl mx-auto mb-10 leading-relaxed">
+                    Нейроград объединяет исследователей, инженеров, владельцев вычислительных мощностей, специалистов по данным и партнёров для создания безопасной инфраструктуры ИИ нового поколения.
+                </p>
+                
+                <div class="flex flex-col sm:flex-row justify-center items-center space-y-4 sm:space-y-0 sm:space-x-4 mb-16">
+                    <button onclick="openModal('joinModal')" class="w-full sm:w-auto bg-ng-blue-deep hover:bg-blue-700 text-white px-8 py-3.5 rounded-full text-base font-medium transition-colors shadow-lg shadow-blue-500/30">
+                        Присоединиться
+                    </button>
+                    <button onclick="openModal('computeModal')" class="w-full sm:w-auto bg-white border border-ng-blue-accent text-ng-blue-deep hover:bg-ng-blue-lightest px-8 py-3.5 rounded-full text-base font-medium transition-colors">
+                        Подключить мощности
+                    </button>
+                </div>
+
+                <!-- Маркеры доверия -->
+                <div class="flex flex-wrap justify-center gap-4 md:gap-8 pt-8 border-t border-gray-100 mt-auto">
+                    <div class="flex items-center text-sm font-medium text-ng-gray-text"><i data-lucide="code-2" class="w-4 h-4 mr-2 text-ng-blue-accent"></i>Открытый код</div>
+                    <div class="flex items-center text-sm font-medium text-ng-gray-text"><i data-lucide="cpu" class="w-4 h-4 mr-2 text-ng-blue-accent"></i>Децентрализованное обучение</div>
+                    <div class="flex items-center text-sm font-medium text-ng-gray-text"><i data-lucide="shield-check" class="w-4 h-4 mr-2 text-ng-blue-accent"></i>Независимая валидация</div>
+                    <div class="flex items-center text-sm font-medium text-ng-gray-text"><i data-lucide="lock" class="w-4 h-4 mr-2 text-ng-blue-accent"></i>Архитектура доверия</div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 2. Почему это нужно делать сейчас -->
+        <section id="slide-2" class="slide bg-ng-gray-light">
+            <div class="slide-content">
+                <div class="text-center mb-12">
+                    <h2 class="text-3xl md:text-4xl font-bold text-ng-graphite">Почему это нужно делать сейчас</h2>
+                    <div class="w-16 h-1 bg-ng-blue-accent mx-auto mt-4 rounded-full"></div>
+                </div>
+                
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-6 lg:gap-8 max-w-5xl mx-auto">
+                    <!-- Карточка 1 -->
+                    <div class="bg-white p-8 rounded-3xl shadow-sm border border-gray-100 card-hover">
+                        <div class="w-12 h-12 rounded-xl bg-ng-blue-lightest flex items-center justify-center mb-6">
+                            <i data-lucide="languages" class="text-ng-blue-deep w-6 h-6"></i>
+                        </div>
+                        <h3 class="text-xl font-bold text-ng-graphite mb-3">Язык — это слой мышления</h3>
+                        <p class="text-ng-gray-text leading-relaxed">Русский язык — это не просто средство общения, а среда мышления, науки, образования и культурной преемственности.</p>
+                    </div>
+                    <!-- Карточка 2 -->
+                    <div class="bg-white p-8 rounded-3xl shadow-sm border border-gray-100 card-hover">
+                        <div class="w-12 h-12 rounded-xl bg-ng-blue-lightest flex items-center justify-center mb-6">
+                            <i data-lucide="unlock" class="text-ng-blue-deep w-6 h-6"></i>
+                        </div>
+                        <h3 class="text-xl font-bold text-ng-graphite mb-3">Закрытых систем недостаточно</h3>
+                        <p class="text-ng-gray-text leading-relaxed">Недостаточно просто пользоваться чужими моделями. Нужна собственная открытая база, которую можно развивать и усиливать.</p>
+                    </div>
+                    <!-- Карточка 3 -->
+                    <div class="bg-white p-8 rounded-3xl shadow-sm border border-gray-100 card-hover">
+                        <div class="w-12 h-12 rounded-xl bg-ng-blue-lightest flex items-center justify-center mb-6">
+                            <i data-lucide="network" class="text-ng-blue-deep w-6 h-6"></i>
+                        </div>
+                        <h3 class="text-xl font-bold text-ng-graphite mb-3">Сеть сильнее одного центра</h3>
+                        <p class="text-ng-gray-text leading-relaxed">Исследователи, инженеры, университеты и владельцы ресурсов могут строить общую систему как распределённую сеть.</p>
+                    </div>
+                    <!-- Карточка 4 -->
+                    <div class="bg-white p-8 rounded-3xl shadow-sm border border-gray-100 card-hover">
+                        <div class="w-12 h-12 rounded-xl bg-ng-blue-lightest flex items-center justify-center mb-6">
+                            <i data-lucide="building-2" class="text-ng-blue-deep w-6 h-6"></i>
+                        </div>
+                        <h3 class="text-xl font-bold text-ng-graphite mb-3">Это фундамент надолго</h3>
+                        <p class="text-ng-gray-text leading-relaxed">Нейроград нужен не на один релиз, а как основа для науки, образования, новых компаний и русскоязычного ИИ-слоя.</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 3. Что такое Нейроград -->
+        <section id="slide-3" class="slide bg-ng-white">
+            <div class="slide-content">
+                <div class="max-w-4xl mx-auto text-center mb-10">
+                    <h2 class="text-3xl md:text-4xl font-bold text-ng-graphite mb-6">Что такое Нейроград</h2>
+                    <p class="text-lg text-ng-gray-text leading-relaxed">
+                        Это не просто команда и не просто проект. Это распределённая организация, где обучение модели разделено на понятные контуры: данные, вычисления, генерация, проверка, обучение, распространение обновлений, репутация участников и развитие открытого кода.
+                    </p>
+                </div>
+
+                <!-- Экосистема (Схема) -->
+                <div class="relative w-full max-w-4xl mx-auto py-12">
+                    <div class="absolute inset-0 bg-ng-blue-lightest opacity-30 rounded-full blur-3xl"></div>
+                    <div class="relative flex flex-col md:flex-row items-center justify-center gap-6 lg:gap-12">
+                        
+                        <!-- Левый контур -->
+                        <div class="flex flex-col gap-4 items-end z-10">
+                            <div class="bg-white px-5 py-2.5 rounded-full border border-blue-100 shadow-sm font-medium text-ng-graphite flex items-center gap-2"><i data-lucide="network" class="w-4 h-4 text-ng-blue-accent"></i>Контур данных</div>
+                            <div class="bg-white px-5 py-2.5 rounded-full border border-blue-100 shadow-sm font-medium text-ng-graphite flex items-center gap-2"><i data-lucide="cpu" class="w-4 h-4 text-ng-blue-accent"></i>Вычисления</div>
+                            <div class="bg-white px-5 py-2.5 rounded-full border border-blue-100 shadow-sm font-medium text-ng-graphite flex items-center gap-2"><i data-lucide="brain" class="w-4 h-4 text-ng-blue-accent"></i>Обучение</div>
+                            <div class="bg-white px-5 py-2.5 rounded-full border border-blue-100 shadow-sm font-medium text-ng-graphite flex items-center gap-2"><i data-lucide="code-2" class="w-4 h-4 text-ng-blue-accent"></i>Открытый код</div>
+                        </div>
+
+                        <!-- Ядро -->
+                        <div class="z-10 w-48 h-48 rounded-full bg-gradient-to-br from-ng-blue-accent to-ng-blue-deep shadow-2xl flex items-center justify-center text-white text-center p-6 my-4 md:my-0 ring-8 ring-blue-50">
+                            <div>
+                                <i data-lucide="cpu" class="w-10 h-10 mx-auto mb-2 opacity-90"></i>
+                                <span class="font-bold text-lg block">Модель Мира</span>
+                                <span class="text-xs text-blue-100 uppercase tracking-widest mt-1 block">Ядро сети</span>
+                            </div>
+                        </div>
+
+                        <!-- Правый контур -->
+                        <div class="flex flex-col gap-4 items-start z-10">
+                            <div class="bg-white px-5 py-2.5 rounded-full border border-blue-100 shadow-sm font-medium text-ng-graphite flex items-center gap-2"><i data-lucide="database" class="w-4 h-4 text-ng-blue-accent"></i>Данные</div>
+                            <div class="bg-white px-5 py-2.5 rounded-full border border-blue-100 shadow-sm font-medium text-ng-graphite flex items-center gap-2"><i data-lucide="shield-check" class="w-4 h-4 text-ng-blue-accent"></i>Валидация</div>
+                            <div class="bg-white px-5 py-2.5 rounded-full border border-blue-100 shadow-sm font-medium text-ng-graphite flex items-center gap-2"><i data-lucide="star" class="w-4 h-4 text-ng-blue-accent"></i>Репутация</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 4. Как это работает -->
+        <section id="slide-4" class="slide bg-ng-blue-lightest">
+            <div class="slide-content">
+                <div class="text-center mb-12">
+                    <h2 class="text-3xl md:text-4xl font-bold text-ng-graphite">Архитектура сети</h2>
+                    <p class="mt-4 text-ng-gray-text max-w-2xl mx-auto">Децентрализованное обучение в понятной форме, шаг за шагом.</p>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 max-w-6xl mx-auto pb-8">
+                    <!-- Шаг 1 -->
+                    <div class="bg-white p-6 rounded-2xl shadow-sm border border-blue-100 flex flex-col h-full">
+                        <div class="flex items-center justify-between mb-4">
+                            <div class="text-4xl font-black text-blue-100">01</div>
+                            <div class="w-12 h-12 bg-blue-50 rounded-xl flex items-center justify-center text-ng-blue-deep"><i data-lucide="network" class="w-6 h-6"></i></div>
+                        </div>
+                        <h4 class="font-bold text-ng-graphite mb-2">Контур данных</h4>
+                        <p class="text-sm text-ng-gray-text flex-grow">Формирование безопасного контура, сбор и очистка информации для обучения.</p>
+                    </div>
+                    <!-- Шаг 2 -->
+                    <div class="bg-white p-6 rounded-2xl shadow-sm border border-blue-100 flex flex-col h-full">
+                        <div class="flex items-center justify-between mb-4">
+                            <div class="text-4xl font-black text-blue-100">02</div>
+                            <div class="w-12 h-12 bg-blue-50 rounded-xl flex items-center justify-center text-ng-blue-deep"><i data-lucide="cpu" class="w-6 h-6"></i></div>
+                        </div>
+                        <h4 class="font-bold text-ng-graphite mb-2">Вычисления</h4>
+                        <p class="text-sm text-ng-gray-text flex-grow">Распределённые узлы предоставляют мощности для генерации траекторий рассуждений.</p>
+                    </div>
+                    <!-- Шаг 3 -->
+                    <div class="bg-white p-6 rounded-2xl shadow-sm border border-blue-100 flex flex-col h-full">
+                        <div class="flex items-center justify-between mb-4">
+                            <div class="text-4xl font-black text-blue-100">03</div>
+                            <div class="w-12 h-12 bg-blue-50 rounded-xl flex items-center justify-center text-ng-blue-deep"><i data-lucide="brain" class="w-6 h-6"></i></div>
+                        </div>
+                        <h4 class="font-bold text-ng-graphite mb-2">Обучение</h4>
+                        <p class="text-sm text-ng-gray-text flex-grow">Подтверждённые результаты вычислений поступают в непрерывный цикл обновления модели.</p>
+                    </div>
+                    <!-- Шаг 4 -->
+                    <div class="bg-white p-6 rounded-2xl shadow-sm border border-blue-100 flex flex-col h-full">
+                        <div class="flex items-center justify-between mb-4">
+                            <div class="text-4xl font-black text-blue-100">04</div>
+                            <div class="w-12 h-12 bg-blue-50 rounded-xl flex items-center justify-center text-ng-blue-deep"><i data-lucide="code-2" class="w-6 h-6"></i></div>
+                        </div>
+                        <h4 class="font-bold text-ng-graphite mb-2">Открытый код</h4>
+                        <p class="text-sm text-ng-gray-text flex-grow">Прозрачная разработка архитектуры, документации и инструментов экосистемы.</p>
+                    </div>
+                    <!-- Шаг 5 -->
+                    <div class="bg-white p-6 rounded-2xl shadow-sm border border-blue-100 flex flex-col h-full">
+                        <div class="flex items-center justify-between mb-4">
+                            <div class="text-4xl font-black text-blue-100">05</div>
+                            <div class="w-12 h-12 bg-blue-50 rounded-xl flex items-center justify-center text-ng-blue-deep"><i data-lucide="database" class="w-6 h-6"></i></div>
+                        </div>
+                        <h4 class="font-bold text-ng-graphite mb-2">Данные</h4>
+                        <p class="text-sm text-ng-gray-text flex-grow">Хранение, разметка и верификация качественных датасетов распределенной сетью.</p>
+                    </div>
+                    <!-- Шаг 6 -->
+                    <div class="bg-white p-6 rounded-2xl shadow-sm border border-blue-100 flex flex-col h-full">
+                        <div class="flex items-center justify-between mb-4">
+                            <div class="text-4xl font-black text-blue-100">06</div>
+                            <div class="w-12 h-12 bg-blue-50 rounded-xl flex items-center justify-center text-ng-blue-deep"><i data-lucide="shield-check" class="w-6 h-6"></i></div>
+                        </div>
+                        <h4 class="font-bold text-ng-graphite mb-2">Валидация</h4>
+                        <p class="text-sm text-ng-gray-text flex-grow">Независимые участники сети строго проверяют корректность всех вычислений.</p>
+                    </div>
+                    <!-- Шаг 7 -->
+                    <div class="bg-white p-6 rounded-2xl shadow-sm border border-blue-100 flex flex-col h-full lg:col-start-2">
+                        <div class="flex items-center justify-between mb-4">
+                            <div class="text-4xl font-black text-blue-100">07</div>
+                            <div class="w-12 h-12 bg-blue-50 rounded-xl flex items-center justify-center text-ng-blue-deep"><i data-lucide="star" class="w-6 h-6"></i></div>
+                        </div>
+                        <h4 class="font-bold text-ng-graphite mb-2">Репутация</h4>
+                        <p class="text-sm text-ng-gray-text flex-grow">Надёжность и полезность работы фиксируются как измеримый вклад каждого участника.</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 5. Роли в системе -->
+        <section id="slide-5" class="slide bg-ng-white">
+            <div class="slide-content">
+                <div class="mb-10 text-center">
+                    <h2 class="text-3xl md:text-4xl font-bold text-ng-graphite">Место для каждого</h2>
+                    <p class="mt-3 text-ng-gray-text">В распределенной сети важен каждый сильный участник.</p>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 max-w-7xl mx-auto">
+                    <!-- Роли -->
+                    <div class="border border-gray-200 rounded-2xl p-5 hover:border-ng-blue-accent transition-colors flex flex-col h-full bg-gray-50/50">
+                        <h4 class="font-bold text-lg text-ng-graphite mb-2">Исследователь</h4>
+                        <p class="text-sm text-ng-gray-text flex-grow mb-4">Архитектуры, методы обучения, оценка качества, безопасность, новые идеи.</p>
+                        <button onclick="openModal('joinModal')" class="text-sm font-medium text-ng-blue-deep flex items-center hover:text-blue-700 w-fit">Подать заявку <i data-lucide="arrow-right" class="w-4 h-4 ml-1"></i></button>
+                    </div>
+                    <div class="border border-gray-200 rounded-2xl p-5 hover:border-ng-blue-accent transition-colors flex flex-col h-full bg-gray-50/50">
+                        <h4 class="font-bold text-lg text-ng-graphite mb-2">ML Инженер</h4>
+                        <p class="text-sm text-ng-gray-text flex-grow mb-4">Стек обучения, инфраструктура, отказоустойчивость, управление задачами.</p>
+                        <button onclick="openModal('joinModal')" class="text-sm font-medium text-ng-blue-deep flex items-center hover:text-blue-700 w-fit">Вступить <i data-lucide="arrow-right" class="w-4 h-4 ml-1"></i></button>
+                    </div>
+                    <div class="border border-gray-200 rounded-2xl p-5 hover:border-ng-blue-accent transition-colors flex flex-col h-full bg-blue-50/50">
+                        <h4 class="font-bold text-lg text-ng-graphite mb-2">Узел генерации</h4>
+                        <p class="text-sm text-ng-gray-text flex-grow mb-4">Подключение графических ускорителей и участие в распределённой генерации.</p>
+                        <button onclick="openModal('computeModal')" class="text-sm font-medium text-ng-blue-deep flex items-center hover:text-blue-700 w-fit">Подключить GPU <i data-lucide="arrow-right" class="w-4 h-4 ml-1"></i></button>
+                    </div>
+                    <div class="border border-gray-200 rounded-2xl p-5 hover:border-ng-blue-accent transition-colors flex flex-col h-full bg-gray-50/50">
+                        <h4 class="font-bold text-lg text-ng-graphite mb-2">Валидатор</h4>
+                        <p class="text-sm text-ng-gray-text flex-grow mb-4">Проверка вычислений, результатов и соблюдения правил децентрализованной сети.</p>
+                        <button onclick="openModal('joinModal')" class="text-sm font-medium text-ng-blue-deep flex items-center hover:text-blue-700 w-fit">Стать валидатором <i data-lucide="arrow-right" class="w-4 h-4 ml-1"></i></button>
+                    </div>
+                    <div class="border border-gray-200 rounded-2xl p-5 hover:border-ng-blue-accent transition-colors flex flex-col h-full bg-gray-50/50">
+                        <h4 class="font-bold text-lg text-ng-graphite mb-2">Куратор данных</h4>
+                        <p class="text-sm text-ng-gray-text flex-grow mb-4">Сбор, фильтрация, разметка, верификация и развитие качественного корпуса данных.</p>
+                        <button onclick="openModal('joinModal')" class="text-sm font-medium text-ng-blue-deep flex items-center hover:text-blue-700 w-fit">Предложить экспертизу <i data-lucide="arrow-right" class="w-4 h-4 ml-1"></i></button>
+                    </div>
+                    <div class="border border-gray-200 rounded-2xl p-5 hover:border-ng-blue-accent transition-colors flex flex-col h-full bg-gray-50/50">
+                        <h4 class="font-bold text-lg text-ng-graphite mb-2">Оператор обучения</h4>
+                        <p class="text-sm text-ng-gray-text flex-grow mb-4">Поддержка доверенного контура обучения и безопасная публикация обновлений модели.</p>
+                        <button onclick="openModal('joinModal')" class="text-sm font-medium text-ng-blue-deep flex items-center hover:text-blue-700 w-fit">Присоединиться <i data-lucide="arrow-right" class="w-4 h-4 ml-1"></i></button>
+                    </div>
+                    <div class="border border-gray-200 rounded-2xl p-5 hover:border-ng-blue-accent transition-colors flex flex-col h-full bg-gray-50/50">
+                        <h4 class="font-bold text-lg text-ng-graphite mb-2">Open-Source Разработчик</h4>
+                        <p class="text-sm text-ng-gray-text flex-grow mb-4">Написание кода, документации, тестов, интерфейсов и инструментов экосистемы.</p>
+                        <button onclick="window.open('#')" class="text-sm font-medium text-ng-blue-deep flex items-center hover:text-blue-700 w-fit">Перейти в репозиторий <i data-lucide="github" class="w-4 h-4 ml-1"></i></button>
+                    </div>
+                    <div class="border border-gray-200 rounded-2xl p-5 hover:border-ng-blue-accent transition-colors flex flex-col h-full bg-blue-50/50">
+                        <h4 class="font-bold text-lg text-ng-graphite mb-2">Партнёр</h4>
+                        <p class="text-sm text-ng-gray-text flex-grow mb-4">Университет, лаборатория, дата-центр, технологическая компания, фонд, медиа.</p>
+                        <button onclick="openModal('partnerModal')" class="text-sm font-medium text-ng-blue-deep flex items-center hover:text-blue-700 w-fit">Стать партнёром <i data-lucide="arrow-right" class="w-4 h-4 ml-1"></i></button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 6. Безопасность и доверие -->
+        <section id="slide-6" class="slide bg-ng-gray-light">
+            <div class="slide-content">
+                <div class="text-center mb-12">
+                    <h2 class="text-3xl md:text-4xl font-bold text-ng-graphite">Безопасность и архитектура доверия</h2>
+                    <p class="mt-4 text-ng-gray-text max-w-2xl mx-auto">Децентрализация не означает хаос. Нейроград строится на строгих правилах проверки.</p>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 max-w-6xl mx-auto">
+                    <div class="bg-white p-6 rounded-2xl border border-gray-100 flex items-start space-x-4">
+                        <div class="bg-blue-50 p-3 rounded-lg text-ng-blue-deep shrink-0"><i data-lucide="check-circle-2" class="w-6 h-6"></i></div>
+                        <div>
+                            <h4 class="font-bold text-ng-graphite mb-1">Независимая проверка</h4>
+                            <p class="text-sm text-ng-gray-text leading-relaxed">Критические результаты проверяются отдельными независимыми участниками сети.</p>
+                        </div>
+                    </div>
+                    <div class="bg-white p-6 rounded-2xl border border-gray-100 flex items-start space-x-4">
+                        <div class="bg-blue-50 p-3 rounded-lg text-ng-blue-deep shrink-0"><i data-lucide="activity" class="w-6 h-6"></i></div>
+                        <div>
+                            <h4 class="font-bold text-ng-graphite mb-1">Контроль вычислений</h4>
+                            <p class="text-sm text-ng-gray-text leading-relaxed">Система выявляет подмену весов, некорректные вычисления и попытки нечестного участия.</p>
+                        </div>
+                    </div>
+                    <div class="bg-white p-6 rounded-2xl border border-gray-100 flex items-start space-x-4">
+                        <div class="bg-blue-50 p-3 rounded-lg text-ng-blue-deep shrink-0"><i data-lucide="star" class="w-6 h-6"></i></div>
+                        <div>
+                            <h4 class="font-bold text-ng-graphite mb-1">Репутация узлов</h4>
+                            <p class="text-sm text-ng-gray-text leading-relaxed">Каждый участник накапливает публичную историю надёжности и качества работы.</p>
+                        </div>
+                    </div>
+                    <div class="bg-white p-6 rounded-2xl border border-gray-100 flex items-start space-x-4">
+                        <div class="bg-blue-50 p-3 rounded-lg text-ng-blue-deep shrink-0"><i data-lucide="database" class="w-6 h-6"></i></div>
+                        <div>
+                            <h4 class="font-bold text-ng-graphite mb-1">Контур данных</h4>
+                            <p class="text-sm text-ng-gray-text leading-relaxed">В обучение допускаются только данные, прошедшие строгую фильтрацию и аудит.</p>
+                        </div>
+                    </div>
+                    <div class="bg-white p-6 rounded-2xl border border-gray-100 flex items-start space-x-4">
+                        <div class="bg-blue-50 p-3 rounded-lg text-ng-blue-deep shrink-0"><i data-lucide="box" class="w-6 h-6"></i></div>
+                        <div>
+                            <h4 class="font-bold text-ng-graphite mb-1">Изоляция выполнения</h4>
+                            <p class="text-sm text-ng-gray-text leading-relaxed">Рабочие процессы запускаются в управляемой среде с логированием и ограничением рисков.</p>
+                        </div>
+                    </div>
+                    <div class="bg-white p-6 rounded-2xl border border-gray-100 flex items-start space-x-4">
+                        <div class="bg-blue-50 p-3 rounded-lg text-ng-blue-deep shrink-0"><i data-lucide="ban" class="w-6 h-6"></i></div>
+                        <div>
+                            <h4 class="font-bold text-ng-graphite mb-1">Санкции и исключение</h4>
+                            <p class="text-sm text-ng-gray-text leading-relaxed">Узлы, систематически нарушающие правила, теряют доступ и репутационное доверие.</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 7. Вклад и стимулы -->
+        <section id="slide-7" class="slide bg-ng-white">
+            <div class="slide-content">
+                <div class="max-w-4xl mx-auto text-center mb-12">
+                    <h2 class="text-3xl md:text-4xl font-bold text-ng-graphite mb-4">Справедливый учёт вклада</h2>
+                    <p class="text-lg text-ng-gray-text">Полезный вклад должен быть измеримым, проверяемым и справедливо учитываемым системой.</p>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-8 max-w-5xl mx-auto mb-10">
+                    <div>
+                        <h4 class="font-bold text-lg border-b border-gray-200 pb-2 mb-3 text-ng-graphite">Вычислительные мощности</h4>
+                        <p class="text-ng-gray-text text-sm">Учитываются доступность, стабильность узлов, общий объём полезной работы и криптографически подтверждённые результаты.</p>
+                    </div>
+                    <div>
+                        <h4 class="font-bold text-lg border-b border-gray-200 pb-2 mb-3 text-ng-graphite">Работа валидаторов</h4>
+                        <p class="text-ng-gray-text text-sm">Проверка чужой работы — это отдельный ценный слой, без которого сеть не может быть безопасной и масштабируемой.</p>
+                    </div>
+                    <div>
+                        <h4 class="font-bold text-lg border-b border-gray-200 pb-2 mb-3 text-ng-graphite">Качество данных</h4>
+                        <p class="text-ng-gray-text text-sm">Хорошо подготовленные данные, экспертная разметка и качественные задачи напрямую влияют на интеллект модели.</p>
+                    </div>
+                    <div>
+                        <h4 class="font-bold text-lg border-b border-gray-200 pb-2 mb-3 text-ng-graphite">Исследования и инженерия</h4>
+                        <p class="text-ng-gray-text text-sm">Архитектурные улучшения, оптимизация кода, новые библиотеки, инструменты и вклад в инфраструктуру.</p>
+                    </div>
+                </div>
+                
+                <div class="max-w-4xl mx-auto bg-gray-50 border border-gray-200 rounded-xl p-5 text-sm text-ng-gray-text text-center italic">
+                    Механика стимулов находится в разработке. Мы выстраиваем прозрачную систему учёта приоритетов, репутации и доступа к ресурсам сети, которая не опирается на пустые обещания.
+                </div>
+            </div>
+        </section>
+
+        <!-- 8. Этапы запуска -->
+        <section id="slide-8" class="slide bg-ng-blue-lightest">
+            <div class="slide-content">
+                <div class="text-center mb-16">
+                    <h2 class="text-3xl md:text-4xl font-bold text-ng-graphite">Этапы запуска</h2>
+                    <p class="mt-4 text-ng-gray-text">Движемся последовательно, от ядра к масштабированию сети.</p>
+                </div>
+
+                <div class="max-w-5xl mx-auto relative">
+                    <div class="grid grid-cols-1 md:grid-cols-5 gap-6 relative z-10">
+                        <!-- Этап 1 -->
+                        <div class="bg-white rounded-xl p-5 shadow-sm border border-blue-100 relative">
+                            <div class="w-8 h-8 rounded-full bg-ng-blue-deep text-white flex items-center justify-center font-bold text-sm absolute -top-4 left-1/2 -translate-x-1/2 border-4 border-ng-blue-lightest">1</div>
+                            <h4 class="font-bold text-ng-graphite mt-3 mb-2 text-center text-sm">Ядро и манифест</h4>
+                            <p class="text-xs text-ng-gray-text text-center">Формирование команды, публикация ролей и открытых репозиториев.</p>
+                        </div>
+                        <!-- Этап 2 -->
+                        <div class="bg-white rounded-xl p-5 shadow-sm border border-blue-100 relative opacity-80">
+                            <div class="w-8 h-8 rounded-full bg-blue-200 text-blue-800 flex items-center justify-center font-bold text-sm absolute -top-4 left-1/2 -translate-x-1/2 border-4 border-ng-blue-lightest">2</div>
+                            <h4 class="font-bold text-ng-graphite mt-3 mb-2 text-center text-sm">Вычислительный пул</h4>
+                            <p class="text-xs text-ng-gray-text text-center">Регистрация узлов, мониторинг и первый рабочий пул мощностей.</p>
+                        </div>
+                        <!-- Этап 3 -->
+                        <div class="bg-white rounded-xl p-5 shadow-sm border border-blue-100 relative opacity-60">
+                            <div class="w-8 h-8 rounded-full bg-blue-200 text-blue-800 flex items-center justify-center font-bold text-sm absolute -top-4 left-1/2 -translate-x-1/2 border-4 border-ng-blue-lightest">3</div>
+                            <h4 class="font-bold text-ng-graphite mt-3 mb-2 text-center text-sm">Данные и валидация</h4>
+                            <p class="text-xs text-ng-gray-text text-center">Русскоязычный корпус, правила качества и базовая система проверки.</p>
+                        </div>
+                        <!-- Этап 4 -->
+                        <div class="bg-white rounded-xl p-5 shadow-sm border border-blue-100 relative opacity-50">
+                            <div class="w-8 h-8 rounded-full bg-blue-200 text-blue-800 flex items-center justify-center font-bold text-sm absolute -top-4 left-1/2 -translate-x-1/2 border-4 border-ng-blue-lightest">4</div>
+                            <h4 class="font-bold text-ng-graphite mt-3 mb-2 text-center text-sm">Первые циклы</h4>
+                            <p class="text-xs text-ng-gray-text text-center">Запуск распределённого обучения, оценки и публикация результатов.</p>
+                        </div>
+                        <!-- Этап 5 -->
+                        <div class="bg-white rounded-xl p-5 shadow-sm border border-blue-100 relative opacity-40">
+                            <div class="w-8 h-8 rounded-full bg-blue-200 text-blue-800 flex items-center justify-center font-bold text-sm absolute -top-4 left-1/2 -translate-x-1/2 border-4 border-ng-blue-lightest">5</div>
+                            <h4 class="font-bold text-ng-graphite mt-3 mb-2 text-center text-sm">Рост сети</h4>
+                            <p class="text-xs text-ng-gray-text text-center">Подключение университетов, дата-центров и исследовательских групп.</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 9. Принципы проекта -->
+        <section id="slide-9" class="slide bg-ng-blue-deep text-white">
+            <div class="slide-content">
+                <div class="max-w-5xl mx-auto flex flex-col justify-center h-full min-h-[60vh]">
+                    <h2 class="text-sm font-bold tracking-widest uppercase text-blue-200 mb-10 text-center">Принципы проекта</h2>
+                    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-y-12 gap-x-8 text-center md:text-left">
+                        <div>
+                            <i data-lucide="unlock" class="w-8 h-8 text-ng-blue-accent mx-auto md:mx-0 mb-4"></i>
+                            <h3 class="text-3xl font-black mb-2 opacity-90">Открытость</h3>
+                            <p class="text-blue-100 text-sm">Прозрачность кода, архитектуры и процессов.</p>
+                        </div>
+                        <div>
+                            <i data-lucide="microscope" class="w-8 h-8 text-ng-blue-accent mx-auto md:mx-0 mb-4"></i>
+                            <h3 class="text-3xl font-black mb-2 opacity-90">Научность</h3>
+                            <p class="text-blue-100 text-sm">Опора на фундаментальные исследования и факты.</p>
+                        </div>
+                        <div>
+                            <i data-lucide="shield" class="w-8 h-8 text-ng-blue-accent mx-auto md:mx-0 mb-4"></i>
+                            <h3 class="text-3xl font-black mb-2 opacity-90">Безопасность</h3>
+                            <p class="text-blue-100 text-sm">Защита от манипуляций и надежность инфраструктуры.</p>
+                        </div>
+                        <div>
+                            <i data-lucide="languages" class="w-8 h-8 text-ng-blue-accent mx-auto md:mx-0 mb-4"></i>
+                            <h3 class="text-3xl font-black mb-2 opacity-90">Русскоязычная субъектность</h3>
+                            <p class="text-blue-100 text-sm">Развитие языка как самостоятельной среды мышления в ИИ.</p>
+                        </div>
+                        <div>
+                            <i data-lucide="check-square" class="w-8 h-8 text-ng-blue-accent mx-auto md:mx-0 mb-4"></i>
+                            <h3 class="text-3xl font-black mb-2 opacity-90">Доказуемый вклад</h3>
+                            <p class="text-blue-100 text-sm">Вся полезная работа в сети фиксируется и проверяется.</p>
+                        </div>
+                        <div>
+                            <i data-lucide="heart-handshake" class="w-8 h-8 text-ng-blue-accent mx-auto md:mx-0 mb-4"></i>
+                            <h3 class="text-3xl font-black mb-2 opacity-90">Польза обществу</h3>
+                            <p class="text-blue-100 text-sm">Создание базы для новых технологий, образования и науки.</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 10. Партнёрства -->
+        <section id="slide-10" class="slide bg-ng-white">
+            <div class="slide-content">
+                <div class="max-w-5xl mx-auto flex flex-col md:flex-row items-center gap-12">
+                    <div class="flex-1">
+                        <h2 class="text-3xl md:text-4xl font-bold text-ng-graphite mb-6">Точка сборки союзников</h2>
+                        <p class="text-lg text-ng-gray-text mb-8 leading-relaxed">
+                            Нейроград открыт к союзам. Мы строим инфраструктуру, которая принесет пользу всем участникам технологического рынка.
+                        </p>
+                        <div class="flex flex-col sm:flex-row gap-4">
+                            <button onclick="openModal('partnerModal')" class="bg-ng-blue-deep hover:bg-blue-700 text-white px-8 py-3 rounded-xl font-medium transition-colors flex items-center justify-center">
+                                <i data-lucide="handshake" class="w-5 h-5 mr-2"></i> Стать партнёром
+                            </button>
+                            <button onclick="openModal('partnerModal')" class="bg-blue-50 text-ng-blue-deep hover:bg-blue-100 px-8 py-3 rounded-xl font-medium transition-colors flex items-center justify-center">
+                                <i data-lucide="calendar-clock" class="w-5 h-5 mr-2"></i> Назначить разговор
+                            </button>
+                        </div>
+                    </div>
+                    
+                    <div class="flex-1 w-full grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div class="p-4 bg-gray-50 rounded-xl border border-gray-100">
+                            <i data-lucide="graduation-cap" class="text-ng-blue-accent w-6 h-6 mb-2"></i>
+                            <h4 class="font-bold text-ng-graphite text-sm">Университетам</h4>
+                            <p class="text-xs text-ng-gray-text mt-1">Доступ к среде для студенческих лабораторий.</p>
+                        </div>
+                        <div class="p-4 bg-gray-50 rounded-xl border border-gray-100">
+                            <i data-lucide="microscope" class="text-ng-blue-accent w-6 h-6 mb-2"></i>
+                            <h4 class="font-bold text-ng-graphite text-sm">Исследователям</h4>
+                            <p class="text-xs text-ng-gray-text mt-1">Ресурсы для апробации гипотез.</p>
+                        </div>
+                        <div class="p-4 bg-gray-50 rounded-xl border border-gray-100">
+                            <i data-lucide="server" class="text-ng-blue-accent w-6 h-6 mb-2"></i>
+                            <h4 class="font-bold text-ng-graphite text-sm">Инфраструктуре</h4>
+                            <p class="text-xs text-ng-gray-text mt-1">Утилизация простоев серверов и ДЦ.</p>
+                        </div>
+                        <div class="p-4 bg-gray-50 rounded-xl border border-gray-100">
+                            <i data-lucide="building" class="text-ng-blue-accent w-6 h-6 mb-2"></i>
+                            <h4 class="font-bold text-ng-graphite text-sm">Компаниям и фондам</h4>
+                            <p class="text-xs text-ng-gray-text mt-1">Вклад в технологический суверенитет.</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 11. FAQ -->
+        <section id="slide-11" class="slide bg-ng-gray-light">
+            <div class="slide-content">
+                <div class="text-center mb-10">
+                    <h2 class="text-3xl md:text-4xl font-bold text-ng-graphite">Частые вопросы</h2>
+                </div>
+
+                <div class="max-w-3xl mx-auto space-y-3">
+                    <!-- Вопрос 1 -->
+                    <details class="bg-white rounded-xl border border-gray-200 group overflow-hidden">
+                        <summary class="font-medium p-5 cursor-pointer text-ng-graphite hover:text-ng-blue-deep flex justify-between items-center select-none">
+                            Это открытый проект или закрытый?
+                            <i data-lucide="chevron-down" class="w-5 h-5 text-gray-400 group-open:rotate-180 transition-transform"></i>
+                        </summary>
+                        <div class="p-5 pt-0 text-ng-gray-text text-sm border-t border-gray-50 leading-relaxed">
+                            Нейроград — полностью открытый проект. Архитектура сети, правила валидации и исходный код инструментов публикуются в открытых репозиториях. Обученная модель мира также будет открытой.
+                        </div>
+                    </details>
+                    <!-- Вопрос 2 -->
+                    <details class="bg-white rounded-xl border border-gray-200 group overflow-hidden">
+                        <summary class="font-medium p-5 cursor-pointer text-ng-graphite hover:text-ng-blue-deep flex justify-between items-center select-none">
+                            Можно ли участвовать без вычислительных мощностей?
+                            <i data-lucide="chevron-down" class="w-5 h-5 text-gray-400 group-open:rotate-180 transition-transform"></i>
+                        </summary>
+                        <div class="p-5 pt-0 text-ng-gray-text text-sm border-t border-gray-50 leading-relaxed">
+                            Да. Вы можете стать куратором данных, разрабатывать открытый код, участвовать в исследованиях архитектур или выступать в роли валидатора, если это позволяет ваша экспертиза.
+                        </div>
+                    </details>
+                    <!-- Вопрос 3 -->
+                    <details class="bg-white rounded-xl border border-gray-200 group overflow-hidden">
+                        <summary class="font-medium p-5 cursor-pointer text-ng-graphite hover:text-ng-blue-deep flex justify-between items-center select-none">
+                            Что такое модель мира?
+                            <i data-lucide="chevron-down" class="w-5 h-5 text-gray-400 group-open:rotate-180 transition-transform"></i>
+                        </summary>
+                        <div class="p-5 pt-0 text-ng-gray-text text-sm border-t border-gray-50 leading-relaxed">
+                            Это базовая ИИ-модель, которая не просто генерирует текст по шаблонам, а обладает внутренним представлением о физических, логических и культурных связях объективной реальности, в нашем случае — глубоко укорененная в русскоязычном контексте.
+                        </div>
+                    </details>
+                    <!-- Вопрос 4 -->
+                    <details class="bg-white rounded-xl border border-gray-200 group overflow-hidden">
+                        <summary class="font-medium p-5 cursor-pointer text-ng-graphite hover:text-ng-blue-deep flex justify-between items-center select-none">
+                            Как присоединиться университету или компании?
+                            <i data-lucide="chevron-down" class="w-5 h-5 text-gray-400 group-open:rotate-180 transition-transform"></i>
+                        </summary>
+                        <div class="p-5 pt-0 text-ng-gray-text text-sm border-t border-gray-50 leading-relaxed">
+                            Для институциональных партнеров у нас предусмотрены отдельные треки взаимодействия. Оставьте заявку через форму «Стать партнёром», и мы организуем встречу для обсуждения формата.
+                        </div>
+                    </details>
+                </div>
+            </div>
+        </section>
+
+        <!-- 12. Финальный экран -->
+        <section id="slide-12" class="slide bg-ng-blue-lightest relative overflow-hidden">
+            <!-- Декоративные круги -->
+            <div class="absolute top-0 right-0 -translate-y-1/4 translate-x-1/4 w-96 h-96 bg-blue-200 rounded-full mix-blend-multiply filter blur-3xl opacity-50"></div>
+            <div class="absolute bottom-0 left-0 translate-y-1/4 -translate-x-1/4 w-96 h-96 bg-blue-300 rounded-full mix-blend-multiply filter blur-3xl opacity-30"></div>
+            
+            <div class="slide-content relative z-10 text-center flex flex-col justify-center items-center">
+                <h2 class="text-4xl md:text-6xl font-bold tracking-tight text-ng-graphite mb-6 max-w-4xl">
+                    Будущее русскоязычного ИИ нельзя просто ждать. <br/>
+                    <span class="text-ng-blue-deep">Его нужно строить.</span>
+                </h2>
+                
+                <p class="text-xl text-ng-gray-text max-w-2xl mb-12">
+                    Нейроград — это сеть людей, данных, вычислений и механизмов доверия, которая создаёт открытую русскоязычную модель мира.
+                </p>
+                
+                <div class="flex flex-col sm:flex-row space-y-4 sm:space-y-0 sm:space-x-4 mb-16">
+                    <button onclick="openModal('joinModal')" class="bg-ng-blue-deep hover:bg-blue-700 text-white px-8 py-4 rounded-full text-lg font-medium transition-colors shadow-lg">
+                        Присоединиться к Нейрограду
+                    </button>
+                    <button onclick="openModal('computeModal')" class="bg-white text-ng-graphite border border-gray-200 hover:border-ng-blue-accent px-8 py-4 rounded-full text-lg font-medium transition-colors">
+                        Подключить мощности
+                    </button>
+                </div>
+                
+                <div class="text-sm font-semibold text-ng-gray-text uppercase tracking-widest mt-auto pt-10 border-t border-gray-200 w-full max-w-md">
+                    Открытый контур. Сильные участники. Долгий горизонт.
+                </div>
+
+                <!-- Простой футер -->
+                <div class="absolute bottom-4 w-full text-center text-xs text-gray-400">
+                    <a href="#" class="hover:text-gray-600 mr-4">Политика конфиденциальности</a>
+                    <a href="#" class="hover:text-gray-600 mr-4">Согласие на обработку данных</a>
+                    <span>© 2024 Нейроград</span>
+                </div>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- Модальные окна -->
+    <!-- Общий слой затемнения -->
+    <div id="modalOverlay" class="fixed inset-0 bg-gray-900 bg-opacity-50 backdrop-blur-sm z-[60] hidden opacity-0 transition-opacity duration-300" onclick="closeAllModals()"></div>
+
+    <!-- Модалка: Присоединиться -->
+    <div id="joinModal" class="fixed top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 w-full max-w-md bg-white rounded-3xl shadow-2xl z-[70] hidden opacity-0 transition-all duration-300 scale-95 max-h-[90vh] overflow-y-auto">
+        <div class="p-8">
+            <div class="flex justify-between items-center mb-6">
+                <h3 class="text-2xl font-bold text-ng-graphite">Присоединиться</h3>
+                <button onclick="closeAllModals()" class="text-gray-400 hover:text-gray-600"><i data-lucide="x" class="w-6 h-6"></i></button>
+            </div>
+            <form onsubmit="handleFormSubmit(event, 'joinModal')" class="space-y-4">
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Имя</label>
+                    <input type="text" required class="w-full px-4 py-2 border border-gray-300 rounded-xl focus:ring-2 focus:ring-ng-blue-accent focus:border-transparent outline-none transition-all">
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Электронная почта</label>
+                    <input type="email" required class="w-full px-4 py-2 border border-gray-300 rounded-xl focus:ring-2 focus:ring-ng-blue-accent focus:border-transparent outline-none transition-all">
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Телеграм</label>
+                    <input type="text" class="w-full px-4 py-2 border border-gray-300 rounded-xl focus:ring-2 focus:ring-ng-blue-accent focus:border-transparent outline-none transition-all">
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Желаемая роль</label>
+                    <select class="w-full px-4 py-2 border border-gray-300 rounded-xl focus:ring-2 focus:ring-ng-blue-accent focus:border-transparent outline-none transition-all bg-white">
+                        <option>Исследователь</option>
+                        <option>Инженер ML</option>
+                        <option>Валидатор</option>
+                        <option>Куратор данных</option>
+                        <option>Open Source разработчик</option>
+                        <option>Другое</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Ссылка на GitHub / Резюме</label>
+                    <input type="url" class="w-full px-4 py-2 border border-gray-300 rounded-xl focus:ring-2 focus:ring-ng-blue-accent focus:border-transparent outline-none transition-all">
+                </div>
+                <div class="pt-2">
+                    <button type="submit" class="w-full bg-ng-blue-deep text-white font-medium py-3 rounded-xl hover:bg-blue-700 transition-colors">Отправить заявку</button>
+                    <p class="text-xs text-center text-gray-400 mt-3">Отправляя форму, вы соглашаетесь с обработкой данных.</p>
+                </div>
+            </form>
+            <div id="joinModal-success" class="hidden py-10 text-center">
+                <i data-lucide="check-circle" class="w-16 h-16 text-green-500 mx-auto mb-4"></i>
+                <h4 class="text-xl font-bold mb-2">Заявка принята</h4>
+                <p class="text-gray-500">Спасибо. Мы получили вашу заявку и свяжемся с вами после первичного рассмотрения.</p>
+                <button onclick="closeAllModals()" class="mt-6 text-ng-blue-deep font-medium hover:underline">Закрыть</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Модалка: Мощности -->
+    <div id="computeModal" class="fixed top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 w-full max-w-md bg-white rounded-3xl shadow-2xl z-[70] hidden opacity-0 transition-all duration-300 scale-95 max-h-[90vh] overflow-y-auto">
+        <div class="p-8">
+            <div class="flex justify-between items-center mb-6">
+                <h3 class="text-2xl font-bold text-ng-graphite">Подключить мощности</h3>
+                <button onclick="closeAllModals()" class="text-gray-400 hover:text-gray-600"><i data-lucide="x" class="w-6 h-6"></i></button>
+            </div>
+            <form onsubmit="handleFormSubmit(event, 'computeModal')" class="space-y-4">
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Имя / Организация</label>
+                    <input type="text" required class="w-full px-4 py-2 border border-gray-300 rounded-xl focus:ring-2 focus:ring-ng-blue-accent focus:border-transparent outline-none transition-all">
+                </div>
+                <div class="grid grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-1">Тип ускорителей</label>
+                        <input type="text" placeholder="напр. H100, A100" class="w-full px-4 py-2 border border-gray-300 rounded-xl focus:ring-2 focus:ring-ng-blue-accent focus:border-transparent outline-none transition-all">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-1">Количество</label>
+                        <input type="number" placeholder="0" class="w-full px-4 py-2 border border-gray-300 rounded-xl focus:ring-2 focus:ring-ng-blue-accent focus:border-transparent outline-none transition-all">
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Формат доступа</label>
+                    <select class="w-full px-4 py-2 border border-gray-300 rounded-xl focus:ring-2 focus:ring-ng-blue-accent focus:border-transparent outline-none transition-all bg-white">
+                        <option>Прямой доступ (Bare Metal)</option>
+                        <option>Облачный инстанс</option>
+                        <option>Кластер (Kubernetes/Slurm)</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Контакт (Email / TG)</label>
+                    <input type="text" required class="w-full px-4 py-2 border border-gray-300 rounded-xl focus:ring-2 focus:ring-ng-blue-accent focus:border-transparent outline-none transition-all">
+                </div>
+                <div class="pt-2">
+                    <button type="submit" class="w-full bg-ng-blue-deep text-white font-medium py-3 rounded-xl hover:bg-blue-700 transition-colors">Отправить предложение</button>
+                </div>
+            </form>
+            <div id="computeModal-success" class="hidden py-10 text-center">
+                <i data-lucide="check-circle" class="w-16 h-16 text-green-500 mx-auto mb-4"></i>
+                <h4 class="text-xl font-bold mb-2">Принято</h4>
+                <p class="text-gray-500">Спасибо за предложение вычислительных мощностей. Инженерная команда свяжется с вами.</p>
+                <button onclick="closeAllModals()" class="mt-6 text-ng-blue-deep font-medium hover:underline">Закрыть</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Модалка: Партнерство -->
+    <div id="partnerModal" class="fixed top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 w-full max-w-md bg-white rounded-3xl shadow-2xl z-[70] hidden opacity-0 transition-all duration-300 scale-95 max-h-[90vh] overflow-y-auto">
+        <div class="p-8">
+            <div class="flex justify-between items-center mb-6">
+                <h3 class="text-2xl font-bold text-ng-graphite">Стать партнёром</h3>
+                <button onclick="closeAllModals()" class="text-gray-400 hover:text-gray-600"><i data-lucide="x" class="w-6 h-6"></i></button>
+            </div>
+            <form onsubmit="handleFormSubmit(event, 'partnerModal')" class="space-y-4">
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Организация</label>
+                    <input type="text" required class="w-full px-4 py-2 border border-gray-300 rounded-xl focus:ring-2 focus:ring-ng-blue-accent focus:border-transparent outline-none transition-all">
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Контактное лицо</label>
+                    <input type="text" required class="w-full px-4 py-2 border border-gray-300 rounded-xl focus:ring-2 focus:ring-ng-blue-accent focus:border-transparent outline-none transition-all">
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Направление</label>
+                    <select class="w-full px-4 py-2 border border-gray-300 rounded-xl focus:ring-2 focus:ring-ng-blue-accent focus:border-transparent outline-none transition-all bg-white">
+                        <option>Университет / Наука</option>
+                        <option>Инфраструктура / ДЦ</option>
+                        <option>Технологическая компания</option>
+                        <option>Фонд / Медиа</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Сайт</label>
+                    <input type="url" class="w-full px-4 py-2 border border-gray-300 rounded-xl focus:ring-2 focus:ring-ng-blue-accent focus:border-transparent outline-none transition-all">
+                </div>
+                <div class="pt-2">
+                    <button type="submit" class="w-full bg-ng-blue-deep text-white font-medium py-3 rounded-xl hover:bg-blue-700 transition-colors">Отправить заявку</button>
+                </div>
+            </form>
+            <div id="partnerModal-success" class="hidden py-10 text-center">
+                <i data-lucide="check-circle" class="w-16 h-16 text-green-500 mx-auto mb-4"></i>
+                <h4 class="text-xl font-bold mb-2">Заявка принята</h4>
+                <p class="text-gray-500">Спасибо. Команда партнёрств свяжется с вами в ближайшее время для назначения звонка.</p>
+                <button onclick="closeAllModals()" class="mt-6 text-ng-blue-deep font-medium hover:underline">Закрыть</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Скрипты -->
+    <script>
+        // Инициализация иконок
+        lucide.createIcons();
+
+        // Управление мобильным меню
+        const mobileBtn = document.getElementById('mobile-menu-btn');
+        const mobileMenu = document.getElementById('mobile-menu');
+
+        mobileBtn.addEventListener('click', () => {
+            mobileMenu.classList.toggle('hidden');
+        });
+
+        function closeMobileMenu() {
+            mobileMenu.classList.add('hidden');
+        }
+
+        // Прокрутка к нужному слайду (для навигации)
+        function scrollToSlide(slideId) {
+            const slide = document.getElementById(slideId);
+            if(slide) {
+                slide.scrollIntoView({ behavior: 'smooth' });
+            }
+        }
+
+        // Модальные окна
+        function openModal(modalId) {
+            const overlay = document.getElementById('modalOverlay');
+            const modal = document.getElementById(modalId);
+            
+            // Сброс формы если была отправлена
+            const form = modal.querySelector('form');
+            const success = document.getElementById(`${modalId}-success`);
+            if(form) form.style.display = 'block';
+            if(success) success.style.display = 'none';
+
+            overlay.classList.remove('hidden');
+            modal.classList.remove('hidden');
+            
+            // Задержка для анимации
+            setTimeout(() => {
+                overlay.classList.remove('opacity-0');
+                modal.classList.remove('opacity-0', 'scale-95');
+            }, 10);
+        }
+
+        function closeAllModals() {
+            const overlay = document.getElementById('modalOverlay');
+            const modals = ['joinModal', 'computeModal', 'partnerModal'];
+            
+            overlay.classList.add('opacity-0');
+            modals.forEach(id => {
+                const modal = document.getElementById(id);
+                if(modal) {
+                    modal.classList.add('opacity-0', 'scale-95');
+                }
+            });
+
+            // Ждем завершения анимации
+            setTimeout(() => {
+                overlay.classList.add('hidden');
+                modals.forEach(id => {
+                    const modal = document.getElementById(id);
+                    if(modal) modal.classList.add('hidden');
+                });
+            }, 300);
+        }
+
+        // Обработка форм
+        function handleFormSubmit(event, modalId) {
+            event.preventDefault();
+            const form = event.target;
+            const successDiv = document.getElementById(`${modalId}-success`);
+            
+            form.style.display = 'none';
+            successDiv.style.display = 'block';
+            form.reset();
+        }
+
+        // Подсветка активного пункта меню
+        const observerOptions = {
+            root: document.getElementById('main-container'),
+            threshold: 0.5
+        };
+
+        const observer = new IntersectionObserver((entries) => {
+            entries.forEach(entry => {
+                if (entry.isIntersecting) {
+                    const id = entry.target.getAttribute('id');
+                    
+                    document.querySelectorAll('nav a').forEach(link => {
+                        link.classList.remove('text-ng-blue-deep', 'font-bold');
+                        if (link.getAttribute('href') === `#${id}`) {
+                            link.classList.add('text-ng-blue-deep', 'font-bold');
+                        }
+                    });
+                }
+            });
+        }, observerOptions);
+
+        document.querySelectorAll('.slide').forEach((slide) => {
+            observer.observe(slide);
+        });
+
+        // Анимация сети на Canvas (Первый экран)
+        const canvas = document.getElementById('network-canvas');
+        const ctx = canvas.getContext('2d');
+        
+        let width, height;
+        let particles = [];
+        
+        function resizeCanvas() {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvas.width = width;
+            canvas.height = height;
+        }
+
+        class Particle {
+            constructor() {
+                this.x = Math.random() * width;
+                this.y = Math.random() * height;
+                this.vx = (Math.random() - 0.5) * 0.5;
+                this.vy = (Math.random() - 0.5) * 0.5;
+                this.radius = Math.random() * 2 + 1;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+
+                if (this.x < 0 || this.x > width) this.vx = -this.vx;
+                if (this.y < 0 || this.y > height) this.vy = -this.vy;
+            }
+
+            draw() {
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fillStyle = '#5AA9FF';
+                ctx.fill();
+            }
+        }
+
+        function initParticles() {
+            particles = [];
+            const numParticles = Math.min(Math.floor(window.innerWidth / 15), 100);
+            for (let i = 0; i < numParticles; i++) {
+                particles.push(new Particle());
+            }
+        }
+
+        function animate() {
+            ctx.clearRect(0, 0, width, height);
+            
+            for (let i = 0; i < particles.length; i++) {
+                particles[i].update();
+                particles[i].draw();
+                
+                for (let j = i + 1; j < particles.length; j++) {
+                    const dx = particles[i].x - particles[j].x;
+                    const dy = particles[i].y - particles[j].y;
+                    const distance = Math.sqrt(dx * dx + dy * dy);
+                    
+                    if (distance < 120) {
+                        ctx.beginPath();
+                        ctx.strokeStyle = `rgba(90, 169, 255, ${0.2 - distance / 600})`;
+                        ctx.lineWidth = 1;
+                        ctx.moveTo(particles[i].x, particles[i].y);
+                        ctx.lineTo(particles[j].x, particles[j].y);
+                        ctx.stroke();
+                    }
+                }
+            }
+            requestAnimationFrame(animate);
+        }
+
+        // Запуск
+        window.addEventListener('resize', () => {
+            resizeCanvas();
+            initParticles();
+        });
+        
+        resizeCanvas();
+        initParticles();
+        animate();
+    </script>
+</body>
+</html>
