@@ -1,0 +1,11 @@
+{
+  "description": "Split notes into items, summarise every item in parallel, then join the summaries into a digest",
+  "steps": [
+    {"id": "items", "kind": "code", "name": "split", "code": "text.split", "args": {"text": "{{notes}}"}},
+    {"id": "summaries", "kind": "llm", "name": "summarise each", "foreach": "{{items}}",
+     "prompt": "Summarise in one short line, keep names and numbers: {{item}}"},
+    {"id": "digest", "kind": "code", "name": "join", "code": "text.join",
+     "args": {"items": "{{summaries}}", "sep": "\n"}, "after": ["summaries"]}
+  ],
+  "output": "digest"
+}
