@@ -63,9 +63,60 @@ defaults, and the learning gate decides what stays.
   about 100×, at depth 2. Delegation stops paying once a single agent already succeeds about 45% of the time,
   and it hurts on sequential tasks. The self-harness may try depth 2 for a task type, and keeps it only if
   rewards say so.
+* **A learned plan can be only half general.** A plan can read `{{task}}` and still write this task's particulars
+  into a step, for example a search query that names the company. Such a skill fails its check on the next
+  company, falls back to planning, and is refined. Plans are not generalized when they are learned. A plan that
+  never reads its input at all is not learned.
 * **Learning is only as good as its signal.** Without eval cases, a skill edit is committed as provisional
   (`learn.no_eval = low-risk`) and must prove itself in real runs. Set `learn.no_eval = manual` to review every
   edit yourself.
+
+## Next, from further reading
+
+In December 2026 we read another 207 articles from the dataist.ai digest. None of the items below is implemented.
+They are ranked by how directly they apply to Neurograd. (d) marks a figure that appears only in the digest's
+retelling, not in the paper.
+
+1. **Check a learning signal before learning from it.**
+   * A thumbs-up is not evidence. In 1.5M Claude.ai conversations, higher approval ratings went with *more*
+     potential for disempowerment (Disempowerment patterns, arXiv 2601.19062). Positive feedback alone should
+     not promote a skill; it should also need a verified run or a passed check.
+   * An eval case must be able to fail. Admit it only if a null or trivial output fails it (RepoFactory,
+     2611.21152: +22.6 vs +17.5 pp). Otherwise the gate passes vacuously.
+   * Binary grading rewards confident guessing (Kalai et al., 2509.04664). Every optimizer here (the bandit, the
+     gate, playbook counters) is binary today. "Insufficient evidence" should score 0, not count as a failure.
+2. **Typed edits to the tool layer, gated per model** (EvoOntology, 2609.15779).
+   * Diagnosis tags each failure as content, tool or schema before any edit is made.
+   * Edits to tool and interface descriptions gave 57% of the gain (d).
+   * An evolved layer moved to another backbone lost at least 5.7 points.
+   * For Neurograd: a `tool_desc_edit` proposal, a failure type in the diagnosis, and gate results kept per model
+     role and re-checked when the model changes.
+3. **Replay before promotion** (Socratic Skill Learning, 2610.17860). A fresh-context solver replays the skill on
+   its source task and on held-out variants. That scored 0.80, against 0.76 for trace distillation, which is what
+   crystallization does now.
+4. **A delivery manifest and an integrity gate** (Apodex 1.1, 2608.23283).
+   * An operation declares its outputs, and a write outside them fails closed.
+   * A fabricated tool result zeroes the run before it can feed learning, statistics or exported trajectories.
+5. **A report as the state of a long loop** (WebResearcher, 2509.13309). Each round carries an evolving report
+   of verified findings instead of the whole growing context: 28.8 vs 25.4 on HLE with the same model.
+6. **Hierarchical harness statistics** (The Trinity, 2610.36077).
+   * Statistics are kept at three levels: global, capability, task type. A child level falls back to its parent
+     until it has enough trials.
+   * One global harness beat 15 per-domain ones on unseen tasks (42.92 vs 40.82).
+7. **Routing saves cost, not quality** (Route Anything, 2611.05275).
+   * A learned router gained +0.3 of the oracle's +5.4, at 8.8× efficiency.
+   * So the bandit over harness settings is a cost lever. For quality, run a cheap-first cascade with a
+     deterministic check before escalating.
+8. **Trust labels on what is learned** (AgentKernel, 2609.29647). Injected text could become a promoted skill or
+   lesson. Learned artifacts should carry the trust of their sources, and support from untrusted input alone
+   should not promote them. Sub-agent tool grants already narrow the parent's grant.
+9. **Know before acting** (ACQUIRE, 2607.11111). Before acting, ask at most two typed gap questions, answered by
+   read-only sub-agents: up to +4.4 pp on SWE-bench Verified.
+10. **Principals, for a server used by several people** (Multi-User LLM Agents, 2604.08567).
+    * Conflicting authorities cut accuracy from 0.86 to 0.62.
+    * Privacy decayed from 0.986 to 0.778 over turns.
+    * Fix: put the principal's identity and access rights on messages and nodes, and filter retrieval before
+      anything enters the context.
 
 ---
 

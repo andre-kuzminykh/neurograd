@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable
 
 from .. import prompts
-from ..util import _STOP, clip, short_hash, slugify
+from ..util import _STOP, clip, short_hash
 from .graph import DataGraph, norm
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -208,6 +208,13 @@ def llm_entities(text: str, ctx: "Ctx") -> tuple[list[dict[str, Any]], list[dict
 
 # --- the ingestor -------------------------------------------------------------------------------------------------
 
+
+def relation_name(text: Any) -> str:
+    """A relation as snake_case words, every word kept: ``founded by`` and ``founded`` are different (inverse)
+    relations, so stop words must not be dropped the way a slug drops them."""
+    words = re.findall(r"[0-9a-zа-яё]+", str(text or "").lower())
+    return "_".join(words)[:40].strip("_") or "related"
+
 class Ingestor:
     def __init__(self, graph: DataGraph, config: dict[str, Any] | None = None) -> None:
         self.graph = graph
@@ -307,13 +314,14 @@ class Ingestor:
                 eid = self.graph.upsert(etype, name, text=str(e.get("description") or ""), merge_text="keep_longer")
                 ids[norm(name)] = eid
             for r in rels:
-                s, t = norm(str(r.get("source", ""))), norm(str(r.get("target", "")))
+                ends = [str(r.get("source", "")).strip(), str(r.get("target", "")).strip()]
+                s, t = norm(ends[0]), norm(ends[1])
                 if not s or not t:
                     continue
-                for n in (s, t):
-                    if n not in ids:
-                        ids[n] = self.graph.upsert("other", n)
-                rel = slugify(str(r.get("relation") or "related"), 40).replace("-", "_") or "related"
+                for key, name in zip((s, t), ends):
+                    if key not in ids:  # an endpoint the extractor did not list: named as written, not as its key
+                        ids[key] = self.graph.upsert("other", name)
+                rel = relation_name(r.get("relation"))
                 self.graph.link(ids[s], ids[t], rel, accumulate=True)
         else:
             for name, etype in heuristic_entities(text):

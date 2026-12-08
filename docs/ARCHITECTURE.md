@@ -102,7 +102,7 @@ sequenceDiagram
     end
     A->>A: verify → refine once if the verifier found issues
     A->>L: record: case, skill stats, arm reward, a "counted" event
-    A->>L: crystallize a verified new graph into a provisional skill
+    A->>L: crystallize a verified new graph: a provisional skill, or the failed skill's next version
     E->>E: close the run, remember the episode in the data graph
     E-->>U: Result(run_id, status, output, score, skill, mode, issues, created_skill)
 ```
@@ -117,15 +117,28 @@ sequenceDiagram
   * skills that match the task (the whole library when fewer than five match);
   * snippets from the data graph;
   * the `context` a parent agent or the caller supplied.
-* **Selection before generation.** An existing skill runs if it matches the task above `harness.skill_threshold`
-  (0.55). Matching uses the skill's description and the tasks it has solved. If the skill fails, the agent
-  falls back to planning (`skill.fallback`).
+* **Selection before generation.** An existing skill runs if its *relevance* to the task reaches
+  `harness.skill_threshold` (0.55). Relevance is how well the skill's description, or a task it has already
+  solved, fits this one. When the task carries its input inline (`Summarize these notes: …`), its instruction is
+  compared with the instructions of the solved tasks, and must say nearly the same thing (≥ 0.8): otherwise two
+  summaries of different notes would look unrelated, and the same notes under another instruction would look
+  alike. Among the skills that qualify, the *rank* (relevance × status weight × reliability) decides which runs
+  first. The threshold is not on the rank, because a fresh provisional skill would then need a near-verbatim
+  repeat of its task to run again, and could never earn its promotion. If the skill fails, the agent falls back
+  to planning (`skill.fallback`).
 * **Verification.** A critic model checks the result against the task and returns `{pass, score, issues}`. If
   it finds issues, the agent refines once. Offline, nothing is verified and the score stays empty. The engine
   never claims a check it did not run.
 * **Recording.** Recording updates the case memory, the skill's statistics and the harness arm's reward. It
   then emits a `counted` event that states what was added. A person's later feedback replaces those numbers
   instead of adding to them.
+* **Crystallization.** A verified new graph becomes a provisional skill when it is a method. It must read its
+  input (`{{task}}`, `{{inputs}}` or an input by name): a plan that wrote this task's particulars into its steps
+  would give every later task the same answer. And it must have two or more steps, or be one model call whose
+  instruction says more than the task (`Summarize these notes in one line: {{task}}`, not `{{task}}`). A graph
+  for a task that an existing skill already covers (relevance ≥ 0.8) adds nothing (`skill.exists`). A graph that
+  solved a task a skill had just failed becomes that skill's next version (`skill.refined`); it keeps the
+  skill's name and description, and the failed version stays one rollback away.
 
 ## The data graph
 
@@ -147,14 +160,15 @@ Edges are stored in `kg_edges` with a weight that accumulates.
 | `next` | one chunk follows another |
 | `mentions` | a chunk or note mentions an entity |
 | `co_occurs` | two entities appear in the same passage |
-| any extracted relation | from a model: `founded`, `part_of` and so on |
+| any extracted relation | from a model, named in snake_case with every word kept: `founded_by`, `is_a_supplier_of` |
 | `about` | a note or episode is about an entity |
 
 **Ingestion** (`data/ingest.py`) reads text, Markdown, HTML, DOCX, PDF (with the `pdf` extra) and code. It
 splits the text into chunks and extracts entities. With a model configured, entities come with types and
 relations. Offline, a stated heuristic finds capitalized phrases and acronyms and drops words that are
 capitalized only because they start a sentence. Names are normalized across inflections (Russian too), so
-"Иваном Петровым" and "Иван Петров" become one node.
+"Иваном Петровым" and "Иван Петров" become one node. The normalized form is only the key: a node keeps its name
+as written, including a relation's endpoint that the model did not list as an entity (typed `other`).
 
 **Search** (`data/search.py`) combines two channels and fuses them by reciprocal rank (RRF, k = 60), which
 needs no score calibration:
@@ -264,8 +278,9 @@ skills, sub-skills and replays.
 * **Lifecycle.** A new learned skill is `provisional`. It becomes `confirmed` after `learn.promote_after` (2)
   successful runs, and is `retired` after `learn.retire_after` (3) failures in a row. Skills you add or import
   are `confirmed`. Retired skills are never selected.
-* **Versions.** An edit adds a new version and makes it current. The previous version keeps its statistics.
-  `rollback` makes the previous version current again.
+* **Versions.** An edit adds a new version and makes it current. The new version keeps the example tasks of
+  the one it replaces, because they say what the skill is for, but its record (runs, successes, status) starts
+  afresh. The previous version keeps its statistics. `rollback` makes the previous version current again.
 * **Statistics** are kept per version: runs, ok, fail, streak, average score, per-model counts and up to ten
   example tasks. The example tasks feed matching. Per-model counts matter because a skill that works for one
   model can fail for another.
@@ -296,7 +311,10 @@ Thought graphs (nodes, edges, scores) are stored in `thoughts` and served by `tr
 An `agent` op is a sub-agent, and so is the `delegate` tool in loop mode. It gets:
 
 * its own child run (`parent_id`, `root_id`, `depth + 1`);
-* a `task`. Handing over the parent's own task unchanged is refused, which prevents endless re-delegation;
+* a `task`. A task that merely restates the parent's (the same words in the same order, at most about one in
+  ten changed) is reasoned inline instead (`agent.inline`), which prevents endless re-delegation. A narrower
+  task is delegated, even when it shares every stem: "the founding year of X" under "the founder and the
+  founding year of X";
 * `context`: curated text from the parent, shown under its own header;
 * `tools`: a grant that narrows the tool list;
 * `role`: the model role to use;
@@ -376,7 +394,7 @@ carries its evidence, its gate result and its fate.
 | `eval_add` | a correction | applied: the case joins the `feedback` suite, so every lesson is also a regression test |
 | `playbook_add` | a lesson from reflection | applied: deterministic merge; a near-duplicate strengthens the existing bullet |
 | `skill_new` | a highly rated run with no skill | applied as a `provisional` skill |
-| `skill_edit` | a gradient on a skill's op | one bounded edit to one instruction, which makes a new version. The gate runs the old and the new version on up to 10 eval cases: the skill's own, or cases of the same task type that name no skill. Cases derived from this very feedback are excluded, because they trained the edit. No case that passed before may fail, and the mean score may not drop by more than `learn.tolerance`. Without cases (or when the checks cannot score), `learn.no_eval` decides: `low-risk` commits it as provisional, `manual` leaves it pending |
+| `skill_edit` | a gradient on a skill's op | one bounded edit to one instruction, which makes a new version. The gate runs the old and the new version on up to 10 eval cases: the skill's own, or cases of the same task type that name no skill. Cases derived from this very feedback are excluded, because they trained the edit. The candidate runs with the documentation its version will carry, which records the change, so it is judged as it will run. No case that passed before may fail, and the mean score may not drop by more than `learn.tolerance`. Without cases (or when the checks cannot score), `learn.no_eval` decides: `low-risk` commits it as provisional, `manual` leaves it pending |
 
 With `learn.no_eval = manual`, *every* proposal waits for a person, the low-risk ones too. Rejected edits are kept
 and shown to the optimizer next time, so it does not propose them again. You can review
@@ -477,7 +495,7 @@ stream.
 | Group | Types |
 |---|---|
 | runs | `run.start`, `run.end`, `run.crash`, `context`, `solve.mode`, `budget.exceeded` |
-| planning | `plan`, `plan.invalid`, `skill.selected`, `skill.fallback`, `skill.created`, `skill.exists`, `skill.confirmed`, `skill.retired` |
+| planning | `plan`, `plan.invalid`, `skill.selected`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
 | the graph | `graph.start`, `graph.end`, `op.start`, `op.end`, `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed` |
 | recursion | `child.start`, `agent.inline` |
 | models and tools | `llm.call`, `llm.result`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `mcp.error` |

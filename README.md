@@ -91,7 +91,7 @@ neurograd config set model.provider anthropic
 neurograd config set model.name <model>
 export ANTHROPIC_API_KEY=...
 
-neurograd doctor                              # checks the model, keys, embeddings and MCP servers
+neurograd doctor                              # calls the model and embedder once; checks keys, MCP servers
 ```
 
 Different roles can use different models (`planner`, `critic`, `learner`, `worker`, `extractor`,

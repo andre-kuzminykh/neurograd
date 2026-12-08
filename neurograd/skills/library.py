@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ..store import Store, loads
-from ..util import clip, now, similarity, slugify
+from ..util import clip, now, similarity, slugify, tokenize
 from .ir import SkillGraph
 
 STATUS_WEIGHT = {"confirmed": 1.0, "provisional": 0.85, "retired": 0.0}
@@ -68,6 +68,30 @@ def _row(row: dict[str, Any] | None) -> Skill | None:
                  row["created"] or "", bool(row["current"]))
 
 
+_NAME = re.compile(r"[0-9a-zа-яё]+(?:-[0-9a-zа-яё]+){0,7}")
+_HEAD = re.compile(r"^(.{3,160}?)(?::\s|\n)\s*\S")
+
+
+def instruction(task: str) -> str:
+    """The instruction of a task that carries its input inline — the part before the first ": " or line break
+    ("Summarize these meeting notes: <the notes>") — or "" when the task has no such part. The input's words
+    would otherwise decide whether two tasks look alike: two summaries of different notes share little more
+    than the instruction."""
+    m = _HEAD.match((task or "").strip())
+    if not m or not 2 <= len(tokenize(m.group(1))) <= 12:
+        return ""
+    return m.group(1)
+
+
+def same_instruction(a: str, b: str) -> float:
+    """Similarity of two instructions when they say nearly the same thing (≥ 0.8), else 0: "Translate these
+    notes" and "Summarize these notes" share two words of three, and must not count as the same request."""
+    if not a or not b:
+        return 0.0
+    sim = similarity(a, b)
+    return sim if sim >= 0.8 else 0.0
+
+
 class SkillLibrary:
     def __init__(self, store: Store, *, promote_after: int = 2, retire_after: int = 3, embedder: Any = None) -> None:
         self.store = store
@@ -95,13 +119,32 @@ class SkillLibrary:
 
     def select(self, task: str, k: int = 5, *, exclude: Iterable[str] = (), model: str | None = None
                ) -> list[tuple[Skill, float]]:
-        """Skills worth trying for ``task``: relevance × status × reliability, best first."""
+        """Skills worth trying for ``task`` as (skill, rank), best first; see :meth:`match`."""
+        return [(s, rank) for s, rank, _ in self.match(task, k, exclude=exclude, model=model)]
+
+    def match(self, task: str, k: int = 5, *, exclude: Iterable[str] = (), model: str | None = None
+              ) -> list[tuple[Skill, float, float]]:
+        """(skill, rank, relevance) for ``task``, best rank first.
+
+        *Relevance* — how well the skill's description, or a task it already solved, fits this one — decides
+        whether a skill applies at all, so a threshold belongs on it. When this task and a solved one both carry
+        their input inline ("Summarize these notes: …"), their instructions are compared, not their inputs. The *rank* (relevance × status ×
+        reliability) only orders the skills that apply. Gating on the rank would keep a fresh provisional skill
+        (status 0.85, reliability prior 0.5) below any useful threshold for all but a verbatim repeat of its
+        task: it could never run again, so never earn its promotion.
+        """
         skip = set(exclude)
         cands = [s for s in self.list() if s.status != "retired" and s.name not in skip]
         if not cands:
             return []
         texts = [f"{s.name.replace('-', ' ')} {s.description} {clip(s.doc, 400)}" for s in cands]
-        lex = [max([similarity(task, t)] + [similarity(task, ex) for ex in s.stats.get("examples") or []])
+        head = instruction(task)
+
+        def fit(example: str) -> float:  # two "instruction: input" tasks are alike when their instructions are
+            other = instruction(example) if head else ""
+            return same_instruction(head, other) if other else similarity(task, example)
+
+        lex = [max([similarity(task, t)] + [fit(ex) for ex in s.stats.get("examples") or []])
                for s, t in zip(cands, texts)]
         sem = [0.0] * len(cands)
         if self.embedder is not None:
@@ -114,13 +157,16 @@ class SkillLibrary:
             if rel <= 0:
                 continue
             score = rel * STATUS_WEIGHT.get(s.status, 0.5) * (0.5 + 0.5 * s.reliability(model))
-            scored.append((s, round(score, 4)))
+            scored.append((s, round(score, 4), round(rel, 4)))
         scored.sort(key=lambda x: (-x[1], x[0].name))
         return scored[:k]
 
     # -- writing ------------------------------------------------------------------------------------------
     def unique_name(self, base: str) -> str:
-        name = slugify(base) or "skill"
+        """A free name for a new skill: ``base`` as given when it is already a name (``count-lines-and-sum``,
+        as a model proposes it), else a slug of it (a task's text)."""
+        given = (base or "").strip().lower()
+        name = given if _NAME.fullmatch(given) else (slugify(base) or "skill")
         if not self.store.one("SELECT 1 AS x FROM skills WHERE name=?", [name]):
             return name
         i = 2
@@ -131,11 +177,20 @@ class SkillLibrary:
     def add(self, name: str, graph: SkillGraph | dict[str, Any], *, description: str, doc: str = "",
             status: str = "provisional", source: str = "", derived_from: str | None = None,
             refines: bool = False, meta: dict[str, Any] | None = None) -> Skill:
-        """Store a new version of ``name`` (version 1 for a new skill) and make it current."""
+        """Store a new version of ``name`` (version 1 for a new skill) and make it current.
+
+        A new version does the same job as the one it replaces, so it keeps that version's ``examples`` — the
+        tasks the skill solved, which later tasks are matched against — unless ``meta`` gives its own. Its
+        record (runs, successes, status) starts afresh: an edited method earns its trust again. Without the
+        examples, an edit could leave the skill matching only its own description, so the next similar task
+        would plan from scratch and crystallize a duplicate."""
         g = graph.to_dict() if isinstance(graph, SkillGraph) else SkillGraph.from_dict(graph).to_dict()
         row = self.store.one("SELECT MAX(version) AS v FROM skills WHERE name=?", [name])
         version = int((row or {}).get("v") or 0) + 1
         stats = {"runs": 0, "ok": 0, "fail": 0, "streak_fail": 0, "by_model": {}, **(meta or {})}
+        prev = self.get(name) if version > 1 else None
+        if prev is not None and "examples" not in stats and prev.stats.get("examples"):
+            stats["examples"] = list(prev.stats["examples"])
         with self.store.transaction() as db:
             db.db.execute("UPDATE skills SET current=0 WHERE name=?", [name])
             db.db.execute("INSERT INTO skills (name, version, description, status, graph, doc, stats, source, created, "

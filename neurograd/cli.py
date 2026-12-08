@@ -188,6 +188,9 @@ class Printer:
                            level)
         elif t == "skill.created":
             self.write(s.magenta(f"{g('star')} learned skill {d.get('skill')} (provisional, {d.get('ops')} ops)"), level)
+        elif t == "skill.refined":
+            self.write(s.magenta(f"{g('star')} skill {d.get('skill')} v{d.get('version')}: a new method replaces the "
+                                 f"one that failed (provisional, {d.get('ops')} ops)"), level)
         elif t in ("skill.confirmed", "skill.retired"):
             self.write(s.magenta(f"{g('star')} skill {d.get('skill')} {t.split('.')[1]}"), level)
         elif t == "skill.exists":
@@ -1084,7 +1087,7 @@ def cmd_config(app: App) -> int:
 def cmd_doctor(app: App) -> int:
     e = app.open(trace=False)
     bad = 0
-    for name, ok, note in e.doctor(check_mcp=app.args.mcp):
+    for name, ok, note in e.doctor(check_mcp=app.args.mcp, call=not app.args.no_call):
         bad += 0 if ok else 1
         mark = app.style.green("ok ") if ok else app.style.red("ERR")
         _out(f"{mark} {name:12} {note}")
@@ -1307,8 +1310,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("what", nargs="?", choices=["show", "get", "set", "path"])
     sp.add_argument("args", nargs="*")
 
-    sp = add("doctor", cmd_doctor, "check the setup (model, keys, MCP servers)")
+    sp = add("doctor", cmd_doctor, "check the setup: model and embeddings (one tiny call each), keys, MCP servers")
     sp.add_argument("--mcp", action="store_true", help="also start the MCP servers")
+    sp.add_argument("--no-call", action="store_true", help="check the configuration only; do not call the model")
 
     sp = add("tools", cmd_tools, "the tools the agent can call, with their risk and permission")
     sp.add_argument("--source")

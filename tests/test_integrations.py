@@ -150,3 +150,19 @@ def test_builtin_file_tools_are_confined(tmp_path) -> None:
     assert tools["calc"].fn({"expression": "(2+3)*4"}, ctx) == "20"
     assert tools["python"].risk == "exec" and tools["shell"].risk == "exec"
     assert "42" in tools["python"].fn({"code": "print(6*7)"}, ctx)
+
+
+def test_doctor_calls_the_model_instead_of_trusting_the_config(make_engine) -> None:
+    """Regression: doctor said "ok" for a model it never contacted, so a wrong address, key or model name
+    surfaced only in the middle of the first task."""
+    e, model = make_engine({"doctor": "ok"})
+    rows = {label: (ok, detail) for label, ok, detail in e.doctor()}
+    assert rows["call"][0] and rows["call"][1].startswith("scripted answered in ") and rows["call"][1].endswith("'ok'")
+    assert model.purposes() == ["doctor"]
+    assert "call" not in {label for label, _, _ in e.doctor(call=False)}  # --no-call: the configuration only
+
+    def refused(request):
+        raise ConnectionError("connection refused")
+
+    e, _ = make_engine({"doctor": refused})
+    assert ("call", False, "ConnectionError: connection refused") in e.doctor()
