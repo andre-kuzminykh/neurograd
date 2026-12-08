@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+
+# tests and tools
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# a workspace holds what you ingested and every trace — never commit one
+.neurograd/
+*.db
+*.db-wal
+*.db-shm
+
+# editors and OS
+.idea/
+.vscode/
+.DS_Store

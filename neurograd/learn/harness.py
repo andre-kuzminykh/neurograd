@@ -1,0 +1,156 @@
+"""The self-harness: how the engine runs (plan or loop, reasoning strategy, depth, verification, how many
+tools…) is itself learned, per task type.
+
+Each task type keeps a small population of harness configurations ("arms"). A run picks one by UCB1; its
+verified score (and later a person's rating) is the reward. Exploration adds a child arm that changes ONE
+setting of a parent, the parent drawn in proportion to its mean reward and inversely to how many children it
+already has (Darwin Gödel Machine archive sampling). A child that falls clearly below its parent after a fair
+number of pulls is retired; the default arm never is. Single-setting edits, a noise margin and pruning are
+what keep harness search from overfitting its own history.
+"""
+from __future__ import annotations
+
+import math
+import random
+from typing import Any
+
+from ..store import Store, loads
+from ..util import _stem, new_id, now, short_hash, tokenize
+
+KNOBS: dict[str, list[Any]] = {
+    "engine": ["plan", "loop"],
+    "strategy": ["direct", "cot", "sc", "got", "heavy", "tot"],
+    "k": [2, 3, 5],
+    "verify": [True, False],
+    "max_depth": [0, 1, 2],
+    "tool_top_k": [6, 12, 20],
+    "max_replans": [0, 1, 2],
+    "use_memory": [True, False],
+}
+
+TASK_TYPES: dict[str, list[str]] = {
+    "code": ["code", "bug", "function", "test", "refactor", "python", "javascript", "typescript", "repo", "compile",
+             "stack", "traceback", "script", "class", "module", "код", "баг", "ошибк", "функци", "тест", "рефактор",
+             "скрипт", "репозитор", "модул"],
+    "research": ["research", "find", "compare", "source", "investigate", "survey", "market", "competitor",
+                 "literature", "исследу", "найд", "сравн", "источник", "обзор", "рынок", "конкурент", "изучи"],
+    "writing": ["write", "draft", "essay", "email", "letter", "post", "article", "rewrite", "summarize", "summary",
+                "translate", "напиш", "состав", "письм", "стать", "пост", "перепиш", "резюм", "текст", "перевед"],
+    "data": ["data", "csv", "table", "spreadsheet", "sql", "analyze", "analysis", "statistic", "chart", "metric",
+             "данн", "таблиц", "анализ", "статистик", "график", "метрик", "выборк"],
+    "ops": ["deploy", "server", "docker", "kubernetes", "install", "configure", "shell", "log", "pipeline",
+            "backup", "деплой", "сервер", "установ", "настро", "лог", "развер", "бэкап"],
+}
+_TYPE_STEMS = {t: {_stem(w) for w in ws} for t, ws in TASK_TYPES.items()}
+
+
+def classify(task: str) -> str:
+    """A keyword classifier in English and Russian; ``general`` when nothing stands out."""
+    words = [_stem(w) for w in tokenize(task)]
+    scores = {t: sum(1 for w in words if any(w.startswith(s) or s.startswith(w) for s in stems if len(w) >= 3))
+              for t, stems in _TYPE_STEMS.items()}
+    best = max(scores.items(), key=lambda x: (x[1], -list(TASK_TYPES).index(x[0])))
+    return best[0] if best[1] > 0 else "general"
+
+
+class Harness:
+    def __init__(self, store: Store, *, explore: bool = True, margin: float = 0.15, min_pulls: int = 5,
+                 max_arms: int = 6) -> None:
+        self.store = store
+        self.explore = explore
+        self.margin = margin
+        self.min_pulls = min_pulls
+        self.max_arms = max_arms
+
+    classify = staticmethod(classify)
+
+    def arms(self, task_type: str | None = None, *, status: str | None = "active") -> list[dict[str, Any]]:
+        sql = "SELECT * FROM arms"
+        where, params = [], []
+        if task_type:
+            where.append("task_type=?")
+            params.append(task_type)
+        if status:
+            where.append("status=?")
+            params.append(status)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        rows = self.store.query(sql + " ORDER BY created, rowid", params)
+        for r in rows:
+            r["config"] = loads(r["config"], {}) or {}
+            r["mean"] = (r["reward"] / r["pulls"]) if r["pulls"] else None
+        return rows
+
+    def get(self, arm_id: str) -> dict[str, Any] | None:
+        row = self.store.one("SELECT * FROM arms WHERE id=?", [arm_id])
+        if row:
+            row["config"] = loads(row["config"], {}) or {}
+            row["mean"] = (row["reward"] / row["pulls"]) if row["pulls"] else None
+        return row
+
+    def _add(self, task_type: str, config: dict[str, Any], parent: str | None) -> str:
+        aid = f"arm_{task_type}_{short_hash(repr(sorted(config.items())) + task_type, 8)}"
+        if not self.store.one("SELECT id FROM arms WHERE id=?", [aid]):
+            self.store.insert("arms", {"id": aid, "task_type": task_type, "config": config, "pulls": 0, "reward": 0.0,
+                                       "status": "active", "parent": parent, "created": now()})
+        return aid
+
+    def choose(self, task_type: str) -> tuple[str, dict[str, Any]]:
+        arms = self.arms(task_type)
+        if not arms:
+            self._add(task_type, {}, None)
+            arms = self.arms(task_type)
+        total = sum(a["pulls"] for a in arms)
+        if self.explore and total >= 3 and total % 4 == 3 and len(arms) < self.max_arms:
+            child = self._mutate(task_type, arms, total)
+            if child:
+                arm = self.get(child)
+                return arm["id"], dict(arm["config"])  # type: ignore[index]
+        untried = [a for a in arms if a["pulls"] == 0]
+        if untried:
+            return untried[0]["id"], dict(untried[0]["config"])
+        best = max(arms, key=lambda a: (a["mean"] + math.sqrt(2 * math.log(max(total, 1)) / a["pulls"]),
+                                        -arms.index(a)))
+        return best["id"], dict(best["config"])
+
+    def _mutate(self, task_type: str, arms: list[dict[str, Any]], total: int) -> str | None:
+        rng = random.Random(f"{task_type}:{total}")
+        children = {a["id"]: sum(1 for b in arms if b.get("parent") == a["id"]) for a in arms}
+        weights = [max(0.05, a["mean"] or 0.0) / (1 + children[a["id"]]) for a in arms]
+        parent = rng.choices(arms, weights=weights, k=1)[0]
+        for _ in range(12):
+            knob = rng.choice(sorted(KNOBS))
+            current = parent["config"].get(knob)
+            options = [v for v in KNOBS[knob] if v != current]
+            config = {**parent["config"], knob: rng.choice(options)}
+            aid = f"arm_{task_type}_{short_hash(repr(sorted(config.items())) + task_type, 8)}"
+            if not self.store.one("SELECT id FROM arms WHERE id=?", [aid]):
+                return self._add(task_type, config, parent["id"])
+        return None
+
+    def reward(self, arm_id: str, reward: float, *, was: float | None = None) -> None:
+        """Credit one pull; ``was`` is a reward already credited for the same run, which this one replaces."""
+        r = max(0.0, min(1.0, float(reward)))
+        if was is not None:
+            self.store.execute("UPDATE arms SET reward=MAX(0, reward+?) WHERE id=?",
+                               [r - max(0.0, min(1.0, float(was))), arm_id])
+        else:
+            self.store.execute("UPDATE arms SET pulls=pulls+1, reward=reward+? WHERE id=?", [r, arm_id])
+        arm = self.get(arm_id)
+        if not arm or not arm.get("parent") or arm["pulls"] < self.min_pulls:
+            return
+        parent = self.get(arm["parent"])
+        if parent and parent["mean"] is not None and arm["mean"] < parent["mean"] - self.margin:
+            self.store.update("arms", {"id": arm_id}, {"status": "retired"})
+
+    def best(self, task_type: str) -> dict[str, Any] | None:
+        arms = [a for a in self.arms(task_type) if a["pulls"] >= 3]
+        return max(arms, key=lambda a: a["mean"]) if arms else None
+
+    def set(self, task_type: str, config: dict[str, Any]) -> str:
+        """Pin a configuration for a task type (a person's choice): added as an arm and tried next."""
+        return self._add(task_type, config, None)
+
+
+def new_arm_id() -> str:  # pragma: no cover - kept for API symmetry
+    return new_id("arm")

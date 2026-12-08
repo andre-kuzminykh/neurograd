@@ -1,0 +1,166 @@
+"""Evaluation suites: the yardstick a change must pass before it is kept.
+
+A suite is a JSON-lines file in ``.neurograd/evals/``; one case per line::
+
+    {"id": "c1", "task": "…", "checks": [{"type": "contains", "value": "Lisbon"}], "skill": "…", "task_type": "…"}
+
+Checks: ``contains``, ``not_contains``, ``regex``, ``equals``, ``json_field`` (``path`` + ``value``),
+``min_len``, ``max_len``, ``similar`` (``value`` + ``min``, lexical), ``judge`` (``criteria``, model-graded —
+skipped offline, never counted as a pass). A correction a person gives becomes a case here, so every lesson
+learned from feedback is also a regression test. The learner never edits existing cases: the yardstick is
+kept outside of what the system optimizes.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from .. import prompts
+from ..skills.expr import _MISSING, lookup
+from ..util import as_text, clip, extract_json, new_id, similarity
+
+if TYPE_CHECKING:  # pragma: no cover
+    from ..engine import Engine
+    from ..skills.ir import SkillGraph
+
+FEEDBACK_SUITE = "feedback"
+
+
+class Evals:
+    def __init__(self, engine: "Engine") -> None:
+        self.engine = engine
+
+    @property
+    def folder(self) -> Path:
+        return self.engine.workspace.evals_dir
+
+    def suites(self) -> list[str]:
+        if not self.folder.is_dir():
+            return []
+        return sorted(p.stem for p in self.folder.glob("*.jsonl"))
+
+    def load(self, suite: str) -> list[dict[str, Any]]:
+        path = self._path(suite)
+        if not path.exists():
+            raise FileNotFoundError(f"no eval suite {suite!r} at {path}")
+        cases = []
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            try:
+                case = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{path.name}:{n}: not JSON: {exc}") from exc
+            case.setdefault("id", f"{suite}-{n}")
+            case["suite"] = suite
+            cases.append(case)
+        return cases
+
+    def add_case(self, suite: str, case: dict[str, Any]) -> dict[str, Any]:
+        if not case.get("task") or not case.get("checks"):
+            raise ValueError("an eval case needs a task and at least one check")
+        case = {"id": case.get("id") or new_id("case"), **case}
+        path = self._path(suite)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(case, ensure_ascii=False) + "\n")
+        return case
+
+    def cases_for(self, *, skill: str | None = None, task_type: str | None = None,
+                  exclude_source: str | None = None) -> list[dict[str, Any]]:
+        out = []
+        for suite in self.suites():
+            for case in self.load(suite):
+                if exclude_source and case.get("source") == exclude_source:
+                    continue
+                if skill and case.get("skill") == skill:
+                    out.append(case)
+                elif task_type and not case.get("skill") and case.get("task_type") == task_type:
+                    out.append(case)
+        return out
+
+    # -- running -------------------------------------------------------------------------------------------
+    def check(self, case: dict[str, Any], output: Any) -> tuple[float | None, list[dict[str, Any]]]:
+        text = as_text(output)
+        details = []
+        for chk in case.get("checks") or []:
+            ok, note = self._one(chk, text, case)
+            details.append({"type": chk.get("type"), "ok": ok, "note": note})
+        counted = [d for d in details if d["ok"] is not None]
+        if not counted:
+            return None, details
+        return round(sum(1 for d in counted if d["ok"]) / len(counted), 3), details
+
+    def _one(self, chk: dict[str, Any], text: str, case: dict[str, Any]) -> tuple[bool | None, str]:
+        kind = chk.get("type")
+        value = chk.get("value", "")
+        low = text.lower()
+        try:
+            if kind == "contains":
+                return str(value).lower() in low, ""
+            if kind == "not_contains":
+                return str(value).lower() not in low, ""
+            if kind == "regex":
+                return re.search(str(value), text, re.M) is not None, ""
+            if kind == "equals":
+                return " ".join(low.split()) == " ".join(str(value).lower().split()), ""
+            if kind == "min_len":
+                return len(text) >= int(value), f"{len(text)} chars"
+            if kind == "max_len":
+                return len(text) <= int(value), f"{len(text)} chars"
+            if kind == "similar":
+                s = similarity(text, str(value))
+                return s >= float(chk.get("min", 0.5)), f"similarity {s:.2f}"
+            if kind == "json_field":
+                data = extract_json(text)
+                path = str(chk.get("path", ""))
+                got = lookup({"d": data}, "d", path)
+                if got is _MISSING:
+                    return False, f"{path} is missing"
+                return as_text(got) == as_text(value), f"{path} = {clip(as_text(got), 80)}"
+            if kind == "judge":
+                return self._judge(case, text, str(chk.get("criteria") or value))
+        except (ValueError, re.error) as exc:
+            return False, f"check error: {exc}"
+        return None, f"unknown check type {kind!r}"
+
+    def _judge(self, case: dict[str, Any], text: str, criteria: str) -> tuple[bool | None, str]:
+        e = self.engine
+        ctx = e.open_run(f"judge: {clip(case.get('task', ''), 80)}", kind="eval.judge", record=False)
+        try:
+            if ctx.offline("eval.judge"):
+                e.close_run(ctx, "skipped", error="no model to judge with")
+                return None, "skipped offline"
+            data = ctx.ask_json("eval.judge", *prompts.judge(case.get("task", ""), clip(text, 8000), criteria))
+            e.close_run(ctx, "ok", output=data)
+            return bool(data.get("pass")), str(data.get("reason") or "")
+        except Exception as exc:
+            e.close_run(ctx, "failed", error=str(exc))
+            return None, f"judge failed: {exc}"
+
+    def run_case(self, case: dict[str, Any], *, graph: "SkillGraph | None" = None, skill: str | None = None
+                 ) -> dict[str, Any]:
+        result = self.engine.run(case["task"], skill=skill or (None if graph is not None else case.get("skill")),
+                                 graph=graph, record=False, kind="eval", harness=case.get("harness"))
+        score, details = self.check(case, result.output) if result.ok else (0.0, [{"ok": False, "note": result.error}])
+        return {"id": case.get("id"), "task": clip(case["task"], 200), "score": score, "run_id": result.run_id,
+                "output": clip(result.text(), 600), "details": details}
+
+    def run_cases(self, cases: list[dict[str, Any]], *, graph: "SkillGraph | None" = None,
+                  skill: str | None = None) -> dict[str, Any]:
+        results = [self.run_case(c, graph=graph, skill=skill) for c in cases]
+        scored = [r["score"] for r in results if r["score"] is not None]
+        return {"cases": len(results), "scored": len(scored),
+                "score": round(sum(scored) / len(scored), 3) if scored else None, "results": results}
+
+    def run_suite(self, suite: str) -> dict[str, Any]:
+        report = self.run_cases(self.load(suite))
+        report["suite"] = suite
+        return report
+
+    def _path(self, suite: str) -> Path:
+        name = re.sub(r"[^\w.-]", "_", suite)
+        return self.folder / (name if name.endswith(".jsonl") else name + ".jsonl")

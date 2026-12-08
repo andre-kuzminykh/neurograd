@@ -1,0 +1,403 @@
+"""Executes a skill graph: waves of ready operations run in parallel, with conditions, routes, loops, maps,
+retries, fallbacks, error branches and live repair.
+
+Semantics, in order of precedence when an operation fails: its ``fallback`` op stands in for it; else its
+``error`` handlers run (its normal dependents are skipped); else the repairer (the agent) may retry it,
+replace it, or re-plan the remaining work — within the edit and re-plan budgets; else it fails and what
+depends on it is skipped. An operation runs when every data/cond predecessor has finished, none failed, and
+at least one of them completed (a join after an if/else runs on the branch that was taken).
+
+The runtime only schedules. What an operation *does* is the executor's business (the agent supplies it), so
+the same runtime runs plans, skills, sub-skills and replays.
+"""
+from __future__ import annotations
+
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Callable
+
+from ..events import BudgetExceeded
+from ..util import as_text, clip, extract_json
+from .expr import ExprError, render, route, truthy
+from .ir import Op, SkillGraph
+
+if TYPE_CHECKING:  # pragma: no cover
+    from ..runctx import Ctx
+
+FINISHED = ("done", "failed", "skipped")
+
+
+class OpError(RuntimeError):
+    """An operation failed; the message is what the repairer and the trace see."""
+
+
+@dataclass
+class OpState:
+    status: str = "pending"  # pending | dormant | running | fallback | done | failed | skipped
+    output: Any = None
+    error: str = ""
+    attempts: int = 0
+    seconds: float = 0.0
+    note: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"status": self.status, "output": clip(as_text(self.output), 4000), "error": self.error,
+                "attempts": self.attempts, "seconds": round(self.seconds, 3), "note": self.note}
+
+
+@dataclass
+class Outcome:
+    status: str
+    output: Any
+    graph: SkillGraph
+    states: dict[str, OpState]
+    error: str = ""
+    edits: list[dict[str, Any]] = field(default_factory=list)
+
+    def realized(self) -> dict[str, Any]:
+        """The realized graph: the template as it ran (after repairs), with every op's state."""
+        return {"graph": self.graph.to_dict(), "states": {k: v.to_dict() for k, v in self.states.items()},
+                "edits": self.edits, "status": self.status, "error": self.error,
+                "output": clip(as_text(self.output), 4000)}
+
+
+Executor = Callable[[Op, dict[str, Any], "Ctx"], Any]
+Repairer = Callable[[SkillGraph, Op, str, dict[str, OpState], "Ctx", int, int], "dict[str, Any] | None"]
+
+
+class Runtime:
+    def __init__(self, execute: Executor, repair: Repairer | None = None) -> None:
+        self.execute = execute
+        self.repair = repair
+
+    def run(self, graph: SkillGraph, ctx: "Ctx", *, inputs: dict[str, Any] | None = None,
+            parallel: int | None = None) -> Outcome:
+        g = graph.copy().normalize()
+        inputs = dict(inputs or {})
+        states = {op.id: OpState("dormant" if g.dormant(op.id) else "pending") for op in g.ops}
+        base = {"task": inputs.get("task", ""), "inputs": inputs, **{k: v for k, v in inputs.items()
+                                                                     if k not in ("task", "inputs")}}
+        edits: list[dict[str, Any]] = []
+        budget = {"edits": int(ctx.h("max_edits", 3)), "replans": int(ctx.h("max_replans", 1)), "n": 0}
+        workers = max(1, int(parallel or ctx.h("parallel", 4)))
+        ctx.emit("graph.start", ops=len(g.ops), output=g.output)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            while True:
+                ready = self._ready(g, states, base)
+                if not ready:
+                    break
+                for op in ready:
+                    states[op.id].status = "running"
+                futures = {op.id: pool.submit(self._run_op, op, self._env(g, base, states, op), ctx, workers)
+                           for op in ready}
+                fatal: BaseException | None = None
+                for op in ready:  # results are applied in graph order: the outcome is deterministic
+                    output, error, attempts, secs, exc = futures[op.id].result()
+                    st = states[op.id]
+                    st.attempts += attempts
+                    st.seconds += secs
+                    if exc is not None:
+                        fatal = fatal or exc
+                    if error is None:
+                        st.status, st.output, st.error = "done", output, ""
+                        self._settled(g, states, op.id)
+                    else:
+                        st.error = error
+                        if exc is None:
+                            self._on_failure(g, states, op, error, ctx, budget, edits)
+                        else:
+                            st.status = "failed"
+                if fatal is not None:
+                    ctx.emit("graph.end", status="failed", error=str(fatal))
+                    raise fatal
+        for op in g.ops:  # whatever never became runnable
+            st = states[op.id]
+            if st.status in ("pending", "dormant", "fallback"):
+                st.status, st.note = "skipped", st.note or ("not needed" if st.status == "dormant" else "not reached")
+        out_id = g.output
+        out_state = states.get(out_id)
+        no_branch = False
+        if out_state and out_state.status == "skipped" and not out_state.note.startswith("upstream"):
+            # The output's branch was not taken: the result of the branch that WAS taken stands in. What the
+            # output depends on (the router, its inputs) never does — when no branch matched, that is a failure,
+            # not an answer.
+            upstream = g.ancestors(out_id)
+            done = [i for i in g.topo() if states[i].status == "done" and i not in upstream]
+            if done:
+                out_id = done[-1]
+                out_state = states[out_id]
+            else:
+                no_branch = True
+        if out_state and out_state.status == "done":
+            status, output, error = "ok", out_state.output, ""
+        else:
+            status, output = "failed", None
+            failed = [f"{i}: {s.error}" for i, s in states.items() if s.status == "failed" and s.error]
+            routers = sorted({e.src for e in g.edges if e.kind == "cond" and states[e.src].status == "done"})
+            routed = ", ".join(f"{r} routed to {route(states[r].output)!r}" if route(states[r].output)
+                               else f"{r} gave no route label" for r in routers)
+            error = "; ".join(failed[:3]) or (f"no branch matched ({routed})" if no_branch and routed else
+                                               f"the output operation {g.output!r} did not complete")
+        ctx.emit("graph.end", status=status, error=error or None, edits=len(edits))
+        return Outcome(status, output, g, states, error, edits)
+
+    # -- scheduling ---------------------------------------------------------------------------------------
+    def _ready(self, g: SkillGraph, states: dict[str, OpState], base: dict[str, Any]) -> list[Op]:
+        ready: list[Op] = []
+        for op_id in g.topo():
+            op = g.op(op_id)
+            st = states[op_id]
+            if op is None or st.status != "pending":
+                continue
+            preds = g.in_edges(op_id, ("data", "cond"))
+            if any(states[e.src].status not in FINISHED for e in preds):
+                continue
+            if any(states[e.src].status == "failed" for e in preds):
+                self._skip(g, states, op_id, "upstream failed")
+                continue
+            if preds and all(states[e.src].status == "skipped" for e in preds):
+                self._skip(g, states, op_id, "upstream skipped")
+                continue
+            blocked = next((e for e in preds if e.kind == "cond" and (
+                states[e.src].status != "done" or route(states[e.src].output) != e.label.lower())), None)
+            if blocked is not None:
+                self._skip(g, states, op_id, f"route of {blocked.src} is not {blocked.label!r}")
+                continue
+            if op.when:
+                try:
+                    if not truthy(op.when, self._env(g, base, states, op)):
+                        self._skip(g, states, op_id, f"condition false: {op.when}")
+                        continue
+                except (ExprError, TypeError, ValueError) as exc:
+                    st.status, st.error = "failed", f"condition {op.when!r}: {exc}"
+                    self._settled(g, states, op_id, failed=True)
+                    continue
+            ready.append(op)
+        return ready
+
+    def _skip(self, g: SkillGraph, states: dict[str, OpState], op_id: str, note: str) -> None:
+        states[op_id].status, states[op_id].note = "skipped", note
+        self._settled(g, states, op_id)
+
+    def _settled(self, g: SkillGraph, states: dict[str, OpState], op_id: str, *, failed: bool = False) -> None:
+        """An op finished: wake or dismiss its handlers; complete a source waiting on this fallback."""
+        for e in g.edges:
+            if e.src == op_id and e.kind in ("error", "fallback") and states[e.dst].status == "dormant":
+                if failed:
+                    states[e.dst].status = "pending"
+                elif all(states[x.src].status in FINISHED and states[x.src].status != "failed"
+                         for x in g.in_edges(e.dst, ("error", "fallback"))):
+                    states[e.dst].status, states[e.dst].note = "skipped", "not needed"
+            if e.dst == op_id and e.kind == "fallback" and states[e.src].status == "fallback":
+                src = states[e.src]
+                if states[op_id].status == "done":
+                    src.status, src.output, src.note = "done", states[op_id].output, f"via fallback {op_id}"
+                    self._settled(g, states, e.src)
+                elif states[op_id].status in ("failed", "skipped"):
+                    src.status = "failed"
+                    self._settled(g, states, e.src, failed=True)
+
+    def _on_failure(self, g: SkillGraph, states: dict[str, OpState], op: Op, error: str, ctx: "Ctx",
+                    budget: dict[str, int], edits: list[dict[str, Any]]) -> None:
+        st = states[op.id]
+        if g.succs(op.id, ("fallback",)):
+            st.status = "fallback"
+            for dst in g.succs(op.id, ("fallback",)):
+                if states[dst].status == "dormant":
+                    states[dst].status = "pending"
+            ctx.with_node(op.id).emit("op.fallback", to=g.succs(op.id, ("fallback",)), error=clip(error, 300))
+            return
+        if g.succs(op.id, ("error",)):
+            st.status = "failed"
+            self._settled(g, states, op.id, failed=True)
+            return
+        if self.repair is not None and budget["edits"] > 0:
+            try:
+                patch = self.repair(g, op, error, states, ctx, budget["edits"], budget["replans"])
+            except BudgetExceeded:
+                raise
+            except Exception as exc:  # a failed repair is reported, the op stays failed
+                ctx.with_node(op.id).emit("repair.failed", error=clip(str(exc), 300))
+                patch = None
+            if patch and self._apply(g, states, op, patch, ctx, budget, edits):
+                return
+        st.status = "failed"
+        self._settled(g, states, op.id, failed=True)
+
+    def _apply(self, g: SkillGraph, states: dict[str, OpState], op: Op, patch: dict[str, Any], ctx: "Ctx",
+               budget: dict[str, int], edits: list[dict[str, Any]]) -> bool:
+        action = patch.get("action")
+        why = str(patch.get("why") or "")
+        if action == "retry":
+            budget["edits"] -= 1
+            states[op.id].status = "pending"
+        elif action == "replace" and isinstance(patch.get("op"), Op):
+            new = patch["op"]
+            new.id = op.id
+            trial = g.copy()
+            trial.ops = [new if o.id == op.id else o for o in trial.ops]
+            trial.normalize()
+            if trial.validate(can_delegate=True) or len(trial.topo()) != len(trial.ops):
+                return False
+            budget["edits"] -= 1
+            g.ops, g.edges = trial.ops, trial.edges
+            states[op.id].status = "pending"
+        elif action == "replan" and isinstance(patch.get("graph"), SkillGraph) and budget["replans"] > 0:
+            sub: SkillGraph = patch["graph"]
+            budget["replans"] -= 1
+            budget["edits"] -= 1
+            budget["n"] += 1
+            prefix = f"r{budget['n']}_"
+            done = {i for i, s in states.items() if s.status == "done"}
+            rename = {o.id: prefix + o.id for o in sub.ops}
+            for o in sub.ops:
+                o.id = rename[o.id]
+                for attr in ("prompt", "task", "foreach"):
+                    setattr(o, attr, _rename_refs(getattr(o, attr), rename))
+                for attr in ("when", "until"):
+                    setattr(o, attr, _rename_refs(getattr(o, attr), rename, expr=True))
+                o.args = _rename_refs(o.args, rename)
+                o.inputs = _rename_refs(o.inputs, rename)
+            for e in sub.edges:
+                e.src, e.dst = rename.get(e.src, e.src), rename.get(e.dst, e.dst)
+            states[op.id].status = "failed"
+            for oid, s in states.items():  # the old remaining work is superseded
+                if s.status in ("pending", "dormant") and oid not in done:
+                    s.status, s.note = "skipped", "superseded by a re-plan"
+            g.ops.extend(sub.ops)
+            g.edges.extend(e for e in sub.edges if e.src in rename.values() or e.src in done)
+            for o in sub.ops:
+                states[o.id] = OpState("dormant" if any(e.dst == o.id and e.kind in ("error", "fallback")
+                                                        for e in sub.edges) else "pending")
+            g.output = rename.get(sub.output, sub.output) if sub.output else sub.ops[-1].id
+            g.normalize()
+        else:
+            return False
+        edit = {"action": action, "op": op.id, "why": clip(why, 300)}
+        if action == "replace":
+            edit["new"] = patch["op"].to_dict()
+        if action == "replan":
+            edit["ops"] = [o.id for o in patch["graph"].ops]
+        edits.append(edit)
+        ctx.with_node(op.id).emit("repair", **edit)
+        return True
+
+    # -- running one operation ---------------------------------------------------------------------------------
+    def _env(self, g: SkillGraph, base: dict[str, Any], states: dict[str, OpState], op: Op) -> dict[str, Any]:
+        env = dict(base)
+        nodes = {}
+        for oid, s in states.items():
+            if s.status == "done":
+                env[oid] = s.output
+            nodes[oid] = {"output": s.output, "status": s.status, "error": s.error}
+        env["nodes"] = nodes
+        errors = [states[e.src].error for e in g.in_edges(op.id, ("error", "fallback")) if states[e.src].error]
+        if errors:
+            env["error"] = "; ".join(errors)
+        return env
+
+    def _run_op(self, op: Op, env: dict[str, Any], ctx: "Ctx", workers: int
+                ) -> tuple[Any, str | None, int, float, BaseException | None]:
+        octx = ctx.with_node(op.id)
+        t0 = time.monotonic()
+        octx.emit("op.start", kind=op.kind, name=op.label())
+        attempts = 0
+        try:
+            if op.foreach:
+                items = _items(render(op.foreach, env))[: int(ctx.h("max_foreach", 20))]
+                outputs: list[Any] = [None] * len(items)
+                errors: list[str] = []
+                if items:
+                    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(items)))) as pool:
+                        futures = [pool.submit(self._loop, op, {**env, "item": it, "index": i}, octx)
+                                   for i, it in enumerate(items)]
+                        for i, f in enumerate(futures):
+                            try:
+                                outputs[i], n = f.result()
+                                attempts += n
+                            except BudgetExceeded:
+                                raise
+                            except Exception as exc:
+                                errors.append(f"item {i}: {exc}")
+                                outputs[i] = f"ERROR: {exc}"
+                if items and len(errors) == len(items):
+                    raise OpError("every item failed: " + "; ".join(errors[:3]))
+                output = outputs
+            else:
+                output, attempts = self._loop(op, env, octx)
+            secs = time.monotonic() - t0
+            octx.emit("op.end", kind=op.kind, status="done", seconds=round(secs, 3), attempts=attempts,
+                      preview=clip(as_text(output), 240))
+            return output, None, attempts, secs, None
+        except BudgetExceeded as exc:
+            secs = time.monotonic() - t0
+            octx.emit("op.end", kind=op.kind, status="failed", error=str(exc), seconds=round(secs, 3))
+            return None, str(exc), max(attempts, 1), secs, exc
+        except Exception as exc:
+            secs = time.monotonic() - t0
+            msg = str(exc) if isinstance(exc, (OpError, ExprError)) else f"{type(exc).__name__}: {exc}"
+            octx.emit("op.end", kind=op.kind, status="failed", error=clip(msg, 400), seconds=round(secs, 3))
+            return None, msg, max(attempts, 1), secs, None
+
+    def _loop(self, op: Op, env: dict[str, Any], ctx: "Ctx") -> tuple[Any, int]:
+        prev: Any = None
+        attempts = 0
+        for it in range(max(1, op.max_iter)):
+            e = {**env, "iter": it, "prev": prev}
+            last: BaseException | None = None
+            for a in range(op.retries + 1):
+                attempts += 1
+                try:
+                    out = self.execute(op, e, ctx)
+                    break
+                except BudgetExceeded:
+                    raise
+                except Exception as exc:
+                    last = exc
+                    if a < op.retries:
+                        ctx.emit("op.retry", attempt=a + 1, error=clip(str(exc), 200))
+            else:
+                raise last if last else OpError("failed")
+            prev = out
+            if op.until and truthy(op.until, {**e, "output": out, op.id: out}):
+                break
+            if op.until and it < op.max_iter - 1:
+                ctx.emit("op.iterate", iter=it + 1)
+        return prev, attempts
+
+
+def _items(value: Any) -> list[Any]:
+    if isinstance(value, list):
+        return value
+    if isinstance(value, (tuple, set)):
+        return list(value)
+    text = as_text(value).strip()
+    if not text:
+        return []
+    try:
+        parsed = extract_json(text)
+        if isinstance(parsed, list):
+            return parsed
+    except ValueError:
+        pass
+    return [line.strip("-• ").strip() for line in text.splitlines() if line.strip()]
+
+
+def _rename_refs(value: Any, rename: dict[str, str], *, expr: bool = False) -> Any:
+    """Point a re-plan's references (``{{s1}}`` in templates, ``s1`` in conditions) at its renamed ops."""
+    import re
+
+    if isinstance(value, str):
+        out = value
+        for old, new in rename.items():
+            if expr:
+                out = re.sub(r"(?<![\w.'\"])" + re.escape(old) + r"(?![\w'\"])", new, out)
+            else:
+                out = re.sub(r"\{\{\s*" + re.escape(old) + r"(?=[\s.}])", "{{" + new, out)
+        return out
+    if isinstance(value, dict):
+        return {k: _rename_refs(v, rename, expr=expr) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_rename_refs(v, rename, expr=expr) for v in value]
+    return value

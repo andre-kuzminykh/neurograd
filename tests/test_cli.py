@@ -1,0 +1,207 @@
+"""The command line: every command, offline, through main() — the answer on stdout, the trace on stderr."""
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+from neurograd.cli import Printer, Prompter, Style, build_parser, main
+
+
+@pytest.fixture
+def ws(tmp_path: Path) -> Path:
+    assert main(["init", str(tmp_path)]) == 0
+    return tmp_path
+
+
+def cli(capsys, *args: str) -> tuple[int, str, str]:
+    code = main(list(args))
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+def test_init_and_info(ws, capsys) -> None:
+    capsys.readouterr()
+    code, out, _ = cli(capsys, "-w", str(ws), "info")
+    info = json.loads(out)
+    assert code == 0 and info["workspace"].endswith(".neurograd") and info["model"]["offline"] is True
+
+
+def test_global_options_work_before_and_after_the_command(ws, capsys) -> None:
+    a = build_parser().parse_args(["-w", "X", "-v", "run", "t"])
+    b = build_parser().parse_args(["run", "t", "-w", "X", "-v"])
+    assert (a.workspace, a.verbose) == (b.workspace, b.verbose) == ("X", 1)
+
+
+def test_run_prints_the_answer_and_a_trace(ws, capsys) -> None:
+    code, out, err = cli(capsys, "-w", str(ws), "run", "List", "three", "uses", "of", "graphs")
+    assert code == 0 and out.strip() == "[offline model] List three uses of graphs"
+    assert "plan (offline)" in err and "offline mode" in err and "neurograd good" in err
+
+
+def test_run_quiet_json_and_stdin(ws, capsys, monkeypatch) -> None:
+    code, out, err = cli(capsys, "-w", str(ws), "-q", "run", "hello")
+    assert code == 0 and err == "" and out.strip() == "[offline model] hello"
+    code, out, _ = cli(capsys, "-w", str(ws), "run", "--json", "hello")
+    data = json.loads(out)
+    assert data["status"] == "ok" and data["usage"]["calls"] == 1
+    monkeypatch.setattr("sys.stdin", io.StringIO("a task from a pipe\n"))
+    code, out, _ = cli(capsys, "-w", str(ws), "-q", "run")
+    assert "a task from a pipe" in out
+
+
+def test_feedback_learn_runs_trace(ws, capsys) -> None:
+    cli(capsys, "-w", str(ws), "run", "Summarize the plan")
+    code, out, err = cli(capsys, "-w", str(ws), "bad", "-m", "always end with next steps")
+    assert code == 0 and out.startswith("feedback fb_") and "playbook_add" in err
+    code, out, _ = cli(capsys, "-w", str(ws), "learn", "--list")
+    assert "eval_add" in out and "playbook_add" in out
+    code, out, _ = cli(capsys, "-w", str(ws), "playbook")
+    assert "always end with next steps" in out
+    code, out, _ = cli(capsys, "-w", str(ws), "runs")
+    assert "Summarize the plan" in out
+    code, out, _ = cli(capsys, "-w", str(ws), "trace")
+    assert "s1 (llm)" in out and "feedback 0.00: always end with next steps" in out
+    code, out, _ = cli(capsys, "-w", str(ws), "trace", "--events")
+    assert "run.start" in out and "run.end" in out
+    code, out, _ = cli(capsys, "-w", str(ws), "good", "--no-learn")
+    assert code == 0
+    code, out, _ = cli(capsys, "-w", str(ws), "learn")
+    assert "1 feedback item(s)" in out
+
+
+def test_ingest_ask_remember_graph(ws, capsys) -> None:
+    docs = ws / "docs"
+    docs.mkdir()
+    (docs / "acme.md").write_text("Acme Corp was founded by Jane Roe in 1999. Acme Corp is based in Lisbon.")
+    code, out, err = cli(capsys, "-w", str(ws), "ingest", str(docs))
+    assert code == 0 and "1 file(s), 1 chunk(s)" in out
+    code, out, err = cli(capsys, "-w", str(ws), "ask", "Who", "founded", "Acme", "Corp?")
+    assert code == 0 and "Jane Roe" in out and "[1] docs/acme.md" in err
+    assert cli(capsys, "-w", str(ws), "remember", "The deploy window is Tuesday.")[0] == 0
+    code, out, _ = cli(capsys, "-w", str(ws), "graph")
+    assert "documents: 1" in out
+    code, out, _ = cli(capsys, "-w", str(ws), "graph", "show", "Jane", "Roe")
+    assert "Jane Roe" in out and "mentions" in out
+    code, out, _ = cli(capsys, "-w", str(ws), "graph", "export", "--format", "mermaid")
+    assert out.startswith("graph")
+    code, out, _ = cli(capsys, "-w", str(ws), "graph", "search", "deploy")
+    assert "note" in out
+
+
+def test_flow_and_skills(ws, capsys) -> None:
+    flow = ws / "flow.json"
+    flow.write_text(json.dumps({"steps": [
+        {"id": "split", "kind": "code", "code": "text.split", "args": {"text": "{{task}}", "sep": ","}},
+        {"id": "count", "kind": "code", "code": "list.count", "args": {"items": "{{split}}"}}], "output": "count"}))
+    code, out, _ = cli(capsys, "-w", str(ws), "flow", "show", str(flow))
+    assert code == 0 and "split (code)" in out
+    code, out, _ = cli(capsys, "-w", str(ws), "-q", "flow", "run", str(flow), "a, b, c")
+    assert code == 0 and out.strip() == "3"
+    code, out, _ = cli(capsys, "-w", str(ws), "skills", "add", str(flow), "--name", "count-items",
+                       "--description", "count comma separated items")
+    assert code == 0 and "count-items v1 (confirmed)" in out
+    code, out, _ = cli(capsys, "-w", str(ws), "-q", "skills", "run", "count-items", "x, y")
+    assert out.strip() == "2"
+    code, out, _ = cli(capsys, "-w", str(ws), "skills")
+    assert "count-items" in out and "confirmed" in out
+    code, out, _ = cli(capsys, "-w", str(ws), "skills", "show", "count-items")
+    assert "versions: v1:confirmed" in out
+    code, out, _ = cli(capsys, "-w", str(ws), "skills", "export", "count-items", "--dir", str(ws / "exported"))
+    assert Path(out.strip()).exists()
+    assert cli(capsys, "-w", str(ws), "skills", "retire", "count-items")[1].strip().endswith("retired")
+    bad = ws / "bad.json"
+    bad.write_text(json.dumps({"steps": [{"id": "x", "kind": "tool", "tool": "nope"}], "output": "x"}))
+    code, _, err = cli(capsys, "-w", str(ws), "flow", "run", str(bad))
+    assert code == 1 and "unknown tool" in err
+
+
+def test_shipped_examples_are_valid(ws, capsys) -> None:
+    """Every example in examples/ parses and validates, and runs offline as the docs say."""
+    examples = Path(__file__).resolve().parent.parent / "examples"
+    for flow in sorted((examples / "flows").glob("*.json")):
+        code, out, err = cli(capsys, "-w", str(ws), "flow", "show", str(flow))
+        assert code == 0, (flow.name, err)
+    notes = ws / "notes.txt"
+    notes.write_text("Q3 revenue grew 12 percent\nThe Berlin office opens in May\n", encoding="utf-8")
+    code, out, _ = cli(capsys, "-w", str(ws), "-q", "flow", "run", str(examples / "flows" / "digest.json"),
+                       "--input", f"notes=@{notes}")
+    assert code == 0 and out.count("[offline model]") == 2
+    # offline, the classifier gives no label: the run fails and says so instead of answering with the router
+    code, out, err = cli(capsys, "-w", str(ws), "flow", "run", str(examples / "flows" / "triage.json"), "export fails")
+    assert code == 1 and "no branch matched (kind gave no route label)" in err and out == ""
+    cfg = json.loads((examples / "config.json").read_text(encoding="utf-8"))
+    from neurograd.workspace import Workspace
+
+    w = Workspace(ws / "cfgcheck", ws, cfg, env={})
+    assert w.config["mcp_servers"]["files"]["command"] == "npx" and "${CRM_TOKEN}" in json.dumps(cfg)
+    for line in (examples / "evals" / "capitals.jsonl").read_text(encoding="utf-8").splitlines():
+        assert json.loads(line)["checks"]
+
+
+def test_eval_commands(ws, capsys) -> None:
+    code, out, _ = cli(capsys, "-w", str(ws), "eval", "add", "smoke", "--task", "Say hi", "--check", "contains=offline",
+                       "--check", "min_len=3")
+    assert code == 0 and "added" in out
+    code, out, _ = cli(capsys, "-w", str(ws), "eval")
+    assert "smoke" in out and "1 case(s)" in out
+    code, out, _ = cli(capsys, "-w", str(ws), "eval", "run", "smoke")
+    assert "mean 1.000" in out
+
+
+def test_config_rejects_secrets_and_sets_values(ws, capsys) -> None:
+    code, out, _ = cli(capsys, "-w", str(ws), "config", "set", "harness.max_depth", "2")
+    assert code == 0
+    assert cli(capsys, "-w", str(ws), "config", "get", "harness.max_depth")[1].strip() == "2"
+    with pytest.raises(SystemExit, match="environment"):
+        main(["-w", str(ws), "config", "set", "model.api_key", "sk-123"])
+    assert cli(capsys, "-w", str(ws), "config", "set", "model.api_key_env", "MY_KEY")[0] == 0
+
+
+def test_doctor_tools_harness_export(ws, capsys) -> None:
+    code, out, _ = cli(capsys, "-w", str(ws), "doctor")
+    assert code == 0 and "offline" in out
+    code, out, _ = cli(capsys, "-w", str(ws), "tools")
+    assert "fs_write" in out and "ask" in out and "memory_ask" in out
+    cli(capsys, "-w", str(ws), "run", "hello")
+    cli(capsys, "-w", str(ws), "good")
+    code, out, _ = cli(capsys, "-w", str(ws), "harness")
+    assert "arm_general" in out
+    code, out, err = cli(capsys, "-w", str(ws), "export", "trajectories")
+    line = json.loads(out.splitlines()[0])
+    assert line["task"] == "hello" and line["calls"] and "1 trajectory" in err
+
+
+def test_unknown_run_is_an_error_not_a_crash(ws, capsys) -> None:
+    code, _, err = cli(capsys, "-w", str(ws), "feedback", "run_nope", "+")
+    assert code == 1 and "no run" in err
+
+
+def test_printer_shows_a_tree() -> None:
+    buf = io.StringIO()
+    p = Printer(buf, style=Style(buf, color=False))
+    p({"type": "run.start", "run_id": "r1", "data": {"task": "root task", "kind": "agent"}})
+    p({"type": "plan", "run_id": "r1", "data": {"source": "model", "ops": 1, "graph": {
+        "ops": [{"id": "a", "kind": "agent", "task": "sub"}], "edges": [], "output": "a"}}})
+    p({"type": "run.start", "run_id": "r2", "data": {"task": "sub task", "kind": "agent", "parent": "r1"}})
+    p({"type": "op.end", "run_id": "r2", "node": "c1", "data": {"kind": "llm", "status": "done", "seconds": 0.1}})
+    p({"type": "verify", "run_id": "r1", "data": {"passed": True, "score": 0.9}})
+    lines = buf.getvalue().splitlines()
+    assert lines[0].startswith(">") or lines[0].startswith("▶")
+    sub = next(l for l in lines if "sub task" in l)
+    done = next(l for l in lines if "c1" in l)
+    assert len(sub) - len(sub.lstrip()) == 2 and len(done) - len(done.lstrip()) == 4
+
+
+def test_prompter_answers() -> None:
+    answers = iter(["y", "a", "n", "eu-west"])
+    p = Prompter(interactive=True, reader=lambda: next(answers), stream=io.StringIO(), style=Style(color=False))
+    assert p({"kind": "tool", "tool": "fs_write", "risk": "write", "args": {}}) is True
+    assert p({"kind": "tool", "tool": "fs_write", "risk": "write", "args": {}}) == "always"
+    assert p({"kind": "tool", "tool": "shell", "risk": "exec", "args": {}}) is False
+    assert p({"kind": "question", "prompt": "Region?"}) == "eu-west"
+    silent = Prompter(interactive=False)
+    assert silent({"kind": "tool"}) is False and silent({"kind": "question"}) is None
+    assert Prompter(yes=True, interactive=False)({"kind": "tool"}) is True
