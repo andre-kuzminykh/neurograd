@@ -1,0 +1,152 @@
+"""Provider-neutral model types and the one HTTP helper every live adapter uses."""
+from __future__ import annotations
+
+import json
+import random
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+__all__ = ["ToolCall", "Message", "ToolSpec", "ModelRequest", "Usage", "ModelResponse", "Model",
+           "ModelError", "post_json", "strip_think"]
+
+
+@dataclass
+class ToolCall:
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass
+class Message:
+    role: str  # system | user | assistant | tool
+    content: str = ""
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    tool_call_id: str | None = None
+    name: str | None = None
+
+
+@dataclass
+class ToolSpec:
+    name: str
+    description: str
+    parameters: dict[str, Any]
+
+
+@dataclass
+class ModelRequest:
+    messages: list[Message]
+    tools: list[ToolSpec] = field(default_factory=list)
+    json: bool = False
+    temperature: float = 0.0
+    max_tokens: int | None = None
+    purpose: str = "answer"  # labels the call; never sent to a provider
+    role: str = "worker"
+
+
+@dataclass
+class Usage:
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.input_tokens + self.output_tokens
+
+
+@dataclass
+class ModelResponse:
+    text: str = ""
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    usage: Usage = field(default_factory=Usage)
+    model: str = ""
+    finish: str = ""
+
+
+class ModelError(RuntimeError):
+    """A provider call failed in a way retries could not fix."""
+
+
+class Model:
+    """A chat model. ``offline`` models are deterministic stand-ins: components use heuristics instead."""
+
+    name = "model"
+    offline = False
+
+    def complete(self, request: ModelRequest) -> ModelResponse:  # pragma: no cover - interface
+        raise NotImplementedError
+
+
+Transport = Callable[[str, dict, bytes, float], tuple[int, bytes, dict]]
+
+_RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 529}
+
+
+def _urllib_transport(url: str, headers: dict, body: bytes, timeout: float) -> tuple[int, bytes, dict]:
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read(), dict(resp.headers)
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read(), dict(exc.headers or {})
+
+
+def post_json(url: str, headers: dict[str, str], payload: dict[str, Any], *, timeout: float = 120.0,
+              retries: int = 3, transport: Transport | None = None, sleep: Callable[[float], None] = time.sleep
+              ) -> dict[str, Any]:
+    """POST JSON and decode the JSON answer; retry rate limits and server errors with backoff."""
+    send = transport or _urllib_transport
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    hdrs = {"Content-Type": "application/json", "Accept": "application/json", **headers}
+    host = urllib.parse.urlsplit(url).netloc or url
+    last = ""
+    for attempt in range(retries + 1):
+        try:
+            status, raw, resp_headers = send(url, hdrs, body, timeout)
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
+            last = f"cannot reach {host}: {exc}"
+            if attempt < retries:
+                sleep(_backoff(attempt, None))
+                continue
+            raise ModelError(last) from exc
+        if 200 <= status < 300:
+            try:
+                return json.loads(raw.decode("utf-8") or "{}")
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                raise ModelError(f"{host} answered with something that is not JSON") from exc
+        text = raw.decode("utf-8", errors="replace")[:600]
+        last = f"{host} answered {status}: {text}"
+        if status in _RETRY_STATUS and attempt < retries:
+            sleep(_backoff(attempt, _retry_after(resp_headers)))
+            continue
+        raise ModelError(last)
+    raise ModelError(last)
+
+
+def _retry_after(headers: dict) -> float | None:
+    for key, value in (headers or {}).items():
+        if key.lower() == "retry-after":
+            try:
+                return min(60.0, float(value))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def _backoff(attempt: int, hint: float | None) -> float:
+    if hint is not None:
+        return hint
+    return min(30.0, 0.8 * (2 ** attempt)) * (0.75 + random.random() / 2)
+
+
+_THINK = re.compile(r"<think>.*?</think>", re.S | re.I)
+
+
+def strip_think(text: str) -> str:
+    """Drop ``<think>…</think>`` blocks some local reasoning models put into their answer."""
+    return _THINK.sub("", text or "").strip()

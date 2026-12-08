@@ -1,0 +1,2 @@
+{"id": "pt", "task": "What is the capital of Portugal? Answer with the city only.", "checks": [{"type": "contains", "value": "Lisbon"}, {"type": "max_len", "value": 40}]}
+{"id": "json", "task": "Return JSON {\"city\": ..., \"country\": ...} for the capital of Japan.", "checks": [{"type": "json_field", "path": "city", "value": "Tokyo"}]}

@@ -1,0 +1,201 @@
+"""Three small memories the learner writes and the agent reads: feedback, the playbook and case memory.
+
+* **Feedback** — a person's (or a check's) verdict on a run or one of its operations: a rating, a comment,
+  a correction. Ratings are normalized to a reward in [0, 1].
+* **Playbook** — lessons as itemized bullets with ``helpful``/``harmful`` counters (ACE). It is only ever
+  changed by deterministic merges of single items — never rewritten as a whole, which collapses it. A new
+  lesson close to an existing one strengthens that one instead of duplicating it; items whose harm outweighs
+  their help retire themselves.
+* **Cases** — every finished run as (task, approach, outcome, score): similar past successes show the way,
+  similar failures warn (case-based reasoning, Memento).
+"""
+from __future__ import annotations
+
+from typing import Any, Iterable
+
+from ..store import Store
+from ..util import clip, new_id, now, similarity
+
+SECTIONS = ("strategy", "pitfall", "tool", "format")
+
+
+# --- feedback --------------------------------------------------------------------------------------------
+
+def reward_of(rating: Any) -> float:
+    """``+``/``good``/``1`` → 1.0, ``-``/``bad``/``-1`` → 0.0, ``0`` or none → 0.5, 2…5 stars → 0.25…1."""
+    if rating is None or rating == "":
+        return 0.5
+    if isinstance(rating, str):
+        r = rating.strip().lower()
+        if r in ("+", "good", "yes", "ok", "up", "👍", "хорошо", "да"):
+            return 1.0
+        if r in ("-", "bad", "no", "down", "👎", "плохо", "нет"):
+            return 0.0
+        try:
+            rating = float(r)
+        except ValueError:
+            raise ValueError(f"cannot read the rating {rating!r}: use +, -, -1..1 or 1..5") from None
+    value = float(rating)
+    if value in (-1.0, 0.0, 1.0):
+        return (value + 1) / 2
+    if 1 <= value <= 5:
+        return (value - 1) / 4
+    if 0 <= value <= 1:
+        return value
+    raise ValueError(f"rating {rating!r} is out of range: use +, -, -1..1 or 1..5")
+
+
+class Feedback:
+    def __init__(self, store: Store) -> None:
+        self.store = store
+
+    def add(self, run_id: str, *, rating: Any = None, comment: str = "", correction: str = "",
+            node: str | None = None, source: str = "user") -> dict[str, Any]:
+        reward = reward_of(rating) if rating is not None and rating != "" else (0.0 if correction else 0.5)
+        fid = new_id("fb")
+        row = {"id": fid, "run_id": run_id, "node": node, "rating": reward, "comment": comment or "",
+               "correction": correction or "", "source": source, "ts": now(), "used": 0}
+        self.store.insert("feedback", row)
+        return row
+
+    def pending(self, run_id: str | None = None) -> list[dict[str, Any]]:
+        if run_id:
+            return self.store.query("SELECT * FROM feedback WHERE used=0 AND run_id=? ORDER BY ts", [run_id])
+        return self.store.query("SELECT * FROM feedback WHERE used=0 ORDER BY ts")
+
+    def of_run(self, run_id: str) -> list[dict[str, Any]]:
+        return self.store.query("SELECT * FROM feedback WHERE run_id=? ORDER BY ts", [run_id])
+
+    def mark_used(self, fid: str) -> None:
+        self.store.update("feedback", {"id": fid}, {"used": 1})
+
+    def list(self, limit: int = 50) -> list[dict[str, Any]]:
+        return self.store.query("SELECT * FROM feedback ORDER BY ts DESC LIMIT ?", [limit])
+
+
+# --- the playbook ------------------------------------------------------------------------------------------
+
+class Playbook:
+    def __init__(self, store: Store, *, dedup: float = 0.8, retire_margin: int = 3) -> None:
+        self.store = store
+        self.dedup = dedup
+        self.retire_margin = retire_margin
+
+    def add(self, section: str, text: str, *, source: str = "") -> tuple[str, bool]:
+        """Merge one lesson: ``(id, created)``; a near-duplicate strengthens the existing item."""
+        section = section if section in SECTIONS else "strategy"
+        text = " ".join(text.split())
+        if not text:
+            raise ValueError("an empty lesson")
+        for item in self.list():
+            if similarity(item["text"], text) >= self.dedup:
+                self.store.execute("UPDATE playbook SET helpful=helpful+1, updated=? WHERE id=?", [now(), item["id"]])
+                return item["id"], False
+        pid = "pb-" + new_id("x")[2:10]
+        ts = now()
+        self.store.insert("playbook", {"id": pid, "section": section, "text": clip(text, 600), "helpful": 0,
+                                       "harmful": 0, "status": "active", "source": source, "created": ts,
+                                       "updated": ts})
+        return pid, True
+
+    def get(self, pid: str) -> dict[str, Any] | None:
+        return self.store.one("SELECT * FROM playbook WHERE id=?", [pid])
+
+    def list(self, status: str | None = "active") -> list[dict[str, Any]]:
+        if status:
+            return self.store.query("SELECT * FROM playbook WHERE status=? ORDER BY created", [status])
+        return self.store.query("SELECT * FROM playbook ORDER BY created")
+
+    def select(self, task: str, k: int = 6) -> list[dict[str, Any]]:
+        items = self.list()
+        if len(items) <= 12:
+            return sorted(items, key=lambda i: (-(i["helpful"] - i["harmful"]), i["created"]))
+        scored = [(similarity(task, f"{i['section']} {i['text']}") * (i["helpful"] + 1) /
+                   (i["helpful"] + i["harmful"] + 2), i) for i in items]
+        scored.sort(key=lambda x: (-x[0], x[1]["created"]))
+        return [i for s, i in scored[:k] if s > 0]
+
+    @staticmethod
+    def render(items: Iterable[dict[str, Any]]) -> str:
+        return "\n".join(f"[{i['id']}] ({i['section']}) {i['text']}" for i in items)
+
+    def mark(self, ids: Iterable[str], *, helpful: bool, was: bool | None = None) -> list[str]:
+        """Count whether the lessons in a run's context helped; retire those that keep hurting.
+
+        ``was`` is the verdict already counted for the same run: repeated, nothing changes; changed, the
+        count moves from one column to the other."""
+        retired: list[str] = []
+        if was is not None and was == helpful:
+            return retired
+        col = "helpful" if helpful else "harmful"
+        undo = "harmful" if helpful else "helpful"
+        for pid in ids:
+            if was is not None:
+                self.store.execute(f"UPDATE playbook SET {undo}=MAX(0, {undo}-1) WHERE id=?", [pid])
+            self.store.execute(f"UPDATE playbook SET {col}={col}+1, updated=? WHERE id=?", [now(), pid])
+            item = self.get(pid)
+            if item and item["status"] == "active" and item["harmful"] >= item["helpful"] + self.retire_margin:
+                self.store.update("playbook", {"id": pid}, {"status": "retired", "updated": now()})
+                retired.append(pid)
+        return retired
+
+    def set_status(self, pid: str, status: str) -> bool:
+        if not self.get(pid):
+            return False
+        self.store.update("playbook", {"id": pid}, {"status": status, "updated": now()})
+        return True
+
+
+# --- case memory ---------------------------------------------------------------------------------------------
+
+class Cases:
+    def __init__(self, store: Store) -> None:
+        self.store = store
+
+    def add(self, run_id: str, task: str, task_type: str, *, summary: str, outcome: str,
+            score: float | None = None) -> str:
+        cid = new_id("case")
+        self.store.insert("cases", {"id": cid, "run_id": run_id, "task": clip(task, 2000), "task_type": task_type,
+                                    "summary": clip(summary, 1500), "outcome": outcome, "score": score,
+                                    "created": now()})
+        return cid
+
+    def get(self, run_id: str) -> dict[str, Any] | None:
+        return self.store.one("SELECT * FROM cases WHERE run_id=?", [run_id])
+
+    def update(self, run_id: str, *, outcome: str | None = None, score: float | None = None,
+               summary: str | None = None) -> None:
+        values: dict[str, Any] = {}
+        if summary is not None:
+            values["summary"] = clip(summary, 1500)
+        if outcome is not None:
+            values["outcome"] = outcome
+        if score is not None:
+            values["score"] = score
+        if values:
+            self.store.update("cases", {"run_id": run_id}, values)
+
+    def similar(self, task: str, k: int = 3, *, exclude: str | None = None, limit: int = 5000
+                ) -> list[dict[str, Any]]:
+        rows = self.store.query("SELECT * FROM cases ORDER BY created DESC LIMIT ?", [limit])
+        scored = []
+        for r in rows:
+            if exclude and r["run_id"] == exclude:
+                continue
+            s = similarity(task, r["task"])
+            if s >= 0.3:
+                scored.append((s, r))
+        scored.sort(key=lambda x: (-x[0], x[1]["created"]))
+        out = [r for _, r in scored[:k]]
+        for r, (s, _) in zip(out, scored):
+            r["similarity"] = round(s, 3)
+        return out
+
+    @staticmethod
+    def render(cases: Iterable[dict[str, Any]]) -> str:
+        lines = []
+        for c in cases:
+            mark = "✓" if c["outcome"] == "ok" else "✗"
+            score = f" {c['score']:.2f}" if isinstance(c.get("score"), (int, float)) else ""
+            lines.append(f"- {mark}{score} {clip(c['task'], 160)} → {clip(c['summary'], 300)}")
+        return "\n".join(lines)

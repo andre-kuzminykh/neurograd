@@ -1,0 +1,13 @@
+{
+  "description": "Classify a request, route it to the matching branch, and fall back to a person when drafting fails",
+  "steps": [
+    {"id": "kind", "kind": "llm", "name": "classify", "strategy": "direct",
+     "prompt": "Classify this request as exactly one word, bug or question: {{task}}"},
+    {"id": "bug", "kind": "llm", "name": "bug report", "route": {"from": "kind", "label": "bug"},
+     "prompt": "Write a bug report with steps to reproduce, expected and actual behaviour for: {{task}}"},
+    {"id": "answer", "kind": "llm", "name": "answer", "route": {"from": "kind", "label": "question"},
+     "prompt": "Answer the question briefly, citing the memory when it helps: {{task}}"},
+    {"id": "person", "kind": "human", "name": "ask a person", "fallback_for": ["answer"],
+     "prompt": "The draft answer failed. How should we answer: {{task}}"}
+  ]
+}

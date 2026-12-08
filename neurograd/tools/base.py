@@ -1,0 +1,157 @@
+"""Tools: one interface for built-ins, MCP servers, HTTP APIs and the engine's own capabilities.
+
+The registry is the only door: every call is checked by the policy, asked of a person when the policy
+says so, traced, and turned into a :class:`ToolResult` — a failure is an answer in words, never a crash.
+``select`` keeps the context small: models choose tools worse as the list grows past a dozen.
+"""
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable, Iterable
+
+from ..models.base import ToolSpec
+from ..util import as_text, clip, similarity
+from .policy import Policy
+
+if TYPE_CHECKING:  # pragma: no cover
+    from ..runctx import Ctx
+
+Approver = Callable[[dict[str, Any]], Any]
+
+
+class ToolError(RuntimeError):
+    """A tool refused or failed; the message is shown to the model and the person."""
+
+
+@dataclass
+class ToolCtx:
+    root: Path
+    ctx: "Ctx | None" = None
+
+
+@dataclass
+class Tool:
+    name: str
+    description: str
+    parameters: dict[str, Any]
+    fn: Callable[[dict[str, Any], ToolCtx], Any]
+    risk: str = "read"
+    source: str = "builtin"
+    meta: dict[str, Any] = field(default_factory=dict)
+
+    def spec(self) -> ToolSpec:
+        return ToolSpec(self.name, self.description, self.parameters)
+
+    def line(self) -> str:
+        props = (self.parameters or {}).get("properties") or {}
+        req = set((self.parameters or {}).get("required") or [])
+        params = ", ".join(f"{k}{'' if k in req else '?'}" for k in props)
+        return f"- {self.name}({params}) [{self.risk}]: {clip(self.description, 160)}"
+
+
+@dataclass
+class ToolResult:
+    ok: bool
+    content: str = ""
+    data: Any = None
+    error: str | None = None
+
+    def text(self) -> str:
+        return self.content if self.ok else f"ERROR: {self.error}"
+
+
+def schema(properties: dict[str, Any], required: Iterable[str] = ()) -> dict[str, Any]:
+    """A JSON-schema object; ``properties`` values may be a type name or a full schema."""
+    props = {k: ({"type": v} if isinstance(v, str) else v) for k, v in properties.items()}
+    return {"type": "object", "properties": props, "required": list(required)}
+
+
+class ToolRegistry:
+    def __init__(self, policy: Policy | None = None, root: Path | None = None) -> None:
+        self.policy = policy or Policy()
+        self.root = Path(root or Path.cwd())
+        self._tools: dict[str, Tool] = {}
+        self._lock = threading.RLock()
+        self._loaders: list[Callable[["ToolRegistry"], None]] = []
+
+    # -- contents ---------------------------------------------------------------------------------
+    def add(self, tool: Tool) -> Tool:
+        with self._lock:
+            self._tools[tool.name] = tool
+        return tool
+
+    def add_loader(self, loader: Callable[["ToolRegistry"], None]) -> None:
+        """A deferred source of tools (MCP servers start on first use, not at import)."""
+        self._loaders.append(loader)
+
+    def _load(self) -> None:
+        with self._lock:
+            loaders, self._loaders = self._loaders, []
+        for loader in loaders:
+            loader(self)
+
+    def get(self, name: str) -> Tool | None:
+        self._load()
+        return self._tools.get(name)
+
+    def names(self) -> list[str]:
+        self._load()
+        return sorted(self._tools)
+
+    def list(self, source: str | None = None) -> list[Tool]:
+        self._load()
+        return [t for n, t in sorted(self._tools.items()) if source is None or t.source == source]
+
+    def select(self, query: str, k: int = 12, *, include: Iterable[str] = (), exclude: Iterable[str] = ()
+               ) -> list[Tool]:
+        """The ``k`` tools most relevant to ``query`` (always including ``include``)."""
+        self._load()
+        skip = set(exclude)
+        forced = [self._tools[n] for n in include if n in self._tools and n not in skip]
+        rest = [t for t in self._tools.values() if t.name not in skip and t not in forced]
+        rest.sort(key=lambda t: (-similarity(query, f"{t.name.replace('_', ' ')} {t.description}"), t.name))
+        return (forced + rest)[: max(k, len(forced))]
+
+    # -- calling ------------------------------------------------------------------------------------
+    def call(self, name: str, args: dict[str, Any] | None, *, ctx: "Ctx | None" = None,
+             approver: Approver | None = None) -> ToolResult:
+        args = dict(args or {})
+        tool = self.get(name)
+        emit = ctx.emit if ctx is not None else (lambda *a, **k: None)
+        if tool is None:
+            known = ", ".join(self.names()[:40])
+            return ToolResult(False, error=f"unknown tool {name!r}; available: {known}")
+        missing = [k for k in (tool.parameters or {}).get("required") or [] if k not in args]
+        if missing:
+            return ToolResult(False, error=f"{name}: missing argument(s) {', '.join(missing)}")
+        decision = self.policy.check(tool.name, tool.risk, args)
+        if decision == "ask":
+            answer = approver({"kind": "tool", "tool": tool.name, "risk": tool.risk, "args": args,
+                               "run_id": ctx.run_id if ctx else None, "node": ctx.node if ctx else None}) \
+                if approver else False
+            decision = "allow" if answer is True or (isinstance(answer, str) and answer.lower() in (
+                "y", "yes", "allow", "approve", "always")) else "deny"
+            if isinstance(answer, str) and answer.lower() == "always":
+                self.policy.allow.append(tool.name)
+        if decision == "deny":
+            emit("tool.denied", tool=tool.name, risk=tool.risk)
+            return ToolResult(False, error=f"{tool.name} was not allowed ({tool.risk}); "
+                                           "change permissions or approve it")
+        emit("tool.call", tool=tool.name, args=_preview_args(args))
+        try:
+            out = tool.fn(args, ToolCtx(self.root, ctx))
+        except ToolError as exc:
+            emit("tool.result", tool=tool.name, ok=False, error=str(exc))
+            return ToolResult(False, error=str(exc))
+        except Exception as exc:  # a tool bug is reported, not raised
+            emit("tool.result", tool=tool.name, ok=False, error=f"{type(exc).__name__}: {exc}")
+            return ToolResult(False, error=f"{tool.name} failed: {type(exc).__name__}: {exc}")
+        text = as_text(out)
+        emit("tool.result", tool=tool.name, ok=True, chars=len(text), preview=clip(text, 240))
+        return ToolResult(True, text, data=out)
+
+
+def _preview_args(args: dict[str, Any]) -> dict[str, Any]:
+    return {k: (clip(v, 160) if isinstance(v, str) else v) for k, v in args.items()}
