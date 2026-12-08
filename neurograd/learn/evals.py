@@ -141,17 +141,20 @@ class Evals:
             e.close_run(ctx, "failed", error=str(exc))
             return None, f"judge failed: {exc}"
 
-    def run_case(self, case: dict[str, Any], *, graph: "SkillGraph | None" = None, skill: str | None = None
-                 ) -> dict[str, Any]:
+    def run_case(self, case: dict[str, Any], *, graph: "SkillGraph | None" = None, skill: str | None = None,
+                 doc: str | None = None) -> dict[str, Any]:
+        """Run one case: as the named skill, or as a ``graph`` (with ``doc``, the documentation a skill version
+        built from it would carry, so a candidate is judged as it would run)."""
+        harness = {**(case.get("harness") or {}), **({"_skill_doc": doc} if doc else {})} or None
         result = self.engine.run(case["task"], skill=skill or (None if graph is not None else case.get("skill")),
-                                 graph=graph, record=False, kind="eval", harness=case.get("harness"))
+                                 graph=graph, record=False, kind="eval", harness=harness)
         score, details = self.check(case, result.output) if result.ok else (0.0, [{"ok": False, "note": result.error}])
         return {"id": case.get("id"), "task": clip(case["task"], 200), "score": score, "run_id": result.run_id,
                 "output": clip(result.text(), 600), "details": details}
 
     def run_cases(self, cases: list[dict[str, Any]], *, graph: "SkillGraph | None" = None,
-                  skill: str | None = None) -> dict[str, Any]:
-        results = [self.run_case(c, graph=graph, skill=skill) for c in cases]
+                  skill: str | None = None, doc: str | None = None) -> dict[str, Any]:
+        results = [self.run_case(c, graph=graph, skill=skill, doc=doc) for c in cases]
         scored = [r["score"] for r in results if r["score"] is not None]
         return {"cases": len(results), "scored": len(scored),
                 "score": round(sum(scored) / len(scored), 3) if scored else None, "results": results}

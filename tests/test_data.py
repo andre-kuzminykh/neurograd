@@ -4,7 +4,7 @@ from __future__ import annotations
 import zipfile
 
 from neurograd.data.graph import norm
-from neurograd.data.ingest import chunk_text, heuristic_entities, read_file
+from neurograd.data.ingest import chunk_text, heuristic_entities, read_file, relation_name
 from neurograd.data.rag import ground, is_russian
 from neurograd.data.search import rrf
 
@@ -23,6 +23,31 @@ def test_entities_heuristic_keeps_names_and_drops_sentence_openers() -> None:
 def test_norm_merges_inflected_names() -> None:
     assert norm("Иваном Петровым") == norm("Иван Петров")
     assert norm("Graphs") == norm("graph")
+
+
+def test_relation_names_keep_every_word() -> None:
+    """Regression: relation names went through slugify, which glued words ("founded_by" → "foundedby") and
+    dropped short ones ("Founded By" → "founded"): "X founded_by Y" became "X founded Y", the meaning inverted."""
+    assert relation_name("founded_by") == "founded_by"
+    assert relation_name("Founded By") == "founded_by"
+    assert relation_name("is a supplier of") == "is_a_supplier_of"
+    assert relation_name("поставщик для") == "поставщик_для"
+    assert relation_name("") == "related" and relation_name(None) == "related"
+    assert len(relation_name("word " * 30)) <= 40
+
+
+def test_a_relation_endpoint_keeps_the_name_it_was_given(make_engine) -> None:
+    """Regression (live run): a relation's endpoint that the extractor did not list as an entity was stored
+    under its matching key, so the graph showed "indust robot" for "industrial robots"."""
+    e, _ = make_engine({"extract": {
+        "entities": [{"name": "Acme Corp", "type": "organization", "description": "a robot maker"}],
+        "relations": [{"source": "Acme Corp", "relation": "makes", "target": "industrial robots"}]}})
+    e.ingest(text="Acme Corp makes industrial robots.", source="acme.txt")
+    robots = e.graph.find("industrial robots")[0]
+    assert robots["name"] == "industrial robots" and robots["type"] == "other"
+    acme = e.graph.find("Acme Corp")[0]
+    assert [(nb["edge"], nb["node"]["name"]) for nb in e.graph.neighbors(acme["id"], types=["makes"])] == \
+        [("makes", "industrial robots")]
 
 
 def test_chunking_respects_size_and_overlaps() -> None:

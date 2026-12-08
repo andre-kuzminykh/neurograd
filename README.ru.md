@@ -83,7 +83,7 @@ neurograd config set model.provider anthropic
 neurograd config set model.name <модель>
 export ANTHROPIC_API_KEY=...
 
-neurograd doctor                              # проверит модель, ключи, эмбеддинги, MCP-серверы
+neurograd doctor                              # вызовет модель и эмбеддер; проверит ключи, MCP-серверы
 ```
 
 Роли можно развести по разным моделям: `planner`, `critic`, `learner`, `worker`, `extractor`, `summarizer`.

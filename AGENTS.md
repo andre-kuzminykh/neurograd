@@ -43,6 +43,8 @@ neurograd/
   tools/           registry, permission policy, built-ins, MCP client, HTTP API tools
   store.py events.py runctx.py workspace.py prompts.py util.py
 tests/             one file per area; conftest.py has the fixtures, scripts.py shared scripted answers
+  e2e/             user journeys through the real surfaces (CLI, HTTP API, MCP server) as subprocesses,
+                   against fake_llm.py: an OpenAI- and Anthropic-compatible scripted model on 127.0.0.1
 docs/              ARCHITECTURE, API, RESEARCH
 examples/          flows, an eval suite and a config (all checked by tests/test_cli.py)
 ```
@@ -51,8 +53,17 @@ examples/          flows, an eval suite and a config (all checked by tests/test_
 
 ```bash
 pip install -e '.[dev]'
-python -m pytest -q                 # about 140 tests, a few seconds, fully offline
+python -m pytest -q                 # about 160 tests in under half a minute, fully offline
 ```
+
+* **The e2e journeys** (`tests/e2e/`) run `python -m neurograd` as a user does, with the model behind a real
+  socket. `fake_llm.py` recognizes each prompt by text quoted from `neurograd/prompts.py` and answers it
+  deterministically; a prompt it does not recognize fails the test. So a change to a prompt's wording needs
+  the matching marker in `fake_llm.py` changed with it.
+* **A live run** puts a real answerer behind the same API: `tests/e2e/relay_llm.py` writes each model request
+  to a folder and waits for the answer, which a person or a coding agent writes (see its docstring). It is slow
+  and not for CI, but it is how to see what a real model does with the prompts, and it has found bugs the
+  scripted journeys could not.
 
 * Add tests for what you change, at the level that proves it: a unit test for the runtime, the IR or a parser;
   an engine-level test with `make_engine` and a scripted model for agent and learning behaviour; a CLI or HTTP

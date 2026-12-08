@@ -199,9 +199,13 @@ class Learner:
             if not new_text or new_text.strip() == op.prompt.strip():
                 continue
             op.prompt = new_text
+            # the documentation goes with the new version and is shown wherever it runs: it must say what changed
+            doc = f"{sk.doc.rstrip()}\n\nChanged after feedback on {target['run_id']} (step {op.id}): " \
+                  f"{change or 'its instruction was rewritten'}".strip()
             out.append({"kind": "skill_edit", "target": f"{name}#{op.id}", "run_id": target["run_id"],
                         "payload": {"skill": name, "version": version, "op": op.id, "graph": graph.to_dict(),
-                                    "change": change, "task_type": (e.runs.get(target["run_id"]) or {}).get("task_type")},
+                                    "doc": doc, "change": change,
+                                    "task_type": (e.runs.get(target["run_id"]) or {}).get("task_type")},
                         "before": {"prompt": sk.skill_graph().op(op.id).prompt}})  # type: ignore[union-attr]
         return out
 
@@ -253,7 +257,8 @@ class Learner:
             return "accepted", "no eval cases: committed as a provisional version (rollback-ready)", {}
         tol = float(self.cfg.get("tolerance", 0.0))
         base = self.engine.evals.run_cases(admission, skill=pay["skill"])
-        cand = self.engine.evals.run_cases(admission, graph=SkillGraph.from_dict(pay["graph"]))
+        # the candidate runs as it would in production: with the documentation its version will carry
+        cand = self.engine.evals.run_cases(admission, graph=SkillGraph.from_dict(pay["graph"]), doc=pay.get("doc"))
         regressed = [b["id"] for b, c in zip(base["results"], cand["results"])
                      if (b["score"] or 0) >= 1.0 and (c["score"] or 0) < 1.0]
         gate = {"cases": len(admission), "baseline": base["score"], "candidate": cand["score"], "regressed": regressed}
@@ -274,8 +279,9 @@ class Learner:
             e.playbook.add(pay.get("section", "strategy"), pay["text"], source=p.get("run_id") or "")
         elif p["kind"] == "skill_edit":
             cur = e.skills.get(pay["skill"])
+            doc = pay["doc"] if "doc" in pay else (cur.doc if cur else "")
             e.skills.add(pay["skill"], SkillGraph.from_dict(pay["graph"]), description=cur.description if cur else "",
-                         doc=cur.doc if cur else "", status="provisional", source=f"learn:{p['id']}", refines=True)
+                         doc=doc, status="provisional", source=f"learn:{p['id']}", refines=True)
         elif p["kind"] == "skill_new":
             e.agent_crystallize_run(pay["run_id"], ctx)
         self._decide(p["id"], "applied", p.get("reason") or "", None)

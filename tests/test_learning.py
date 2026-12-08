@@ -104,6 +104,25 @@ def test_the_gate_accepts_an_edit_that_holds_the_evals(make_engine) -> None:
     assert edit["status"] == "applied" and edit["reason"].startswith("validated")
 
 
+def test_an_edited_version_documents_its_edit_and_the_gate_judges_it_so(make_engine) -> None:
+    """Regression (live run): a version made by a feedback edit kept the old documentation ("one bullet per
+    fact") beside its new instruction ("one line"), shown to the model wherever it ran; and the gate judged the
+    candidate with no documentation at all, unlike the baseline and unlike production."""
+    e, model = make_engine(LEARN_SCRIPT, NO_EXPLORE)
+    e.run("apples, pears, plums")
+    e.evals.add_case("lists", {"task": "kiwis, figs", "skill": "describe-list",
+                               "checks": [{"type": "contains", "value": "Combine"}]})
+    r2 = e.run("apples, pears, plums")
+    model.calls.clear()
+    e.feedback(r2.run_id, "-", comment="List is not numbered")
+    v1, v2 = e.skills.get("describe-list", 1), e.skills.get("describe-list")
+    assert v2.version == 2 and v2.doc.startswith(v1.doc)
+    assert v2.doc.endswith(f"Changed after feedback on {r2.run_id} (step s3): number and keep every item")
+    judged = ["\n".join(m.content for m in c.messages) for c in model.calls]
+    candidate = [text for text in judged if "Combine into one numbered list" in text]  # the gate's candidate run
+    assert candidate and all("Changed after feedback on" in text for text in candidate)
+
+
 def test_manual_review_policy_keeps_changes_pending(engine) -> None:
     engine.workspace.config["learn"]["no_eval"] = "manual"
     r = engine.run("x")

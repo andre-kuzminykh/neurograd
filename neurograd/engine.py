@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import sys
+import time
 import traceback
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
@@ -328,7 +329,9 @@ class Engine:
             yield {"id": run["id"], "task": run["task"], "task_type": run["task_type"], "score": score,
                    "output": run["output"], "graph": self.runs.graph(run["id"]), "calls": calls}
 
-    def doctor(self, *, check_mcp: bool = False) -> list[tuple[str, bool, str]]:
+    def doctor(self, *, check_mcp: bool = False, call: bool = True) -> list[tuple[str, bool, str]]:
+        """Check the setup. With ``call``, every configured model (each distinct role) and the embedder answer one
+        tiny request: a wrong address, key or model name shows up here, not in the middle of a task."""
         cfg = self.workspace.config
         out: list[tuple[str, bool, str]] = [("python", sys.version_info >= (3, 10), sys.version.split()[0]),
                                             ("workspace", self.workspace.home.exists(), str(self.workspace.home))]
@@ -342,7 +345,11 @@ class Engine:
             var = model.get("api_key_env") or ""
             if var:
                 out.append(("api key", bool(self.workspace.secret(var)), f"${var} {'set' if self.workspace.secret(var) else 'not set'}"))
+        if call and provider not in ("offline", "echo"):
+            out.extend(self._ping_models())
         out.append(("embeddings", True, f"{cfg['embeddings'].get('provider')} ({'lexical' if getattr(self.embedder, 'offline', False) else 'semantic'})"))
+        if call and not getattr(self.embedder, "offline", False):
+            out.append(self._ping_embedder())
         out.append(("permissions", True, self.tools.policy.mode))
         if check_mcp and cfg.get("mcp_servers"):
             self.tools.names()
@@ -352,6 +359,39 @@ class Engine:
                 else:
                     out.append((f"mcp:{name}", False, self.mcp_errors.get(name, "not started")))
         return out
+
+    def _ping_models(self) -> list[tuple[str, bool, str]]:
+        from .models.base import Message, ModelRequest
+
+        out: list[tuple[str, bool, str]] = []
+        roles = ["worker", *sorted((self.workspace.config.get("roles") or {}).keys())]
+        seen: dict[tuple[str, str], str] = {}
+        for role in roles:
+            label = "call" if role == "worker" else f"call:{role}"
+            try:
+                model = self.router.for_role(role)
+                key = (type(model).__name__, f"{getattr(model, 'base_url', '')}|{model.name}")
+                if key in seen:
+                    continue
+                seen[key] = role
+                started = time.monotonic()
+                resp = model.complete(ModelRequest([Message("user", prompts.PING)], max_tokens=16,
+                                                   purpose="doctor", role=role))
+                ms = (time.monotonic() - started) * 1000
+                out.append((label, True, f"{model.name} answered in {ms:.0f} ms: {clip(resp.text, 40)!r}"))
+            except Exception as exc:  # the point of the check is to report any failure in words
+                out.append((label, False, clip(f"{type(exc).__name__}: {exc}", 300)))
+        return out
+
+    def _ping_embedder(self) -> tuple[str, bool, str]:
+        try:
+            started = time.monotonic()
+            vecs = self.embedder.embed(["connectivity check"])
+            ms = (time.monotonic() - started) * 1000
+            dim = len(vecs[0]) if vecs else 0
+            return ("embed call", dim > 0, f"{len(vecs)} vector(s) of {dim} dims in {ms:.0f} ms")
+        except Exception as exc:
+            return ("embed call", False, clip(f"{type(exc).__name__}: {exc}", 300))
 
     def _mcp_error(self, name: str, error: str) -> None:
         self.mcp_errors[name] = error

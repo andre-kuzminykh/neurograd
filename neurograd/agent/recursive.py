@@ -7,7 +7,8 @@
         run the graph; failed steps are repaired, replaced or re-planned on the fly
         verify the result (and refine it once if the verifier finds issues)
         record: case memory, skill statistics, the harness arm's reward
-        crystallize: a verified new graph becomes a provisional skill
+        crystallize: a verified new graph becomes a provisional skill — or, when it solved a task a skill had just
+                     failed, that skill's next version
 
 An ``agent`` operation calls ``solve`` again for a sub-task, one level deeper, with its own run, curated
 context, tool grant and postcondition — sub-agents are created recursively, bounded by depth and by the
@@ -16,16 +17,18 @@ budget the whole tree shares. At the depth limit an ``agent`` operation becomes 
 from __future__ import annotations
 
 import dataclasses
+import difflib
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .. import prompts
 from ..events import BudgetExceeded
-from ..skills.expr import render
+from ..skills.expr import REF, refs, render
 from ..skills.ir import Op, SkillGraph
 from ..skills.library import Skill
 from ..skills.runtime import OpError, OpState, Outcome, Runtime
-from ..util import as_text, clip, similarity
+from ..util import as_text, clip, tokenize
 from .loop import ToolLoop
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -81,12 +84,15 @@ class Agent:
             if chosen is None or chosen.status == "retired":
                 return Result(ctx.run_id, "failed", task_type=task_type, mode="skill",
                               error=f"no usable skill named {skill!r}")
-        elif mode in (None, "auto", "skill") and used["matches"]:
-            best, score = used["matches"][0]
-            if score >= float(ctx.h("skill_threshold", 0.55)):
-                chosen = best
+        elif mode in (None, "auto", "skill"):
+            # relevance decides whether a skill applies; among those that do, the best-ranked one runs
+            threshold = float(ctx.h("skill_threshold", 0.55))
+            fits = [s for s, _, relevance in used["matches"] if relevance >= threshold]
+            if fits:
+                chosen = fits[0]
 
         outcome: Outcome | None = None
+        replaced: str | None = None  # a skill that failed on this task: a plan that succeeds becomes its next version
         if chosen is not None:
             mode = "skill"
             ctx.emit("solve.mode", mode=mode)
@@ -99,6 +105,7 @@ class Agent:
                 if ctx.record:
                     e.skills.record(chosen.name, chosen.version, ok=False, model=e.model_name())
                 ctx.emit("skill.fallback", skill=chosen.name, error=clip(outcome.error, 300))
+                replaced = chosen.name
                 chosen, outcome, mode = None, None, None
         if outcome is None:
             mode = self.pick_mode(mode, task_type, ctx)
@@ -115,7 +122,7 @@ class Agent:
         result = Result(ctx.run_id, outcome.status, output, score, task_type, chosen.name if chosen else None,
                         mode or "", outcome.error, issues)
         if ctx.record:
-            self.record(task, ctx, result, outcome, chosen)
+            self.record(task, ctx, result, outcome, chosen, replaced=replaced)
         return result
 
     def run_graph(self, task: str, graph: SkillGraph, ctx: "Ctx", *, inputs: dict[str, Any] | None = None) -> Result:
@@ -158,8 +165,8 @@ class Agent:
         e = self.engine
         pb = e.playbook.select(task, k=6) if ctx.h("use_playbook", True) else []
         cases = e.cases.similar(task, k=3, exclude=ctx.run_id) if ctx.h("use_cases", True) else []
-        matches = e.skills.select(task, k=5, exclude=ctx.skills, model=e.model_name())
-        listed = list(matches)
+        matches = e.skills.match(task, k=5, exclude=ctx.skills, model=e.model_name())
+        listed = [(s, rank) for s, rank, _ in matches]
         if len(listed) < 5:  # a small library is shown whole: the planner matches by meaning what words miss
             seen = {s.name for s, _ in listed} | set(ctx.skills)
             listed += [(s, 0.0) for s in e.skills.list() if s.status != "retired" and s.name not in seen][: 5 - len(listed)]
@@ -174,7 +181,7 @@ class Agent:
             title = str(ctx.harness.get("_context_title") or "Context from the parent agent")
             text = f"## {title}\n{ctx.harness['_context']}\n" + text
         used = {"playbook": [p["id"] for p in pb], "cases": [c["id"] for c in cases],
-                "skills": [(s.name, sc) for s, sc in matches], "matches": matches}
+                "skills": [(s.name, rank) for s, rank, _ in matches], "matches": matches}
         ctx.emit("context", playbook=used["playbook"], cases=used["cases"], skills=used["skills"],
                  memory=bool(memory))
         return clip(text, int(ctx.h("context_tokens", 24000)) * 3), used
@@ -184,7 +191,7 @@ class Agent:
         if ctx.harness.get("_playbook"):
             parts.append("## Lessons learned (follow them where they apply)\n" + str(ctx.harness["_playbook"]))
         if ctx.harness.get("_skill_doc"):
-            parts.append("## Skill instructions\n" + str(ctx.harness["_skill_doc"]))
+            parts.append(f"## {prompts.SKILL_DOC}\n" + str(ctx.harness["_skill_doc"]))
         return "\n\n".join(parts)
 
     def tools_for(self, task: str, ctx: "Ctx") -> list["Tool"]:
@@ -274,8 +281,7 @@ class Agent:
     def delegate(self, op: Op, env: dict[str, Any], ctx: "Ctx") -> Any:
         sub = as_text(render(op.task, env)).strip()
         parent_task = as_text(env.get("task", ""))
-        if ctx.depth >= int(ctx.h("max_depth", 1)) or (similarity(sub, parent_task) > 0.92 and
-                                                         op.meta.get("mode") != "loop"):
+        if ctx.depth >= int(ctx.h("max_depth", 1)) or (restates(sub, parent_task) and op.meta.get("mode") != "loop"):
             why = ("the depth limit is reached" if ctx.depth >= int(ctx.h("max_depth", 1))
                    else "a sub-agent may not receive its parent's task unchanged")
             ctx.emit("agent.inline", reason=why)
@@ -401,7 +407,8 @@ class Agent:
         return score, issues, output
 
     # == recording and crystallization ==============================================================================
-    def record(self, task: str, ctx: "Ctx", result: Result, outcome: Outcome, chosen: Skill | None) -> None:
+    def record(self, task: str, ctx: "Ctx", result: Result, outcome: Outcome, chosen: Skill | None, *,
+               replaced: str | None = None) -> None:
         e = self.engine
         ok = result.ok and (result.score is None or result.score >= 0.5)
         e.cases.add(ctx.run_id, task, result.task_type, summary=summarize(outcome),
@@ -423,19 +430,34 @@ class Agent:
         learn = e.workspace.config["learn"]
         if (chosen is None and ok and learn.get("auto_skills", True) and result.score is not None
                 and result.score >= float(learn.get("crystallize_min_score", 0.7))):
-            result.created_skill = self.crystallize(task, ctx, result, outcome)
+            result.created_skill = self.crystallize(task, ctx, result, outcome, replaces=replaced)
         if ctx.depth == 0 and e.workspace.config.get("memory", {}).get("episodes", True):
             e.remember_episode(task, result)
 
-    def crystallize(self, task: str, ctx: "Ctx", result: Result, outcome: Outcome) -> str | None:
-        """A verified new graph becomes a provisional skill (promoted after it succeeds again)."""
+    def crystallize(self, task: str, ctx: "Ctx", result: Result, outcome: Outcome, *,
+                    replaces: str | None = None) -> str | None:
+        """A verified new graph becomes a provisional skill (promoted after it succeeds again).
+
+        When the graph solved a task that the skill ``replaces`` had just failed, it becomes that skill's next
+        version instead of a second skill: the method evolves under its name, and the old version stays one
+        rollback away. A graph for a task an existing skill already covers (relevance ≥ 0.8) adds nothing."""
         e = self.engine
         template = _template(outcome) if result.mode == "plan" else _loop_template(outcome)
         if template is None:
             return None
-        near = e.skills.select(task, k=1)
-        if near and near[0][1] >= 0.8:
-            ctx.emit("skill.exists", skill=near[0][0].name)
+        old = e.skills.get(replaces) if replaces else None
+        if old is not None and old.status != "retired":
+            examples = [t for t in old.stats.get("examples") or [] if t != task][-9:] + [clip(task, 300)]
+            doc = (f"Refined after version {old.version} failed on: {clip(task, 200)}\n\n"  # not the failed method's doc
+                   f"```\n{template.summary()}\n```")
+            new = e.skills.add(old.name, template, description=old.description, doc=doc, status="provisional",
+                               source=ctx.run_id, refines=True,
+                               meta={"model": e.model_name(), "task_type": result.task_type, "examples": examples})
+            ctx.emit("skill.refined", skill=old.name, version=new.version, ops=len(template.ops))
+            return old.name
+        near = [s for s, _, relevance in e.skills.match(task, k=3) if relevance >= 0.8]
+        if near:
+            ctx.emit("skill.exists", skill=near[0].name)
             return None
         info: dict[str, Any] = {}
         if not ctx.offline("distill"):
@@ -451,6 +473,14 @@ class Agent:
                                               "examples": [clip(task, 300)]})
         ctx.emit("skill.created", skill=name, ops=len(template.ops))
         return name
+
+
+def restates(sub: str, task: str) -> bool:
+    """Whether a sub-task merely restates its parent's task: the same words in the same order, at most about
+    one word in ten changed. Overlap of stemmed word sets is too coarse for this: "the founding year of X" is a
+    narrower task than "the founder and the founding year of X", yet every stem of each is in the other."""
+    a, b = re.findall(r"\w+", sub.lower()), re.findall(r"\w+", task.lower())
+    return bool(a and b) and difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() >= 0.9
 
 
 def _verdict(v: Any) -> tuple[bool, float, list[str]]:
@@ -488,12 +518,31 @@ def _template(outcome: Outcome) -> SkillGraph | None:
             continue
         keep.add(node)
         stack.extend(g.preds(node, ("data", "cond")))
-    if len(keep) < 2:
+    if not keep or (len(keep) == 1 and not _one_step_method(g.op(g.output))):  # type: ignore[arg-type]
         return None
     order = [i for i in g.topo() if i in keep]
     ops = [dataclasses.replace(g.op(i)) for i in order]  # type: ignore[arg-type]
     edges = [dataclasses.replace(ed) for ed in g.edges if ed.src in keep and ed.dst in keep and ed.kind in ("data", "cond")]
-    return SkillGraph(ops, edges, g.output).normalize()
+    template = SkillGraph(ops, edges, g.output).normalize()
+    return template if reads_input(template) else None
+
+
+def _one_step_method(op: Op) -> bool:
+    """A single model call is a method worth keeping when its instruction says more than the task does
+    ("Summarize these notes in one line that starts with 'Summary:': {{task}}"), not when it is the task
+    itself ("{{task}}", "Answer: {{task}}")."""
+    return op.kind == "llm" and len(tokenize(REF.sub(" ", op.prompt or ""))) >= 3
+
+
+def reads_input(graph: SkillGraph) -> bool:
+    """Whether a graph reads its input: ``{{task}}``, ``{{inputs}}`` or an input by name. A plan that wrote this
+    task's particulars into its steps ("Who founded Acme Corp?") would answer the same thing for every task,
+    so it must not become a skill."""
+    ids = {o.id for o in graph.ops}
+    names: set[str] = set()
+    for op in graph.ops:
+        names |= refs(dataclasses.asdict(op))
+    return any(n not in ids and n not in ("nodes", "error", "item", "index") for n in names)
 
 
 def _loop_template(outcome: Outcome) -> SkillGraph | None:

@@ -22,6 +22,10 @@ def _block(title: str, body: str) -> str:
     return f"## {title}\n{body}\n" if body else ""
 
 
+# a skill's documentation travels with its versions, while an edit changes one step's instruction: the step wins
+SKILL_DOC = "Skill instructions (where a step's own instruction differs, the step's is newer: follow it)"
+
+
 def context_blocks(playbook: str = "", cases: str = "", skills: str = "", memory: str = "",
                    skill_doc: str = "") -> str:
     return "".join([
@@ -29,7 +33,7 @@ def context_blocks(playbook: str = "", cases: str = "", skills: str = "", memory
         _block("Similar past tasks", cases),
         _block("Known skills (call by name with kind 'skill')", skills),
         _block("Relevant memory (from the data graph)", memory),
-        _block("Skill instructions", skill_doc),
+        _block(SKILL_DOC, skill_doc),
     ])
 
 
@@ -273,6 +277,11 @@ def loop_system(context: str, depth: int, max_depth: int) -> str:
 def compact(transcript: str) -> str:
     return ("Summarise this agent transcript for the agent itself: the goal, what was done, every fact found "
             "(with file names, numbers, ids), what failed and what remains. Be dense; no preamble.\n\n" + transcript)
+
+
+# --- setup ------------------------------------------------------------------------------------------------
+
+PING = "This is a connectivity check from `neurograd doctor`. Reply with the single word: ok"
 
 
 def as_json(obj: Any) -> str:

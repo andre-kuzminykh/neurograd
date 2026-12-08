@@ -5,7 +5,7 @@ import pytest
 
 from neurograd.skills.expr import ExprError, evaluate, render, route, truthy
 from neurograd.skills.ir import Edge, Op, SkillGraph
-from neurograd.skills.library import SkillLibrary
+from neurograd.skills.library import SkillLibrary, instruction, same_instruction
 from neurograd.skills.ops import CodeOpError, CodeOps
 from neurograd.skills.runtime import OpError, Runtime
 from neurograd.store import Store
@@ -251,6 +251,40 @@ def test_library_rollback_and_human_verdict_replaces_count(tmp_path) -> None:
     assert (st["runs"], st["ok"], st["fail"]) == (1, 0, 1)
     assert st["by_model"]["m"] == {"runs": 1, "ok": 0}
     assert st["avg_score"] == 0.0
+
+
+def test_a_new_version_keeps_the_tasks_the_skill_solved(tmp_path) -> None:
+    """Regression: a version made by a feedback edit lost the tasks the skill had solved and matched only its
+    description, so the next similar task planned from scratch and crystallized a duplicate skill."""
+    lib = SkillLibrary(Store(tmp_path / "s.db"))
+    lib.add("s", graph(), description="Summarize meeting notes")
+    lib.record("s", 1, ok=True, task="Summarize the meeting notes about Acme")
+    v2 = lib.add("s", graph(), description="Summarize meeting notes", refines=True)
+    assert v2.stats["examples"] == ["Summarize the meeting notes about Acme"]
+    assert (v2.stats["runs"], v2.stats["ok"], v2.status) == (0, 0, "provisional")  # its record starts afresh
+    assert lib.select("Summarize the meeting notes about Gamma")[0][0].version == 2
+    v3 = lib.add("s", graph(), description="Summarize meeting notes", meta={"examples": ["own"]})
+    assert v3.stats["examples"] == ["own"]  # an explicit list wins
+
+
+def test_the_instruction_of_a_task_with_inline_input() -> None:
+    assert instruction("Summarize these meeting notes: Beta Ltd - signed two suppliers.") == "Summarize these meeting notes"
+    assert instruction("Translate to French:\nhello there") == "Translate to French"
+    for whole in ("Book a meeting at 14:00 with Bob", "Who founded Acme Corp?", "Answer this: 2+2",
+                  "Summarize these meeting notes:"):
+        assert instruction(whole) == ""  # a clock, no colon, a one-word instruction, nothing after the colon
+    assert same_instruction("Summarize these meeting notes", "Summarize the meeting notes") == 1.0
+    assert same_instruction("Translate these meeting notes", "Summarize these meeting notes") == 0.0
+
+
+def test_a_proposed_skill_name_keeps_its_words(tmp_path) -> None:
+    """Regression (live run): the model proposed "count-file-lines-and-calc" and the slug dropped "and"."""
+    lib = SkillLibrary(Store(tmp_path / "s.db"))
+    assert lib.unique_name("count-file-lines-and-calc") == "count-file-lines-and-calc"
+    assert lib.unique_name("Count-Lines") == "count-lines"
+    assert lib.unique_name("Summarize the notes about Acme, please") == "summarize-notes-acme"  # a task: slugged
+    lib.add("count-lines", graph(), description="d")
+    assert lib.unique_name("count-lines") == "count-lines-2"
 
 
 def test_reliability_is_per_model(tmp_path) -> None:
