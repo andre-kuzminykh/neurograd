@@ -5,9 +5,9 @@ libraries, learning from feedback through text, harness search, and agentic Grap
 took, where it lives in the code, what we did **not** take, and the sources themselves.
 
 **How this was compiled (December 2026).** We started from the research digests on
-[dataist.ai](https://dataist.ai) (about 70 on-topic articles out of 241) and checked every paper against its
-arXiv abstract, and the key mechanisms against the paper itself. **(d)** marks a claim found only in the
-dataist retelling and not checked against the paper. Numbers are the authors' own. **Most 2026 results are
+[dataist.ai](https://dataist.ai) (about 50 of its 241 research articles, read in full) and checked every paper
+against its arXiv abstract, and the key mechanisms against the paper itself. **(d)** marks a claim found only in
+the dataist retelling and not checked against the paper. Numbers are the authors' own. **Most 2026 results are
 single-lab preprints that nobody has replicated yet.** Treat them as hypotheses, as we do: they shape the
 defaults, and the learning gate decides what stays.
 
@@ -73,7 +73,8 @@ defaults, and the learning gate decides what stays.
 
 ## Next, from further reading
 
-In December 2026 we read another 207 articles from the dataist.ai digest. None of the items below is implemented.
+In December 2026 we read the remaining 207 pages of the dataist.ai digest: the other 191 research articles, plus
+16 pages in Russian only or in its technology and thoughts sections. None of the items below is implemented.
 They are ranked by how directly they apply to Neurograd. (d) marks a figure that appears only in the digest's
 retelling, not in the paper.
 

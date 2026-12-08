@@ -46,6 +46,7 @@ Found by the new end-to-end journeys and by live runs with a real model answerin
   scripted OpenAI- and Anthropic-compatible model server. MCP servers and HTTP APIs run as real processes and
   endpoints.
 * `tests/e2e/relay_llm.py`: live runs, in which a person or a coding agent answers each model request.
+* `docs/RESEARCH.md`: what reading the rest of the dataist.ai digest suggests next. None of it is implemented yet.
 
 ## 0.1.0 — 2026-12-08
 
