@@ -1,0 +1,288 @@
+"""Every prompt the engine sends, in one place.
+
+Each model call names its *purpose* (``plan``, ``verify``, ``gradient`` …). The purpose is never sent to
+a provider: it labels the call in the trace, lets tests script a model by purpose, and marks which
+prompts a future optimizer may tune. Prompts ask for JSON where the engine must parse an answer and
+always tell the model to answer in the language of the task.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any, Iterable
+
+BASE = (
+    "You are part of Neuronium, an open-source engine for self-improving agents. "
+    "Answer in the language of the task. Be concrete and complete. Use only facts from the task, the "
+    "provided context and tool results; when something needed is missing, say so instead of inventing it."
+)
+
+
+def _block(title: str, body: str) -> str:
+    body = (body or "").strip()
+    return f"## {title}\n{body}\n" if body else ""
+
+
+# a skill's documentation travels with its versions, while an edit changes one step's instruction: the step wins
+SKILL_DOC = "Skill instructions (where a step's own instruction differs, the step's is newer: follow it)"
+
+
+def context_blocks(playbook: str = "", cases: str = "", skills: str = "", memory: str = "",
+                   skill_doc: str = "") -> str:
+    return "".join([
+        _block("Playbook (lessons learned; cite ids you follow as [pb-…])", playbook),
+        _block("Similar past tasks", cases),
+        _block("Known skills (call by name with kind 'skill')", skills),
+        _block("Relevant memory (from the data graph)", memory),
+        _block(SKILL_DOC, skill_doc),
+    ])
+
+
+# --- planning: a task becomes a graph of operations ------------------------------------------------------
+
+PLAN_SCHEMA = """{
+  "steps": [
+    {"id": "s1", "kind": "llm",   "name": "short label", "prompt": "instruction; may use {{task}} and {{s0}}", "after": []},
+    {"id": "s2", "kind": "tool",  "name": "...", "tool": "<tool name>", "args": {"param": "value or {{s1}}"}, "after": ["s1"]},
+    {"id": "s3", "kind": "code",  "name": "...", "code": "<code op>", "args": {"text": "{{s2}}"}, "after": ["s2"]},
+    {"id": "s4", "kind": "skill", "name": "...", "skill": "<skill name>", "inputs": {"task": "{{task}}"}, "after": []},
+    {"id": "s5", "kind": "agent", "name": "...", "task": "a self-contained sub-task for a sub-agent",
+     "context": "only what the sub-agent needs to know", "tools": ["tool names it may use"],
+     "check": "how its result will be judged (a postcondition)", "after": []}
+  ],
+  "output": "id of the step whose result is the final answer"
+}"""
+
+
+def plan(task: str, *, context: str, tools: str, code_ops: str, depth: int, max_depth: int,
+         max_ops: int) -> tuple[str, str]:
+    can_delegate = depth < max_depth
+    system = BASE + (
+        "\n\nYou are the PLANNER. Turn the task into a small graph of operations. Operation kinds:\n"
+        "- llm: one reasoning step by a model (analysis, writing, deciding, summarising);\n"
+        "- tool: one call of an available tool (files, MCP servers, HTTP APIs, the data graph);\n"
+        "- code: one deterministic code operation from the list below;\n"
+        "- skill: call a known skill by name — prefer a matching skill over re-inventing it;\n"
+        + ("- agent: delegate a self-contained sub-task that itself needs several steps to a NEW sub-agent "
+           "(it plans and executes its own graph recursively). Give it curated context, the tools it may use "
+           "and a check its result must pass. Delegate only genuinely complex, independent parts that can run "
+           "in parallel; never delegate the whole task unchanged; do simple or sequential work yourself.\n"
+           if can_delegate else
+           "- (delegation to sub-agents is not available at this depth: make every step llm, tool, code or skill)\n")
+        + f"\nRules: at most {max_ops} steps; independent steps must not depend on each other (they run in "
+        "parallel); refer to an earlier step's result as {{sN}} and to the task as {{task}}; the output step "
+        "must produce the final answer for the user; use tools for facts you do not have. "
+        "Return ONLY JSON in this shape:\n" + PLAN_SCHEMA
+    )
+    user = (
+        f"Task:\n{task}\n\n{context}"
+        + _block("Available tools", tools)
+        + _block("Available code ops", code_ops)
+        + f"\nRecursion depth: {depth} of {max_depth}."
+    )
+    return system, user
+
+
+def plan_fix(problems: Iterable[str], previous: str) -> str:
+    listed = "\n".join(f"- {p}" for p in problems)
+    return (f"The plan you returned is not valid:\n{listed}\n\nReturn a corrected plan as JSON only. "
+            f"Previous plan:\n{previous}")
+
+
+def repair(task: str, graph: str, failed: str, error: str, edits_left: int) -> tuple[str, str]:
+    system = BASE + (
+        "\n\nYou are the REPAIRER. A step of a running plan failed. Decide the smallest change that lets the "
+        "plan reach the goal. Return ONLY JSON: {\"action\": \"retry\"|\"replace\"|\"replan\"|\"give_up\", "
+        "\"step\": {<replacement step in the planner's step format, same id>}, \"why\": \"one sentence\"}. "
+        "Use 'replace' to swap the failed step for a different tool, code op or llm step; 'retry' only when the "
+        "error looks transient; 'replan' when the remaining plan is wrong; 'give_up' when the goal cannot be met."
+    )
+    user = (f"Task:\n{task}\n\nPlan state:\n{graph}\n\nFailed step:\n{failed}\n\nError:\n{error}\n\n"
+            f"Edits left: {edits_left}.")
+    return system, user
+
+
+def replan(task: str, done: str, failure: str) -> str:
+    return (f"Re-plan the REMAINING work for this task. Steps already done and their results:\n{done}\n\n"
+            f"What went wrong:\n{failure}\n\nDo not redo finished steps; reference their results as text in "
+            f"prompts if needed.\n\nTask:\n{task}")
+
+
+# --- verification and refinement -------------------------------------------------------------------------
+
+def verify(task: str, output: str, checks: str = "") -> tuple[str, str]:
+    system = BASE + (
+        "\n\nYou are the VERIFIER. Judge strictly whether the result fully accomplishes the task. Return ONLY "
+        "JSON: {\"pass\": true|false, \"score\": 0.0-1.0, \"issues\": [\"concrete problem\", ...]}."
+    )
+    user = f"Task:\n{task}\n\nResult:\n{output}\n" + _block("Acceptance checks", checks)
+    return system, user
+
+
+def refine(task: str, output: str, issues: str) -> str:
+    return (f"Improve the result so that it fully accomplishes the task and fixes every issue.\n\nTask:\n{task}\n\n"
+            f"Current result:\n{output}\n\nIssues:\n{issues}\n\nReturn only the improved result.")
+
+
+# --- the reasoning graph (thoughts inside one llm operation) ---------------------------------------------
+
+def thought_generate(problem: str, i: int, k: int) -> str:
+    return (f"{problem}\n\nSolve this independently (attempt {i} of {k}); take a distinct approach from other "
+            "attempts. Reason briefly, then give the complete answer after a line 'ANSWER:'.")
+
+
+def thought_expand(problem: str, path: str, k: int) -> str:
+    return (f"Problem:\n{problem}\n\nReasoning so far:\n{path or '(none)'}\n\nPropose {k} different next "
+            "reasoning steps. Return ONLY JSON: {\"steps\": [\"...\", ...]}.")
+
+
+def thought_score(problem: str, thought: str) -> str:
+    return (f"Problem:\n{problem}\n\nCandidate:\n{thought}\n\nRate how correct and useful the candidate is "
+            "for solving the problem. Return ONLY JSON: {\"score\": 0-10, \"reason\": \"...\"}.")
+
+
+def thought_aggregate(problem: str, candidates: str) -> str:
+    return (f"Problem:\n{problem}\n\nCandidate solutions:\n{candidates}\n\nMerge them into one solution that keeps "
+            "every correct element and drops mistakes. Reason briefly, then give the final answer after 'ANSWER:'.")
+
+
+def thought_critique(problem: str, solution: str) -> str:
+    return (f"Problem:\n{problem}\n\nSolution:\n{solution}\n\nList concrete errors or gaps. If it is correct and "
+            "complete, reply exactly 'NO ISSUES'.")
+
+
+def thought_refine(problem: str, solution: str, critique: str) -> str:
+    return (f"Problem:\n{problem}\n\nSolution:\n{solution}\n\nCritique:\n{critique}\n\nRewrite the solution fixing "
+            "every point. Give the final answer after 'ANSWER:'.")
+
+
+def thought_final(problem: str, path: str) -> str:
+    return (f"Problem:\n{problem}\n\nReasoning:\n{path}\n\nUsing this reasoning, give the complete final answer "
+            "after 'ANSWER:'.")
+
+
+def cot(problem: str) -> str:
+    return f"{problem}\n\nThink step by step, then give the complete final answer after a line 'ANSWER:'."
+
+
+# --- the data graph ----------------------------------------------------------------------------------------
+
+def extract(text: str) -> tuple[str, str]:
+    system = BASE + (
+        "\n\nExtract a knowledge graph from the text. Return ONLY JSON: {\"entities\": [{\"name\": \"...\", "
+        "\"type\": \"person|organization|place|product|concept|event|other\", \"description\": \"...\"}], "
+        "\"relations\": [{\"source\": \"entity name\", \"relation\": \"verb_phrase\", \"target\": \"entity name\"}]}."
+        " Use the names exactly as they appear; at most 15 entities."
+    )
+    return system, f"Text:\n{text}"
+
+
+def rag_plan(question: str) -> str:
+    return (f"Question:\n{question}\n\nBreak it into at most 3 search queries that together find the evidence "
+            "needed (entities, facts, definitions). Return ONLY JSON: {\"queries\": [\"...\"]}.")
+
+
+def rag_judge(question: str, evidence: str) -> str:
+    return (f"Question:\n{question}\n\nEvidence found so far:\n{evidence}\n\nIs this evidence sufficient to answer "
+            "fully and correctly? Return ONLY JSON: {\"sufficient\": true|false, \"missing\": \"what is missing\", "
+            "\"next_queries\": [\"query\", ...]}.")
+
+
+def rag_answer(question: str, evidence: str) -> tuple[str, str]:
+    system = BASE + (
+        "\n\nAnswer the question using ONLY the numbered evidence. Put a citation like [1] or [2][3] after every "
+        "sentence that states a fact. If the evidence does not contain the answer, say that it was not found "
+        "in memory and what is missing."
+    )
+    return system, f"Question:\n{question}\n\nEvidence:\n{evidence}"
+
+
+# --- learning: gradients through the graph -----------------------------------------------------------------
+
+def gradient(task: str, op: str, op_input: str, op_output: str, downstream: str) -> tuple[str, str]:
+    system = BASE + (
+        "\n\nYou compute a TEXTUAL GRADIENT for one operation of an agent's executed graph. Given feedback on "
+        "what came after it, say how this operation's own output should have been different, and how much this "
+        "operation is to blame. Return ONLY JSON: {\"blame\": 0.0-1.0, \"gradient\": \"concrete change to this "
+        "operation's output or instructions\"}. If the operation was fine, blame 0 and gradient ''."
+    )
+    user = (f"Overall task:\n{task}\n\nOperation:\n{op}\n\nIts input:\n{op_input}\n\nIts output:\n{op_output}\n\n"
+            f"Feedback from downstream:\n{downstream}")
+    return system, user
+
+
+def update(param: str, gradients: str, max_rules: int, rejected: str = "") -> tuple[str, str]:
+    system = BASE + (
+        "\n\nYou are the OPTIMIZER. Improve an instruction (a learnable parameter of an agent) using the textual "
+        "gradients. Make ONE small, bounded edit (add, delete or replace a sentence) that addresses them; keep "
+        f"everything that still holds; never exceed {max_rules} added rules; never copy a task's specific answer "
+        "into the instruction. Return ONLY JSON: {\"text\": \"the improved instruction\", "
+        "\"change\": \"one sentence describing the edit\"}."
+    )
+    user = f"Current instruction:\n{param}\n\nGradients:\n{gradients}"
+    if rejected:
+        user += f"\n\nEdits already tried and rejected by validation (do not repeat them):\n{rejected}"
+    return system, user
+
+
+def diagnose(task: str, graph: str, output: str, feedback: str) -> tuple[str, str]:
+    system = BASE + (
+        "\n\nYou are the DEBUGGER. A run of an agent's graph of operations received the feedback below. Find the "
+        "single operation whose output CAUSED the problem (not merely where it surfaced). Return ONLY JSON: "
+        "{\"step\": \"op id\", \"evidence\": \"what in the trace shows it\", \"argument\": \"why fixing this "
+        "step fixes the outcome\", \"edit\": {\"target\": \"prompt|plan|tool|playbook\", \"text\": \"one "
+        "concrete change\"}}."
+    )
+    user = (f"Task:\n{task}\n\nExecuted graph (each operation with its input and output):\n{graph}\n\n"
+            f"Final output:\n{output}\n\nFeedback:\n{feedback}")
+    return system, user
+
+
+def judge(task: str, output: str, criteria: str) -> tuple[str, str]:
+    system = BASE + (
+        "\n\nYou are an EVALUATOR. Judge the result only against the criteria. Return ONLY JSON: "
+        "{\"pass\": true|false, \"score\": 0.0-1.0, \"reason\": \"one sentence\"}."
+    )
+    return system, f"Task:\n{task}\n\nResult:\n{output}\n\nCriteria:\n{criteria}"
+
+
+def reflect(task: str, outcome: str, feedback: str, trace: str) -> tuple[str, str]:
+    system = BASE + (
+        "\n\nYou are the REFLECTOR. From one run and its feedback, extract at most 3 reusable lessons for future "
+        "tasks of this kind — specific, actionable, not about this task's exact content. Return ONLY JSON: "
+        "{\"lessons\": [{\"section\": \"strategy|pitfall|tool|format\", \"text\": \"...\"}]}."
+    )
+    user = f"Task:\n{task}\n\nOutcome:\n{outcome}\n\nFeedback:\n{feedback}\n\nTrace:\n{trace}"
+    return system, user
+
+
+def distill(task: str, graph: str, output: str) -> tuple[str, str]:
+    system = BASE + (
+        "\n\nA plan just succeeded. Describe it as a reusable SKILL. Return ONLY JSON: {\"name\": "
+        "\"kebab-case-name\", \"description\": \"one sentence: what it does and when to use it\", \"doc\": "
+        "\"short procedure and pitfalls, markdown\"}."
+    )
+    return system, f"Task:\n{task}\n\nExecuted graph:\n{graph}\n\nResult:\n{output}"
+
+
+# --- the tool loop -------------------------------------------------------------------------------------------
+
+def loop_system(context: str, depth: int, max_depth: int) -> str:
+    deleg = ("You may call 'delegate' to hand a self-contained sub-task to a new sub-agent with its own context."
+             if depth < max_depth else "Delegation is not available at this depth.")
+    return (BASE + "\n\nYou work on the task by calling tools in a loop until it is done. Call several read-only "
+            f"tools at once when they are independent. {deleg} When the task is complete, reply with the final "
+            "answer and no tool calls.\n\n" + context)
+
+
+def compact(transcript: str) -> str:
+    return ("Summarise this agent transcript for the agent itself: the goal, what was done, every fact found "
+            "(with file names, numbers, ids), what failed and what remains. Be dense; no preamble.\n\n" + transcript)
+
+
+# --- setup ------------------------------------------------------------------------------------------------
+
+PING = "This is a connectivity check from `neuronium doctor`. Reply with the single word: ok"
+
+
+def as_json(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, indent=1, default=str)

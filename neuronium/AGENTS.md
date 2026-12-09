@@ -1,0 +1,87 @@
+# Contributing to Neuronium
+
+This guide is for people and coding agents alike. Read it before changing anything; then read
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Neuronium is one framework of the Neurograd family: the
+family-wide rules are in [the root AGENTS.md](../AGENTS.md), and they win where the two differ.
+
+## Ground rules
+
+1. **Standard library only** at runtime. A new dependency needs a strong reason and must be an optional extra
+   (like `pdf`). The CLI and the whole test suite run with none.
+2. **Offline and deterministic by default.** Tests never touch the network or a real model:
+   * use `ScriptedModel` (answers per *purpose*) and the `make_engine` fixture;
+   * `tests/conftest.py` strips the live environment variables, so a key on your machine cannot turn tests into
+     API calls;
+   * local servers in tests (HTTP API, MCP subprocess) bind to `127.0.0.1` only.
+3. **Secrets live in environment variables only.** Never write a key into source, a config example, a test, a
+   trace or a commit. Configs name the variable (`api_key_env`, `${NAME}`).
+4. **Honest behaviour beats green output.**
+   * A run that did not work fails and says why.
+   * An offline stand-in says it is one.
+   * A check that could not run is never counted as passed.
+   * A document never claims more than the code does: if a feature is partial, write the gap down (see
+     [docs/RESEARCH.md](docs/RESEARCH.md)).
+5. **Every bug gets a regression test** whose docstring starts with `Regression:` and says what went wrong.
+6. **Prompts live in `src/neuronium/prompts.py`.** Every model call names a purpose; a new purpose needs a role
+   mapping in `models/router.py` if it is not a `worker` call.
+7. **Learned changes go through proposals.** Nothing learnable (skills, playbook, evals, harness) is changed
+   outside the learner's proposal → gate → versioned commit path, except by an explicit person-facing command.
+   The learner must never edit eval cases or gate code.
+8. **Neuronium imports no other framework.** Syntropy, Pygmalion and the frameworks to come plug in through the
+   contracts in [`../contracts/`](../contracts/) and the protocols in `neuronium/plugins.py`; Neuronium must run,
+   and its tests must pass, with none of them installed.
+9. **A person's decision is a journal entry.** Accepting, rejecting, editing, redoing, approving or rolling
+   back anything writes an append-only entry in the decision journal (`neuronium/journal.py`); nothing edits or
+   deletes one. The journal is the one format every framework of the family reads.
+
+## Layout
+
+```
+src/neuronium/
+  engine.py        the facade every surface uses
+  cli.py           the command line
+  serve/           HTTP API (http.py) and MCP server (mcp_server.py)
+  agent/           recursive agent (plan mode) and tool loop
+  skills/          IR, runtime, expressions, code ops, library
+  reason/          reasoning graphs inside llm ops
+  data/            data graph, ingestion, search, agentic GraphRAG
+  learn/           feedback, playbook, cases, evals, backward pass, learner, self-harness
+  models/          offline/scripted models, OpenAI-compatible and Anthropic adapters, router, embeddings
+  tools/           registry, permission policy, built-ins, MCP client, HTTP API tools
+  store.py events.py runctx.py workspace.py prompts.py util.py
+tests/             one file per area; conftest.py has the fixtures, scripts.py shared scripted answers
+  e2e/             user journeys through the real surfaces (CLI, HTTP API, MCP server) as subprocesses,
+                   against fake_llm.py: an OpenAI- and Anthropic-compatible scripted model on 127.0.0.1
+docs/              ARCHITECTURE, API, RESEARCH
+examples/          flows, an eval suite and a config (all checked by tests/test_cli.py)
+```
+
+## Before you push
+
+```bash
+cd neuronium                        # this framework's folder
+pip install -e '.[dev]'
+python -m pytest -q                 # the whole suite in well under a minute, fully offline
+```
+
+* **The e2e journeys** (`tests/e2e/`) run `python -m neuronium` as a user does, with the model behind a real
+  socket. `fake_llm.py` recognizes each prompt by text quoted from `src/neuronium/prompts.py` and answers it
+  deterministically; a prompt it does not recognize fails the test. So a change to a prompt's wording needs
+  the matching marker in `fake_llm.py` changed with it.
+* **A live run** puts a real answerer behind the same API: `tests/e2e/relay_llm.py` writes each model request
+  to a folder and waits for the answer, which a person or a coding agent writes (see its docstring). It is slow
+  and not for CI, but it is how to see what a real model does with the prompts, and it has found bugs the
+  scripted journeys could not.
+
+* Add tests for what you change, at the level that proves it: a unit test for the runtime, the IR or a parser;
+  an engine-level test with `make_engine` and a scripted model for agent and learning behaviour; a CLI or HTTP
+  test for anything a user or a UI sees.
+* If you change an HTTP route or its shape, update [docs/API.md](docs/API.md) and `tests/test_http.py` in the
+  same change. The commercial UI and third-party clients depend on that contract.
+* If you change behaviour that a document describes, update the document in the same change.
+* Add a line to [CHANGELOG.md](CHANGELOG.md) for anything a user would notice.
+
+## Commits and pull requests
+
+Small, focused commits with messages that say *why*. One topic per pull request; the description says what
+changed, how it was tested, and any gap you knowingly left.

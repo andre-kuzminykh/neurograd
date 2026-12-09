@@ -1,0 +1,146 @@
+"""Text utilities, the safe calculator, permissions, the store and the workspace."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from neuronium.events import Budget, BudgetExceeded
+from neuronium.store import Store
+from neuronium.tools.builtin import confine, safe_eval_math
+from neuronium.tools.base import ToolError
+from neuronium.tools.policy import Policy
+from neuronium.util import _stem, clip, extract_json, head_tail, similarity, slugify, tokenize
+from neuronium.workspace import Workspace
+
+
+@pytest.mark.parametrize("a,b", [("studies", "study"), ("studied", "study"), ("graphs", "graph"),
+                                 ("founded", "founder"), ("ромашку", "ромашка"), ("иваном", "иван"),
+                                 ("петровым", "петров"), ("компании", "компания")])
+def test_stemmer_merges_inflections(a: str, b: str) -> None:
+    assert _stem(a) == _stem(b)
+
+
+def test_stemmer_keeps_short_and_double_s_words() -> None:
+    assert _stem("class") == "class"
+    assert _stem("2026") == "2026"
+
+
+def test_similarity_and_tokens() -> None:
+    assert similarity("apples, pears, plums", "plums, pears and apples") == 1.0
+    assert similarity("the cat sat", "a dog ran") == 0.0
+    assert tokenize("The QUICK brown foxes!") == ["quick", "brown", "foxes"]
+
+
+def test_extract_json_from_prose_and_fences() -> None:
+    assert extract_json('Sure:\n```json\n{"a": [1, 2]}\n```\nthanks') == {"a": [1, 2]}
+    assert extract_json('before {"b": {"c": 1}} after') == {"b": {"c": 1}}
+    with pytest.raises(ValueError):
+        extract_json("no json here")
+
+
+def test_text_helpers() -> None:
+    assert clip("abcdef", 4) == "abc…"
+    assert "cut" in head_tail("a" * 100, 20)
+    assert slugify("Describe each item!") == "describe-each-item"
+
+
+def test_calculator_is_exact_and_safe() -> None:
+    assert safe_eval_math("2**10 + sqrt(16)") == 1028
+    assert safe_eval_math("7 // 2") == 3
+    for bad in ('__import__("os")', "().__class__", "open('x')", "10**100000"):
+        with pytest.raises(ToolError):
+            safe_eval_math(bad)
+
+
+def test_confine_rejects_escapes(tmp_path) -> None:
+    (tmp_path / "a.txt").write_text("x")
+    assert confine(tmp_path, "a.txt") == (tmp_path / "a.txt").resolve()
+    for bad in ("../outside", "/etc/passwd"):
+        with pytest.raises(ToolError):
+            confine(tmp_path, bad)
+
+
+def test_policy_modes_and_rules() -> None:
+    ask = Policy("ask", allow=["fs_write:docs/*"], deny=["shell:rm *"])
+    assert ask.check("fs_read", "read", {"path": "x"}) == "allow"
+    assert ask.check("remember", "internal", {}) == "allow"
+    assert ask.check("fs_write", "write", {"path": "docs/a.md"}) == "allow"
+    assert ask.check("fs_write", "write", {"path": "src/a.py"}) == "ask"
+    assert ask.check("shell", "exec", {"command": "rm -rf /"}) == "deny"
+    assert Policy("auto").check("shell", "exec", {"command": "ls"}) == "allow"
+    assert Policy("auto", deny=["shell"]).check("shell", "exec", {}) == "deny"
+    assert Policy("read-only").check("fs_write", "write", {}) == "deny"
+    with pytest.raises(ValueError):
+        Policy("yolo")
+
+
+def test_budget_stops_the_tree() -> None:
+    b = Budget(max_llm_calls=2, max_ops=10, max_seconds=60)
+    b.charge_llm()
+    b.charge_llm()
+    with pytest.raises(BudgetExceeded):
+        b.charge_llm()
+    c = Budget()
+    c.cancel("stop")
+    with pytest.raises(BudgetExceeded, match="stop"):
+        c.charge_op()
+
+
+def test_store_roundtrip_and_event_ids(tmp_path) -> None:
+    s = Store(tmp_path / "x.db")
+    first = s.insert("events", {"run_id": "r", "ts": "t", "type": "a", "node": None, "data": {"k": 1}})
+    second = s.insert("events", {"run_id": "r", "ts": "t", "type": "b", "node": None, "data": [1]})
+    assert second == first + 1
+    assert json.loads(s.one("SELECT data FROM events WHERE id=?", [first])["data"]) == {"k": 1}
+    with s.transaction():
+        s.set_meta("k", "v")
+    assert s.get_meta("k") == "v"
+    s.close()
+
+
+def test_workspace_init_find_and_secrets(tmp_path, monkeypatch) -> None:
+    ws = Workspace.init(tmp_path)
+    assert (tmp_path / ".neuronium" / "config.json").exists()
+    assert "neuronium.db" in (tmp_path / ".neuronium" / ".gitignore").read_text()
+    sub = tmp_path / "a" / "b"
+    sub.mkdir(parents=True)
+    found = Workspace.find(sub, env={})
+    assert found.home == ws.home and found.project_root == tmp_path.resolve()
+    found.set("harness.max_depth", 2)
+    assert Workspace.find(sub, env={}).config["harness"]["max_depth"] == 2
+    over = Workspace.find(sub, env={"NEURONIUM_MODEL": "m", "KEY": "v"})
+    assert over.config["model"]["name"] == "m"
+    assert over.secret("KEY") == "v" and over.secret("MISSING") == ""
+    assert over.expand("Bearer ${KEY}") == "Bearer v"
+
+
+def test_legacy_workspace_and_variables_still_work(tmp_path) -> None:
+    """The engine was called Neurograd before it became Neuronium: an existing ``.neurograd/`` folder, its
+    ``neurograd.db`` and the ``NEUROGRAD_*`` variables are still honoured, and the new names win."""
+    legacy = tmp_path / "proj" / ".neurograd"
+    legacy.mkdir(parents=True)
+    (legacy / "neurograd.db").write_bytes(b"")
+    nested = tmp_path / "proj" / "src"
+    nested.mkdir()
+    ws = Workspace.find(nested, env={"NEUROGRAD_MODEL": "old-name", "NEUROGRAD_API_KEY": "k1"})
+    assert ws.home == legacy and ws.db_path.name == "neurograd.db"
+    assert ws.config["model"]["name"] == "old-name"
+    assert ws.secret("NEURONIUM_API_KEY") == "k1"
+    both = Workspace.find(nested, env={"NEUROGRAD_MODEL": "old", "NEURONIUM_MODEL": "new"})
+    assert both.config["model"]["name"] == "new"
+    fresh = Workspace.init(tmp_path / "fresh")
+    assert fresh.home.name == ".neuronium" and fresh.db_path.name == "neuronium.db"
+
+
+def test_skill_md_with_the_legacy_graph_fence_imports(tmp_path) -> None:
+    """Regression: SKILL.md files exported before the rename use a ``neurograd-graph`` fence."""
+    from neuronium.skills.library import SkillLibrary
+
+    md = tmp_path / "old-skill" / "SKILL.md"
+    md.parent.mkdir()
+    md.write_text('---\nname: old-skill\ndescription: an old export\n---\n\nDoc.\n\n```neurograd-graph\n'
+                  '{"ops": [{"id": "s1", "kind": "llm", "prompt": "Say it: {{task}}"}], "edges": [], "output": "s1"}\n'
+                  '```\n', encoding="utf-8")
+    skill = SkillLibrary(Store()).import_md(md)
+    assert skill.graph["ops"][0]["prompt"] == "Say it: {{task}}" and "neurograd-graph" not in skill.doc

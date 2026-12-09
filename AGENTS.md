@@ -1,79 +1,49 @@
-# Contributing to Neurograd
+# The Neurograd family — working contract
 
-This guide is for people and coding agents alike. Read it before changing anything; then read
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Neurograd is a family of open frameworks for business work done by models and people together. Each framework
+lives in its own folder, with its own package, tests, documentation and release, so that it can be developed,
+published and moved out on its own. They work together only through shared **contracts**.
 
-## Ground rules
+| Folder | Framework | What it is for | State |
+|---|---|---|---|
+| [`neuronium/`](neuronium/) | **Neuronium** | the operating system: a skill graph of model and code calls searched by agentic GraphRAG, a typed data graph, acceptance checklists, the decision journal, gated self-improvement | implemented |
+| [`syntropy/`](syntropy/) | **Syntropy** | learning from people's corrections: prompt and few-shot compilers for API models, fine-tuning in a closed perimeter | contract and a reference few-shot compiler |
+| [`pygmalion/`](pygmalion/) | **Pygmalion** | synthetic personas that live in time, to pre-test results on a twin of the user | contract and a reference persona-time model |
+| — | six more | planned; each gets its own folder and this table's row when it starts | — |
 
-1. **Standard library only** at runtime. A new dependency needs a strong reason and must be an optional extra
-   (like `pdf`). The CLI and the whole test suite run with none.
-2. **Offline and deterministic by default.** Tests never touch the network or a real model:
-   * use `ScriptedModel` (answers per *purpose*) and the `make_engine` fixture;
-   * `tests/conftest.py` strips the live environment variables, so a key on your machine cannot turn tests into
-     API calls;
-   * local servers in tests (HTTP API, MCP subprocess) bind to `127.0.0.1` only.
-3. **Secrets live in environment variables only.** Never write a key into source, a config example, a test, a
-   trace or a commit. Configs name the variable (`api_key_env`, `${NAME}`).
-4. **Honest behaviour beats green output.**
-   * A run that did not work fails and says why.
-   * An offline stand-in says it is one.
-   * A check that could not run is never counted as passed.
-   * A document never claims more than the code does: if a feature is partial, write the gap down (see
-     [docs/RESEARCH.md](docs/RESEARCH.md)).
-5. **Every bug gets a regression test** whose docstring starts with `Regression:` and says what went wrong.
-6. **Prompts live in `neurograd/prompts.py`.** Every model call names a purpose; a new purpose needs a role
-   mapping in `models/router.py` if it is not a `worker` call.
-7. **Learned changes go through proposals.** Nothing learnable (skills, playbook, evals, harness) is changed
-   outside the learner's proposal → gate → versioned commit path, except by an explicit person-facing command.
-   The learner must never edit eval cases or gate code.
+Read the framework's own `AGENTS.md` before changing it. Neuronium's is
+[neuronium/AGENTS.md](neuronium/AGENTS.md).
 
-## Layout
+## Rules for the whole family
 
-```
-neurograd/
-  engine.py        the facade every surface uses
-  cli.py           the command line
-  serve/           HTTP API (http.py) and MCP server (mcp_server.py)
-  agent/           recursive agent (plan mode) and tool loop
-  skills/          IR, runtime, expressions, code ops, library
-  reason/          reasoning graphs inside llm ops
-  data/            data graph, ingestion, search, agentic GraphRAG
-  learn/           feedback, playbook, cases, evals, backward pass, learner, self-harness
-  models/          offline/scripted models, OpenAI-compatible and Anthropic adapters, router, embeddings
-  tools/           registry, permission policy, built-ins, MCP client, HTTP API tools
-  store.py events.py runctx.py workspace.py prompts.py util.py
-tests/             one file per area; conftest.py has the fixtures, scripts.py shared scripted answers
-  e2e/             user journeys through the real surfaces (CLI, HTTP API, MCP server) as subprocesses,
-                   against fake_llm.py: an OpenAI- and Anthropic-compatible scripted model on 127.0.0.1
-docs/              ARCHITECTURE, API, RESEARCH
-examples/          flows, an eval suite and a config (all checked by tests/test_cli.py)
-```
+1. **No framework imports another.** Integration goes through [`contracts/`](contracts/): versioned data formats
+   (the decision journal, the artifact manifest) and duck-typed protocols. Neuronium is the host: it defines the
+   plugin protocols and the gate every plugin artifact passes. A framework's tests pass with only that framework
+   installed.
+2. **Contracts are versioned and copied, not shared by import.** The canonical files are in `contracts/`; a
+   framework that reads a contract keeps a byte-identical copy in its package, and
+   [`integration/`](integration/) fails the build when a copy drifts. A breaking change gets a new version
+   (`journal/2`), never an edit of `journal/1`.
+3. **Each framework is publishable alone.** Its folder has its own `pyproject.toml`, `README.md`, `LICENSE`,
+   `NOTICE`, tests and changelog, and nothing in it reaches outside the folder except the contract copies.
+4. **Offline and deterministic by default; secrets in environment variables only; honest behaviour beats green
+   output.** The details are in each framework's `AGENTS.md`; they apply to all of them.
+5. **Synthetic data never trains synthetic.** Syntropy learns from real people's decisions and reference data,
+   not from Pygmalion's simulated verdicts (the one exception, a validated simulator reward inside a closed
+   perimeter, must be switched on explicitly and is labelled in the journal). Everything a plugin produces goes
+   live only through Neuronium's gate, which includes the security suite.
+6. **No personal data and no model identifiers** in code, docs, commits or pull requests.
 
 ## Before you push
 
+Run the suite of every framework you touched, from its folder, and the integration tests when a contract or a
+plugin protocol changed:
+
 ```bash
-pip install -e '.[dev]'
-python -m pytest -q                 # about 160 tests in under half a minute, fully offline
+cd neuronium && python -m pytest -q && cd ..
+cd syntropy && python -m pytest -q && cd ..
+cd pygmalion && python -m pytest -q && cd ..
+python -m pytest -q integration
 ```
 
-* **The e2e journeys** (`tests/e2e/`) run `python -m neurograd` as a user does, with the model behind a real
-  socket. `fake_llm.py` recognizes each prompt by text quoted from `neurograd/prompts.py` and answers it
-  deterministically; a prompt it does not recognize fails the test. So a change to a prompt's wording needs
-  the matching marker in `fake_llm.py` changed with it.
-* **A live run** puts a real answerer behind the same API: `tests/e2e/relay_llm.py` writes each model request
-  to a folder and waits for the answer, which a person or a coding agent writes (see its docstring). It is slow
-  and not for CI, but it is how to see what a real model does with the prompts, and it has found bugs the
-  scripted journeys could not.
-
-* Add tests for what you change, at the level that proves it: a unit test for the runtime, the IR or a parser;
-  an engine-level test with `make_engine` and a scripted model for agent and learning behaviour; a CLI or HTTP
-  test for anything a user or a UI sees.
-* If you change an HTTP route or its shape, update [docs/API.md](docs/API.md) and `tests/test_http.py` in the
-  same change. The commercial UI and third-party clients depend on that contract.
-* If you change behaviour that a document describes, update the document in the same change.
-* Add a line to [CHANGELOG.md](CHANGELOG.md) for anything a user would notice.
-
-## Commits and pull requests
-
-Small, focused commits with messages that say *why*. One topic per pull request; the description says what
-changed, how it was tested, and any gap you knowingly left.
+CI minutes are metered: CI is the gate, not the debugger.

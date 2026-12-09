@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "neuronium"
+dynamic = ["version"]
+description = "Neuronium: an open, self-improving operating system for business work. A skill graph of LLM and code calls searched by agentic GraphRAG, a typed data graph, binary acceptance checklists, a decision journal and gated learning. Offline by default, standard library only."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.10"
+authors = [{ name = "The Neurograd Authors" }]
+keywords = ["agents", "llm", "graphrag", "self-improving", "mcp", "workflow", "skills", "knowledge-graph", "business-os", "checklists"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = []
+
+[project.optional-dependencies]
+pdf = ["pypdf>=4"]
+dev = ["pytest>=7"]
+
+[project.scripts]
+neuronium = "neuronium.cli:main"
+nrn = "neuronium.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/andre-kuzminykh/neurograd"
+Issues = "https://github.com/andre-kuzminykh/neurograd/issues"
+
+[tool.setuptools.dynamic]
+version = { attr = "neuronium._version.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["neuronium*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

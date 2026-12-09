@@ -16,6 +16,7 @@ htmlcov/
 .ruff_cache/
 
 # a workspace holds what you ingested and every trace — never commit one
+.neuronium/
 .neurograd/
 *.db
 *.db-wal

@@ -1,0 +1,205 @@
+"""Learning from feedback: statistics, the backward pass, proposals and their gate, the harness bandit, evals."""
+from __future__ import annotations
+
+import pytest
+
+from neuronium.learn.harness import Harness, classify
+from neuronium.learn.memory import reward_of
+from neuronium.store import Store
+
+from scripts import LIST_SCRIPT, NO_EXPLORE
+
+LEARN_SCRIPT = {
+    **LIST_SCRIPT,
+    "diagnose": {"step": "s3", "evidence": "the list is not numbered", "argument": "the combine step formats it",
+                 "edit": {"target": "prompt", "text": "number the items"}},
+    "gradient": {"blame": 0.8, "gradient": "Number the items and keep every one."},
+    "reflect": {"lessons": [{"section": "format", "text": "Number the items in list answers."}]},
+    "update": {"text": "Combine into one numbered list, keeping every item: {{s2}}",
+               "change": "number and keep every item"},
+}
+
+
+@pytest.mark.parametrize("rating,expected", [("+", 1.0), ("-", 0.0), (5, 1.0), (1, 1.0), (2, 0.25), (3, 0.5), (-1, 0.0),
+                                             (0.25, 0.25), ("good", 1.0), ("bad", 0.0), (None, 0.5)])
+def test_ratings_become_rewards(rating, expected) -> None:
+    assert reward_of(rating) == expected
+
+
+def test_offline_feedback_adds_a_lesson_and_a_regression_case(engine) -> None:
+    r = engine.run("Summarize the plan")
+    fb = engine.feedback(r.run_id, "-", comment="always end with next steps")
+    kinds = {p["kind"]: p["status"] for p in fb["learn"]["proposals"]}
+    assert kinds == {"eval_add": "applied", "playbook_add": "applied"}
+    assert engine.playbook.list()[0]["text"] == "always end with next steps"
+    case = engine.evals.load("feedback")[0]
+    assert case["source"] == r.run_id and case["checks"][0]["type"] == "judge"
+    # the lesson is used by the next run, and the next verdict counts for it
+    r2 = engine.run("Summarize the roadmap")
+    ctx_ev = [ev for ev in engine.events.of_run(r2.run_id) if ev["type"] == "context"][0]
+    assert ctx_ev["data"]["playbook"]
+    engine.feedback(r2.run_id, "+")
+    assert engine.playbook.list()[0]["helpful"] == 1
+
+
+def test_a_correction_becomes_a_similarity_case(engine) -> None:
+    r = engine.run("Capital of France?")
+    engine.feedback(r.run_id, "-", correction="Paris")
+    case = engine.evals.load("feedback")[0]
+    assert case["checks"] == [{"type": "similar", "value": "Paris", "min": 0.5}]
+
+
+def test_feedback_can_wait_for_learn(engine) -> None:
+    r = engine.run("x")
+    out = engine.feedback(r.run_id, "-", comment="be specific", learn=False)
+    assert out["learn"] is None and engine.feedbacks.pending()
+    report = engine.learn()
+    assert report["feedback"] == 1 and not engine.feedbacks.pending()
+
+
+def test_the_backward_pass_edits_the_blamed_skill_step(make_engine) -> None:
+    e, model = make_engine(LEARN_SCRIPT, NO_EXPLORE)
+    e.run("apples, pears, plums")
+    r2 = e.run("apples, pears, plums")
+    assert r2.skill == "describe-list"
+    fb = e.feedback(r2.run_id, "-", comment="List is not numbered")
+    edits = [p for p in fb["learn"]["proposals"] if p["kind"] == "skill_edit"]
+    assert edits and edits[0]["target"] == "describe-list#s3" and edits[0]["status"] == "applied"
+    sk = e.skills.get("describe-list")
+    assert sk.version == 2 and sk.status == "provisional"
+    assert sk.skill_graph().op("s3").prompt.startswith("Combine into one numbered list")
+    # the verdict replaced the run's self-check: v1 counted a failure, not an extra run
+    v1 = e.skills.get("describe-list", 1).stats
+    assert (v1["runs"], v1["ok"], v1["fail"]) == (1, 0, 1)
+    # and the change is reversible
+    assert e.skills.rollback("describe-list").version == 1
+
+
+def test_the_gate_rejects_an_edit_that_regresses_an_eval(make_engine) -> None:
+    script = {**LEARN_SCRIPT, "update": {"text": "Merge everything: {{s2}}", "change": "shorter"}}
+    e, model = make_engine(script, NO_EXPLORE)
+    e.run("apples, pears, plums")
+    e.evals.add_case("lists", {"task": "kiwis, figs", "skill": "describe-list",
+                               "checks": [{"type": "contains", "value": "Combine"}]})
+    r2 = e.run("apples, pears, plums")
+    fb = e.feedback(r2.run_id, "-", comment="List is not numbered")
+    edit = next(p for p in fb["learn"]["proposals"] if p["kind"] == "skill_edit")
+    assert edit["status"] == "rejected" and "regressed" in edit["reason"]
+    assert e.skills.get("describe-list").version == 1  # nothing changed
+    stored = e.learner.get(edit["id"])
+    assert stored["gate"]["baseline"] == 1.0 and stored["gate"]["candidate"] == 0.0
+    # a person may still accept it — and the next optimizer call sees the rejected edit
+    assert e.learner.accept(edit["id"])["status"] == "applied"
+    assert e.skills.get("describe-list").version == 2
+
+
+def test_the_gate_accepts_an_edit_that_holds_the_evals(make_engine) -> None:
+    e, model = make_engine(LEARN_SCRIPT, NO_EXPLORE)
+    e.run("apples, pears, plums")
+    e.evals.add_case("lists", {"task": "kiwis, figs", "skill": "describe-list",
+                               "checks": [{"type": "contains", "value": "Combine"}]})
+    r2 = e.run("apples, pears, plums")
+    fb = e.feedback(r2.run_id, "-", comment="List is not numbered")
+    edit = next(p for p in fb["learn"]["proposals"] if p["kind"] == "skill_edit")
+    assert edit["status"] == "applied" and edit["reason"].startswith("validated")
+
+
+def test_an_edited_version_documents_its_edit_and_the_gate_judges_it_so(make_engine) -> None:
+    """Regression (live run): a version made by a feedback edit kept the old documentation ("one bullet per
+    fact") beside its new instruction ("one line"), shown to the model wherever it ran; and the gate judged the
+    candidate with no documentation at all, unlike the baseline and unlike production."""
+    e, model = make_engine(LEARN_SCRIPT, NO_EXPLORE)
+    e.run("apples, pears, plums")
+    e.evals.add_case("lists", {"task": "kiwis, figs", "skill": "describe-list",
+                               "checks": [{"type": "contains", "value": "Combine"}]})
+    r2 = e.run("apples, pears, plums")
+    model.calls.clear()
+    e.feedback(r2.run_id, "-", comment="List is not numbered")
+    v1, v2 = e.skills.get("describe-list", 1), e.skills.get("describe-list")
+    assert v2.version == 2 and v2.doc.startswith(v1.doc)
+    assert v2.doc.endswith(f"Changed after feedback on {r2.run_id} (step s3): number and keep every item")
+    judged = ["\n".join(m.content for m in c.messages) for c in model.calls]
+    candidate = [text for text in judged if "Combine into one numbered list" in text]  # the gate's candidate run
+    assert candidate and all("Changed after feedback on" in text for text in candidate)
+
+
+def test_manual_review_policy_keeps_changes_pending(engine) -> None:
+    engine.workspace.config["learn"]["no_eval"] = "manual"
+    r = engine.run("x")
+    fb = engine.feedback(r.run_id, "-", comment="be brief")
+    assert {p["status"] for p in fb["learn"]["proposals"]} == {"pending"}
+    pid = fb["learn"]["proposals"][0]["id"]
+    assert engine.learner.reject(pid)["status"] == "rejected"
+    with pytest.raises(ValueError):
+        engine.learner.accept(engine.learner.accept(fb["learn"]["proposals"][1]["id"])["id"])
+
+
+def test_a_good_rating_turns_a_run_into_a_skill(make_engine) -> None:
+    e, _ = make_engine({**LIST_SCRIPT, "verify": {"pass": True, "score": 0.6}}, NO_EXPLORE)
+    r = e.run("apples, pears, plums")
+    assert r.created_skill is None  # 0.6 is below crystallize_min_score
+    fb = e.feedback(r.run_id, "+")
+    assert any(p["kind"] == "skill_new" and p["status"] == "applied" for p in fb["learn"]["proposals"])
+    assert e.skills.get("describe-list") is not None
+
+
+def test_feedback_recurses_into_sub_agents(make_engine) -> None:
+    parent_plan = {"steps": [{"id": "a", "kind": "agent", "task": "Research {{task}} history"},
+                             {"id": "b", "kind": "llm", "prompt": "Write up {{a}}", "after": ["a"]}], "output": "b"}
+    child_plan = {"steps": [{"id": "c1", "kind": "llm", "prompt": "Facts about {{task}}"}], "output": "c1"}
+    e, model = make_engine({**LEARN_SCRIPT, "plan": [parent_plan, child_plan],
+                            "diagnose": {"step": "a", "evidence": "wrong facts", "argument": "research was off"}},
+                           {**NO_EXPLORE, "learn": {"auto_skills": False}})
+    r = e.run("Acme")
+    assert len(e.runs.children(r.run_id)) == 1
+    e.feedback(r.run_id, "-", comment="the dates are wrong")
+    assert model.purposes().count("diagnose") == 2  # the parent's diagnosis blamed 'a': the sub-agent's run is next
+
+
+def test_harness_bandit_explores_and_prunes(tmp_path) -> None:
+    h = Harness(Store(tmp_path / "h.db"), explore=True, min_pulls=5)
+    arm, config = h.choose("code")
+    assert config == {}
+    for _ in range(3):
+        h.reward(arm, 0.9)
+    child, child_cfg = h.choose("code")  # the 4th choice mutates one knob of a good parent
+    assert child != arm and len(child_cfg) == 1
+    for _ in range(5):
+        h.reward(child, 0.1)
+    assert h.get(child)["status"] == "retired" and h.get(arm)["status"] == "active"
+    assert h.best("code")["id"] == arm
+
+
+def test_harness_without_exploration_keeps_the_default(tmp_path) -> None:
+    h = Harness(Store(tmp_path / "h.db"), explore=False)
+    ids = set()
+    for _ in range(8):
+        a, _ = h.choose("general")
+        ids.add(a)
+        h.reward(a, 0.5)
+    assert len(ids) == 1
+
+
+def test_task_types() -> None:
+    assert classify("fix the failing python test") == "code"
+    assert classify("исправь баг в функции") == "code"
+    assert classify("Hello there") == "general"
+
+
+def test_eval_checks(engine) -> None:
+    case = {"task": "t", "checks": [{"type": "contains", "value": "Lisbon"}, {"type": "not_contains", "value": "Rome"},
+                                    {"type": "regex", "value": r"\d{4}"}, {"type": "min_len", "value": 5},
+                                    {"type": "json_field", "path": "city", "value": "Lisbon"},
+                                    {"type": "judge", "criteria": "polite"}]}
+    score, details = engine.evals.check(case, '{"city": "Lisbon", "year": 1999}')
+    assert score == 1.0 and details[-1]["ok"] is None and details[-1]["note"] == "skipped offline"
+    score, _ = engine.evals.check(case, '{"city": "Rome"}')
+    assert score < 0.5
+
+
+def test_eval_suite_runs_without_touching_memory(engine) -> None:
+    engine.evals.add_case("smoke", {"task": "Say hi", "checks": [{"type": "contains", "value": "offline"}]})
+    before = engine.cases.similar("Say hi")
+    report = engine.evals.run_suite("smoke")
+    assert report["score"] == 1.0 and report["cases"] == 1
+    assert engine.cases.similar("Say hi") == before  # eval runs are not remembered as experience

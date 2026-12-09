@@ -1,0 +1,6 @@
+Neuronium
+Copyright 2026 The Neurograd Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+It has no third-party runtime dependencies. The optional "pdf" extra installs pypdf,
+which is distributed under its own license.
