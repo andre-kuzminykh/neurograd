@@ -52,8 +52,13 @@ PLAN_SCHEMA = """{
      "context": "only what the sub-agent needs to know", "tools": ["tool names it may use"],
      "check": "how its result will be judged (a postcondition)", "after": []}
   ],
-  "output": "id of the step whose result is the final answer"
+  "output": "id of the step whose result is the final answer",
+  "more": false,
+  "remaining": "only when more is true: what is still left to do after these steps"
 }"""
+
+# an answer cut off at the output limit is asked to go on from there
+CONTINUE = "Continue exactly where you stopped. Do not repeat anything and do not start over."
 
 
 def plan(task: str, *, context: str, tools: str, code_ops: str, depth: int, max_depth: int,
@@ -74,9 +79,12 @@ def plan(task: str, *, context: str, tools: str, code_ops: str, depth: int, max_
            "in parallel; never delegate the whole task unchanged; do simple or sequential work yourself.\n"
            if can_delegate else
            "- (delegation to sub-agents is not available at this depth: make every step llm, tool, code or skill)\n")
-        + f"\nRules: at most {max_ops} steps; independent steps must not depend on each other (they run in "
-        "parallel); refer to an earlier step's result as {{sN}} and to the task as {{task}}; the output step "
-        "must produce the final answer for the user; use tools for facts you do not have. "
+        + f"\nRules: at most {max_ops} steps in one answer; independent steps must not depend on each other "
+        "(they run in parallel); refer to an earlier step's result as {{sN}} and to the task as {{task}}; the "
+        "output step must produce the final answer for the user; use tools for facts you do not have. A task "
+        f"that needs more than {max_ops} steps is planned in parts: plan the first part, set \"more\": true and "
+        "say in \"remaining\" what is left; once it has run you see its results and plan the next part, whose "
+        "steps may read any earlier step. A plan that finishes the task sets \"more\": false. "
         "Return ONLY JSON in this shape:\n" + PLAN_SCHEMA + "\n\n" + _block("Available code ops", code_ops)
     )
     user = (
@@ -86,6 +94,31 @@ def plan(task: str, *, context: str, tools: str, code_ops: str, depth: int, max_
         + f"\nTask:\n{task}"
     )
     return system, user
+
+
+def plan_extend(task: str, *, tools: str, context: str, done: str, remaining: str, next_id: int, max_ops: int,
+                part: int) -> str:
+    """The next part of a plan made in parts. The system prompt is the planner's own (a provider's cache serves
+    it again); this turn shows what has run, with shortened previews, and what the planner said was left."""
+    return (
+        _block("Available tools", tools)
+        + (f"\n{context}" if context.strip() else "")
+        + f"\nTask:\n{task}\n\n"
+        + f"This task is planned in parts; this is part {part}. Steps done so far (a template reads any of them as "
+          "{{id}} and gets its whole result; the previews below are shortened):\n" + done + "\n\n"
+        + _block("What you said was left", remaining)
+        + f"\nPlan the NEXT part: at most {max_ops} new steps, with ids from s{next_id} on; a step may read or "
+          "wait for (\"after\") any earlier step. Do not redo finished steps. If this part finishes the task, set "
+          "\"more\": false and make \"output\" the step whose result is the final answer; otherwise set "
+          "\"more\": true and say in \"remaining\" what is still left. If nothing is left to do, return "
+          "{\"steps\": [], \"more\": false}."
+    )
+
+
+def plan_in_parts(why: str, max_ops: int) -> str:
+    """A planning problem whose fix is a shorter plan that continues later."""
+    return (f"{why}: plan at most {max_ops} steps now with short prompts, set \"more\": true and say in "
+            "\"remaining\" what is left; you plan the rest after these steps have run")
 
 
 def plan_fix(problems: Iterable[str], previous: str) -> str:

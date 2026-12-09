@@ -5,7 +5,8 @@
         if a skill matches well enough → run its graph            (selection before generation)
         else, when the task needs no tools, answer it in one call  (the fast path; the responder may hand it on)
         else plan a graph of operations (llm · tool · code · skill · agent · human), or work in a tool loop
-        run the graph; failed steps are repaired, replaced or re-planned on the fly
+        run the graph; failed steps are repaired, replaced or re-planned on the fly; a task longer than one plan
+        is planned in parts, each from what the parts before it produced
         accept the result by its checklist, item by item (or, with none, by the verifier); refine it once
         against what failed
         record: case memory, skill statistics, the harness arm's reward
@@ -28,12 +29,14 @@ from .. import prompts
 from ..checklist import Checklist, better, issues_of, meets, regressed
 from ..checklist import render as render_check
 from ..events import BudgetExceeded
+from ..models.base import Truncated
+from ..models.router import role_of
 from ..reason.thoughts import answer_of
 from ..skills.expr import REF, refs, render
 from ..skills.ir import Op, SkillGraph, needs_inputs
 from ..skills.library import Skill
-from ..skills.runtime import OpError, OpState, Outcome, Runtime
-from ..util import as_text, clip, tokenize
+from ..skills.runtime import OpError, OpState, Outcome, Runtime, join_part
+from ..util import as_text, clip, head_tail, tokenize
 from .loop import ToolLoop
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -58,6 +61,9 @@ class Result:
     issues: list[str] = field(default_factory=list)
     created_skill: str | None = None
     checklist: dict[str, Any] | None = None  # the checklist verdict: status, score, "6 of 8", failed, coverage
+    # what a person should know that the status does not say: a plan that fell back to one step, an answer cut
+    # off at the output limit, an input shortened, a plan made in parts
+    notes: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -80,7 +86,7 @@ class Result:
 class Agent:
     def __init__(self, engine: "Engine") -> None:
         self.engine = engine
-        self.runtime = Runtime(self.execute, self.repair)
+        self.runtime = Runtime(self.execute, self.repair, self.extend)
         self.loop = ToolLoop(self)
 
     # == solving ================================================================================================
@@ -179,7 +185,7 @@ class Agent:
                 if outcome.status == "ok":
                     score, issues, output, verdict = self.accept(task, output, ctx, chosen)
         result = Result(ctx.run_id, outcome.status, output, score, task_type, chosen.name if chosen else None,
-                        mode or "", outcome.error, issues, checklist=verdict)
+                        mode or "", outcome.error, issues, checklist=verdict, notes=self.notes(ctx))
         if ctx.record:
             self.record(task, ctx, result, outcome, chosen, replaced=replaced)
         return result
@@ -196,7 +202,51 @@ class Agent:
         self.engine.runs.save_graph(ctx.run_id, outcome.realized())
         run = self.engine.runs.get(ctx.run_id) or {}
         return Result(ctx.run_id, outcome.status, outcome.output, None, run.get("task_type") or "general", None,
-                      "graph", outcome.error)
+                      "graph", outcome.error, notes=self.notes(ctx))
+
+    def notes(self, ctx: "Ctx") -> list[str]:
+        """What this run's trace says a person should know and its status does not: a plan that fell back to one
+        step or was made in parts, answers cut off at the output limit, inputs shortened before a step read them.
+        Cut-off answers and shortened inputs count anywhere in the run's tree; plan notes count for this run."""
+        e = self.engine
+        run = e.runs.get(ctx.run_id) or {}
+        kinds = {"plan.invalid", "plan.extended", "plan.extend_failed", "output.truncated", "input.clipped"}
+        events = e.events.of_tree(ctx.run_id) if run.get("root_id") == ctx.run_id else e.events.of_run(ctx.run_id)
+        events = [ev for ev in events if ev["type"] in kinds]
+        out: list[str] = []
+        parts = 1
+        cut: dict[str, int] = {}
+        clipped: list[str] = []
+        invalid: set[Any] = set()  # parts already explained by the planner's problems
+        for ev in events:
+            data, own = ev.get("data") or {}, ev.get("run_id") == ctx.run_id
+            if ev["type"] == "plan.invalid" and own:
+                invalid.add(data.get("part"))
+                first = clip(str((data.get("problems") or ["no plan came back"])[0]), 200)
+                out.append(f"part {data['part']} of the plan could not be planned ({first}); the run stopped there"
+                           if data.get("part") else
+                           f"the planner's plan was not usable twice ({first}); the task ran as one step instead")
+            elif ev["type"] == "plan.extended" and own and data.get("ops"):
+                parts = max(parts, int(data.get("part") or 0))
+            elif ev["type"] == "plan.extend_failed" and own and data.get("part") not in invalid:
+                out.append(f"the next part of the plan could not be planned: {clip(str(data.get('error')), 200)}")
+            elif ev["type"] == "output.truncated":
+                purpose = str(data.get("purpose") or "answer")
+                cut[purpose] = cut.get(purpose, 0) + 1
+            elif ev["type"] == "input.clipped":
+                for ref, size in (data.get("refs") or {}).items():
+                    clipped.append(f"{data.get('op') or ev.get('node') or 'a step'} read {{{{{ref}}}}} "
+                                   f"({size} characters)")
+        if parts > 1:
+            out.append(f"the task was planned in {parts} parts as it ran")
+        for purpose, n in cut.items():
+            out.append(f"{n} answer{'s' if n > 1 else ''} for {purpose} stopped at the output limit even after "
+                       f"asking for more; raise max_tokens for the {role_of(purpose)} role")
+        if clipped:
+            limit = int(ctx.h("input_chars", 48000))
+            out.append(f"inputs were shortened to {limit} characters (head and tail kept): " + "; ".join(
+                clipped[:3]) + (f"; and {len(clipped) - 3} more" if len(clipped) > 3 else ""))
+        return out
 
     def crystallize_run(self, run_id: str, ctx: "Ctx | None" = None) -> str | None:
         """Turn a past run a person rated highly into a provisional skill."""
@@ -344,9 +394,10 @@ class Agent:
             ctx.emit("plan", source="offline", ops=len(graph.ops), graph=graph.to_dict())
             return graph
         tools = self.tools_for(task, ctx)
+        max_ops = int(ctx.h("max_ops", 12))
         system, user = prompts.plan(task, context=context, tools="\n".join(t.line() for t in tools),
-                                    code_ops=e.ops.lines(), depth=ctx.depth, max_depth=max_depth,
-                                    max_ops=int(ctx.h("max_ops", 12)))
+                                    code_ops=e.ops.lines(), depth=ctx.depth, max_depth=max_depth, max_ops=max_ops)
+        ctx.harness["_plan_context"] = context  # the later parts of a plan made in parts are planned with it
         graph: SkillGraph | None = None
         problems: list[str] = []
         previous = ""
@@ -354,21 +405,93 @@ class Agent:
             ask = user if attempt == 0 else user + "\n\n" + prompts.plan_fix(problems, previous)
             try:
                 data = ctx.ask_json("plan", system, ask)
+            except Truncated:  # half a plan is no plan: ask for a shorter first part, the rest planned later
+                graph, previous = None, ""
+                problems = [prompts.plan_in_parts("the plan was cut off at the output limit", max(2, max_ops // 2))]
+                continue
             except ValueError as exc:
-                problems, previous = [f"the answer was not JSON: {exc}"], ""
+                graph, problems, previous = None, [f"the answer was not JSON: {exc}"], ""
                 continue
             previous = clip(prompts.as_json(data), 3000)
             graph = SkillGraph.from_plan(data)
             problems = graph.validate(tools=e.tools.names(), skills=e.skills.names(), code=e.ops.names(),
-                                      can_delegate=ctx.depth < max_depth, max_ops=int(ctx.h("max_ops", 12)))
+                                      can_delegate=ctx.depth < max_depth)
+            if len(graph.ops) > max_ops:  # not an error of the task: a long task is planned in parts
+                problems.insert(0, prompts.plan_in_parts(f"{len(graph.ops)} steps in one answer; the limit is "
+                                                         f"{max_ops}", max_ops))
             problems += e.skill_rag.composition(graph)  # a skill call must pass the inputs the skill needs
             if not problems:
                 break
         if graph is None or problems:
-            ctx.emit("plan.invalid", problems=problems[:6])
+            # one step that answers the task is still an answer — but the run says it was not the plan
+            ctx.emit("plan.invalid", problems=problems[:6], fallback="one step")
             graph = SkillGraph.single("{{task}}")
         ctx.emit("plan", source="model", ops=len(graph.ops), graph=graph.to_dict())
         return graph
+
+    def extend(self, graph: SkillGraph, states: dict[str, OpState], ctx: "Ctx", part: int) -> SkillGraph | None:
+        """The next part of a plan made in parts. The planner gets its own system prompt again (a provider's
+        cache serves it), the task and its context, a line for every step so far with a preview of its result
+        (a step of the new part reads any of them whole as ``{{id}}``) and what it said was left."""
+        if ctx.offline("plan"):
+            return None
+        e = self.engine
+        task = (e.runs.get(ctx.run_id) or {}).get("task") or ""
+        max_depth, max_ops = int(ctx.h("max_depth", 1)), int(ctx.h("max_ops", 12))
+        listed = "\n".join(t.line() for t in self.tools_for(task, ctx))
+        system, _ = prompts.plan(task, context="", tools=listed, code_ops=e.ops.lines(), depth=ctx.depth,
+                                 max_depth=max_depth, max_ops=max_ops)
+        user = prompts.plan_extend(task, tools=listed, context=str(ctx.harness.get("_plan_context") or ""),
+                                   done=self.progress(graph, states, ctx), remaining=graph.remaining or "(not said)",
+                                   next_id=next_step(graph), max_ops=max_ops, part=part)
+        known = dict(tools=e.tools.names(), skills=e.skills.names(), code=e.ops.names(),
+                     can_delegate=ctx.depth < max_depth)
+        problems: list[str] = []
+        previous = ""
+        for attempt in range(2):
+            ask = user if attempt == 0 else user + "\n\n" + prompts.plan_fix(problems, previous)
+            try:
+                data = ctx.ask_json("plan.extend", system, ask)
+            except Truncated:
+                problems, previous = [prompts.plan_in_parts("the part was cut off at the output limit",
+                                                            max(2, max_ops // 2))], ""
+                continue
+            except ValueError as exc:
+                problems, previous = [f"the answer was not JSON: {exc}"], ""
+                continue
+            previous = clip(prompts.as_json(data), 3000)
+            nxt = SkillGraph.from_plan(data, known=graph.ids())
+            if not nxt.ops:
+                return nxt  # nothing left to do (or, with "more", a part the runtime refuses)
+            problems = []
+            if len(nxt.ops) > max_ops:
+                problems.append(prompts.plan_in_parts(f"{len(nxt.ops)} steps in one part; the limit is {max_ops}",
+                                                      max_ops))
+            trial = graph.copy()  # checked as it will run: joined to the steps it reads
+            join_part(trial, nxt.copy(), {}, prefix=f"w{part}_")
+            problems += trial.validate(**known) + e.skill_rag.composition(nxt)
+            if not problems:
+                return nxt
+        ctx.emit("plan.invalid", part=part, problems=problems[:6])
+        return None
+
+    def progress(self, graph: SkillGraph, states: dict[str, OpState], ctx: "Ctx") -> str:
+        """The steps so far in run order, one line each; a result's preview gets an equal share of about a third
+        of the context (between 80 and 600 characters), so a long task's listing stays inside it."""
+        shown = [i for i in graph.topo() if states.get(i) and states[i].status in ("done", "failed", "skipped")]
+        each = max(80, min(600, int(ctx.h("context_tokens", 24000)) // max(1, len(shown))))
+        lines = []
+        for i in shown:
+            op, st = graph.op(i), states[i]
+            what = op.name or clip(" ".join(str(op.prompt or op.task or op.tool or op.skill or op.code).split()), 80)
+            head = f"- {i} ({op.kind}) {what}"
+            if st.status == "done":
+                lines.append(f"{head}: {clip(' '.join(as_text(st.output).split()), each)}")
+            elif st.status == "failed":
+                lines.append(f"{head} [failed: {clip(st.error, 200)}]")
+            else:
+                lines.append(f"{head} [skipped: {st.note}]")
+        return "\n".join(lines) or "(nothing yet)"
 
     def offline_plan(self, task: str) -> SkillGraph:
         """Without a model: answer from memory when memory knows something, else one honest offline step."""
@@ -383,7 +506,7 @@ class Agent:
         e = self.engine
         ctx.budget.charge_op()
         if op.kind == "llm":
-            prompt = as_text(render(op.prompt, env))
+            prompt = self.bounded(op.prompt, env, op, ctx)
             answer, _ = e.reasoner.solve(prompt, ctx, op.strategy or str(ctx.h("strategy", "cot")),
                                          int(ctx.h("k", 3)), system=self.system(ctx))
             return answer
@@ -411,8 +534,27 @@ class Agent:
             return answer
         raise OpError(f"unknown operation kind {op.kind!r}")
 
+    def bounded(self, template: Any, env: dict[str, Any], op: Op, ctx: "Ctx") -> str:
+        """A prompt rendered with each value it reads whole at most ``input_chars`` long (head and tail kept,
+        the cut marked; 0 turns it off): one step's huge result never pushes the next step's instructions out of
+        its context. Tool and code arguments are never shortened — they are data, not a prompt."""
+        limit = int(ctx.h("input_chars", 48000))
+        if limit <= 0 or not isinstance(template, str):
+            return as_text(render(template, env))
+        short, sizes = dict(env), {}
+        for m in REF.finditer(template):
+            name = m.group(1)
+            if m.group(2) or name not in env or name in sizes:
+                continue  # a field read ({{s1.title}}) takes a part of a value, not the whole of it
+            text = env[name] if isinstance(env[name], str) else as_text(env[name])
+            if len(text) > limit:
+                short[name], sizes[name] = head_tail(text, limit), len(text)
+        if sizes:
+            ctx.emit("input.clipped", op=op.id, refs=sizes, limit=limit)
+        return as_text(render(template, short))
+
     def delegate(self, op: Op, env: dict[str, Any], ctx: "Ctx") -> Any:
-        sub = as_text(render(op.task, env)).strip()
+        sub = self.bounded(op.task, env, op, ctx).strip()
         parent_task = as_text(env.get("task", ""))
         if ctx.depth >= int(ctx.h("max_depth", 1)) or (restates(sub, parent_task) and op.meta.get("mode") != "loop"):
             why = ("the depth limit is reached" if ctx.depth >= int(ctx.h("max_depth", 1))
@@ -421,7 +563,7 @@ class Agent:
             answer, _ = self.engine.reasoner.solve(sub, ctx, op.strategy or str(ctx.h("strategy", "cot")),
                                                    int(ctx.h("k", 3)), system=self.system(ctx))
             return answer
-        result = self.run_child(sub, ctx, context=as_text(render(op.meta.get("context", ""), env)),
+        result = self.run_child(sub, ctx, context=self.bounded(op.meta.get("context", ""), env, op, ctx),
                                 tools=op.meta.get("tools"), role=op.meta.get("role"),
                                 check=as_text(render(op.meta.get("check", ""), env)), mode=op.meta.get("mode"),
                                 skill_doc=str(op.meta.get("doc") or ctx.harness.get("_skill_doc") or ""))
@@ -684,6 +826,12 @@ def inherited(harness: dict[str, Any]) -> dict[str, Any]:
     """The settings a child run inherits: the public knobs, and the private ones in ``INHERITED``."""
     return {k: v for k, v in harness.items() if not k.startswith("_") or k in INHERITED}
 
+
+
+def next_step(graph: SkillGraph) -> int:
+    """The number the next part of a plan starts its ids from: one past the highest ``sN`` so far."""
+    nums = [int(m.group(1)) for m in (re.search(r"s(\d+)$", i) for i in graph.ids()) if m]
+    return max(nums, default=0) + 1
 
 
 def restates(sub: str, task: str) -> bool:

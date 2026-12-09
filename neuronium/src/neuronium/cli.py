@@ -164,7 +164,30 @@ class Printer:
                 except Exception:
                     pass
         elif t == "plan.invalid":
-            self.write(s.yellow(f"{g('warn')} plan invalid: {_one_line(d.get('problems'))}"), level)
+            where = f"part {d['part']} of the plan" if d.get("part") else "plan"
+            then = " — running the task as one step" if d.get("fallback") else ""
+            self.write(s.yellow(f"{g('warn')} {where} invalid: {_one_line(d.get('problems'))}{then}"), level)
+        elif t == "plan.extended":
+            if d.get("ops"):
+                left = f" · left: {_one_line(d.get('remaining'), 80)}" if d.get("more") else " · last part"
+                self.write(s.dim(f"{g('dot')} plan part {d.get('part')}: +{len(d.get('ops') or [])} op(s){left}"),
+                           level)
+            else:
+                self.write(s.dim(f"{g('dot')} plan complete after part {int(d.get('part') or 1) - 1}"), level)
+        elif t in ("plan.extend_failed", "plan.unfinished"):
+            what = d.get("error") or f"still to do: {d.get('remaining') or '(not said)'}"
+            self.write(s.red(f"{g('fail')} plan not finished: {_one_line(what, 120)}"), level)
+        elif t == "output.retried":
+            self.write(s.yellow(f"{g('repair')} {d.get('purpose')}: cut off at {d.get('max_tokens')} tokens, "
+                                f"asking again with {d.get('retry')}"), level)
+        elif t == "output.continued":
+            self.write(s.dim(f"{g('repair')} {d.get('purpose')}: continued {d.get('continues')}× past the "
+                             f"output limit"), level)
+        elif t == "output.truncated":
+            self.write(s.red(f"{g('warn')} {d.get('purpose')}: the answer stopped at the output limit"), level)
+        elif t == "input.clipped":
+            self.write(s.yellow(f"{g('warn')} {at}input shortened to {d.get('limit')} chars: "
+                                f"{_one_line(d.get('refs'), 90)}"), level)
         elif t == "op.start":
             self.write(s.dim(f"{g('dot')} {at}{d.get('kind')} {_one_line(d.get('name'), 80)}"), level)
         elif t == "op.end":
@@ -493,6 +516,8 @@ def cmd_run(app: App) -> int:
                 _err(app.style.yellow(f"  {'; '.join(_one_line(i) for i in result.issues[:3])}"))
             if result.checklist:
                 _err(_checklist_line(app, result.checklist))
+            for note in result.notes:
+                _err(app.style.yellow(f"  {app.style.g('warn')} {note}"))
             if result.created_skill:
                 _err(app.style.magenta(f"  {app.style.g('star')} learned skill {result.created_skill} "
                                        f"(provisional until it succeeds again)"))
@@ -615,6 +640,8 @@ def cmd_chat(app: App) -> int:
         _err(_summary_line(app, result, started))
         if result.checklist:
             _err(_checklist_line(app, result.checklist))
+        for note in result.notes:
+            _err(app.style.yellow(f"  {app.style.g('warn')} {note}"))
         last = result.run_id
         history.append((line, result.text()))
     return 0

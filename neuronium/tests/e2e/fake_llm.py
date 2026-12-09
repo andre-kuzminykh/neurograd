@@ -34,6 +34,7 @@ MARKERS: list[tuple[str, str, str]] = [
     ("loop", "system", "calling tools in a loop"),
     ("compact", "user", "Summarise this agent transcript"),
     ("replan", "user", "Re-plan the REMAINING work"),
+    ("plan.extend", "user", "This task is planned in parts"),  # the planner's next part: same system prompt
     ("plan", "system", "You are the PLANNER"),
     ("repair", "system", "You are the REPAIRER"),
     ("verify", "system", "You are the VERIFIER"),
@@ -65,7 +66,7 @@ MARKERS: list[tuple[str, str, str]] = [
 ]
 
 # purposes whose prompt demands a JSON answer: over the OpenAI API they must arrive in JSON mode
-JSON_PURPOSES = {"plan", "replan", "repair", "verify", "diagnose", "gradient", "update", "judge", "reflect",
+JSON_PURPOSES = {"plan", "plan.extend", "replan", "repair", "verify", "diagnose", "gradient", "update", "judge", "reflect",
                  "distill", "extract", "rag.plan", "rag.judge", "thought.expand", "thought.score", "checklist",
                  "checklist.judge", "skill.judge"}
 
@@ -243,6 +244,8 @@ class Brain:
             depth = re.search(r"Recursion depth: (\d+) of (\d+)", u)
             can_delegate = bool(depth) and int(depth.group(1)) < int(depth.group(2))
             return json.dumps(plan_for(task, tools, can_delegate)), []
+        if p == "plan.extend":  # the brain plans every task in one part: nothing is ever left
+            return json.dumps({"steps": [], "more": False}), []
         if p == "repair":
             return json.dumps({"action": "give_up", "why": "the failed step cannot be done another way"}), []
         if p == "verify":

@@ -89,9 +89,22 @@ class ModelResponse:
     model: str = ""
     finish: str = ""
 
+    @property
+    def cut_off(self) -> bool:
+        """The answer stopped at the output limit, not where the model meant to stop (OpenAI-compatible APIs say
+        ``length``, Anthropic says ``max_tokens``)."""
+        return self.finish in ("length", "max_tokens")
+
 
 class ModelError(RuntimeError):
     """A provider call failed in a way retries could not fix."""
+
+
+class Truncated(ValueError):
+    """A JSON answer was cut off at the output limit, even after one retry with a larger one.
+
+    A ``ValueError``, so a caller that handles an unparseable answer handles this one too; the planner catches it
+    by name and asks for a shorter plan that it continues later."""
 
 
 class Model:

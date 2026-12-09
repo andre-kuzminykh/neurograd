@@ -5,6 +5,7 @@ import zipfile
 
 from neuronium.data.graph import norm
 from neuronium.data.ingest import chunk_text, heuristic_entities, read_file, relation_name
+from neuronium.data.links import bridges
 from neuronium.data.rag import ground, is_russian
 from neuronium.data.search import rrf
 
@@ -503,3 +504,61 @@ def test_grounding_counts_cited_sentences() -> None:
     _, check = ground(answer, 2)
     assert abs(check["grounded"] - 2 / 3) < 0.01
     assert check["uncited"] == ["The company quietly doubled revenue last year."]
+
+
+# == links by name ==============================================================================================
+
+LINKED = {  # a two-hop question: the first passage names the second by its title
+    "Lothair II": "Lothair II was a king of Lotharingia. His father was Lothair I. His mother was Ermengarde of "
+                  "Tours.",
+    "Ermengarde of Tours": "Ermengarde of Tours was a Frankish queen. She died on 20 March 851 at Erstein.",
+    "Lothair I": "Lothair I was an emperor of the Franks. He died in 855 at Prüm Abbey.",
+    "Tours (film)": "Tours is a 1951 film about a river journey; it was shot in the summer.",
+    "Erstein": "Erstein is a commune in the Bas-Rhin department in north-eastern France.",
+}
+
+
+def _linked_engine(make_engine, **memory):
+    e, _ = make_engine(config={"model": {"provider": "offline"}, "memory": memory} if memory else
+                       {"model": {"provider": "offline"}})
+    for title, text in LINKED.items():
+        e.ingestor.ingest_text(text, source=title, title=title, embed=False)
+    e.graph.flush()
+    return e
+
+
+def test_titles_are_found_longest_first_and_a_question_names_them_whatever_its_case(engine) -> None:
+    for title, text in LINKED.items():
+        engine.ingestor.ingest_text(text, source=title, title=title, embed=False)
+    index = engine.rag.titles
+    assert list(index.named(LINKED["Lothair II"])) == ["Lothair II", "Lothair I", "Ermengarde of Tours"]
+    assert "Tours" in index.named("He went to Tours.")  # "Tours (film)" is named as "Tours"
+    assert list(index.named("When did lothair Ii's mother die?", exact=False)) == []  # a word in lower case
+    assert list(index.named("When did Lothair Ii's mother die?", exact=False)) == ["Lothair Ii"]
+
+
+def test_retrieval_follows_a_name_in_the_best_passage_to_the_next_hop(make_engine) -> None:
+    e = _linked_engine(make_engine)
+    hits = e.rag.retrieve("When did Lothair II's mother die?", k=3)
+    names = [h["name"].split(" #")[0] for h in hits]
+    assert names[:2] == ["Lothair II", "Ermengarde of Tours"]  # the question's own name, then where it points
+    assert "title" in hits[0]["via"] and "link" in hits[1]["via"]
+    # the name in the sentence that shares the question's words ("mother") counts more than the other names of
+    # the passage; "Tours" inside "Ermengarde of Tours" is no mention of the film
+    chunk = e.graph.by_key("chunk:Lothair II#0")
+    scores = bridges("When did Lothair II's mother die?", [(chunk, 1.0)], e.rag.titles, skip=set(), idf={})
+    by_name = {e.graph.node(d)["name"]: round(s, 3) for d, s in scores.items()}
+    assert set(by_name) == {"Lothair I", "Ermengarde of Tours"}
+    assert by_name["Ermengarde of Tours"] > by_name["Lothair I"] == 1.0
+
+
+def test_a_question_that_names_nothing_is_not_led_by_the_names_in_its_passages(make_engine) -> None:
+    e = _linked_engine(make_engine)
+    order = [h["id"] for h in e.rag.search.hybrid("when did the queen die", k=5)]
+    assert e.rag.follow_names("when did the queen die", order) == (order, [], [])
+
+
+def test_links_by_name_can_be_turned_off(make_engine) -> None:
+    e = _linked_engine(make_engine, links=False)
+    hits = e.rag.retrieve("When did Lothair II's mother die?", k=3)
+    assert not any("link" in h["via"] or "title" in h["via"] for h in hits)

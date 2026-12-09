@@ -67,13 +67,18 @@ neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS i
 
 ```json
 {"run_id": "run_27ac16c9c59e", "status": "ok", "output": "…", "score": 0.9, "task_type": "general",
- "skill": null, "mode": "plan", "error": "", "issues": [], "created_skill": "describe-list"}
+ "skill": null, "mode": "plan", "error": "", "issues": [], "created_skill": "describe-list", "notes": []}
 ```
 
 * `status` is `ok`, `failed` or `cancelled`.
 * `score` is the verifier's score in [0, 1]; it is `null` offline or when verification is off.
 * `mode` is `skill`, `direct` (answered in one call by the fast path), `plan` or `loop`.
 * `created_skill` names a provisional skill crystallized from this run.
+* `notes` lists what the trace says a person should know and the status does not: the plan fell back to one step
+  ("the planner's plan was not usable twice (…); the task ran as one step instead"), the task was planned in
+  parts, an answer stopped at the output limit even after asking for more (with the role whose `max_tokens` to
+  raise), inputs were shortened before a step read them. A run whose plan was still open when it stopped has
+  `status: "failed"` and an `error` saying what was left.
 * `checklist` is the checklist verdict when a checklist judged the result:
   `{id, version, key, status, score, passed, of, musts, wants, failed, unknown, coverage}`. `score` is then the
   checklist's score. Otherwise it is `null`.
@@ -264,6 +269,9 @@ anything but reads and internal memory) and every `human` op wait in it.
 * `grounded` is the share of fact sentences that carry a citation. `uncited` lists the sentences without one.
 * Citations to evidence that does not exist are removed and listed in `invalid_citations`.
 * `mode` is `model`, or `extractive` offline.
+* `via` says how an item was found: `bm25` and `vector` by search, `graph` by the walk from the entities the hits
+  mention, `title` because the question names its document, `link` because a passage found before names its
+  document. An item found in several ways joins them with `+`.
 * When nothing relevant is found, `found` is `false` and the answer says so in the question's language.
 
 ## Skills

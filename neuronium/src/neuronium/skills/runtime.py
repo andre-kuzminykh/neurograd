@@ -1,11 +1,16 @@
 """Executes a skill graph: waves of ready operations run in parallel, with conditions, routes, loops, maps,
-retries, fallbacks, error branches and live repair.
+retries, fallbacks, error branches, live repair and plans made in parts.
 
 Semantics, in order of precedence when an operation fails: its ``fallback`` op stands in for it; else its
 ``error`` handlers run (its normal dependents are skipped); else the repairer (the agent) may retry it,
 replace it, or re-plan the remaining work — within the edit and re-plan budgets; else it fails and what
 depends on it is skipped. An operation runs when every data/cond predecessor has finished, none failed, and
 at least one of them completed (a join after an if/else runs on the branch that was taken).
+
+A plan made in parts (``graph.more``) grows while it runs: once nothing is left to run and its last part reached
+its output, the extender (the agent's planner) plans the next part from what the earlier ones produced, and the
+next part's steps may read any earlier step. A run that stops while its plan is still open has failed, and says
+what was left — a long task is never reported done after its first part.
 
 The runtime only schedules. What an operation *does* is the executor's business (the agent supplies it), so
 the same runtime runs plans, skills, sub-skills and replays.
@@ -64,12 +69,15 @@ class Outcome:
 
 Executor = Callable[[Op, dict[str, Any], "Ctx"], Any]
 Repairer = Callable[[SkillGraph, Op, str, dict[str, OpState], "Ctx", int, int], "dict[str, Any] | None"]
+# (graph so far, states, ctx, number of the part to plan) -> the next part, or None when none could be planned
+Extender = Callable[[SkillGraph, dict[str, OpState], "Ctx", int], "SkillGraph | None"]
 
 
 class Runtime:
-    def __init__(self, execute: Executor, repair: Repairer | None = None) -> None:
+    def __init__(self, execute: Executor, repair: Repairer | None = None, extend: Extender | None = None) -> None:
         self.execute = execute
         self.repair = repair
+        self.extend = extend
 
     def run(self, graph: SkillGraph, ctx: "Ctx", *, inputs: dict[str, Any] | None = None,
             parallel: int | None = None) -> Outcome:
@@ -81,12 +89,21 @@ class Runtime:
         edits: list[dict[str, Any]] = []
         budget = {"edits": int(ctx.h("max_edits", 3)), "replans": int(ctx.h("max_replans", 1)), "n": 0}
         workers = max(1, int(parallel or ctx.h("parallel", 4)))
-        ctx.emit("graph.start", ops=len(g.ops), output=g.output)
+        parts = 1
+        ctx.emit("graph.start", ops=len(g.ops), output=g.output, **({"more": True} if g.more else {}))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             while True:
                 ready = self._ready(g, states, base)
                 if not ready:
-                    break
+                    try:
+                        extended = self._extend(g, states, ctx, parts + 1)
+                    except BudgetExceeded as exc:
+                        ctx.emit("graph.end", status="failed", error=str(exc))
+                        raise
+                    if not extended:
+                        break
+                    parts += 1
+                    continue
                 for op in ready:
                     states[op.id].status = "running"
                 futures = {op.id: pool.submit(self._run_op, op, self._env(g, base, states, op), ctx, workers)
@@ -139,8 +156,53 @@ class Runtime:
                                else f"{r} gave no route label" for r in routers)
             error = "; ".join(failed[:3]) or (f"no branch matched ({routed})" if no_branch and routed else
                                                f"the output operation {g.output!r} did not complete")
-        ctx.emit("graph.end", status=status, error=error or None, edits=len(edits))
+        if g.more:  # the plan stopped before its last part: whatever the last part produced is not the answer
+            left = clip(g.remaining, 300)
+            ctx.emit("plan.unfinished", parts=parts, remaining=left)
+            if status == "ok":
+                status, output = "failed", None
+                error = f"the plan was not finished after {parts} part{'s' if parts != 1 else ''}" + (
+                    f"; still to do: {left}" if left else "")
+        ctx.emit("graph.end", status=status, error=error or None, edits=len(edits),
+                 **({"parts": parts} if parts > 1 else {}))
         return Outcome(status, output, g, states, error, edits)
+
+    # -- plans made in parts --------------------------------------------------------------------------------
+    def _extend(self, g: SkillGraph, states: dict[str, OpState], ctx: "Ctx", part: int) -> bool:
+        """Nothing is left to run and the plan is open: plan its next part and join it to the graph.
+
+        Only a part that reached its output goes on (one that failed ends the run, which then says what was
+        left). The number of parts is capped by ``max_windows``; the shared budget caps the work as always."""
+        if not g.more or self.extend is None:
+            return False
+        last = states.get(g.output)
+        if last is None or last.status != "done":
+            return False
+        cap = int(ctx.h("max_windows", 10))
+        if part > cap:
+            ctx.emit("plan.extend_failed", part=part, error=f"the plan reached its limit of {cap} parts")
+            return False
+        try:
+            window = self.extend(g, states, ctx, part)
+        except BudgetExceeded:
+            raise
+        except Exception as exc:  # a planner that fails leaves the plan open: the run fails and says so
+            ctx.emit("plan.extend_failed", part=part, error=clip(str(exc), 300))
+            return False
+        if window is None:
+            ctx.emit("plan.extend_failed", part=part, error="no next part was planned")
+            return False
+        if not window.ops:
+            if window.more:
+                ctx.emit("plan.extend_failed", part=part, error="the next part had no steps but more was left")
+                return False
+            g.more, g.remaining = False, ""
+            ctx.emit("plan.extended", part=part, ops=[], more=False)
+            return False
+        added = join_part(g, window, states, prefix=f"w{part}_")
+        ctx.emit("plan.extended", part=part, ops=added, more=g.more, output=g.output,
+                 **({"remaining": clip(g.remaining, 300)} if g.more else {}))
+        return True
 
     # -- scheduling ---------------------------------------------------------------------------------------
     def _ready(self, g: SkillGraph, states: dict[str, OpState], base: dict[str, Any]) -> list[Op]:
@@ -251,16 +313,7 @@ class Runtime:
             prefix = f"r{budget['n']}_"
             done = {i for i, s in states.items() if s.status == "done"}
             rename = {o.id: prefix + o.id for o in sub.ops}
-            for o in sub.ops:
-                o.id = rename[o.id]
-                for attr in ("prompt", "task", "foreach"):
-                    setattr(o, attr, _rename_refs(getattr(o, attr), rename))
-                for attr in ("when", "until"):
-                    setattr(o, attr, _rename_refs(getattr(o, attr), rename, expr=True))
-                o.args = _rename_refs(o.args, rename)
-                o.inputs = _rename_refs(o.inputs, rename)
-            for e in sub.edges:
-                e.src, e.dst = rename.get(e.src, e.src), rename.get(e.dst, e.dst)
+            rename_ops(sub, rename)
             states[op.id].status = "failed"
             for oid, s in states.items():  # the old remaining work is superseded
                 if s.status in ("pending", "dormant") and oid not in done:
@@ -271,6 +324,7 @@ class Runtime:
                 states[o.id] = OpState("dormant" if any(e.dst == o.id and e.kind in ("error", "fallback")
                                                         for e in sub.edges) else "pending")
             g.output = rename.get(sub.output, sub.output) if sub.output else sub.ops[-1].id
+            g.more, g.remaining = sub.more, sub.remaining  # a re-plan may itself plan only the next part
             g.normalize()
         else:
             return False
@@ -382,6 +436,43 @@ def _items(value: Any) -> list[Any]:
     except ValueError:
         pass
     return [line.strip("-• ").strip() for line in text.splitlines() if line.strip()]
+
+
+def rename_ops(graph: SkillGraph, rename: dict[str, str]) -> None:
+    """Rename ops of ``graph`` in place, with every reference to them (templates, conditions, args, edges)."""
+    for o in graph.ops:
+        o.id = rename.get(o.id, o.id)
+        for attr in ("prompt", "task", "foreach"):
+            setattr(o, attr, _rename_refs(getattr(o, attr), rename))
+        for attr in ("when", "until"):
+            setattr(o, attr, _rename_refs(getattr(o, attr), rename, expr=True))
+        o.args = _rename_refs(o.args, rename)
+        o.inputs = _rename_refs(o.inputs, rename)
+    for e in graph.edges:
+        e.src, e.dst = rename.get(e.src, e.src), rename.get(e.dst, e.dst)
+    if graph.output:
+        graph.output = rename.get(graph.output, graph.output)
+
+
+def join_part(g: SkillGraph, part: SkillGraph, states: dict[str, OpState], *, prefix: str) -> list[str]:
+    """Join the next part of a plan to the graph that ran the earlier parts, in place.
+
+    The part's ops keep their ids unless one is taken (then it gets ``prefix``); its edges come from any earlier
+    op or one of its own and never lead into an earlier op; references to earlier steps become data edges; the
+    output, ``more`` and ``remaining`` become the part's. Returns the ids of the ops added."""
+    taken = set(g.ids())
+    rename = {o.id: prefix + o.id for o in part.ops if o.id in taken}
+    if rename:
+        rename_ops(part, rename)
+    own = set(part.ids())
+    g.ops.extend(part.ops)
+    g.edges.extend(e for e in part.edges if e.dst in own and (e.src in own or e.src in taken))
+    for o in part.ops:
+        states[o.id] = OpState("dormant" if part.dormant(o.id) else "pending")
+    g.output = part.output if part.output in own else part.ops[-1].id
+    g.more, g.remaining = part.more, part.remaining
+    g.normalize()
+    return [o.id for o in part.ops]
 
 
 def _rename_refs(value: Any, rename: dict[str, str], *, expr: bool = False) -> Any:

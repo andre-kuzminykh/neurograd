@@ -97,6 +97,15 @@ class Search:
         ranked = sorted(((idx["ids"][doc], s) for doc, s in scores.items()), key=lambda x: (-x[1], x[0]))
         return ranked[:k]
 
+    def idf(self, terms: Iterable[str], type: str = "chunk") -> dict[str, float]:
+        """BM25's inverse document frequency of stemmed terms among the nodes of one type."""
+        part = self._bm25_index()["parts"].get(type)
+        if not part:
+            return {}
+        n, postings = part["n"], part["postings"]
+        return {t: math.log(1 + (n - len(postings.get(t, ())) + 0.5) / (len(postings.get(t, ())) + 0.5))
+                for t in set(terms)}
+
     # -- vectors -----------------------------------------------------------------------------------------
     def vector(self, query: str, k: int = 20, types: Iterable[str] | None = None) -> list[tuple[str, float]]:
         if self.embedder is None:
@@ -161,9 +170,10 @@ def hit(node: dict[str, Any], score: float, via: str) -> dict[str, Any]:
             "source": node.get("source"), "score": round(float(score), 6), "via": via}
 
 
-def rrf(rankings: list[list[str]], k: int = 60) -> list[str]:
+def rrf(rankings: list[list[str]], k: int = 60, weights: list[float] | None = None) -> list[str]:
     fused: dict[str, float] = defaultdict(float)
-    for ranking in rankings:
+    for n, ranking in enumerate(rankings):
+        w = weights[n] if weights else 1.0
         for rank, item in enumerate(ranking):
-            fused[item] += 1.0 / (k + rank + 1)
+            fused[item] += w / (k + rank + 1)
     return [i for i, _ in sorted(fused.items(), key=lambda x: (-x[1], x[0]))]

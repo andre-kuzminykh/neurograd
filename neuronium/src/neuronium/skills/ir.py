@@ -129,6 +129,10 @@ class SkillGraph:
     edges: list[Edge] = field(default_factory=list)
     output: str = ""
     inputs: list[str] = field(default_factory=lambda: ["task"])
+    # a plan made in parts: ``more`` says the planner has not planned the whole task yet, ``remaining`` what it
+    # said was left. Only a planner's answer opens a graph (``from_plan``); a stored skill or flow never is open.
+    more: bool = False
+    remaining: str = ""
 
     # -- access ----------------------------------------------------------------------------------------
     def op(self, op_id: str) -> Op | None:
@@ -269,8 +273,11 @@ class SkillGraph:
 
     # -- (de)serialization -----------------------------------------------------------------------------
     def to_dict(self) -> dict[str, Any]:
-        return {"ops": [o.to_dict() for o in self.ops], "edges": [e.to_dict() for e in self.edges],
-                "output": self.output, "inputs": list(self.inputs)}
+        d = {"ops": [o.to_dict() for o in self.ops], "edges": [e.to_dict() for e in self.edges],
+             "output": self.output, "inputs": list(self.inputs)}
+        if self.more:  # a trace shows a plan that stopped before its last part
+            d["more"], d["remaining"] = True, self.remaining
+        return d
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "SkillGraph":
@@ -280,8 +287,12 @@ class SkillGraph:
         return cls(ops, edges, str(d.get("output") or ""), list(d.get("inputs") or ["task"])).normalize()
 
     @classmethod
-    def from_plan(cls, plan: Any) -> "SkillGraph":
-        """A planner's JSON (``{"steps": [...], "output": id}``) as a graph."""
+    def from_plan(cls, plan: Any, *, known: Iterable[str] = ()) -> "SkillGraph":
+        """A planner's JSON (``{"steps": [...], "output": id, "more": bool, "remaining": text}``) as a graph.
+
+        ``known`` names steps that ran before this part of a plan made in parts: an ``after`` on one of them is
+        kept (the edge is resolved when the part joins the graph); any other edge from a step not in the plan is
+        dropped."""
         if isinstance(plan, list):
             plan = {"steps": plan}
         if not isinstance(plan, dict):
@@ -310,8 +321,10 @@ class SkillGraph:
         declared = plan.get("inputs")  # a flow file may name its inputs; a planner's plan reads the task
         graph = cls(ops, edges, str(plan.get("output") or ""),
                     [str(n) for n in declared] if isinstance(declared, (list, tuple, dict)) and declared else ["task"])
-        ids = set(graph.ids())
+        ids = set(graph.ids()) | set(known)
         graph.edges = [e for e in graph.edges if e.src in ids]
+        graph.more = plan.get("more") is True or str(plan.get("more")).strip().lower() == "true"
+        graph.remaining = str(plan.get("remaining") or "").strip() if graph.more else ""
         return graph.normalize()
 
     @classmethod

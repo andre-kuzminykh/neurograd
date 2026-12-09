@@ -309,3 +309,106 @@ def test_skill_md_roundtrip(tmp_path) -> None:
     plain.write_text("---\nname: plain-skill\ndescription: Do the plain thing\n---\nStep 1. Think.\n")
     imported = other.import_md(plain)
     assert imported.name == "plain-skill" and [o.kind for o in imported.skill_graph().ops] == ["llm"]
+
+
+# == plans made in parts ======================================================================================
+
+def _parts(*windows):
+    """An extender that hands out the given parts in order, then nothing (and records what it saw)."""
+    seen: list[tuple[int, list[str]]] = []
+    todo = list(windows)
+
+    def extend(g, states, ctx, part):
+        seen.append((part, [i for i, s in states.items() if s.status == "done"]))
+        return todo.pop(0) if todo else None
+    return extend, seen
+
+
+def test_a_plan_made_in_parts_grows_while_it_runs_and_later_parts_read_earlier_steps(fake_ctx) -> None:
+    first = SkillGraph.from_plan({"steps": [{"id": "s1", "kind": "llm", "prompt": "A"},
+                                            {"id": "s2", "kind": "llm", "prompt": "B"}],
+                                  "output": "s2", "more": True, "remaining": "join them, then shout"})
+    assert first.more and first.remaining == "join them, then shout"
+    # the next part reads an earlier step, and reuses a taken id for a new step of its own (which then wins
+    # inside the part, the way the planner wrote it)
+    second = SkillGraph.from_plan({"steps": [{"id": "s3", "kind": "llm", "prompt": "{{s1}}+x"},
+                                             {"id": "s2", "kind": "llm", "prompt": "({{s3}})"}],
+                                   "output": "s2", "more": True, "remaining": "shout"}, known=["s1", "s2"])
+    third = SkillGraph.from_plan({"steps": [{"id": "s4", "kind": "llm", "prompt": "{{w2_s2}}!",
+                                             "after": ["s2"]}], "output": "s4", "more": False},
+                                 known=["s1", "s2", "s3", "w2_s2"])
+    extend, seen = _parts(second, third)
+    ctx = fake_ctx()
+    out = Runtime(Exec(), extend=extend).run(first, ctx, inputs={"task": "t"})
+    assert out.status == "ok" and out.output == "(A+x)!"
+    assert [p for p, _ in seen] == [2, 3] and seen[1][1] == ["s1", "s2", "s3", "w2_s2"]
+    assert out.graph.ids() == ["s1", "s2", "s3", "w2_s2", "s4"] and not out.graph.more
+    edges = {(e.src, e.dst) for e in out.graph.edges}
+    assert ("s1", "s3") in edges and ("s3", "w2_s2") in edges  # a later part reads an earlier step
+    assert ("s2", "s4") in edges  # and may wait for one ("after")
+    extended = [d for _, t, d in ctx.events if t == "plan.extended"]
+    assert [(d["part"], d["ops"], d["more"]) for d in extended] == [(2, ["s3", "w2_s2"], True), (3, ["s4"], False)]
+    assert [d for _, t, d in ctx.events if t == "graph.end"][-1]["parts"] == 3
+
+
+def test_an_open_plan_never_reports_its_first_part_as_the_answer(fake_ctx) -> None:
+    """Regression: a planner that stops after the first part of a long task (it says more is left) had its
+    first part's output reported as the finished answer."""
+    first = SkillGraph.from_plan({"steps": [{"id": "s1", "kind": "llm", "prompt": "chapter one"}],
+                                  "more": True, "remaining": "chapters two to nine"})
+    for runtime in (Runtime(Exec()), Runtime(Exec(), extend=_parts()[0])):  # no extender / none planned
+        ctx = fake_ctx()
+        out = runtime.run(first, ctx, inputs={"task": "t"})
+        assert out.status == "failed" and out.output is None
+        assert out.error == "the plan was not finished after 1 part; still to do: chapters two to nine"
+        assert "plan.unfinished" in ctx.types() and ctx.types()[-1] == "graph.end"
+
+
+def test_the_parts_of_a_plan_are_capped_and_an_empty_part_ends_or_fails_it(fake_ctx) -> None:
+    def forever(g, states, ctx, part):
+        return SkillGraph.from_plan({"steps": [{"id": f"s{part}", "kind": "llm", "prompt": "more"}], "more": True})
+    ctx = fake_ctx(max_windows=3)
+    first = SkillGraph.from_plan({"steps": [{"id": "s1", "kind": "llm", "prompt": "go"}], "more": True})
+    out = Runtime(Exec(), extend=forever).run(first, ctx, inputs={"task": "t"})
+    assert out.status == "failed" and len(out.graph.ops) == 3
+    assert any(t == "plan.extend_failed" and "limit of 3 parts" in d["error"] for _, t, d in ctx.events)
+
+    done = SkillGraph.from_plan({"steps": [], "more": False})
+    out = Runtime(Exec(), extend=_parts(done)[0]).run(first, fake_ctx(), inputs={"task": "t"})
+    assert out.status == "ok" and out.output == "go"  # nothing was left: the last part's result is the answer
+
+    stuck = SkillGraph.from_plan({"steps": [], "more": True})
+    ctx = fake_ctx()
+    out = Runtime(Exec(), extend=_parts(stuck)[0]).run(first, ctx, inputs={"task": "t"})
+    assert out.status == "failed" and any(t == "plan.extend_failed" for _, t, _ in ctx.events)
+
+
+def test_a_part_that_failed_is_not_extended(fake_ctx) -> None:
+    first = SkillGraph.from_plan({"steps": [{"id": "s1", "kind": "tool", "tool": "fail"}], "more": True,
+                                  "remaining": "the rest"})
+    extend, seen = _parts(SkillGraph.from_plan({"steps": [{"id": "s2", "kind": "llm", "prompt": "x"}]}))
+    out = Runtime(Exec(), extend=extend).run(first, fake_ctx(), inputs={"task": "t"})
+    assert out.status == "failed" and "s1: boom" in out.error and seen == []
+
+
+def test_a_replan_may_itself_plan_only_the_next_part(fake_ctx) -> None:
+    def replan(g, op, error, states, ctx, edits, replans):
+        sub = SkillGraph.from_plan({"steps": [{"id": "x", "kind": "llm", "prompt": "new {{a}}"}], "more": True,
+                                    "remaining": "finish"})
+        return {"action": "replan", "graph": sub, "why": "another way"}
+    g = SkillGraph([Op("a", "llm", prompt="A"), Op("b", "tool", tool="fail")], [], "b").normalize()
+    extend, seen = _parts(SkillGraph.from_plan({"steps": [{"id": "z", "kind": "llm", "prompt": "{{r1_x}}."}]}))
+    out = Runtime(Exec(), replan, extend).run(g, fake_ctx(), inputs={"task": "t"})
+    assert out.status == "ok" and out.output == "new A." and [p for p, _ in seen] == [2]
+
+
+def test_an_open_plan_round_trips_through_its_dict() -> None:
+    g = SkillGraph.from_plan({"steps": [{"id": "s1", "kind": "llm", "prompt": "p"}], "more": "true",
+                              "remaining": "the rest"})
+    assert g.to_dict()["more"] is True and g.to_dict()["remaining"] == "the rest"
+    closed = SkillGraph.from_plan({"steps": [{"id": "s1", "kind": "llm", "prompt": "p"}], "remaining": "x"})
+    assert "more" not in closed.to_dict() and closed.remaining == ""  # remaining means nothing on a closed plan
+    # an edge from a step of an earlier part is kept only when that step is known
+    part = SkillGraph.from_plan({"steps": [{"id": "s5", "kind": "llm", "prompt": "q", "after": ["s2", "zz"]}]},
+                                known=["s2"])
+    assert [(e.src, e.dst) for e in part.edges] == [("s2", "s5")]

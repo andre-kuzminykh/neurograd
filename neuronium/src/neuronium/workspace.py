@@ -35,6 +35,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_edits": 3, "max_turns": 12, "parallel": 4, "tool_top_k": 12, "use_memory": True,
         "use_cases": True, "use_playbook": True, "skill_threshold": 0.55, "context_tokens": 24000,
         "max_foreach": 20, "refine": True,
+        # a task longer than one plan is planned in parts of at most max_ops steps, max_windows parts at most
+        # (the budget above still caps the whole run); an answer cut off at the output limit is continued
+        # max_continues times (text) or asked once more with twice the limit, up to max_tokens_cap (JSON);
+        # a value one step reads whole is shortened to input_chars characters, head and tail kept (0: never)
+        "max_windows": 10, "max_continues": 2, "max_tokens_cap": 8192, "input_chars": 48000,
         # a task that needs no tools is answered in one call (the responder hands it to the planner otherwise)
         "fast_path": True,
         # acceptance checklists: "given" uses the caller's and the skill's; "auto" also has a model write one
@@ -44,7 +49,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "ingest": {"extract": "auto", "chunk_chars": 1200, "overlap": 150, "max_llm_chunks": 200,
                "max_file_bytes": 5_000_000},
-    "memory": {"episodes": True, "rag_types": ["chunk", "note"]},
+    # links: retrieval follows names — the documents the question and the best passages name by title
+    "memory": {"episodes": True, "rag_types": ["chunk", "note"], "links": True, "link_seeds": 5},
     "trace": {"full": True, "max_chars": 20000},
     "permissions": {"mode": "ask", "allow": [], "deny": []},
     "mcp_servers": {},

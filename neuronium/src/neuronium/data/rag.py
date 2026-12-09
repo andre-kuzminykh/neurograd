@@ -1,7 +1,8 @@
 """Agentic GraphRAG: a question is answered by searching, walking the graph and judging the evidence.
 
 One round = hybrid search for each query, then a personalized-PageRank walk from the entities those hits
-mention (multi-hop: a fact two documents away is reached through a shared entity). A judge decides whether
+mention (multi-hop: a fact two documents away is reached through a shared entity), then links by name: the
+documents the question names and those the best passages name (``links.py``) join the ranking. A judge decides whether
 the evidence suffices; if not, it names what is missing and the next queries. The answer cites evidence as
 [n]; uncited fact sentences and citations to nothing are reported, not hidden.
 
@@ -14,8 +15,9 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from .. import prompts
-from ..util import _stem, clip, similarity, tokenize
+from ..util import _stem, clip, similarity, stems, tokenize
 from .graph import TEXT_TYPES, DataGraph, norm
+from .links import TitleIndex, bridges
 from .search import Search, hit, rrf
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -41,11 +43,14 @@ class GraphRAG:
     are its earlier outputs — useful as experience, not as sources of fact)."""
 
     def __init__(self, graph: DataGraph, search: Search, types: tuple[str, ...] = ("chunk", "note"), *,
-                 passage_chars: int = PASSAGE_CHARS) -> None:
+                 passage_chars: int = PASSAGE_CHARS, links: bool = True, link_seeds: int = 5) -> None:
         self.graph = graph
         self.search = search
         self.types = tuple(types)
         self.passage_chars = passage_chars  # the most of one item the judge and the answer read
+        self.links = links  # follow names: the documents the question and the best passages name by title
+        self.link_seeds = link_seeds  # how many of the best passages are read for names
+        self.titles = TitleIndex(graph)
 
     # -- one retrieval step -----------------------------------------------------------------------------
     def retrieve(self, query: str, *, k: int = 8) -> list[dict[str, Any]]:
@@ -77,19 +82,66 @@ class GraphRAG:
         direct = [h["id"] for h in hits if h["type"] in self.types or
                   (h["text"] and h["type"] not in TEXT_TYPES and h["type"] != "document")]
         order = rrf([direct, walked])
+        named: list[str] = []
+        linked: list[str] = []
+        if self.links and "chunk" in self.types:
+            order, named, linked = self.follow_names(query, order)
         by_id = {h["id"]: h for h in hits}
         out = []
         for nid in order[:k]:
+            tag = ("+graph" if nid in walked else "") + ("+title" if nid in named else "") + \
+                ("+link" if nid in linked else "")
             if nid in by_id:
                 h = dict(by_id[nid])
-                h["via"] = h["via"] + ("+graph" if nid in walked else "")
+                h["via"] = h["via"] + tag
             else:
                 node = self.graph.node(nid)
                 if not node:
                     continue
-                h = hit(node, 0.0, "graph")
+                h = hit(node, 0.0, tag.lstrip("+") or "graph")
             out.append(h)
         return out
+
+    def follow_names(self, query: str, order: list[str]) -> tuple[list[str], list[str], list[str]]:
+        """Links by name (``links.py``): the passages of the documents the question names, and of those the best
+        passages name, fused with ``order`` by reciprocal rank — the question's own names count twice. Returns the
+        new order, the named passages and the linked ones.
+
+        Only a question that names a document is followed further: a question that names nothing (NQ's "who has
+        the oldest team in the nba") gives the names in its top passages no anchor, and following them there cost
+        NQ 8 points of recall@5 on the dev fifth; with the guard NQ is unchanged and the multi-hop sets keep their
+        gain (benchmarks/RESULTS.md). The walk finds a multi-hop question's second hop but ranks it too low; a
+        name in a top passage is the strongest pointer to it there is without a model."""
+        index = self.titles
+        rank = {nid: r for r, nid in enumerate(order)}
+
+        def best(doc: str) -> str | None:  # the document's passage that ranks best, else its first
+            chunks = index.chunks(doc)
+            if not chunks:
+                return None
+            return min(chunks, key=lambda c: (rank.get(c["id"], len(rank)), int(c["id"] not in rank)))["id"]
+
+        named: list[str] = []
+        skip: set[str] = set()
+        for title in index.named(query, exact=False):
+            docs = index.documents(title, exact=False)
+            skip.update(docs)
+            ids = [c for c in (best(d) for d in docs) if c]
+            named += sorted(ids, key=lambda c: rank.get(c, len(rank)))[:2]  # a title several documents share
+        named = list(dict.fromkeys(named))
+        if not named:  # the question names no document: nothing anchors the names in the passages
+            return order, [], []
+        seeds = [(self.graph.node(c), 1.0) for c in named]
+        seeds += [(self.graph.node(c), 1.0 / (r + 2)) for r, c in enumerate(order[:self.link_seeds])
+                  if c not in named]
+        seeds = [(n, w) for n, w in seeds if n and n["type"] == "chunk"]
+        scored = bridges(query, seeds, index, skip=skip, idf=self.search.idf(stems(query)))
+        linked = []
+        for doc, _ in sorted(scored.items(), key=lambda kv: -kv[1]):
+            c = best(doc)
+            if c and c not in linked:
+                linked.append(c)
+        return rrf([order, named, linked], weights=[1.0, 2.0, 1.0]), named, linked
 
     # -- the agentic loop ----------------------------------------------------------------------------------
     def ask(self, question: str, ctx: "Ctx", *, k: int = 8, max_rounds: int | None = None) -> dict[str, Any]:

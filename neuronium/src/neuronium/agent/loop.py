@@ -72,8 +72,9 @@ class ToolLoop:
             self._elide(messages, int(ctx.h("context_tokens", 24000)))
             self._compact(messages, ctx)
             resp = ctx.call("loop", messages=messages, tools=specs)
-            if not resp.tool_calls:
-                return self._finish(graph, states, prev, resp.text.strip(), "final answer")
+            if not resp.tool_calls:  # an answer cut off at the output limit is asked to go on (Ctx.continued)
+                return self._finish(graph, states, prev, ctx.continued("loop", messages, resp).strip(),
+                                    "final answer")
             messages.append(Message("assistant", resp.text, tool_calls=resp.tool_calls))
             results = self._call_all(resp.tool_calls, ctx, skill_tools)
             stuck = False
@@ -97,7 +98,8 @@ class ToolLoop:
         messages.append(Message("user", "The turn limit is reached. Give the best final answer now from what you "
                                         "have, and say plainly what is unfinished."))
         resp = ctx.call("loop", messages=messages)
-        return self._finish(graph, states, prev, resp.text.strip(), "answer at the turn limit")
+        return self._finish(graph, states, prev, ctx.continued("loop", messages, resp).strip(),
+                            "answer at the turn limit")
 
     # -- helpers ---------------------------------------------------------------------------------------------
     def _finish(self, graph: SkillGraph, states: dict[str, OpState], prev: str | None, text: str, name: str
