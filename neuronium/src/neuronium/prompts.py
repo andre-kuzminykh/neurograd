@@ -142,6 +142,18 @@ def checklist_judge(task: str, output: str, criterion: str) -> tuple[str, str]:
     return system, f"Task:\n{task}\n\nResult:\n{output}\n\nCriterion:\n{criterion}"
 
 
+def skill_fit(task: str, name: str, description: str, doc: str, examples: str) -> tuple[str, str]:
+    """Whether a learned method fits a task it only half matches (the uncertain band of skill selection)."""
+    system = BASE + (
+        "\n\nYou are the SKILL MATCHER. A library holds learned methods (skills). Decide whether running this "
+        "skill would solve the task as asked: the same kind of job, the same inputs, the same kind of result. "
+        "Similar words are not enough; a different job with similar words does not fit. Return ONLY JSON: "
+        "{\"fits\": true|false, \"reason\": \"one sentence\"}."
+    )
+    return system, (f"Task:\n{task}\n\nSkill: {name}\nWhat it does: {description}\n"
+                    + _block("How it works", doc) + _block("Tasks it solved", examples))
+
+
 def refine(task: str, output: str, issues: str) -> str:
     return (f"Improve the result so that it fully accomplishes the task and fixes every issue.\n\nTask:\n{task}\n\n"
             f"Current result:\n{output}\n\nIssues:\n{issues}\n\nReturn only the improved result.")

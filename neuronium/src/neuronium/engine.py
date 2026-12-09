@@ -12,6 +12,7 @@ thin layers over this class; a commercial UI talks to the HTTP API.
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 import time
@@ -39,6 +40,7 @@ from .reason.thoughts import Reasoner
 from .runctx import Ctx
 from .skills.ir import SkillGraph
 from .skills.library import SkillLibrary
+from .skills.rag import SkillRAG
 from .skills.ops import CodeOps
 from .store import Store
 from .tools.base import Tool, ToolCtx, ToolError, ToolRegistry, schema
@@ -85,6 +87,7 @@ class Engine:
         semantic = None if getattr(self.embedder, "offline", False) else self.embedder
         self.skills = SkillLibrary(self.store, promote_after=int(learn.get("promote_after", 2)),
                                    retire_after=int(learn.get("retire_after", 3)), embedder=semantic)
+        self.skill_rag = SkillRAG(self)  # agentic GraphRAG over the skill graph
         self.ops = CodeOps()
         self.reasoner = Reasoner()
         self.agent = Agent(self)
@@ -674,6 +677,72 @@ class Engine:
             nid = self.remember(str(args["text"]), source="agent", ctx=t.ctx, title=args.get("title"))
             return f"remembered as {nid}"
 
+        def skill_search(args: dict[str, Any], t: ToolCtx) -> str:
+            hits = self.skill_rag.search(str(args["query"]), k=int(args.get("k") or 5), model=self.model_name())
+            if not hits:
+                return "no learned skill fits; plan the work from tools"
+            return "\n".join(f"{self.skill_rag.line(h)}  [{', '.join(h.why)}]" for h in hits)
+
+        def skill_inspect(args: dict[str, Any], t: ToolCtx) -> str:
+            info = self.skill_rag.inspect(str(args["name"]))
+            if info is None:
+                raise ToolError(f"no skill named {args['name']!r}; search with skill_search")
+            rec, links = info["record"], info["links"]
+            lines = [f"{info['name']} v{info['version']} ({info['status']}): {info['description']}",
+                     f"inputs: {json.dumps(info['io']['inputs'], ensure_ascii=False)} · output: {info['io']['output']}",
+                     f"record: {rec['ok']} of {rec['runs']} runs ok (success rate {rec['lower']:.2f}…{rec['upper']:.2f}"
+                     " at 95%)"]
+            for key, label in (("needs", "needs"), ("used_by", "used by"), ("runs_with", "runs with")):
+                if links[key]:
+                    lines.append(f"{label}: {', '.join(links[key])}")
+            if info["acceptance"]:
+                lines.append("acceptance: " + "; ".join(
+                    f"{'must' if a.get('must', True) else 'want'}: {a.get('text')}" for a in info["acceptance"]))
+            if info["examples"]:
+                lines.append("tasks it solved: " + " | ".join(clip(x, 120) for x in info["examples"]))
+            lines += ["", info["graph"]]
+            if info["doc"]:
+                lines += ["", info["doc"]]
+            return "\n".join(lines)
+
+        def skill_propose(args: dict[str, Any], t: ToolCtx) -> str:
+            from .agent.recursive import reads_input
+
+            raw = args.get("graph")
+            if isinstance(raw, str):
+                try:
+                    raw = json.loads(raw)
+                except json.JSONDecodeError as exc:
+                    raise ToolError(f"the graph is not JSON: {exc}") from exc
+            if not isinstance(raw, dict):
+                raise ToolError("give the graph as a plan: {\"steps\": [...], \"output\": \"s1\"}")
+            graph = SkillGraph.from_plan(raw) if "steps" in raw else SkillGraph.from_dict(raw)
+            problems = graph.validate(tools=self.tools.names(), skills=self.skills.names(), code=self.ops.names())
+            problems += self.skill_rag.composition(graph)
+            if problems:
+                raise ToolError("the graph is not valid: " + "; ".join(problems[:6]))
+            risky = sorted({op.tool for op in graph.ops if op.kind == "tool"
+                            and (self.tools.get(op.tool) is None or self.tools.get(op.tool).risk not in ("read", "internal"))})
+            if risky:
+                raise ToolError(f"a proposed skill may only use read-only tools, not {', '.join(risky)}; "
+                                "a person adds such skills with `neuronium skills add`")
+            if not reads_input(graph):
+                raise ToolError("the graph never reads {{task}} or an input: it would do the same thing for any task")
+            description = str(args.get("description") or "").strip()
+            if not description:
+                raise ToolError("say what the skill does in a description")
+            same = [s for s, _, rel in self.skills.match(description, k=3) if rel >= 0.8]
+            if same:
+                return (f"not added: {same[0].name} already does this ({same[0].description}); "
+                        f"use it, or say how this one differs")
+            sk = self.skills.add(self.skills.unique_name(str(args.get("name") or description)), graph,
+                                 description=description, doc=str(args.get("doc") or ""), status="provisional",
+                                 source=f"proposed:{t.ctx.run_id if t.ctx is not None else 'agent'}")
+            self.journal.write("decide", "skill", sk.name, version=sk.version, actor={"kind": "agent", "id": "agent"},
+                               origin="agent", run_id=t.ctx.run_id if t.ctx is not None else None,
+                               reason="proposed by the agent; provisional until it succeeds in later runs")
+            return f"added {sk.name} v{sk.version} (provisional until it succeeds in later runs)"
+
         return [
             Tool("memory_search", "Search the knowledge graph (ingested documents, notes, past episodes): hybrid "
                  "keyword + vector search; returns numbered passages.",
@@ -686,6 +755,16 @@ class Engine:
             Tool("remember", "Store a fact in the knowledge graph for later tasks (linked to the entities it "
                  "mentions).", schema({"text": "string", "title": "string"}, ["text"]), remember, "internal",
                  source="engine"),
+            Tool("skill_search", "Search the library of learned skills (methods that worked before) for a task: "
+                 "returns the best fits, what each takes and gives, and the skills each needs.",
+                 schema({"query": "string", "k": "integer"}, ["query"]), skill_search, "read", source="engine"),
+            Tool("skill_inspect", "Inspect one learned skill: its inputs and output, its record, what it needs and "
+                 "runs with, its acceptance criteria and its steps.", schema({"name": "string"}, ["name"]),
+                 skill_inspect, "read", source="engine"),
+            Tool("skill_propose", "Propose a reusable skill from a plan that worked ({\"steps\": [...], \"output\": "
+                 "\"…\"}): validated, refused if a skill already does it, provisional until it proves itself.",
+                 schema({"name": "string", "description": "string", "graph": "object", "doc": "string"},
+                        ["description", "graph"]), skill_propose, "internal", source="engine"),
         ]
 
 

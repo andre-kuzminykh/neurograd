@@ -172,10 +172,18 @@ class Api:
         r("GET", "/v1/graph/export", self.graph_export, "?format=json|mermaid&limit=&types=")
         r("GET", "/v1/skills", self.skills_list, "the skill library: ?status=&all=")
         r("POST", "/v1/skills", self.skills_add, "add a static workflow as a skill: {name, graph, description?, status?}")
-        r("GET", "/v1/skills/graph", self.skills_graph, "skills and their links (+ mermaid)")
+        r("GET", "/v1/skills/graph", self.skills_graph, "skills and their links, co-use included (+ mermaid)")
+        r("GET", "/v1/skills/search", self.skills_search, "skills for a task, graph-expanded: ?q=&k=")
+        r("GET", "/v1/skills/calibration", self.skills_calibration,
+          "the relevance threshold history supports: ?target=&min_n=")
+        r("POST", "/v1/skills/calibration", self.skills_calibrate, "store a threshold for \"auto\": {threshold}")
         r("GET", "/v1/skills/(?P<name>[^/]+)", self.skills_get, "a skill (current or ?version=) with its versions")
         r("POST", "/v1/skills/(?P<name>[^/]+)/status", self.skills_status, "{status: confirmed|retired, version?}")
         r("POST", "/v1/skills/(?P<name>[^/]+)/rollback", self.skills_rollback, "make the previous version current")
+        r("GET", "/v1/skills/(?P<name>[^/]+)/inspect", self.skills_inspect, "I/O, record, links, acceptance, steps")
+        r("POST", "/v1/skills/(?P<name>[^/]+)/acceptance", self.skills_acceptance,
+          "set what done means for the skill's job: {items}")
+        r("POST", "/v1/skills/(?P<name>[^/]+)/io", self.skills_io, "declare {inputs?, output?, requires?}")
         r("GET", "/v1/approvals", self.approvals_list, "approval requests: ?status=pending|allowed|denied|expired|all")
         r("POST", "/v1/approvals/(?P<aid>[^/]+)", self.approvals_answer, "{answer: allow|deny|always|<text>}")
         r("POST", "/v1/learn", self.learn, "learn from pending feedback: {run?}")
@@ -557,7 +565,61 @@ class Api:
         return Response(201, sk.to_dict())
 
     def skills_graph(self, **_: Any) -> Any:
-        return {"edges": self.engine.skills.edges(), "mermaid": self.engine.skills.mermaid()}
+        rag = self.engine.skill_rag
+        return {"edges": self.engine.skills.edges(), "graph": rag.edges(), "mermaid": rag.mermaid()}
+
+    def skills_search(self, query: dict[str, str], **_: Any) -> Any:
+        q = str(query.get("q") or "").strip()
+        if not q:
+            raise HttpError(400, "give the task as ?q=")
+        e = self.engine
+        return {"hits": [h.to_dict() for h in e.skill_rag.search(q, k=self._int(query, "k", 5, 50),
+                                                                   model=e.model_name())]}
+
+    def skills_calibration(self, query: dict[str, str], **_: Any) -> Any:
+        try:
+            target = float(query.get("target") or 0.7)
+        except ValueError as exc:
+            raise HttpError(400, "target is a number") from exc
+        return self.engine.skill_rag.calibrate(target=target, min_n=self._int(query, "min_n", 8, 10_000))
+
+    def skills_calibrate(self, body: dict[str, Any], **_: Any) -> Any:
+        try:
+            value = float(self._need(body, "threshold"))
+        except (TypeError, ValueError) as exc:
+            raise HttpError(400, "threshold is a number") from exc
+        if not 0 < value < 1:
+            raise HttpError(400, "threshold is between 0 and 1")
+        self.engine.skill_rag.apply_calibration(value)
+        return {"calibrated": value}
+
+    def skills_inspect(self, name: str, **_: Any) -> Any:
+        info = self.engine.skill_rag.inspect(name)
+        if info is None:
+            raise HttpError(404, f"no skill {name!r}")
+        return info
+
+    def skills_acceptance(self, name: str, body: dict[str, Any], **_: Any) -> Any:
+        items = body.get("items")
+        if not isinstance(items, list):
+            raise HttpError(400, "items is a list of criteria")
+        try:
+            sk = self.engine.skills.set_acceptance(name, items)
+        except ValueError as exc:
+            raise HttpError(400, str(exc)) from exc
+        if sk is None:
+            raise HttpError(404, f"no skill {name!r}")
+        return {"name": sk.name, "acceptance": sk.stats["acceptance"]}
+
+    def skills_io(self, name: str, body: dict[str, Any], **_: Any) -> Any:
+        try:
+            sk = self.engine.skills.set_io(name, inputs=body.get("inputs"), output=body.get("output"),
+                                           requires=body.get("requires"))
+        except (ValueError, AttributeError) as exc:
+            raise HttpError(400, str(exc)) from exc
+        if sk is None:
+            raise HttpError(404, f"no skill {name!r}")
+        return {"name": sk.name, "io": sk.stats.get("io"), "needs": self.engine.skill_rag.needs(sk.name)}
 
     def skills_get(self, name: str, query: dict[str, str], **_: Any) -> Any:
         version = self._int(query, "version", 0) or None

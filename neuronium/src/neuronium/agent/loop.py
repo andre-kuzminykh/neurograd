@@ -49,8 +49,9 @@ class ToolLoop:
         if ctx.depth < max_depth:
             specs.append(DELEGATE)
         skill_tools: dict[str, str] = {}
-        for sk, score in e.skills.select(task, k=3, exclude=ctx.skills, model=e.model_name()):
-            if score >= 0.3:
+        for hit in e.skill_rag.search(task, k=4, exclude=ctx.skills, model=e.model_name()):
+            sk = hit.skill  # the best seeds, and the skills the graph says they need or run with
+            if hit.relevance >= 0.3 or hit.via == "graph":
                 name = f"skill__{sk.name}"[:64].replace("-", "_")
                 skill_tools[name] = sk.name
                 specs.append(ToolSpec(name, f"Run the learned skill '{sk.name}': {sk.description}",

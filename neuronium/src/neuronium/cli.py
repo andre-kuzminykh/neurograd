@@ -738,8 +738,53 @@ def cmd_skills(app: App) -> int:
         else:
             _print_skills(app, skills)
         return 0
-    if what == "graph":
-        _out(lib.mermaid())
+    if what in ("graph", "map"):
+        if a.json:
+            _json({"edges": e.skill_rag.edges(), "mermaid": e.skill_rag.mermaid()})
+        else:
+            _out(e.skill_rag.mermaid())
+        return 0
+    if what == "search":
+        query = " ".join(a.args) or (sys.stdin.read().strip() if not sys.stdin.isatty() else "")
+        if not query:
+            raise SystemExit("neuronium: skills search TASK")
+        hits = e.skill_rag.search(query, k=a.k or 5, model=e.model_name())
+        if a.json:
+            _json([h.to_dict() for h in hits])
+            return 0
+        if not hits:
+            _err("no skill fits")
+            return 1
+        threshold = float(e.workspace.config["harness"].get("skill_threshold", 0.55)) \
+            if str(e.workspace.config["harness"].get("skill_threshold")).lower() != "auto" else None
+        for h in hits:
+            gate = ""
+            if h.via == "seed" and threshold is not None:
+                gate = app.style.green(" ✓ would run") if h.relevance >= threshold else app.style.dim(" · listed only")
+            _out(f"{h.score:.3f}  {e.skill_rag.line(h)}{gate}")
+            _err(app.style.dim(f"        {', '.join(h.why)} · relevance {h.relevance:.2f}"))
+        return 0
+    if what == "calibrate":
+        report = e.skill_rag.calibrate(target=a.target if a.target is not None else 0.7, min_n=a.min_n or 8)
+        if a.json:
+            _json(report)
+        else:
+            _out(f"{report['points']} selection(s) with a known outcome · target {report['target']:.2f} "
+                 f"(the Wilson lower bound, at least {report['min_n']} runs)")
+            for row in report["curve"]:
+                if row["n"]:
+                    _out(f"  ≥ {row['threshold']:.2f}: {row['ok']}/{row['n']} ok · "
+                         f"{row['lower']:.2f}…{row['upper']:.2f}")
+            rec = report["recommended"]
+            _out(f"recommended threshold: {rec:.2f}" if rec is not None else
+                 "not enough evidence for a recommendation yet")
+        if a.apply:
+            if report["recommended"] is None:
+                _err("nothing to apply")
+                return 1
+            e.skill_rag.apply_calibration(report["recommended"])
+            _err(f"stored; it is used where harness.skill_threshold is \"auto\" "
+                 f"(`neuronium config set harness.skill_threshold auto`)")
         return 0
     if what == "import":
         for path in a.args:
@@ -776,6 +821,34 @@ def cmd_skills(app: App) -> int:
             _out("\n" + sk.doc.strip())
         graph = sk.skill_graph()
         _out("\n" + (graph.mermaid() if a.mermaid else graph.summary()))
+        return 0
+    if what == "accept":  # the skill's acceptance checklist: what "done" means for its job
+        items = _checklist_args(a)
+        if not items:
+            sk = lib.get(name)
+            if sk is None:
+                _err(f"no skill {name!r}")
+                return 1
+            for it in sk.stats.get("acceptance") or []:
+                _out(f"  {'must' if it.get('must', True) else 'want'}  {it.get('text')}"
+                     + (f"  {json.dumps(it['check'], ensure_ascii=False)}" if it.get("check") else ""))
+            return 0
+        sk = lib.set_acceptance(name, items)
+        if sk is None:
+            _err(f"no skill {name!r}")
+            return 1
+        _out(f"{sk.name}: {len(sk.stats['acceptance'])} acceptance item(s)")
+        return 0
+    if what == "io":
+        try:
+            sk = lib.set_io(name, inputs=_pairs(a.input) or None, output=a.output, requires=a.requires)
+        except ValueError as exc:
+            _err(str(exc))
+            return 1
+        if sk is None:
+            _err(f"no skill {name!r}")
+            return 1
+        _json({"io": sk.stats.get("io"), "needs": e.skill_rag.needs(sk.name)})
         return 0
     if what == "export":
         path = lib.export_md(name, a.dir or e.workspace.skills_dir)
@@ -1491,10 +1564,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--types", help="node types to export, comma-separated")
     sp.add_argument("--limit", type=int)
 
-    sp = add("skills", cmd_skills, "the skill graph: list | show | run | add | import | export | promote | retire | "
-                                   "rollback | delete | graph")
-    sp.add_argument("what", nargs="?", choices=["list", "show", "run", "add", "import", "export", "promote", "confirm",
-                                                "retire", "rollback", "delete", "graph"])
+    sp = add("skills", cmd_skills, "the skill graph: list | show | search | map | run | add | import | export | "
+                                   "accept | io | calibrate | promote | retire | rollback | delete")
+    sp.add_argument("what", nargs="?", choices=["list", "show", "search", "map", "run", "add", "import", "export",
+                                                "accept", "io", "calibrate", "promote", "confirm", "retire",
+                                                "rollback", "delete", "graph"])
     sp.add_argument("args", nargs="*")
     sp.add_argument("--version", type=int, dest="version")
     sp.add_argument("--status", choices=["provisional", "confirmed", "retired"])
@@ -1505,6 +1579,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--description")
     sp.add_argument("--input", action="append", metavar="KEY=VALUE")
     sp.add_argument("-y", "--yes", action="store_true")
+    sp.add_argument("-k", type=int, help="search: how many skills")
+    sp.add_argument("--output", help="io: the type of the skill's result")
+    sp.add_argument("--requires", action="append", metavar="SKILL", help="io: a skill this one needs first")
+    sp.add_argument("--target", type=float, help="calibrate: the success rate selected skills must reach")
+    sp.add_argument("--min-n", type=int, dest="min_n", help="calibrate: runs needed at a threshold")
+    sp.add_argument("--apply", action="store_true", help="calibrate: store the recommended threshold")
+    check_flags(sp)
 
     sp = add("flow", cmd_flow, "a static workflow from a JSON graph file: show | run")
     sp.add_argument("what", choices=["show", "run"])

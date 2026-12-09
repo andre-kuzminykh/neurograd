@@ -83,24 +83,36 @@ class Agent:
         context, used = self.context(task, ctx)
 
         chosen: Skill | None = None
+        why: dict[str, Any] = {}
         if skill:
             chosen = e.skills.get(skill)
             if chosen is None or chosen.status == "retired":
                 return Result(ctx.run_id, "failed", task_type=task_type, mode="skill",
                               error=f"no usable skill named {skill!r}")
+            why = {"named": True}
         elif mode in (None, "auto", "skill"):
             # relevance decides whether a skill applies; among those that do, the best-ranked one runs
-            threshold = float(ctx.h("skill_threshold", 0.55))
-            fits = [s for s, _, relevance in used["matches"] if relevance >= threshold]
+            threshold = e.skill_rag.threshold(ctx)
+            fits = [(s, relevance) for s, _, relevance in used["matches"] if relevance >= threshold]
             if fits:
-                chosen = fits[0]
+                chosen, relevance = fits[0]
+                why = {"relevance": relevance, "threshold": threshold}
+            elif used["matches"] and ctx.h("skill_judge", False):  # the uncertain band: ask whether it fits
+                best, _, relevance = max(used["matches"], key=lambda m: m[2])
+                if relevance >= threshold - float(ctx.h("skill_judge_band", 0.15)):
+                    fits_it = e.skill_rag.judge(task, best, ctx)
+                    ctx.emit("skill.judged", skill=best.name, relevance=relevance, threshold=threshold, fits=fits_it)
+                    if fits_it:
+                        chosen = best
+                        why = {"relevance": relevance, "threshold": threshold, "judged": True}
 
         outcome: Outcome | None = None
         replaced: str | None = None  # a skill that failed on this task: a plan that succeeds becomes its next version
         if chosen is not None:
             mode = "skill"
             ctx.emit("solve.mode", mode=mode)
-            ctx.emit("skill.selected", skill=chosen.name, version=chosen.version, status=chosen.status)
+            ctx.emit("skill.selected", skill=chosen.name, version=chosen.version, status=chosen.status,
+                     **{k: round(v, 4) if isinstance(v, float) else v for k, v in why.items()})
             e.runs.set(ctx.run_id, skill=chosen.name)
             sctx = dataclasses.replace(ctx, skills=ctx.skills + (chosen.name,),
                                        harness={**ctx.harness, "_skill_doc": chosen.doc})
@@ -175,24 +187,23 @@ class Agent:
         pb = e.playbook.select(task, k=6) if ctx.h("use_playbook", True) else []
         cases = e.cases.similar(task, k=3, exclude=ctx.run_id) if ctx.h("use_cases", True) else []
         matches = e.skills.match(task, k=5, exclude=ctx.skills, model=e.model_name())
-        listed = [(s, rank) for s, rank, _ in matches]
-        if len(listed) < 5:  # a small library is shown whole: the planner matches by meaning what words miss
-            seen = {s.name for s, _ in listed} | set(ctx.skills)
-            listed += [(s, 0.0) for s in e.skills.list() if s.status != "retired" and s.name not in seen][: 5 - len(listed)]
+        # the planner sees a bundle from the skill graph: fused seeds, what they need, what goes with them
+        listed, listing = e.skill_rag.bundle(task, budget=int(ctx.h("skill_tokens", 1200)), exclude=ctx.skills,
+                                             model=e.model_name())
         memory = e.memory_snippets(task, k=4) if ctx.h("use_memory", True) else ""
         playbook_text = e.playbook.render(pb)
         ctx.harness["_playbook"] = playbook_text
         text = prompts.context_blocks(
-            playbook=playbook_text, cases=e.cases.render(cases),
-            skills="\n".join(f"- {s.name} ({s.status}, v{s.version}): {s.description}" for s, _ in listed),
+            playbook=playbook_text, cases=e.cases.render(cases), skills=listing,
             memory=memory, skill_doc=str(ctx.harness.get("_skill_doc") or ""))
         if ctx.harness.get("_context"):
             title = str(ctx.harness.get("_context_title") or "Context from the parent agent")
             text = f"## {title}\n{ctx.harness['_context']}\n" + text
         used = {"playbook": [p["id"] for p in pb], "cases": [c["id"] for c in cases],
-                "skills": [(s.name, rank) for s, rank, _ in matches], "matches": matches}
+                "skills": [(s.name, rank) for s, rank, _ in matches], "matches": matches,
+                "listed": [h.skill.name for h in listed]}
         ctx.emit("context", playbook=used["playbook"], cases=used["cases"], skills=used["skills"],
-                 memory=bool(memory))
+                 listed=used["listed"], memory=bool(memory))
         return clip(text, int(ctx.h("context_tokens", 24000)) * 3), used
 
     def system(self, ctx: "Ctx") -> str:
@@ -238,6 +249,7 @@ class Agent:
             graph = SkillGraph.from_plan(data)
             problems = graph.validate(tools=e.tools.names(), skills=e.skills.names(), code=e.ops.names(),
                                       can_delegate=ctx.depth < max_depth, max_ops=int(ctx.h("max_ops", 12)))
+            problems += e.skill_rag.composition(graph)  # a skill call must pass the inputs the skill needs
             if not problems:
                 break
         if graph is None or problems:

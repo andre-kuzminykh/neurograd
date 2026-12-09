@@ -39,6 +39,7 @@ MARKERS: list[tuple[str, str, str]] = [
     ("verify", "system", "You are the VERIFIER"),
     ("checklist", "system", "You are the CHECKLIST WRITER"),
     ("checklist.judge", "system", "You are the CHECKER"),
+    ("skill.judge", "system", "You are the SKILL MATCHER"),
     ("diagnose", "system", "You are the DEBUGGER"),
     ("gradient", "system", "TEXTUAL GRADIENT"),
     ("update", "system", "You are the OPTIMIZER"),
@@ -64,7 +65,7 @@ MARKERS: list[tuple[str, str, str]] = [
 # purposes whose prompt demands a JSON answer: over the OpenAI API they must arrive in JSON mode
 JSON_PURPOSES = {"plan", "replan", "repair", "verify", "diagnose", "gradient", "update", "judge", "reflect",
                  "distill", "extract", "rag.plan", "rag.judge", "thought.expand", "thought.score", "checklist",
-                 "checklist.judge"}
+                 "checklist.judge", "skill.judge"}
 
 RULE = "Start the summary with 'Summary:'."  # the rule the optimizer learns from feedback
 SLOW = "slowly"  # a prompt with this word is answered after a pause (for cancellation)
@@ -254,6 +255,11 @@ class Brain:
                 {"text": "The result answers the task", "must": True, "check": None},
                 {"text": "The result is one paragraph at most", "must": False,
                  "check": {"type": "max_len", "value": 2000}}]}), []
+        if p == "skill.judge":  # the same job when the instructions share their first word
+            task = section(u, "Task:\n", "\n\nSkill:").lower().split()
+            what = section(u, "What it does: ", "\n").lower().split()
+            fits = bool(task and what and task[0] == what[0])
+            return json.dumps({"fits": fits, "reason": "compared the instructions"}), []
         if p == "checklist.judge":  # yes when the result has every phrase the criterion quotes; an empty result fails
             result = section(u, "Result:\n", "\n\nCriterion:")
             quoted = re.findall(r"'([^']+)'", section(u, "Criterion:\n"))

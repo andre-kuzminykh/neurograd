@@ -17,7 +17,7 @@ from .openai_compat import DEFAULT_BASE_URLS, OpenAICompatModel
 PURPOSE_ROLES = {
     "plan": "planner", "repair": "planner", "replan": "planner",
     "verify": "critic", "thought.score": "critic", "rag.judge": "critic", "eval": "critic",
-    "checklist": "critic", "security": "critic",
+    "checklist": "critic", "security": "critic", "skill.judge": "critic",
     "gradient": "learner", "update": "learner", "reflect": "learner", "distill": "learner", "diagnose": "learner",
     "extract": "extractor", "compact": "summarizer",
 }

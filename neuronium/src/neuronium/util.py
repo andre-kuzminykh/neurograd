@@ -124,6 +124,11 @@ def token_set(text: str) -> set[str]:
     return set(_stem(w) for w in tokenize(text))
 
 
+def stems(text: str) -> list[str]:
+    """The stemmed tokens of a text, in order and with repeats (for term-frequency scoring)."""
+    return [_stem(w) for w in tokenize(text)]
+
+
 _EN_SUFFIXES = ("ations", "ation", "ments", "ment", "ness", "ings", "ing", "ies", "ied", "ers", "er", "ed", "ly",
                 "es", "s")
 _RU_SUFFIXES = ("иями", "ями", "ами", "ией", "ием", "иях", "ого", "его", "ому", "ему", "ыми", "ими", "ость", "ала",

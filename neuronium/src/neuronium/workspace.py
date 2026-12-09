@@ -37,6 +37,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_foreach": 20, "refine": True,
         # acceptance checklists: "given" uses the caller's and the skill's; "auto" also has a model write one
         "checklist": "given", "improve_target": 1.0, "improve_max_iter": 3, "improve_patience": 1,
+        # the skill graph: tokens of skills shown to the planner; a model judges the uncertain band if enabled
+        "skill_tokens": 1200, "skill_judge": False, "skill_judge_band": 0.15,
     },
     "ingest": {"extract": "auto", "chunk_chars": 1200, "overlap": 150, "max_llm_chunks": 200,
                "max_file_bytes": 5_000_000},

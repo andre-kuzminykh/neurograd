@@ -15,6 +15,7 @@ learned with one model can transfer badly to another, so a model with no record 
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
 from dataclasses import dataclass, field
@@ -138,6 +139,21 @@ class SkillLibrary:
         cands = [s for s in self.list() if s.status != "retired" and s.name not in skip]
         if not cands:
             return []
+        scored = []
+        for s, (rel, _, _) in zip(cands, self.relevances(task, cands)):
+            if rel <= 0:
+                continue
+            score = rel * STATUS_WEIGHT.get(s.status, 0.5) * (0.5 + 0.5 * s.reliability(model))
+            scored.append((s, round(score, 4), round(rel, 4)))
+        scored.sort(key=lambda x: (-x[1], x[0].name))
+        return scored[:k]
+
+    def relevances(self, task: str, cands: list[Skill]) -> list[tuple[float, float, float | None]]:
+        """(relevance, lexical, dense) of each candidate for ``task``; dense is None without an embedding model.
+
+        Lexical: the best of the skill's text and the tasks it solved (by instruction when both carry their input
+        inline). With an embedding model, relevance blends in the dense similarity but never falls below the
+        lexical one."""
         texts = [f"{s.name.replace('-', ' ')} {s.description} {clip(s.doc, 400)}" for s in cands]
         head = instruction(task)
 
@@ -147,20 +163,12 @@ class SkillLibrary:
 
         lex = [max([similarity(task, t)] + [fit(ex) for ex in s.stats.get("examples") or []])
                for s, t in zip(cands, texts)]
-        sem = [0.0] * len(cands)
-        if self.embedder is not None:
-            vecs = self.embedder.embed([task] + texts)
-            q = vecs[0]
-            sem = [max(0.0, sum(a * b for a, b in zip(q, v))) for v in vecs[1:]]
-        scored = []
-        for s, lx, sm in zip(cands, lex, sem):
-            rel = max(lx, 0.6 * lx + 0.4 * sm) if self.embedder is not None else lx
-            if rel <= 0:
-                continue
-            score = rel * STATUS_WEIGHT.get(s.status, 0.5) * (0.5 + 0.5 * s.reliability(model))
-            scored.append((s, round(score, 4), round(rel, 4)))
-        scored.sort(key=lambda x: (-x[1], x[0].name))
-        return scored[:k]
+        if self.embedder is None or not cands:
+            return [(lx, lx, None) for lx in lex]
+        vecs = self.embedder.embed([task] + texts)
+        q = vecs[0]
+        sem = [max(0.0, sum(a * b for a, b in zip(q, v))) for v in vecs[1:]]
+        return [(max(lx, 0.6 * lx + 0.4 * sm), lx, sm) for lx, sm in zip(lex, sem)]
 
     # -- writing ------------------------------------------------------------------------------------------
     def unique_name(self, base: str) -> str:
@@ -190,9 +198,9 @@ class SkillLibrary:
         version = int((row or {}).get("v") or 0) + 1
         stats = {"runs": 0, "ok": 0, "fail": 0, "streak_fail": 0, "by_model": {}, **(meta or {})}
         prev = self.get(name) if version > 1 else None
-        for carried in ("examples", "acceptance"):  # the job is the same: what it solved, what "done" means
+        for carried in ("examples", "acceptance", "io"):  # the same job: what it solved, what "done" means, its I/O
             if prev is not None and carried not in stats and prev.stats.get(carried):
-                stats[carried] = list(prev.stats[carried])
+                stats[carried] = copy.deepcopy(prev.stats[carried])
         with self.store.transaction() as db:
             db.db.execute("UPDATE skills SET current=0 WHERE name=?", [name])
             db.db.execute("INSERT INTO skills (name, version, description, status, graph, doc, stats, source, created, "
@@ -269,6 +277,29 @@ class SkillLibrary:
         st["acceptance"] = [{k: v for k, v in Item.coerce(x, n).to_dict().items() if k in ("text", "must", "check")}
                             for n, x in enumerate(items, 1)]
         self.store.update("skills", {"name": skill.name, "version": skill.version}, {"stats": st})
+        return self.get(skill.name, skill.version)
+
+    def set_io(self, name: str, *, inputs: dict[str, str] | None = None, output: str | None = None,
+               requires: list[str] | None = None) -> Skill | None:
+        """Declare what a skill takes (input name → type), what it gives, and which skills it needs first
+        (``requires`` edges of the skill graph). Unknown required skills are refused."""
+        skill = self.get(name)
+        if skill is None:
+            return None
+        unknown = [r for r in requires or [] if self.get(r) is None]
+        if unknown:
+            raise ValueError(f"no skill named {', '.join(map(repr, unknown))}")
+        st = dict(skill.stats)
+        io = dict(st.get("io") or {})
+        if inputs is not None:
+            io["inputs"] = {str(k): str(v or "text") for k, v in inputs.items()}
+        if output is not None:
+            io["output"] = str(output)
+        st["io"] = io
+        self.store.update("skills", {"name": skill.name, "version": skill.version}, {"stats": st})
+        for dep in requires or []:
+            if dep != skill.name:
+                self.link(skill.name, dep, "requires")
         return self.get(skill.name, skill.version)
 
     def set_status(self, name: str, status: str, version: int | None = None) -> Skill | None:
