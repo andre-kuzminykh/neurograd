@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "syntropy-learn"
+dynamic = ["version"]
+description = "Syntropy: learning from people's corrections. Compiles a decision journal into few-shot packs for API models and exports fine-tuning data for a closed perimeter. A plug-in for Neuronium that also works alone. Offline, standard library only."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.10"
+authors = [{ name = "The Neurograd Authors" }]
+keywords = ["llm", "few-shot", "feedback", "corrections", "fine-tuning", "preference-data", "kto", "dpo", "neuronium"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.urls]
+Homepage = "https://github.com/andre-kuzminykh/neurograd"
+Issues = "https://github.com/andre-kuzminykh/neurograd/issues"
+
+[tool.setuptools.dynamic]
+version = { attr = "syntropy._version.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["syntropy*"]
+
+[tool.setuptools.package-data]
+"syntropy.contracts" = ["*.schema.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
