@@ -45,7 +45,8 @@ def make(tmp_path):
     made: list[Engine] = []
 
     def build(**config: Any) -> tuple[Engine, ScriptedModel]:
-        model = ScriptedModel({"plan": PLAN, "thought.cot": worker,
+        # the responder of the fast path hands every task to the planner, so the scripted plan does the work
+        model = ScriptedModel({"direct": "NEEDS_PLAN", "plan": PLAN, "thought.cot": worker,
                                "verify": {"pass": True, "score": 0.9, "issues": []}, **LEARNER})
         cfg = {"learn": {"explore": False}, **config}  # the scripted model replaces every provider: no network
         root = tmp_path / f"ws{len(made)}"

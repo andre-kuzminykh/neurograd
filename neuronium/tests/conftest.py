@@ -36,14 +36,17 @@ def engine(tmp_path: Path):
 @pytest.fixture
 def make_engine(tmp_path: Path):
     """``make_engine(handlers, config=None, **kw)`` → (engine, scripted model): a 'real' model that answers
-    from a script by purpose, so the online code paths run deterministically."""
+    from a script by purpose, so the online code paths run deterministically.
+
+    The fast path is off here unless a test turns it on (``config={"harness": {"fast_path": True}}``): a script
+    written for the planner would otherwise be answered by the responder's catch-all."""
     from neuronium import Engine, ScriptedModel
 
     made = []
 
     def make(handlers: dict[str, Any] | None = None, config: dict[str, Any] | None = None, **kw: Any):
         model = ScriptedModel(copy.deepcopy(handlers or {}))  # lists of answers are consumed: copy them
-        cfg = {"model": {"provider": "openai", "name": "test-model"}}
+        cfg = {"model": {"provider": "openai", "name": "test-model"}, "harness": {"fast_path": False}}
         for key, value in (config or {}).items():
             cfg[key] = {**cfg.get(key, {}), **value} if isinstance(value, dict) else value
         root = tmp_path / f"ws{len(made)}"

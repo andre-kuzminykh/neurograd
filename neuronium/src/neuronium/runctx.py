@@ -54,30 +54,39 @@ class Ctx:
 
     def call(self, purpose: str, *, system: str | None = None, user: str | None = None,
              messages: list[Message] | None = None, tools: list[ToolSpec] | None = None, json: bool = False,
-             role: str | None = None, temperature: float = 0.0, max_tokens: int | None = None) -> ModelResponse:
+             role: str | None = None, temperature: float | None = None, max_tokens: int | None = None
+             ) -> ModelResponse:
         router = self.engine.router
-        if role:
-            model = router.for_role(role)
-        elif self.harness.get("_role") and role_of(purpose) == "worker":  # a sub-agent routed to another model
-            model = router.for_role(str(self.harness["_role"]))
-        else:
-            model = router.for_purpose(purpose)
+        if not role:
+            # a sub-agent routed to another model keeps it for its worker calls
+            role = str(self.harness["_role"]) if self.harness.get("_role") and role_of(purpose) == "worker" \
+                else role_of(purpose)
+        model = router.for_role(role)
+        params = router.params(role)  # the role's own parameters; what the code passes wins
         msgs = list(messages or [])
         if system is not None:
             msgs.insert(0, Message("system", system))
         if user is not None:
             msgs.append(Message("user", user))
         self.budget.charge_llm(0)
-        request = ModelRequest(messages=msgs, tools=list(tools or []), json=json, temperature=temperature,
-                               max_tokens=max_tokens, purpose=purpose, role=role or purpose)
+        request = ModelRequest(messages=msgs, tools=list(tools or []), json=json,
+                               temperature=temperature if temperature is not None else params.get("temperature"),
+                               max_tokens=max_tokens or params.get("max_tokens"), purpose=purpose, role=role,
+                               top_p=params.get("top_p"), seed=params.get("seed"), stop=params.get("stop"),
+                               reasoning_effort=params.get("reasoning_effort"), extra=dict(params.get("extra") or {}))
         plugins = getattr(self.engine, "plugins", None)
         if plugins is not None and (plugins.loaded or self.harness.get("_artifacts")):
             request = plugins.adapt(request, self)  # an admitted Adapter's artifact (few-shot, prompt pack)
             msgs = request.messages
         full = self.engine.workspace.config.get("trace", {}).get("full", True)
         limit = int(self.engine.workspace.config.get("trace", {}).get("max_chars", 20000))
-        call_data: dict[str, Any] = {"purpose": purpose, "model": model.name, "tools": [t.name for t in tools or []],
+        call_data: dict[str, Any] = {"purpose": purpose, "role": role, "model": model.name,
+                                     "tools": [t.name for t in tools or []],
                                      "prompt": clip(msgs[-1].content if msgs else "", 300)}
+        sent = {k: getattr(request, k) for k in ("temperature", "max_tokens", "top_p", "seed", "stop", "reasoning_effort")
+                if getattr(request, k) is not None}
+        if sent:  # the parameters this call carries (the role's, or what the code gave): none means the provider's
+            call_data["params"] = sent
         if full:
             call_data["messages"] = [_message_dict(m, limit) for m in msgs]
         self.emit("llm.call", **call_data)
@@ -85,9 +94,14 @@ class Ctx:
         tokens = response.usage.total
         self.budget.add_tokens(tokens)
         self.engine.runs.add_usage(self.run_id, tokens)
-        result_data: dict[str, Any] = {"purpose": purpose, "model": response.model or model.name, "tokens": tokens,
+        result_data: dict[str, Any] = {"purpose": purpose, "role": role, "model": response.model or model.name,
+                                       "tokens": tokens, "input": response.usage.input_tokens,
+                                       "output": response.usage.output_tokens,
                                        "tool_calls": [{"name": c.name, "arguments": c.arguments}
                                                       for c in response.tool_calls]}
+        if response.usage.cached_tokens or response.usage.cache_write_tokens:  # what the prompt cache saved
+            result_data["cached"] = response.usage.cached_tokens
+            result_data["cache_write"] = response.usage.cache_write_tokens
         result_data["text"] = clip(response.text, limit if full else 300)
         self.emit("llm.result", **result_data)
         return response

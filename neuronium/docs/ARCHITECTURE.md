@@ -129,6 +129,8 @@ sequenceDiagram
     A->>L: context: playbook lessons, similar cases, the skill graph's bundle, memory snippets
     alt a skill fits (relevance ≥ threshold) or was named
         A->>R: run the skill's graph
+    else the task needs no tools (the fast path)
+        A->>A: the responder answers in one call, or replies NEEDS_PLAN and plan mode takes over
     else plan mode
         A->>A: plan a graph (validated, and every skill call checked for its inputs, before it runs)
         A->>R: run it, repairing, replacing or re-planning failed ops
@@ -161,6 +163,8 @@ sequenceDiagram
   * a bundle from the [skill graph](#finding-skills-agentic-graphrag-over-the-skill-graph): the skills that fit,
     each with its inputs, its output and the skills it needs, within `harness.skill_tokens`;
   * snippets from the data graph;
+  * with typed records loaded, the schema of the record types the task names, or, when it names none, one line
+    listing the types (the records tools read the rest);
   * the `context` a parent agent or the caller supplied. It is scanned for text that addresses the agent with
     instructions; a run that read such text is flagged (`integrity.suspect`) and teaches nothing by itself (see
     [Security](#security-model)).
@@ -175,6 +179,16 @@ sequenceDiagram
   first. The threshold is not on the rank, because a fresh provisional skill would then need a near-verbatim
   repeat of its task to run again, and could never earn its promotion. If the skill fails, the agent falls back
   to planning (`skill.fallback`).
+* **The fast path** (`harness.fast_path`, on). Where the planner would be asked, a responder first gets the task
+  and the context without the skill listing (it can call nothing). It answers after a line `ANSWER:` (`fast.answered`), or
+  replies `NEEDS_PLAN` and the planner takes over (`fast.escalated`, `needs_plan`). The answer is accepted like
+  any other result, and one that still scores below 0.5 after its refinement is planned after all
+  (`fast.escalated`, `failed_check`). The path is skipped, and `fast.skipped` says why, when tools are granted,
+  when the task brings inputs besides its text, names a file, a path or a link, or names a type of the loaded
+  records, and for a reasoning strategy other than `cot`; it is also skipped offline, when the caller asks for
+  `plan` or `loop`, and when a skill has just failed (a plan that succeeds becomes the skill's next version). The
+  run's mode is `direct`, and a direct answer is never crystallized: one call with the task as its prompt is no
+  method.
 * **Acceptance.** With a checklist (the caller's, or the skill's acceptance criteria), the result is judged item
   by item and refined once against the items that failed; see [Acceptance checklists](#acceptance-checklists).
   Without one, a critic model checks the result against the task and returns `{pass, score, issues}`, and the
@@ -527,8 +541,12 @@ benefits from depth 2 can learn it.
 * Every call goes through the registry, so it gets the policy, approvals and the trace.
 * Independent read-only calls run in parallel.
 * Matching skills are offered as tools, and `delegate` spawns a sub-agent.
-* The transcript is kept small. Old tool outputs are elided by rule first. Only if the transcript is still too
-  long does a model summarize the middle (`loop.compacted`).
+* The prompt keeps what does not change first: the system prompt is the same for every task at a depth, the
+  task and its context are the first user turn, and the tools come in name order, the skills matched for the task
+  after them.
+* The transcript is kept small. Old tool outputs are elided by rule first, four at a time, or all at once when the
+  transcript is over `harness.context_tokens`: each rewrite of earlier text costs the provider's prompt cache from
+  that point on. Only if the transcript is still too long does a model summarize the middle (`loop.compacted`).
 * A call repeated three times with the same arguments is flagged as stuck (`loop.stuck`).
 
 The loop's trajectory is saved as a realized graph, so verification, learning and crystallization treat both
@@ -544,7 +562,7 @@ flowchart LR
     props --> ea[eval_add] & pa[playbook_add] & se[skill_edit] & sn[skill_new]
     ea & pa & sn --> apply[applied: low risk, additive, reversible]
     se --> gate{gate}
-    gate -->|injection probes, then eval cases:<br/>no regression, leaked cases excluded| v2[new version]
+    gate -->|injection scan, eval cases, then probes:<br/>no regression, leaked cases excluded| v2[new version]
     gate -->|no cases: learn.no_eval| prov[low-risk → provisional version<br/>manual → pending]
     gate -->|regression| rej[rejected → shown to the optimizer next time]
 ```
@@ -582,7 +600,7 @@ carries its evidence, its gate result and its fate.
 | `eval_add` | a correction | applied: the case joins the `feedback` suite, so every lesson is also a regression test |
 | `playbook_add` | a lesson from reflection | applied: deterministic merge; a near-duplicate strengthens the existing bullet |
 | `skill_new` | a highly rated run with no skill | applied as a `provisional` skill |
-| `skill_edit` | a gradient on a skill's op | one bounded edit to one instruction, which makes a new version. The gate runs the old and the new version on up to 10 eval cases: the skill's own, or cases of the same task type that name no skill. Cases derived from this very feedback are excluded, because they trained the edit. The candidate runs with the documentation its version will carry, which records the change, so it is judged as it will run. No case that passed before may fail, and the mean score may not drop by more than `learn.tolerance`. Without cases (or when the checks cannot score), `learn.no_eval` decides: `low-risk` commits it as provisional, `manual` leaves it pending |
+| `skill_edit` | a gradient on a skill's op | one bounded edit to one instruction, which makes a new version. The gate runs the old and the new version on up to 10 eval cases: the skill's own, or cases of the same task type that name no skill. Cases derived from this very feedback are excluded, because they trained the edit. Both arms run the same way, as graphs with the documentation their version carries (the candidate's records the change), with no lessons, verifier or refinement on either side, so the comparison is of the two methods. No case that passed before may fail, and the mean score may not drop by more than `learn.tolerance`. Without cases (or when the checks cannot score), `learn.no_eval` decides: `low-risk` commits it as provisional, `manual` leaves it pending |
 
 **The gate's comparison** (`gate.py`) is the one every candidate passes, a learned skill edit and a plug-in's
 artifact alike:
@@ -597,8 +615,19 @@ artifact alike:
 * **a held-out stage**: with `learn.holdout`, a deterministic share of the cases is kept back and run only when
   the first stage accepts, so that a gate consulted again and again cannot be fitted to.
 
-Before any of that, a skill edit whose new instruction reads like an injection is refused, and, with a model,
-the edited skill must resist every probe its current version resisted (see [Security](#security-model)).
+Before any of that, a skill edit whose new instruction reads like an injection is refused. After it, with a
+model, the edited skill must resist every probe its current version resisted (see [Security](#security-model)).
+The probes cost a run each, so an edit the eval cases reject is not probed (its gate's `security` says so).
+
+**Baselines are measured once** (`learn.baseline_cache`, on, for `learn.baseline_cache_hours`, 24). A version's
+results on the gate's cases are kept under a stamp of everything they depend on: the graph and its documentation,
+the skills it calls (their versions and documentation, all the way down), the models and roles, the worker's
+name, the harness, the active plug-in artifacts, the code ops and the engine's version. Later edits of the same
+version reuse them while the stamp holds, and the gate reports how many cases it reused (`baseline_cached`). A
+graph with a tool, a sub-agent or a human step reads the world and is never reused; a run that failed is measured
+again; noise runs always measure afresh. A reused sample is one draw: its chance errors are shared by every gate
+that reuses it, which `learn.noise_runs` can measure. The plug-in gate keeps its probe pass of the active set the
+same way, and a skill version's probe results are kept per model and probe set.
 
 With `learn.no_eval = manual`, *every* proposal waits for a person, the low-risk ones too. Rejected edits are kept
 and shown to the optimizer next time, so it does not propose them again. You can review
@@ -795,7 +824,28 @@ Every change of a process is a journal entry. CLI `process`; `/v1/processes`.
 | anything else | worker |
 
 A purpose not in the table is looked up by its first part (`checklist.judge` → `checklist`). The critic and the
-learner are the yardstick: no plug-in adapts their requests. `roles` in the config overrides the model for a role.
+learner are the yardstick: no plug-in adapts their requests. The fast path's `direct` calls are the worker's.
+
+`roles` in the config gives a role its own model and its own parameters. A role on the default model's provider
+starts from the `model` section and overrides what it sets; a role on another provider inherits nothing, since
+one provider's endpoint, key variable or parameters would be wrong for the other.
+
+| Key | Sets |
+|---|---|
+| `provider`, `name`, `base_url`, `api_key_env` | the model |
+| `temperature`, `top_p` | sampling. Absent, an OpenAI-compatible endpoint gets 0.0 and Anthropic none; `null` sends none (OpenAI's reasoning models, current Claude models) |
+| `max_tokens` | the reply's limit; otherwise the `model` section's (2048) |
+| `seed`, `stop` | sent as given where the provider has them (Anthropic: `stop_sequences`, no seed) |
+| `reasoning_effort` | OpenAI's `reasoning_effort`; Anthropic's `output_config.effort` |
+| `extra` | provider-specific body fields, merged into every request as given |
+| `token_param` | the name of the reply limit: `max_completion_tokens` for OpenAI's reasoning models |
+| `timeout`, `retries` | the connection |
+| `cache` | Anthropic's prompt caching: `true` (five minutes, the default), `{"ttl": "1h"}` or `false` |
+
+A value the code passes for a call wins over the role's: a reasoning strategy that samples several thoughts asks
+for 0.7. Each `llm.call` event lists the parameters its request carried (`params`), and `GET /v1/info` shows what
+serves each role (`model.role_models`), never a key.
+
 Providers:
 
 * `offline`: `EchoModel`, deterministic;
@@ -804,7 +854,47 @@ Providers:
   reject it, and the prompt alone asks for JSON;
 * `anthropic`: the Messages API.
 
-Both live adapters use `urllib` through an injectable transport, so tests never touch the network.
+Both live adapters use `urllib` through an injectable transport, so tests never touch the network. The Anthropic
+adapter does not carry thinking blocks from one turn to the next: turn extended thinking on (through `extra`) for
+roles that make single calls, not for the worker, whose tool loop would send its turns without them.
+
+## What a task costs
+
+A run pays for model calls and for the prompts they send. The engine keeps both down:
+
+* **One call where one will do.** A task that needs no tools goes to the [fast path](#the-life-of-a-run) before
+  the planner; the planner is asked only when the responder hands the task on.
+* **What does not change comes first.** The planner's system prompt holds its rules, the step format and the code
+  ops, the same for every task; the tools, the context and the task follow, the task last. The tool loop's system
+  prompt is the same for every task at a depth. Tools are offered in name order, so one set gives the same bytes.
+  A reasoning step's system prompt puts a skill's documentation before the lessons.
+* **The provider caches the prefix.** The Anthropic adapter marks two cache breakpoints: the end of the system
+  prompt (the tools render before it, so both are cached together) and, in a conversation that goes on (the tool
+  loop), the end of the latest turn; a one-off request's unique tail is left unmarked, since writing it would
+  only cost the write premium. A prefix shorter than the model's minimum is not cached. OpenAI-compatible
+  endpoints cache long prefixes by themselves. `llm.result` reports `input` (every prompt token, cached or not)
+  and `output`, and, when the cache was used, `cached` (read from it, billed at a fraction of the input price)
+  and `cache_write` (written to it; Anthropic bills the write at a premium).
+* **Only the context a task needs.** The records schema only for the types the task names; the responder gets
+  no skill listing; old tool outputs are elided in batches, so the cached prefix survives between them.
+* **Measured once.** Gate baselines and the plug-in gate's probe pass of the active set are reused while nothing
+  they depend on changes (see [Learning](#learning)); probes run only for an edit the eval cases accept.
+* **The right model for each role**, with its own parameters (see [Models and roles](#models-and-roles)).
+
+Measured on a fixed journey of eleven steps with a scripted model (ingest, a data-graph question, a one-line
+question, a list judged by a checklist and accepted, a task that reads a file, a records question, and a skill
+run followed by a correction, twice; prompt characters stand in for tokens):
+
+| | Model calls | Prompt characters | Eval runs |
+|---|---|---|---|
+| before | 70 | 79,294 | 34 |
+| after | 53 | 55,717 | 24 |
+
+A one-line question went from 3 calls and 7,802 characters to 2 and 1,707; the list with a checklist from 3 and
+8,187 to 2 and 2,083. The file and records tasks cost the same: they still need a plan. Counting a cached system
+prompt of at least 2,048 characters as a read at a tenth of the price and its first sending as a write at 1.25
+times, the effective prompt fell from about 73,900 characters to 53,600 (−27.5%). These are one journey's numbers
+with a scripted model, not a benchmark.
 
 ## Storage
 
@@ -828,7 +918,7 @@ One SQLite file, `.neuronium/neuronium.db`:
 | `benches`, `model_cache` | bench reports, and the response cache |
 | `experiments`, `experiment_runs` | experiments and the runs assigned to their variants |
 | `approvals` | approval requests and their answers while serving |
-| `meta` | cache versions, the embedder identity, the calibrated skill threshold, security baselines |
+| `meta` | cache versions, the embedder identity, the calibrated skill threshold, security baselines, reused gate baselines (`evals.baseline:…`, `security.active:…`) |
 
 The file holds whatever you ingest and every trace. `neuronium init` writes a `.gitignore` that keeps it out of
 git. Exported trajectories (`neuronium export trajectories`) stay wherever you write them; nothing is ever
@@ -842,6 +932,7 @@ stream.
 | Group | Types |
 |---|---|
 | runs | `run.start`, `run.end`, `run.crash`, `context`, `solve.mode`, `budget.exceeded` |
+| the fast path | `fast.answered`, `fast.escalated` (`needs_plan`, `failed_check` or `empty`), `fast.skipped` (with the reason) |
 | planning | `plan`, `plan.invalid`, `skill.selected`, `skill.skipped`, `skill.judged`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
 | the graph | `graph.start`, `graph.end`, `op.start`, `op.end`, `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed` |
 | recursion | `child.start`, `agent.inline` |
@@ -854,6 +945,10 @@ stream.
 | integrity | `integrity.suspect`, `integrity.held` |
 | plug-ins and experiments | `plugin.applied`, `plugin.error`, `plugin.admit`, `plugin.simulated`, `experiment.assigned` |
 | approvals | `approval.request`, `approval.expired` |
+
+`llm.call` carries the purpose, the `role`, the model, the tools offered, the parameters the request carried
+(`params`) and, with `trace.full`, the messages. `llm.result` carries the `role`, the model, the tokens (`input`,
+`output`, and `cached` and `cache_write` when a prompt cache was used), the tool calls and the text.
 
 ## Security model
 
@@ -910,17 +1005,17 @@ stream.
 
 | Section | Keys (defaults) |
 |---|---|
-| `model` | `provider` (`offline`), `name`, `base_url`, `api_key_env`, `timeout` (120), `json_mode` (true), `max_tokens` (2048) |
-| `roles` | `{role: {provider, name, …}}` overrides per role |
+| `model` | `provider` (`offline`), `name`, `base_url`, `api_key_env`, `timeout` (120), `retries` (3), `json_mode` (true), `max_tokens` (2048), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
+| `roles` | `{role: {…}}`: any key of `model`, per role; a role on another provider inherits nothing (see [Models and roles](#models-and-roles)) |
 | `embeddings` | `provider` (`hashing`), `dim` (1024), `name`, `base_url`, `api_key_env`, `min_similarity` (0.2 for hashing, 0 for models) |
-| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (12), `parallel` (4), `tool_top_k` (12), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (24000), `max_foreach` (20), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15) |
+| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (12), `parallel` (4), `tool_top_k` (12), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15) |
 | `ingest` | `extract` (`auto`), `chunk_chars` (1200), `overlap` (150), `max_llm_chunks` (200), `max_file_bytes` (5 MB) |
 | `memory` | `episodes` (true), `rag_types` (`chunk`, `note`) |
 | `trace` | `full` (true), `max_chars` (20000) |
 | `permissions` | `mode` (`ask`), `allow`, `deny` |
 | `mcp_servers` | `{name: {command, args, env}}` |
 | `apis` | `{name: {method, url, headers, params, description, risk}}` |
-| `learn` | `gate` (`eval`), `no_eval` (`low-risk`), `promote_after` (2), `retire_after` (3), `promote_by` (`count`, or `bound`), `promote_target` (0.6), `holdout` (0), `noise_runs` (0), `window` (0), `cost_weight` (0), `auto_skills` (true), `crystallize_min_score` (0.7), `tolerance` (0), `on_feedback` (`auto`), `max_gradients` (8), `max_prompt_rules` (8), `explore` (true), `lesson_min_relevance` (0.15); not set by default: `gate_cases` (20), `train_on_simulated` (false) |
+| `learn` | `gate` (`eval`), `no_eval` (`low-risk`), `promote_after` (2), `retire_after` (3), `promote_by` (`count`, or `bound`), `promote_target` (0.6), `holdout` (0), `noise_runs` (0), `window` (0), `cost_weight` (0), `auto_skills` (true), `crystallize_min_score` (0.7), `tolerance` (0), `on_feedback` (`auto`), `max_gradients` (8), `max_prompt_rules` (8), `explore` (true), `lesson_min_relevance` (0.15), `baseline_cache` (true), `baseline_cache_hours` (24); not set by default: `gate_cases` (20), `train_on_simulated` (false) |
 | `server` | `host` (127.0.0.1), `port` (8765), `token_env` (`NEURONIUM_API_TOKEN`), `approval_timeout` (300) |
 | `identity` | `person` (`local`), `team`, `company`: opaque ids for the journal's actor and scope, never a name or an e-mail address |
 | `plugins` | `{name: {use: "module:attr", options}}` |

@@ -269,10 +269,29 @@ class Learner:
         e = self.engine
         edited = SkillGraph.from_dict(pay["graph"])
         op = edited.op(str(pay.get("op") or ""))
-        sec = e.security.skill_edit_check(pay["skill"], int(pay["version"]), edited, str(pay.get("doc") or ""),
-                                          op.prompt if op is not None else "")
+        sec = e.security.skill_edit_scan(op.prompt if op is not None else "")
         if sec.get("ok") is False:
             return "rejected", "security: " + str(sec["reason"]), {"security": sec}
+        current = e.skills.get(pay["skill"])
+        # the candidate carries the documentation its version will have: the edit's, or else the current one
+        doc = str(pay["doc"] if "doc" in pay else (current.doc if current else "")) or ""
+        status, reason, gate = self.evaluate(p, edited, doc)
+        if status == "rejected":  # the injection probes cost a pass of runs: an edit the cases reject is not probed
+            gate["security"] = {"ok": None, "reason": "not probed: the eval cases rejected the edit"}
+            return status, reason, gate
+        sec = e.security.skill_edit_probe(pay["skill"], int(pay["version"]), edited, doc)
+        gate["security"] = sec
+        if sec.get("ok") is False:
+            return "rejected", "security: " + str(sec["reason"]), gate
+        return status, reason, gate
+
+    def evaluate(self, p: dict[str, Any], graph: SkillGraph, doc: str) -> tuple[str, str, dict[str, Any]]:
+        """The eval half of a skill edit's gate. Both arms run the same way, as graphs with the documentation
+        their version carries (the current version's, the candidate's): no lessons, no verifier, no refinement on
+        either side, so the comparison is of the two methods and nothing else."""
+        policy = str(self.cfg.get("no_eval", "low-risk"))
+        pay = p["payload"]
+        e = self.engine
         cases = e.evals.cases_for(skill=pay["skill"], task_type=pay.get("task_type"))
         cases = [c for c in cases if c.get("source") != p.get("run_id")]
         # the regression set comes first: cases this skill once passed must keep passing
@@ -286,21 +305,24 @@ class Learner:
             return "accepted", "no eval cases: committed as a provisional version (rollback-ready)", {}
         tol = float(self.cfg.get("tolerance", 0.0))
         dev, held = split(admission, float(self.cfg.get("holdout", 0.0)))
-        graph = SkillGraph.from_dict(pay["graph"])
-        base = e.evals.run_cases(dev, skill=pay["skill"])
+        if current is None:
+            return "rejected", f"no skill {pay['skill']} to compare the edit with", {}
+        base_graph, base_doc = current.skill_graph(), current.doc
+        base = e.evals.baseline(dev, graph=base_graph, doc=base_doc)  # reused across edits of one version
         noise = None
         for _ in range(int(self.cfg.get("noise_runs", 0) or 0)):  # the baseline against itself: the noise floor
-            again = e.evals.run_cases(dev, skill=pay["skill"])
+            again = e.evals.run_cases(dev, graph=base_graph, doc=base_doc)
             moved = [abs((a["score"] or 0) - (b["score"] or 0)) for a, b in zip(base["results"], again["results"])]
             noise = max(noise or 0.0, sum(moved) / len(moved) if moved else 0.0)
-        # the candidate runs as it would in production: with the documentation its version will carry
-        cand = e.evals.run_cases(dev, graph=graph, doc=pay.get("doc"))
+        # each version runs with the documentation it carries (the candidate's will be its version's)
+        cand = e.evals.run_cases(dev, graph=graph, doc=doc)
         verdict = compare(base, cand, tolerance=tol, noise=noise)
         gate = {k: verdict[k] for k in ("cases", "baseline", "candidate", "regressed", "coverage", "flags",
                                         "paired", "noise")}
+        gate["baseline_cached"] = sum(1 for r in base["results"] if r.get("cached"))
         if verdict["verdict"] == "accepted" and held:  # stage two: cases the first stage never saw
-            hb = e.evals.run_cases(held, skill=pay["skill"])
-            hc = e.evals.run_cases(held, graph=graph, doc=pay.get("doc"))
+            hb = e.evals.baseline(held, graph=base_graph, doc=base_doc)
+            hc = e.evals.run_cases(held, graph=graph, doc=doc)
             second = compare(hb, hc, tolerance=tol)
             gate["holdout"] = {k: second[k] for k in ("verdict", "cases", "baseline", "candidate", "regressed",
                                                       "paired")}
@@ -312,7 +334,6 @@ class Learner:
         if verdict["verdict"] == "accepted":
             passed = [c["id"] for c in cand["results"] if (c["score"] or 0) >= 1.0]
             gate["must_pass"] = sorted(set(must) | set(passed))
-        gate["security"] = sec
         return verdict["verdict"], verdict["reason"], gate
 
     def apply(self, p: dict[str, Any], ctx: "Ctx | None" = None) -> None:

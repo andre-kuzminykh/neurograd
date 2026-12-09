@@ -3,6 +3,7 @@
     solve(task):
         context  ← playbook lessons, similar past cases, matching skills, memory from the data graph
         if a skill matches well enough → run its graph            (selection before generation)
+        else, when the task needs no tools, answer it in one call  (the fast path; the responder may hand it on)
         else plan a graph of operations (llm · tool · code · skill · agent · human), or work in a tool loop
         run the graph; failed steps are repaired, replaced or re-planned on the fly
         accept the result by its checklist, item by item (or, with none, by the verifier); refine it once
@@ -27,6 +28,7 @@ from .. import prompts
 from ..checklist import Checklist, better, issues_of, meets, regressed
 from ..checklist import render as render_check
 from ..events import BudgetExceeded
+from ..reason.thoughts import answer_of
 from ..skills.expr import REF, refs, render
 from ..skills.ir import Op, SkillGraph, needs_inputs
 from ..skills.library import Skill
@@ -146,22 +148,36 @@ class Agent:
                 replaced = chosen.name
                 chosen, outcome, mode = None, None, None
         if outcome is None:
+            asked = (mode or str(ctx.h("engine", "auto"))).lower()
             mode = self.pick_mode(mode, task_type, ctx)
-            ctx.emit("solve.mode", mode=mode)
-            if mode == "loop":
-                outcome = self.loop.run(task, context, ctx)
+            # the fast path: only where the planner would have been asked anyway, and never to replace a skill
+            # that just failed (a plan that succeeds becomes its next version; one answer is no method)
+            fast = self.fast(task, inputs, used, ctx) if mode == "plan" and asked not in ("plan", "loop") \
+                and replaced is None else None
+            if fast is not None:
+                mode, outcome = "direct", fast
+                ctx.emit("solve.mode", mode=mode)
             else:
-                outcome = self.runtime.run(self.plan(task, context, ctx), ctx, inputs=inputs)
+                ctx.emit("solve.mode", mode=mode)
+                if mode == "loop":
+                    outcome = self.loop.run(task, context, ctx)
+                else:
+                    outcome = self.runtime.run(self.plan(task, context, ctx), ctx, inputs=inputs)
         e.runs.save_graph(ctx.run_id, outcome.realized())
 
         output, score, issues, verdict = outcome.output, None, [], None
         if outcome.status == "ok":
-            given = bool(ctx.harness.get("_checklist"))
-            cl = e.checker.gather(task, ctx, skill=chosen) if given or ctx.h("verify", True) else None
-            if cl is not None and cl.items:  # a checklist decides, item by item, instead of one holistic grade
-                score, issues, output, verdict = self.accept_check(task, output, cl, ctx)
-            elif ctx.h("verify", True) and not ctx.offline("verify"):
-                score, issues, output = self.verify(task, output, ctx, checks=str(ctx.harness.get("_check") or ""))
+            score, issues, output, verdict = self.accept(task, output, ctx, chosen)
+            if mode == "direct" and score is not None and score < PASS_SCORE:
+                # the one call was not good enough, even refined: the planner does the task after all
+                ctx.emit("fast.escalated", reason="failed_check", score=score)
+                mode = "plan"
+                ctx.emit("solve.mode", mode=mode)
+                outcome = self.runtime.run(self.plan(task, context, ctx), ctx, inputs=inputs)
+                e.runs.save_graph(ctx.run_id, outcome.realized())
+                output, score, issues, verdict = outcome.output, None, [], None
+                if outcome.status == "ok":
+                    score, issues, output, verdict = self.accept(task, output, ctx, chosen)
         result = Result(ctx.run_id, outcome.status, output, score, task_type, chosen.name if chosen else None,
                         mode or "", outcome.error, issues, checklist=verdict)
         if ctx.record:
@@ -209,6 +225,49 @@ class Agent:
             return "plan"
         return "loop" if task_type in ("code", "ops") else "plan"
 
+    # == the fast path ============================================================================================
+    def fast(self, task: str, inputs: dict[str, Any], used: dict[str, Any], ctx: "Ctx") -> Outcome | None:
+        """Answer in one call a task that needs no tools and no plan. The responder answers, or says NEEDS_PLAN
+        and the planner takes over (None). It sees the context without the skill listing: it can call nothing."""
+        why = self.fast_skip(task, inputs, ctx)
+        if why:
+            if why not in ("off", "offline"):  # the trace says why a task that could have been fast was not
+                ctx.emit("fast.skipped", reason=why)
+            return None
+        context = self.context_text(used.get("blocks") or {}, ctx, without=("skills",))
+        text = ctx.text("direct", *prompts.direct(task, context))
+        if escalates(text):
+            ctx.emit("fast.escalated", reason="needs_plan")
+            return None
+        answer = answer_of(text)
+        if not answer:
+            ctx.emit("fast.escalated", reason="empty")
+            return None
+        ctx.emit("fast.answered", chars=len(answer))
+        graph = SkillGraph([Op("s1", "llm", name="direct answer", prompt="{{task}}")], [], "s1")
+        return Outcome("ok", answer, graph, {"s1": OpState("done", answer, attempts=1)})
+
+    def fast_skip(self, task: str, inputs: dict[str, Any], ctx: "Ctx") -> str:
+        """Why the fast path does not apply to this task ("" when it does): it is off, a heavier reasoning
+        strategy was chosen, tools are granted, the task has inputs a plan reads, the responder's model is
+        offline, or the task names typed records, a file or a link (reading them takes a tool)."""
+        e = self.engine
+        if not ctx.h("fast_path", True):
+            return "off"
+        if str(ctx.h("strategy", "cot")).lower() != "cot":
+            return "strategy"
+        if ctx.harness.get("_tools"):
+            return "tools granted"
+        if set(inputs) - {"task"}:
+            return "inputs"
+        if ctx.offline("direct"):
+            return "offline"
+        if e.has_records() and e.records.schema.mentioned(task):
+            return "records"
+        if WORLD.search(task):
+            return "files or links"
+        return ""
+
     # == context ================================================================================================
     def context(self, task: str, ctx: "Ctx") -> tuple[str, dict[str, Any]]:
         e = self.engine
@@ -220,43 +279,61 @@ class Agent:
         listed, listing = e.skill_rag.bundle(task, budget=int(ctx.h("skill_tokens", 1200)), exclude=ctx.skills,
                                              model=e.model_name())
         memory = e.memory_snippets(task, k=4) if ctx.h("use_memory", True) else ""
-        records = e.records.schema.describe(e.records.schema.mentioned(task) or None, width=1600) \
-            if e.has_records() else ""
+        records = self.records_note(task) if e.has_records() else ""
         playbook_text = e.playbook.render(pb)
         ctx.harness["_playbook"] = playbook_text
         # the person's own criteria go to the planner with the task: it can aim at them, not learn of them after
         criteria = "\n".join(f"- {'must' if i.get('must', True) else 'want'}: {i.get('text')}"
                               for i in ctx.harness.get("_checklist") or [] if isinstance(i, dict) and i.get("text"))
-        text = prompts.context_blocks(
-            playbook=playbook_text, cases=e.cases.render(cases), skills=listing,
-            memory=memory, skill_doc=str(ctx.harness.get("_skill_doc") or ""), records=records, criteria=criteria)
+        blocks = {"playbook": playbook_text, "cases": e.cases.render(cases), "skills": listing, "memory": memory,
+                  "skill_doc": str(ctx.harness.get("_skill_doc") or ""), "records": records, "criteria": criteria}
+        used = {"playbook": [p["id"] for p in pb], "cases": [c["id"] for c in cases],
+                "skills": [(s.name, rank) for s, rank, _ in matches], "matches": matches,
+                "listed": [h.skill.name for h in listed], "blocks": blocks}
+        ctx.emit("context", playbook=used["playbook"], cases=used["cases"], skills=used["skills"],
+                 listed=used["listed"], memory=bool(memory))
+        return self.context_text(blocks, ctx), used
+
+    def context_text(self, blocks: dict[str, str], ctx: "Ctx", *, without: tuple[str, ...] = ()) -> str:
+        """The context as the prompt shows it: the parent's context first, then the blocks that are not empty."""
+        text = prompts.context_blocks(**{k: v for k, v in blocks.items() if k not in without})
         if ctx.harness.get("_context"):
             title = str(ctx.harness.get("_context_title") or "Context from the parent agent")
             text = f"## {title}\n{ctx.harness['_context']}\n" + text
-        used = {"playbook": [p["id"] for p in pb], "cases": [c["id"] for c in cases],
-                "skills": [(s.name, rank) for s, rank, _ in matches], "matches": matches,
-                "listed": [h.skill.name for h in listed]}
-        ctx.emit("context", playbook=used["playbook"], cases=used["cases"], skills=used["skills"],
-                 listed=used["listed"], memory=bool(memory))
-        return clip(text, int(ctx.h("context_tokens", 24000)) * 3), used
+        return clip(text, int(ctx.h("context_tokens", 24000)) * 3)
+
+    def records_note(self, task: str) -> str:
+        """What the planner learns of the typed records: the schema of the types the task names, or, when it
+        names none, one line saying which types there are (the records tools know the rest)."""
+        schema = self.engine.records.schema
+        named = schema.mentioned(task)
+        if named:
+            return schema.describe(named, width=1600)
+        return (f"Schema {schema.id}: record types {', '.join(sorted(schema.entities))}. The task names none of "
+                "them; if it needs them, read them with records_ask or records_find.")
 
     def system(self, ctx: "Ctx") -> str:
+        """The system prompt of a reasoning step: what changes least comes first (a provider caches prefixes)."""
         parts = [prompts.BASE]
-        if ctx.harness.get("_playbook"):
-            parts.append("## Lessons learned (follow them where they apply)\n" + str(ctx.harness["_playbook"]))
         if ctx.harness.get("_skill_doc"):
             parts.append(f"## {prompts.SKILL_DOC}\n" + str(ctx.harness["_skill_doc"]))
+        if ctx.harness.get("_playbook"):
+            parts.append("## Lessons learned (follow them where they apply)\n" + str(ctx.harness["_playbook"]))
         return "\n\n".join(parts)
 
     def tools_for(self, task: str, ctx: "Ctx") -> list["Tool"]:
+        """The tools a task may use, in name order: the same set gives the same bytes, so a prompt cache can
+        serve them."""
         e = self.engine
         memory = (["memory_search", "memory_ask"] if e.has_memory() else []) + \
             (["records_ask", "records_find", "records_get"] if e.has_records() else [])
         grant = ctx.harness.get("_tools")
         if grant:
             named = [t for t in (e.tools.get(str(n)) for n in grant) if t is not None]
-            return named + [t for t in (e.tools.get(n) for n in memory) if t is not None and t not in named]
-        return e.tools.select(task, int(ctx.h("tool_top_k", 12)), include=memory)
+            chosen = named + [t for t in (e.tools.get(n) for n in memory) if t is not None and t not in named]
+        else:
+            chosen = e.tools.select(task, int(ctx.h("tool_top_k", 12)), include=memory)
+        return sorted(chosen, key=lambda t: t.name)
 
     # == planning ===============================================================================================
     def plan(self, task: str, context: str, ctx: "Ctx") -> SkillGraph:
@@ -444,6 +521,19 @@ class Agent:
         return None
 
     # == verification ===========================================================================================
+    def accept(self, task: str, output: Any, ctx: "Ctx", chosen: Skill | None
+               ) -> tuple[float | None, list[str], Any, dict[str, Any] | None]:
+        """Judge a finished result: by its checklist, item by item, or, with none, by the verifier; either one
+        refines it once against what failed (score, issues, output, checklist verdict)."""
+        given = bool(ctx.harness.get("_checklist"))
+        cl = self.engine.checker.gather(task, ctx, skill=chosen) if given or ctx.h("verify", True) else None
+        if cl is not None and cl.items:  # a checklist decides, item by item, instead of one holistic grade
+            return self.accept_check(task, output, cl, ctx)
+        if ctx.h("verify", True) and not ctx.offline("verify"):
+            score, issues, output = self.verify(task, output, ctx, checks=str(ctx.harness.get("_check") or ""))
+            return score, issues, output, None
+        return None, [], output, None
+
     def verify(self, task: str, output: Any, ctx: "Ctx", *, checks: str = "") -> tuple[float | None, list[str], Any]:
         try:
             v = ctx.ask_json("verify", *prompts.verify(task, clip(as_text(output), 12000), checks))
@@ -535,6 +625,8 @@ class Agent:
         version instead of a second skill: the method evolves under its name, and the old version stays one
         rollback away. A graph for a task an existing skill already covers (relevance ≥ 0.8) adds nothing."""
         e = self.engine
+        if result.mode == "direct":  # one call with the task as its prompt: no method to keep
+            return None
         template = _template(outcome) if result.mode == "plan" else _loop_template(outcome)
         if template is None:
             return None
@@ -566,6 +658,23 @@ class Agent:
                                               "examples": [clip(task, 300)]})
         ctx.emit("skill.created", skill=name, ops=len(template.ops))
         return name
+
+
+# what a task needs a tool for: a link, a path, a file name (the responder cannot open them)
+WORLD = re.compile(
+    r"https?://|\bwww\.\w"
+    r"|(?<![\w/])(?:~|\.{1,2})?/[\w.-]+/[\w./-]*"
+    r"|\b[\w-]+\.(?:py|ipynb|js|ts|tsx|md|txt|csv|tsv|json|jsonl|ya?ml|toml|html?|xml|pdf|docx?|xlsx?|pptx?|sql"
+    r"|log|ini|cfg|sh|png|jpe?g)\b", re.I)
+
+
+def escalates(text: str) -> bool:
+    """Whether the responder handed the task on: its reply starts with NEEDS_PLAN, or says it and gives no
+    answer after an ``ANSWER:`` line."""
+    head = (text or "").strip().lstrip("*`#> ").upper()
+    if head.startswith(prompts.NEEDS_PLAN):
+        return True
+    return prompts.NEEDS_PLAN in (text or "").upper() and not re.search(r"ANSWER\s*:", text or "", re.I)
 
 
 INHERITED = ("_artifacts",)  # private settings a sub-run keeps: a gate's trial covers the whole tree

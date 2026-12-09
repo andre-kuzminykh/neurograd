@@ -60,6 +60,7 @@ MARKERS: list[tuple[str, str, str]] = [
     ("thought.final", "user", "Using this reasoning, give the complete final answer"),
     ("cot", "user", "Think step by step, then give the complete final answer after a line 'ANSWER:'"),
     ("records.answer", "system", "You answer from the company's TYPED RECORDS"),
+    ("direct", "system", "You are the RESPONDER"),
     ("worker", "system", "You are part of Neuronium"),
 ]
 
@@ -326,6 +327,11 @@ class Brain:
         if p == "cot":
             problem = u.split("\n\nThink step by step")[0]
             return f"Thinking it through.\nANSWER: {work(problem)}", []
+        if p == "direct":  # answers a task marked "Quick:" itself; any other task goes to the planner
+            task = section(u, "Task:\n")
+            if task.lower().startswith("quick:"):
+                return f"Easy.\nANSWER: {work(task)}", []
+            return "NEEDS_PLAN", []
         if p == "worker":
             return work(u), []
         raise LookupError(p)

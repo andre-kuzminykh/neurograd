@@ -15,18 +15,22 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .. import prompts
+from .._version import __version__
 from ..skills.expr import _MISSING, lookup
-from ..util import as_text, clip, extract_json, new_id, similarity
+from ..util import as_text, canonical_json, clip, extract_json, new_id, short_hash, similarity
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..engine import Engine
     from ..skills.ir import SkillGraph
 
 FEEDBACK_SUITE = "feedback"
+# a graph made of these reads nothing but its input, its skills and its models: its result on a case can be reused
+REUSABLE_OPS = {"llm", "code", "skill"}
 
 
 class Evals:
@@ -159,6 +163,63 @@ class Evals:
     def run_cases(self, cases: list[dict[str, Any]], *, graph: "SkillGraph | None" = None,
                   skill: str | None = None, doc: str | None = None) -> dict[str, Any]:
         return _report([self.run_case(c, graph=graph, skill=skill, doc=doc) for c in cases])
+
+    def baseline(self, cases: list[dict[str, Any]], *, graph: "SkillGraph", doc: str | None = None
+                 ) -> dict[str, Any]:
+        """The current version's results on a gate's cases, reused while nothing they depend on has changed
+        (``learn.baseline_cache``, for ``learn.baseline_cache_hours``): every edit of one version is compared
+        with the same baseline instead of paying for it again. A reused result says ``cached``; a run that failed
+        is measured again next time; a graph that reads the world (a tool, a sub-agent, a person) is never reused.
+        The reused sample is one draw: its chance errors are shared by every gate that reuses it (``noise_runs``
+        measure afresh)."""
+        e = self.engine
+        cfg = e.workspace.config["learn"]
+        stamp = self.stamp(graph, doc) if str(cfg.get("baseline_cache", True)).lower() not in ("false", "0", "off") \
+            else None
+        if stamp is None:
+            return self.run_cases(cases, graph=graph, doc=doc)
+        ttl = float(cfg.get("baseline_cache_hours", 24) or 0) * 3600
+        results = []
+        for case in cases:
+            key = "evals.baseline:" + short_hash(canonical_json(
+                [stamp, {k: case.get(k) for k in ("id", "task", "checks", "harness", "inputs", "task_type")}]), 32)
+            try:
+                hit = json.loads(e.store.get_meta(key) or "null")
+            except ValueError:
+                hit = None
+            if isinstance(hit, dict) and time.time() - float(hit.get("at") or 0) < ttl:
+                results.append({**hit["result"], "cached": True})
+                continue
+            res = self.run_case(case, graph=graph, doc=doc)
+            if (e.runs.get(res["run_id"]) or {}).get("status") == "ok":
+                e.store.set_meta(key, canonical_json({"at": time.time(), "result": res}))
+            results.append(res)
+        return _report(results)
+
+    def stamp(self, graph: "SkillGraph", doc: str | None) -> str | None:
+        """What a graph's result on a case depends on, hashed: the graph, its documentation, the skills it calls
+        (each one's version and documentation, all the way down), the models and their settings, the harness, the
+        active plug-in artifacts, the code ops and the engine's version. None when the graph reads the world."""
+        e = self.engine
+        skills: dict[str, Any] = {}
+        todo = [graph]
+        while todo:
+            g = todo.pop()
+            if {op.kind for op in g.ops} - REUSABLE_OPS:
+                return None
+            for op in g.ops:
+                if op.kind == "skill" and op.skill not in skills:
+                    sk = e.skills.get(op.skill)
+                    skills[op.skill] = [sk.version, sk.status, short_hash(sk.doc or "")] if sk else None
+                    if sk is not None:
+                        todo.append(sk.skill_graph())
+        cfg = e.workspace.config
+        return short_hash(canonical_json({
+            "graph": graph.to_dict(), "doc": doc or "", "skills": skills, "model": cfg.get("model"),
+            "roles": cfg.get("roles"), "worker": e.model_name(), "harness": cfg.get("harness"),
+            "artifacts": [[a["id"], short_hash(canonical_json(a.get("manifest") or {}))] for a in e.plugins.active()],
+            "ops": e.ops.names(),
+            "engine": __version__}), 32)
 
     def run_cases_with(self, cases: list[dict[str, Any]], extra: dict[str, Any]) -> dict[str, Any]:
         """Run cases as they come (their own skill or none) with extra harness settings on every run."""

@@ -17,6 +17,24 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 * **Skills are found through the skill graph** (see Added), and the planner sees a budgeted bundle of skills,
   each with the inputs it takes and the skills it needs.
 * **The HTTP API has 103 routes** (41 in 0.1.0); none was removed. They are listed in [docs/API.md](docs/API.md).
+* **A task that needs no tools is answered in one call** (`harness.fast_path`, on). Where the planner would have
+  been asked, a responder answers the task, or replies `NEEDS_PLAN` and the planner takes over. The answer is
+  judged like any other, and one that still scores below 0.5 after its refinement is planned after all. The fast
+  path is skipped when tools are granted, when the task brings inputs besides its text, names a file, a path or a
+  link, or names a type of the loaded records; offline; for a reasoning strategy other than `cot`; and when the
+  caller asks for `plan` or `loop`. A direct answer never becomes a skill. On the fixed journey of the cost
+  report, a one-line question went from 3 model calls and 7,802 prompt characters to 2 calls and 1,707.
+* **Prompts put what does not change first**, so a provider's prompt cache can serve it (see Added). The
+  planner's system prompt holds the rules, the step format and the code ops, the same for every task; the tools,
+  the context and the task follow in the user turn, the task last. The tool loop's system prompt no longer carries
+  the task's context, and tools are offered in name order, so the same set gives the same bytes.
+* **The planner sees the records schema only for the types a task names.** A task that names none gets one line
+  listing the types (the records tools read the rest), instead of up to 1,600 characters of schema.
+* **A skill edit is probed for injections only after its eval cases accept it.** The cheap scan of the new
+  instruction still runs first; the probe pass, which costs a run per probe, is skipped for an edit the cases
+  reject, and the gate's `security` says so ("not probed").
+* **The tool loop shortens old tool outputs four at a time**, or all at once when the transcript is over
+  `harness.context_tokens`: every rewrite of earlier text costs the prompt cache from that point on.
 
 ### Added
 
@@ -69,6 +87,27 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   agent: a run that read them is flagged, and only a person's eval case is learned from it. The yardstick guard
   refuses an artifact aimed at the critic's or the learner's calls, offline too, and an experiment measured by
   the critic does not apply a winner that loosens the critic.
+* **Per-role models and parameters.** A role in `roles` (planner, worker, critic, learner, extractor, summarizer)
+  can name its own provider and model, set its own `temperature`, `max_tokens`, `top_p`, `seed`, `stop`,
+  `reasoning_effort` and `extra` (provider-specific body fields), and its own `timeout`, `retries` and `cache`. A
+  value the code passes for a call (a reasoning strategy samples at 0.7) wins over the role's.
+  `"temperature": null` says the model takes no sampling parameters, and `token_param: "max_completion_tokens"`
+  serves OpenAI's reasoning models. Each `llm.call` event lists the parameters it carried, and `GET /v1/info`
+  shows what serves each role (`model.role_models`), never a key.
+* **Prompt caching.** The Anthropic adapter marks the end of the system prompt (the tools render before it) and,
+  in a conversation that goes on, the end of the latest turn as cache breakpoints (`cache`: `true`, `{"ttl":
+  "1h"}` or `false`). OpenAI-compatible endpoints cache long prefixes by themselves. Both adapters read the cache
+  counts back: `llm.result` reports the call's `role` and its `input`, `output`, `cached` and `cache_write`
+  tokens, and `input` counts every prompt token, read from the cache or not.
+* **Gate baselines are reused** (`learn.baseline_cache`, on, for `learn.baseline_cache_hours`, 24). A skill
+  version's results on the gate's cases serve its later edits while nothing they depend on changes: its graph and
+  documentation, the skills it calls, the models and roles, the harness, the active plug-ins, the code ops and the
+  engine's version. A graph with a tool, a sub-agent or a human step is never reused, nor a run that failed, and
+  noise runs always measure afresh. The gate reports how many cases it reused (`baseline_cached`). The plug-in
+  gate keeps its probe pass of the active set the same way (`baseline_cached` in its security check). A reused
+  sample is one draw: its chance errors are shared by every gate that reuses it.
+* Events `fast.answered`, `fast.escalated` (`needs_plan`, `failed_check` or `empty`) and `fast.skipped` (with the
+  reason), and the command line's "answered in one call" and "handed to the planner: …".
 
 ### Fixed
 
@@ -126,6 +165,19 @@ Seen in the same live run and fixed after it:
 * **`skills run NAME --input …` asked for a task text.** A skill given its inputs has its work already named; the
   skill's description now stands in for the task.
 
+Found while cutting what a task costs:
+
+* **The skill-edit gate compared two different procedures.** The baseline ran as a full solve, with lessons, the
+  verifier and a refinement; the candidate ran as a bare graph. The comparison measured the harness as much as the
+  edit. Both arms now run as graphs with the documentation their version carries, with no lessons, verifier or
+  refinement on either side. A candidate whose proposal carried no documentation also ran without the one its
+  version would get (the current version's); it now runs with it.
+* **The Anthropic adapter always sent `temperature`**, which current Claude models reject. It now sends sampling
+  parameters only when the model's config sets a temperature.
+* **A role on another provider inherited the default model's settings**: an Anthropic critic under an OpenAI
+  default took its `base_url`, its key variable and its parameters. A role on another provider now inherits
+  nothing.
+
 Found by the end-to-end journeys and by live runs with a real model answering:
 
 * **Learned skills are reused.**
@@ -145,7 +197,7 @@ Found by the end-to-end journeys and by live runs with a real model answering:
   * The documentation shown with a skill still described the old method after a feedback edit. It now records
     the change, and the step's own instruction is marked as the newer one.
   * The gate ran the baseline with its documentation but the candidate without, unlike production. Both now run
-    as they would in production.
+    with the documentation their version carries.
   * A refined version documents its own graph instead of the failed method's.
 * **A new skill version keeps the skill's example tasks.** Before, an edit could leave the skill unmatched, and the
   next similar task created a duplicate.

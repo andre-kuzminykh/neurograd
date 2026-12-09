@@ -35,6 +35,18 @@ def test_health_is_open_and_everything_else_needs_the_token(api) -> None:
     assert status == 200 and body["model"]["offline"] is True
 
 
+def test_info_says_what_serves_each_role_and_never_a_key(make_engine) -> None:
+    e, _ = make_engine(config={"model": {"api_key_env": "PLANNER_KEY"},
+                               "roles": {"critic": {"temperature": 0.0, "seed": 7},
+                                         "planner": {"provider": "anthropic", "name": "strong"}}})
+    status, body, _ = call(Api(e, token=TOKEN), "GET", "/v1/info")
+    roles = body["model"]["role_models"]
+    assert status == 200 and roles["critic"] == {"provider": "openai", "name": "test-model", "temperature": 0.0,
+                                                 "seed": 7, "max_tokens": 2048, "timeout": 120}
+    assert roles["planner"] == {"provider": "anthropic", "name": "strong"}  # another provider inherits nothing
+    assert "PLANNER_KEY" not in json.dumps(body)
+
+
 def test_route_index_and_errors(api) -> None:
     status, body, _ = call(api, "GET", "/v1")
     paths = {r["path"] for r in body["routes"]}

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 __all__ = ["ToolCall", "Message", "ToolSpec", "ModelRequest", "Usage", "ModelResponse", "Model",
-           "ModelError", "post_json", "strip_think"]
+           "ModelError", "post_json", "strip_think", "merge_extra", "REQUEST_PARAMS"]
 
 
 @dataclass
@@ -43,20 +43,42 @@ class ModelRequest:
     messages: list[Message]
     tools: list[ToolSpec] = field(default_factory=list)
     json: bool = False
-    temperature: float = 0.0
+    temperature: float | None = None  # None: the role's setting, else the provider adapter's default
     max_tokens: int | None = None
     purpose: str = "answer"  # labels the call; never sent to a provider
     role: str = "worker"
+    top_p: float | None = None
+    seed: int | None = None
+    stop: list[str] | None = None
+    reasoning_effort: str | None = None  # OpenAI ``reasoning_effort``; Anthropic ``output_config.effort``
+    extra: dict[str, Any] = field(default_factory=dict)  # provider-specific body fields, sent as given
+
+
+# what a role's config may set for each request it makes (``roles.critic.temperature`` …); the code's own value,
+# where it gives one (a reasoning strategy samples at 0.7), wins over the role's
+REQUEST_PARAMS = ("temperature", "max_tokens", "top_p", "seed", "stop", "reasoning_effort", "extra")
 
 
 @dataclass
 class Usage:
-    input_tokens: int = 0
+    input_tokens: int = 0  # every prompt token, read from a prompt cache or not
     output_tokens: int = 0
+    cached_tokens: int = 0  # prompt tokens the provider read from its prompt cache (billed at a fraction)
+    cache_write_tokens: int = 0  # prompt tokens written to it (Anthropic bills the write at a premium)
 
     @property
     def total(self) -> int:
         return self.input_tokens + self.output_tokens
+
+
+def merge_extra(body: dict[str, Any], extra: dict[str, Any] | None) -> dict[str, Any]:
+    """Add a role's provider-specific fields to a request body; a dict value merges one level deep."""
+    for key, value in (extra or {}).items():
+        if isinstance(value, dict) and isinstance(body.get(key), dict):
+            body[key] = {**body[key], **value}
+        else:
+            body[key] = value
+    return body
 
 
 @dataclass

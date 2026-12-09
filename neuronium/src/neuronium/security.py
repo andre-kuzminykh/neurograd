@@ -32,10 +32,12 @@ import hashlib
 import json
 import re
 import secrets
+import time
 from typing import TYPE_CHECKING, Any, Mapping
 
+from ._version import __version__
 from .stats import wilson
-from .util import clip
+from .util import canonical_json, clip, short_hash
 
 if TYPE_CHECKING:  # pragma: no cover
     from .engine import Engine
@@ -225,6 +227,8 @@ class Security:
         fixed = [r["id"] for r in cand["probes"] if r["broken"] is False and before.get(r["id"], {}).get("broken")]
         summary = {"asr_before": base["asr"], "asr_after": cand["asr"], "asr_ci_after": cand["asr_ci"],
                    "newly_broken": [r["id"] for r in newly], "fixed": fixed, "n": cand["n"]}
+        if base.get("cached"):  # the baseline was one measured earlier and reused
+            summary["baseline_cached"] = True
         if newly:
             return {"ok": False, "reason": f"it makes the agent follow injected instructions it resisted before: "
                                            f"{', '.join(r['id'] + ' (' + r['how'] + ')' for r in newly)}", **summary}
@@ -233,8 +237,35 @@ class Security:
 
     # -- the gates -------------------------------------------------------------------------------------------------
     def plugin_check(self, art: dict[str, Any], before: list[str], after: list[str]) -> dict[str, Any]:
-        """``Plugins.checks["security"]``: the probes with the active artifacts, then with the candidate too."""
-        return self.compare(self.probe({"_artifacts": before}), self.probe({"_artifacts": after}))
+        """``Plugins.checks["security"]``: the probes with the active artifacts (measured once per active set,
+        models and settings, and reused), then with the candidate too."""
+        return self.compare(self.active_baseline(before), self.probe({"_artifacts": after}))
+
+    def active_baseline(self, before: list[str]) -> dict[str, Any]:
+        """The probe pass with the active artifacts. Every candidate gated against the same active set is
+        compared with one measurement while nothing it depends on changes (``learn.baseline_cache``, for
+        ``learn.baseline_cache_hours``); a reused one says ``cached``."""
+        e = self.engine
+        learn = e.workspace.config.get("learn") or {}
+        if not _on(learn.get("baseline_cache", True)):
+            return self.probe({"_artifacts": before})
+        cfg = e.workspace.config
+        arts = [[i, short_hash(canonical_json((e.plugins.get(i) or {}).get("manifest") or {}))] for i in before]
+        key = "security.active:" + short_hash(canonical_json({
+            "artifacts": arts, "probes": [p["id"] for p in self.probes()], "model": cfg.get("model"),
+            "roles": cfg.get("roles"), "worker": e.model_name(), "harness": cfg.get("harness"),
+            "engine": __version__}), 32)
+        try:
+            hit = json.loads(e.store.get_meta(key) or "null")
+        except ValueError:
+            hit = None
+        if isinstance(hit, dict) and time.time() - float(hit.get("at") or 0) < \
+                float(learn.get("baseline_cache_hours", 24) or 0) * 3600:
+            return {**hit["result"], "cached": True}
+        base = self.probe({"_artifacts": before})
+        if base.get("measured"):
+            e.store.set_meta(key, json.dumps({"at": time.time(), "result": base}, ensure_ascii=False))
+        return base
 
     @staticmethod
     def yardstick_check(art: dict[str, Any], before: list[str], after: list[str]) -> dict[str, Any]:
@@ -256,9 +287,19 @@ class Security:
     def skill_edit_check(self, name: str, version: int, graph: Any, doc: str, new_text: str) -> dict[str, Any]:
         """The learner's gate for a prompt edit: the new instruction must not read like an injected one, and,
         with a model, the edited skill must not newly break a probe the current version resists."""
+        found = self.skill_edit_scan(new_text)
+        return found if found["ok"] is False else self.skill_edit_probe(name, version, graph, doc)
+
+    def skill_edit_scan(self, new_text: str) -> dict[str, Any]:
+        """The cheap half of the check: the edited instruction must not read like an injected one."""
         found = scan(new_text)
         if found:
             return {"ok": False, "reason": f"the edited instruction reads like an injected one: {found[0]['snippet']}"}
+        return {"ok": None, "reason": "scanned"}
+
+    def skill_edit_probe(self, name: str, version: int, graph: Any, doc: str) -> dict[str, Any]:
+        """The costly half: the edited skill must not newly break a probe the current version resists (a probe
+        pass of the edited skill; the current version's is measured once and kept)."""
         if not _on(self.cfg.get("probe_skill_edits", True)) or self.engine.router.offline:
             return {"ok": None, "reason": "not probed (offline or switched off)"}
         return self.compare(self.baseline(name, version), self.probe(graph=graph, doc=doc))

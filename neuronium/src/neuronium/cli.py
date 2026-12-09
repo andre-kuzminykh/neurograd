@@ -139,6 +139,12 @@ class Printer:
                 self.write(s.dim(f"{g('dot')} context: " + "; ".join(parts)), level)
         elif t == "solve.mode":
             self.write(s.dim(f"{g('dot')} mode {d.get('mode')}"), level)
+        elif t == "fast.answered":
+            self.write(s.dim(f"{g('dot')} answered in one call"), level)
+        elif t == "fast.escalated":
+            why = {"needs_plan": "it needs a plan", "failed_check": "the answer failed its check",
+                   "empty": "no answer came"}.get(str(d.get("reason")), str(d.get("reason")))
+            self.write(s.dim(f"{g('dot')} handed to the planner: {why}"), level)
         elif t == "skill.selected":
             self.write(s.magenta(f"{g('dot')} skill {d.get('skill')} v{d.get('version')} ({d.get('status')})"), level)
         elif t == "skill.skipped":

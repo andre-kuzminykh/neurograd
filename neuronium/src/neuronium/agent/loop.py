@@ -35,6 +35,7 @@ DELEGATE = ToolSpec(
 
 KEEP_RECENT_TOOL_RESULTS = 6
 ELIDE_ABOVE = 1500
+ELIDE_BATCH = 4  # old outputs are shortened four at a time: every rewrite of earlier text costs the prompt cache
 
 
 class ToolLoop:
@@ -45,25 +46,30 @@ class ToolLoop:
         e = self.agent.engine
         max_depth = int(ctx.h("max_depth", 1))
         tools = self.agent.tools_for(task, ctx)
+        # the tools render first in a request: the stable ones lead, in name order, and what is chosen for this
+        # task (delegation, matching skills) follows, so a provider's prompt cache keeps serving the prefix
         specs = [t.spec() for t in tools]
         if ctx.depth < max_depth:
             specs.append(DELEGATE)
         skill_tools: dict[str, str] = {}
+        skill_specs: list[ToolSpec] = []
         for hit in e.skill_rag.search(task, k=4, exclude=ctx.skills, model=e.model_name()):
             sk = hit.skill  # the best seeds, and the skills the graph says they need or run with
             if hit.relevance >= 0.3 or hit.via == "graph":
                 name = f"skill__{sk.name}"[:64].replace("-", "_")
                 skill_tools[name] = sk.name
-                specs.append(ToolSpec(name, f"Run the learned skill '{sk.name}': {sk.description}",
-                                      {"type": "object", "properties": {"task": {"type": "string"}},
-                                       "required": ["task"]}))
-        messages = [Message("system", prompts.loop_system(context, ctx.depth, max_depth)), Message("user", task)]
+                skill_specs.append(ToolSpec(name, f"Run the learned skill '{sk.name}': {sk.description}",
+                                            {"type": "object", "properties": {"task": {"type": "string"}},
+                                             "required": ["task"]}))
+        specs += sorted(skill_specs, key=lambda t: t.name)
+        messages = [Message("system", prompts.loop_system(ctx.depth, max_depth)),
+                    Message("user", prompts.loop_task(task, context))]
         graph = SkillGraph([], [], "")
         states: dict[str, OpState] = {}
         seen: Counter[str] = Counter()
         prev: str | None = None
         for _ in range(int(ctx.h("max_turns", 12))):
-            self._elide(messages)
+            self._elide(messages, int(ctx.h("context_tokens", 24000)))
             self._compact(messages, ctx)
             resp = ctx.call("loop", messages=messages, tools=specs)
             if not resp.tool_calls:
@@ -132,13 +138,17 @@ class ToolLoop:
         except Exception as exc:  # a failing tool is an answer the model can react to
             return f"ERROR: {type(exc).__name__}: {exc}", False
 
-    def _elide(self, messages: list[Message]) -> None:
-        """Rule-based elision first: old, long tool outputs keep only their head and tail."""
+    def _elide(self, messages: list[Message], limit: int = 24000) -> None:
+        """Rule-based elision first: old, long tool outputs keep only their head and tail. Shortening one rewrites
+        earlier text, and a provider's prompt cache serves a prefix only up to the first change, so they are
+        shortened in batches (or at once when the transcript is over the context budget)."""
         tool_idx = [i for i, m in enumerate(messages) if m.role == "tool"]
-        for i in tool_idx[:-KEEP_RECENT_TOOL_RESULTS]:
-            m = messages[i]
-            if len(m.content) > ELIDE_ABOVE and not m.content.endswith("[elided]"):
-                m.content = head_tail(m.content, 600) + "\n[elided]"
+        due = [i for i in tool_idx[:-KEEP_RECENT_TOOL_RESULTS]
+               if len(messages[i].content) > ELIDE_ABOVE and not messages[i].content.endswith("[elided]")]
+        if len(due) < ELIDE_BATCH and sum(estimate_tokens(m.content) for m in messages) <= limit:
+            return
+        for i in due:
+            messages[i].content = head_tail(messages[i].content, 600) + "\n[elided]"
 
     def _compact(self, messages: list[Message], ctx: "Ctx") -> None:
         """Summarize the middle of the transcript only when it is still over the context budget."""

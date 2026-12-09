@@ -1,7 +1,10 @@
 {
   "model": {"provider": "openai", "name": "YOUR-MODEL", "api_key_env": "OPENAI_API_KEY"},
   "roles": {
-    "worker": {"provider": "ollama", "name": "YOUR-LOCAL-MODEL"}
+    "planner": {"temperature": 0.2, "max_tokens": 1200},
+    "worker": {"provider": "ollama", "name": "YOUR-LOCAL-MODEL"},
+    "critic": {"provider": "anthropic", "name": "YOUR-JUDGE-MODEL", "api_key_env": "ANTHROPIC_API_KEY",
+               "max_tokens": 800}
   },
   "embeddings": {"provider": "openai", "name": "YOUR-EMBEDDING-MODEL", "api_key_env": "OPENAI_API_KEY"},
   "permissions": {"mode": "ask", "allow": ["fs_write:notes/*"], "deny": ["shell:rm *"]},

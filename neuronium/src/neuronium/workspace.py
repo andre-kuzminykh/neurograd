@@ -35,6 +35,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_edits": 3, "max_turns": 12, "parallel": 4, "tool_top_k": 12, "use_memory": True,
         "use_cases": True, "use_playbook": True, "skill_threshold": 0.55, "context_tokens": 24000,
         "max_foreach": 20, "refine": True,
+        # a task that needs no tools is answered in one call (the responder hands it to the planner otherwise)
+        "fast_path": True,
         # acceptance checklists: "given" uses the caller's and the skill's; "auto" also has a model write one
         "checklist": "given", "improve_target": 1.0, "improve_max_iter": 3, "improve_patience": 1,
         # the skill graph: tokens of skills shown to the planner; a model judges the uncertain band if enabled
@@ -51,7 +53,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
               "promote_by": "count", "promote_target": 0.6, "holdout": 0.0, "noise_runs": 0, "window": 0,
               "cost_weight": 0.0,
               "auto_skills": True, "max_prompt_rules": 8, "tolerance": 0.0, "on_feedback": "auto",
-              "crystallize_min_score": 0.7, "max_gradients": 8, "explore": True, "lesson_min_relevance": 0.15},
+              "crystallize_min_score": 0.7, "max_gradients": 8, "explore": True, "lesson_min_relevance": 0.15,
+              # a version's results on the gate's cases, reused by its later edits while nothing they depend on
+              # changes (graph, docs, models, harness, plug-ins, engine), for this many hours
+              "baseline_cache": True, "baseline_cache_hours": 24},
     "server": {"host": "127.0.0.1", "port": 8765, "token_env": "NEURONIUM_API_TOKEN",
                "approval_timeout": 300},
     # who decides in this workspace: opaque ids only (never a name or an e-mail address)

@@ -58,6 +58,9 @@ PLAN_SCHEMA = """{
 
 def plan(task: str, *, context: str, tools: str, code_ops: str, depth: int, max_depth: int,
          max_ops: int) -> tuple[str, str]:
+    """The planner's prompt. What never changes between tasks (the rules, the step format, the code ops) is the
+    system prompt, so a provider's prompt cache serves it; what changes (tools chosen for the task, the context,
+    the task itself) follows in the user turn, the task last."""
     can_delegate = depth < max_depth
     system = BASE + (
         "\n\nYou are the PLANNER. Turn the task into a small graph of operations. Operation kinds:\n"
@@ -74,13 +77,13 @@ def plan(task: str, *, context: str, tools: str, code_ops: str, depth: int, max_
         + f"\nRules: at most {max_ops} steps; independent steps must not depend on each other (they run in "
         "parallel); refer to an earlier step's result as {{sN}} and to the task as {{task}}; the output step "
         "must produce the final answer for the user; use tools for facts you do not have. "
-        "Return ONLY JSON in this shape:\n" + PLAN_SCHEMA
+        "Return ONLY JSON in this shape:\n" + PLAN_SCHEMA + "\n\n" + _block("Available code ops", code_ops)
     )
     user = (
-        f"Task:\n{task}\n\n{context}"
+        f"Recursion depth: {depth} of {max_depth}.\n\n"
         + _block("Available tools", tools)
-        + _block("Available code ops", code_ops)
-        + f"\nRecursion depth: {depth} of {max_depth}."
+        + (f"\n{context}" if context.strip() else "")
+        + f"\nTask:\n{task}"
     )
     return system, user
 
@@ -108,6 +111,24 @@ def replan(task: str, done: str, failure: str) -> str:
     return (f"Re-plan the REMAINING work for this task. Steps already done and their results:\n{done}\n\n"
             f"What went wrong:\n{failure}\n\nDo not redo finished steps; reference their results as text in "
             f"prompts if needed.\n\nTask:\n{task}")
+
+
+# --- the fast path: answer at once, or hand the task to the planner ----------------------------------------
+
+NEEDS_PLAN = "NEEDS_PLAN"
+
+
+def direct(task: str, context: str) -> tuple[str, str]:
+    """One call for a task that needs no tools and no plan; the model hands the rest to the planner."""
+    system = BASE + (
+        "\n\nYou are the RESPONDER. If you can do the task completely and correctly in this one reply, from the "
+        "context given and well-established general knowledge, do it: think briefly if that helps, then give the "
+        "complete final answer after a line 'ANSWER:'. Facts about this organisation, its people, files, records "
+        "or past work count only when the context states them. If the task needs anything more (reading files or "
+        "records, calling a tool or a skill, looking something up, several dependent steps, or facts you do not "
+        f"have), reply with exactly {NEEDS_PLAN} and nothing else: a planner with tools takes over."
+    )
+    return system, (f"{context}\n" if context.strip() else "") + f"Task:\n{task}"
 
 
 # --- verification and refinement -------------------------------------------------------------------------
@@ -316,12 +337,18 @@ def distill(task: str, graph: str, output: str) -> tuple[str, str]:
 
 # --- the tool loop -------------------------------------------------------------------------------------------
 
-def loop_system(context: str, depth: int, max_depth: int) -> str:
+def loop_system(depth: int, max_depth: int) -> str:
+    """The tool loop's system prompt: the same for every task at a depth, so it stays a cacheable prefix."""
     deleg = ("You may call 'delegate' to hand a self-contained sub-task to a new sub-agent with its own context."
              if depth < max_depth else "Delegation is not available at this depth.")
     return (BASE + "\n\nYou work on the task by calling tools in a loop until it is done. Call several read-only "
             f"tools at once when they are independent. {deleg} When the task is complete, reply with the final "
-            "answer and no tool calls.\n\n" + context)
+            "answer and no tool calls.")
+
+
+def loop_task(task: str, context: str) -> str:
+    """The loop's first user turn: the task, then what is known around it."""
+    return task + (f"\n\n{context}" if context.strip() else "")
 
 
 def compact(transcript: str) -> str:

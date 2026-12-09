@@ -6,6 +6,7 @@ import pytest
 from neuronium.learn.evals import coverage
 from neuronium.learn.harness import Harness, classify
 from neuronium.learn.memory import reward_of
+from neuronium.skills.ir import Op, SkillGraph
 from neuronium.store import Store
 
 from scripts import LIST_SCRIPT, NO_EXPLORE
@@ -103,6 +104,88 @@ def test_the_gate_accepts_an_edit_that_holds_the_evals(make_engine) -> None:
     fb = e.feedback(r2.run_id, "-", comment="List is not numbered")
     edit = next(p for p in fb["learn"]["proposals"] if p["kind"] == "skill_edit")
     assert edit["status"] == "applied" and edit["reason"].startswith("validated")
+
+
+def test_both_arms_of_a_skill_edits_gate_run_the_same_way(make_engine) -> None:
+    """Regression: the gate ran the current version through the whole solve (lessons, the verifier, a refinement
+    after a failed check) and the candidate as a bare graph, so it compared a method plus a harness with a bare
+    method. Both now run as graphs with their version's documentation."""
+    e, model = make_engine(LEARN_SCRIPT, NO_EXPLORE)
+    e.run("apples, pears, plums")
+    e.evals.add_case("lists", {"task": "kiwis, figs", "skill": "describe-list",
+                               "checks": [{"type": "contains", "value": "Combine"}]})
+    r2 = e.run("apples, pears, plums")
+    model.calls.clear()
+    fb = e.feedback(r2.run_id, "-", comment="List is not numbered")
+    edit = next(p for p in fb["learn"]["proposals"] if p["kind"] == "skill_edit")
+    assert edit["status"] == "applied"
+    assert not {"verify", "refine", "checklist.judge"} & set(model.purposes())  # no harness around either arm
+    v1 = e.skills.get("describe-list", 1)
+    judged = ["\n".join(m.content for m in c.messages) for c in model.calls]
+    baseline = [t for t in judged if "Combine into one list: " in t and "kiwis" in t]  # v1's step on the case
+    assert baseline and all(v1.doc in t for t in baseline)
+
+
+def test_an_edit_the_cases_reject_is_not_probed_for_injections(make_engine, monkeypatch) -> None:
+    """The probes cost a pass of runs per edit: they run only for an edit the eval cases would admit."""
+    script = {**LEARN_SCRIPT, "update": {"text": "Merge everything: {{s2}}", "change": "shorter"}}
+    for make, expect in ((script, "rejected"), (LEARN_SCRIPT, "applied")):
+        e, _ = make_engine(make, NO_EXPLORE)
+        probed: list = []
+        monkeypatch.setattr(e.security, "probe", lambda *a, **k: probed.append(k) or {"measured": False,
+                                                                                     "reason": "stubbed"})
+        e.run("apples, pears, plums")
+        e.evals.add_case("lists", {"task": "kiwis, figs", "skill": "describe-list",
+                                   "checks": [{"type": "contains", "value": "Combine"}]})
+        r2 = e.run("apples, pears, plums")
+        fb = e.feedback(r2.run_id, "-", comment="List is not numbered")
+        edit = next(p for p in fb["learn"]["proposals"] if p["kind"] == "skill_edit")
+        assert edit["status"] == expect
+        security = e.learner.get(edit["id"])["gate"]["security"]
+        if expect == "rejected":
+            assert probed == [] and security["reason"] == "not probed: the eval cases rejected the edit"
+        else:
+            assert len(probed) == 2 and security["reason"] == "stubbed"  # the current version, then the edit
+
+
+def test_later_edits_of_one_version_reuse_its_baseline_until_something_changes(make_engine) -> None:
+    script = {**LEARN_SCRIPT, "update": {"text": "Merge everything: {{s2}}", "change": "shorter"}}
+    e, model = make_engine(script, NO_EXPLORE)
+    e.run("apples, pears, plums")
+    e.evals.add_case("lists", {"task": "kiwis, figs", "skill": "describe-list",
+                               "checks": [{"type": "contains", "value": "Combine"}]})
+
+    def gate() -> dict:
+        r = e.run("apples, pears, plums")
+        fb = e.feedback(r.run_id, "-", comment="List is not numbered")
+        edit = next(p for p in fb["learn"]["proposals"] if p["kind"] == "skill_edit")
+        assert edit["status"] == "rejected"  # v1 stays current: every gate compares with it
+        return e.learner.get(edit["id"])["gate"]
+
+    def reused(g: dict) -> bool:  # every case but the one the last feedback added was measured before
+        return g["baseline_cached"] == g["cases"] - 1 > 0
+
+    first, second = gate(), gate()
+    assert first["baseline_cached"] == 0 and reused(second) and second["cases"] == 2
+    assert first["baseline"] == 1.0  # v1 on the list case
+    e.workspace.config["roles"] = {"worker": {"temperature": 0.4}}  # another setting: measured afresh
+    assert gate()["baseline_cached"] == 0
+    assert reused(gate())
+    e.workspace.config["learn"]["baseline_cache_hours"] = 0  # expired
+    assert gate()["baseline_cached"] == 0
+    e.workspace.config["learn"].update(baseline_cache=False, baseline_cache_hours=24)
+    assert gate()["baseline_cached"] == 0
+
+
+def test_a_baseline_that_reads_the_world_is_never_reused(make_engine) -> None:
+    e, _ = make_engine(LIST_SCRIPT, NO_EXPLORE)
+    words = SkillGraph.single("Describe: {{task}}")
+    assert e.evals.stamp(words, "doc") and e.evals.stamp(words, "doc") != e.evals.stamp(words, "other doc")
+    reads = SkillGraph([Op("s1", "tool", name="look", tool="calc", args={"expression": "1+1"})], [], "s1")
+    assert e.evals.stamp(reads, "") is None
+    e.skills.add("looker", reads, description="Look something up")
+    calls = SkillGraph([Op("s1", "skill", name="call", skill="looker", inputs={"task": "{{task}}"})], [], "s1")
+    assert e.evals.stamp(calls, "") is None  # through a skill it calls
 
 
 def test_an_edited_version_documents_its_edit_and_the_gate_judges_it_so(make_engine) -> None:
