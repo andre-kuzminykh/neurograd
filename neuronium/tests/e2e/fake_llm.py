@@ -414,6 +414,19 @@ def _anthropic_turns(body: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
     return system, turns
 
 
+def usage(system: str, turns: list[dict[str, Any]], specs: list[dict[str, Any]], text: str,
+          calls: list[dict[str, Any]]) -> tuple[int, int]:
+    """The tokens a provider would bill, at about four characters a token: the whole request (the system prompt,
+    every turn with its tool calls and results, the tools' schemas) and the whole answer (its text and calls).
+    Counting only the system prompt and the last message, as before, missed what a long run resends each turn."""
+    def calls_text(cs: list[dict[str, Any]]) -> str:
+        return json.dumps([{"name": c.get("name"), "arguments": c.get("arguments")} for c in cs]) if cs else ""
+
+    sent = len(system) + len(json.dumps(specs) if specs else "") + sum(
+        len(t.get("text") or "") + len(calls_text(t.get("tool_calls") or [])) for t in turns)
+    return sent // 4 + 1, (len(text) + len(calls_text(calls))) // 4 + 1
+
+
 def embed(text: str, dim: int = 64) -> list[float]:
     vec = [0.0] * dim
     for word in re.findall(r"\w+", text.lower()):
@@ -545,11 +558,11 @@ class FakeLLM:
             message["tool_calls"] = [{"id": c["id"], "type": "function",
                                       "function": {"name": c["name"], "arguments": json.dumps(c["arguments"])}}
                                      for c in calls]
+        sent, written = usage(system, turns, call.specs, text, calls)
         return 200, {"id": "chatcmpl-fake", "object": "chat.completion", "model": call.model,
                      "choices": [{"index": 0, "message": message,
                                   "finish_reason": "tool_calls" if calls else "stop"}],
-                     "usage": {"prompt_tokens": len(system + user) // 4, "completion_tokens": len(text) // 4 + 1,
-                               "total_tokens": len(system + user + text) // 4 + 1}}
+                     "usage": {"prompt_tokens": sent, "completion_tokens": written, "total_tokens": sent + written}}
 
     def chat_anthropic(self, body: dict[str, Any], headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
         system, turns = _anthropic_turns(body)
@@ -566,6 +579,7 @@ class FakeLLM:
         text, calls = got
         content: list[dict[str, Any]] = [{"type": "text", "text": text}] if text else []
         content += [{"type": "tool_use", "id": c["id"], "name": c["name"], "input": c["arguments"]} for c in calls]
+        sent, written = usage(system, turns, call.specs, text, calls)
         return 200, {"id": "msg_fake", "type": "message", "role": "assistant", "model": call.model,
                      "content": content, "stop_reason": "tool_use" if calls else "end_turn",
-                     "usage": {"input_tokens": len(system + user) // 4, "output_tokens": len(text) // 4 + 1}}
+                     "usage": {"input_tokens": sent, "output_tokens": written}}

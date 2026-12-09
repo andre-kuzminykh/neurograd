@@ -87,20 +87,22 @@ def runner_env(config: Path | None, engine: str, work: Path) -> dict[str, str]:
 
 def engine_usage(db: Path) -> dict[str, Any]:
     """What the engine did in an attempt, from its database: model calls by purpose, the tokens the provider
-    reported, tool calls by tool, how the tool loop stopped, and the run's status."""
+    reported, tool calls by tool, how the tool loop stopped, the modes the task ran in (``auto`` picks one: plan,
+    loop or a direct answer, and a direct answer that fails its check is planned after all) and the run's status."""
     if not db.exists():
         return {}
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     try:
-        events = con.execute("SELECT type, data FROM events ORDER BY id").fetchall()
-        runs = con.execute("SELECT status FROM runs WHERE parent_id IS NULL ORDER BY rowid").fetchall()
+        events = con.execute("SELECT run_id, type, data FROM events ORDER BY id").fetchall()
+        runs = con.execute("SELECT id, status FROM runs WHERE parent_id IS NULL ORDER BY rowid").fetchall()
     finally:
         con.close()
+    top = {run_id for run_id, _ in runs}
     purposes: Counter[str] = Counter()
     tools: Counter[str] = Counter()
     tokens: Counter[str] = Counter()
-    stops = []
-    for kind, raw in events:
+    stops, modes = [], []
+    for run_id, kind, raw in events:
         data = json.loads(raw or "{}")
         if kind == "llm.call":
             purposes[str(data.get("purpose"))] += 1
@@ -110,9 +112,11 @@ def engine_usage(db: Path) -> dict[str, Any]:
             tools[str(data.get("tool") or data.get("name"))] += 1
         elif kind == "loop.turn_limit":
             stops.append({"turns": data.get("turns"), "reason": data.get("reason")})
+        elif kind == "solve.mode" and run_id in top:  # the task's own run, not a sub-agent's
+            modes.append(str(data.get("mode")))
     return {"model_calls": sum(purposes.values()), "purposes": dict(purposes), "input_tokens": tokens["input_tokens"],
             "output_tokens": tokens["output_tokens"], "tool_calls": sum(tools.values()), "tools": dict(tools),
-            "loop_stops": stops, "status": runs[-1][0] if runs else None}
+            "loop_stops": stops, "modes": modes, "status": runs[-1][1] if runs else None}
 
 
 def attempt(bench: Path, python: str, task: str, label: str, env: dict[str, str],
@@ -157,7 +161,8 @@ def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
             **{k: sum(r.get(k) or 0 for r in graded) for k in ("model_calls", "input_tokens", "output_tokens",
                                                                 "tool_calls")},
             "timed_out": sum(r.get("timed_out", False) for r in graded),
-            "engines": dict(Counter(str(r.get("engine")) for r in graded if r.get("engine")))}  # as each task ran
+            "engines": dict(Counter(str(r.get("engine")) for r in graded if r.get("engine"))),  # as asked
+            "modes": dict(Counter(r["modes"][-1] for r in graded if r.get("modes")))}  # as each task ran in the end
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -18,6 +18,8 @@
  "passed": 3,
  "pass_rate": 1.0,
  "model_calls": 47,
+ "input_tokens": 220594,
+ "output_tokens": 3743,
  "tool_calls": 21,
  "terminations": {
   "user_stop": 3

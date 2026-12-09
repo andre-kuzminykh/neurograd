@@ -109,21 +109,23 @@ def test_an_attempt_row_reads_the_graders_result_the_answer_and_the_engine_datab
     assert r["purposes"]["loop"] == 2 and r["model_calls"] == sum(r["purposes"].values())
     assert r["input_tokens"] > 0 and r["output_tokens"] > 0  # as the provider reported them (here: the script)
     assert r["tool_calls"] == 1 and r["tools"] == {"fs_read": 1} and r["status"] == "ok"
-    assert r["loop_stops"] == [{"turns": 1, "reason": "turns"}]
+    assert r["loop_stops"] == [{"turns": 1, "reason": "turns"}] and r["modes"] == ["loop"]
     bare = business_bench.row("b-task", {"passed": True}, tmp_path / "nothing")  # no checks, answer or database
     assert bare["passed"] and bare["checks"] == 0 and bare["answer"] == "" and "model_calls" not in bare
 
 
 def test_the_business_bench_summary_counts_only_graded_attempts() -> None:
     rows = [{"id": "a", "category": "reports", "passed": True, "checks_passed": 3, "checks": 3, "model_calls": 5,
-             "input_tokens": 900, "output_tokens": 90, "tool_calls": 4, "timed_out": False, "engine": "loop"},
+             "input_tokens": 900, "output_tokens": 90, "tool_calls": 4, "timed_out": False, "engine": "loop",
+             "modes": ["loop"]},
             {"id": "b", "category": "bookkeeping", "passed": False, "checks_passed": 1, "checks": 4, "model_calls": 7,
-             "tool_calls": 2, "timed_out": True, "engine": "auto"},
+             "tool_calls": 2, "timed_out": True, "engine": "auto", "modes": ["direct", "plan"]},
             {"id": "c", "error": "the runner left no result"}]
     assert business_bench.summary(rows) == {
         "tasks": 3, "graded": 2, "passed": 1, "pass_rate": 0.5, "checks_passed": 4, "checks": 7,
         "by_category": {"bookkeeping": "0/1", "reports": "1/1"}, "model_calls": 12, "input_tokens": 900,
-        "output_tokens": 90, "tool_calls": 6, "timed_out": 1, "engines": {"loop": 1, "auto": 1}}
+        "output_tokens": 90, "tool_calls": 6, "timed_out": 1, "engines": {"loop": 1, "auto": 1},
+        "modes": {"loop": 1, "plan": 1}}
     assert business_bench.summary([])["pass_rate"] is None
 
 
