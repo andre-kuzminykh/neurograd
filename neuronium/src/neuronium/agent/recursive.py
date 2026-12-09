@@ -475,7 +475,7 @@ class Agent:
         reward = None
         if run.get("arm") and not undecided and (result.score is not None or not result.ok):
             reward = result.score if result.score is not None else 0.0
-            e.harness.reward(run["arm"], reward)
+            e.harness.reward(run["arm"], reward, run_id=ctx.run_id, tokens=int(run.get("tokens") or 0))
         # what this run added to the statistics: a person's later verdict replaces it instead of adding to it
         ctx.emit("counted", by="agent", ok=ok, score=result.score,
                  skill=chosen_counted.name if chosen_counted else None,

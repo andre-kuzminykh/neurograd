@@ -65,8 +65,24 @@ class Router:
         self.fixed = dict(roles or {})
         self._cache: dict[str, Model] = {}
         self._lock = threading.Lock()
+        self.wrap: Callable[[Model], Model] | None = None  # e.g. a benchmark's response cache around every model
+        self._wrapped: dict[int, Model] = {}
 
     def for_role(self, role: str) -> Model:
+        model = self._resolve(role)
+        if self.wrap is None:
+            return model
+        with self._lock:
+            if id(model) not in self._wrapped:
+                self._wrapped[id(model)] = self.wrap(model)
+            return self._wrapped[id(model)]
+
+    def unwrap(self) -> None:
+        with self._lock:
+            self.wrap = None
+            self._wrapped.clear()
+
+    def _resolve(self, role: str) -> Model:
         if role in self.fixed:
             return self.fixed[role]
         if self.override is not None:

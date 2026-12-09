@@ -1362,10 +1362,148 @@ def cmd_harness(app: App) -> int:
         return 0
     for arm in arms:
         mean = "  n/a" if arm["mean"] is None else f"{arm['mean']:.3f}"
+        est = e.harness.estimate(arm)
+        label = est["trust"]["label"]
+        extra = f" · {est['tokens']} tok/run" if est["tokens"] else ""
         _out(f"{arm['id']:28} {arm['task_type']:9} {arm['status']:7} pulls {arm['pulls']:>3} mean {mean} "
-             f"{json.dumps(arm['config'], ensure_ascii=False)}")
+             f"{label:8} {json.dumps(arm['config'], ensure_ascii=False)}{extra}")
     if not arms:
         _out("no harness variants yet — they appear as runs are made")
+    return 0
+
+
+def _arms(specs: list[str] | None) -> dict[str, dict[str, Any]] | None:
+    """``--arm NAME='{"knob": value}'`` (or ``NAME=`` for the defaults) → {name: harness}."""
+    if not specs:
+        return None
+    arms: dict[str, dict[str, Any]] = {}
+    for spec in specs:
+        name, sep, raw = spec.partition("=")
+        if not sep or not name.strip():
+            raise SystemExit(f"neuronium: --arm NAME='{{json}}', not {spec!r}")
+        try:
+            cfg = json.loads(raw) if raw.strip() else {}
+        except json.JSONDecodeError as exc:
+            raise SystemExit(f"neuronium: --arm {name}: not JSON: {exc}") from exc
+        if not isinstance(cfg, dict):
+            raise SystemExit(f"neuronium: --arm {name}: harness settings are a JSON object")
+        arms[name.strip()] = cfg
+    return arms
+
+
+def _ci(pair: list[Any]) -> str:
+    lo, hi = pair
+    return "[  n/a     ]" if lo is None else f"[{lo:.2f}, {hi:.2f}]"
+
+
+def cmd_bench(app: App) -> int:
+    """Harness variants over a suite: run SUITE --arm NAME=JSON --repeat N | list | show ID."""
+    a = app.args
+    e = app.open(trace=False)
+    what = a.what or "list"
+    if what == "list":
+        rows = e.bench.list(a.limit)
+        if a.json:
+            _json(rows)
+            return 0
+        for r in rows:
+            _out(f"{r['id']}  {_ago(r['created'])}  {r['suite']}")
+        if not rows:
+            _out("no benches yet — `neuronium bench run SUITE --arm base= --arm cot='{\"strategy\": \"cot\"}'`")
+        return 0
+    if not a.args:
+        raise SystemExit(f"neuronium: bench {what} needs {'a suite' if what == 'run' else 'a bench id'}")
+    if what == "show":
+        report = e.bench.get(a.args[0])
+        if report is None:
+            _err(f"no bench {a.args[0]!r}")
+            return 1
+    else:
+        report = e.bench.run(a.args[0], arms=_arms(a.arm), repeat=a.repeat, cache=not a.no_cache)
+    if a.json:
+        _json(report)
+        return 0
+    models = ", ".join(f"{k}={v}" for k, v in report["models"].items())
+    _out(f"{report['id']} · suite {report['suite']} · {report['cases']} case(s) × {report['repeat']} repeat(s) · "
+         f"{models}")
+    _out(f"{'arm':14} {'score':>5}  {'95% CI':12} {'pass':>7}  {'pass 95% CI':12} tok/run")
+    for name, arm in report["arms"].items():
+        score = "  n/a" if arm["score"] is None else f"{arm['score']:.3f}"
+        _out(f"{clip(name, 14):14} {score:>5}  {_ci(arm['ci']):12} {arm['pass']:>3}/{arm['of']:<3}  "
+             f"{_ci(arm['pass_ci']):12} {arm['tokens']}" + (f"  ({arm['unscored']} unscored)" if arm["unscored"] else ""))
+    for name, v in report["versus"].items():
+        _out(f"{name} vs {v['base']}: {v['diff']:+.3f} {_ci(v['ci'])} · wins {v['wins']}, losses {v['losses']}, "
+             f"ties {v['ties']} · p={v['p']:.3f} → {v['verdict']}")
+    _out("cases: " + " · ".join(f"{k} {n}" for k, n in sorted(report["classes"].items())))
+    cache = report.get("cache") or {}
+    if cache.get("on"):
+        _out(f"cache: {cache['hits']} hit(s), {cache['misses']} miss(es)")
+    for w in report.get("warnings") or []:
+        _err(f"warning: {w}")
+    return 0
+
+
+def cmd_experiment(app: App) -> int:
+    """Slow metrics: new HYPOTHESIS --arm … | list | show ID | decide ID [--apply] | stop ID."""
+    a = app.args
+    e = app.open(trace=False)
+    x = e.experiments
+    what = a.what or "list"
+    if what == "list":
+        rows = x.list(a.status)
+        if a.json:
+            _json(rows)
+            return 0
+        for r in rows:
+            winner = (r.get("decision") or {}).get("winner")
+            _out(f"{r['id']}  {_ago(r['created'])}  {r['status']:8} {r['metric']:14} "
+                 f"{clip(r['hypothesis'], 60)}" + (f" → {winner}" if winner else ""))
+        if not rows:
+            _out("no experiments — `neuronium experiment new \"HYPOTHESIS\" --arm control= --arm b='{…}'`")
+        return 0
+    if not a.args:
+        raise SystemExit(f"neuronium: experiment {what} needs {'a hypothesis' if what == 'new' else 'an id'}")
+    if what == "new":
+        arms = _arms(a.arm)
+        if not arms:
+            raise SystemExit("neuronium: experiment new HYPOTHESIS --arm control= --arm NAME='{json}' (the first is "
+                             "the control)")
+        exp = x.create(" ".join(a.args), arms=arms, task_type=a.type, metric=a.metric, min_n=a.min_n)
+        _out(f"started {exp['id']}: matching runs now alternate between {', '.join(arms)}; decide with "
+             f"`neuronium experiment decide {exp['id']}` once each has {exp['min_n']} measured runs")
+        return 0
+    eid = a.args[0]
+    if x.get(eid) is None:
+        _err(f"no experiment {eid!r}")
+        return 1
+    if what == "stop":
+        x.stop(eid, a.reason or "")
+        _out(f"stopped {eid}")
+        return 0
+    if what == "decide":
+        out = x.decide(eid, apply=a.apply, force=a.force, reason=a.reason or "")
+        if a.json:
+            _json(out)
+            return 0
+        if not out["decided"]:
+            _out(out["reason"])
+            return 1
+        _out(out["verdict"] + (f" · applied as {out['applied']}" if out.get("applied") else ""))
+        return 0
+    exp = x.get(eid)
+    m = x.measure(eid)
+    if a.json:
+        _json({**exp, "measurement": m})  # type: ignore[dict-item]
+        return 0
+    _out(f"{exp['id']} · {exp['status']} · {exp['metric']} · task type {exp['task_type'] or 'any'} · "  # type: ignore[index]
+         f"min {exp['min_n']} per variant")  # type: ignore[index]
+    _out(f"hypothesis: {exp['hypothesis']}")  # type: ignore[index]
+    for arm, row in m.items():
+        rate = "  n/a" if row["rate"] is None else f"{row['rate']:.3f}"
+        _out(f"  {arm:14} runs {row['runs']:>4}  measured {row['n']:>4}  rate {rate}  95% CI {_ci(row['ci'])}  "
+             f"{json.dumps(exp['arms'][arm], ensure_ascii=False)}")  # type: ignore[index]
+    if exp.get("decision"):  # type: ignore[union-attr]
+        _out("decision: " + exp["decision"]["verdict"])  # type: ignore[index]
     return 0
 
 
@@ -1697,6 +1835,28 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("args", nargs="*")
     sp.add_argument("--type")
     sp.add_argument("--all", action="store_true")
+
+    sp = add("bench", cmd_bench, "harness variants over a suite, with intervals: run SUITE --arm NAME=JSON | "
+                                 "list | show ID")
+    sp.add_argument("what", nargs="?", choices=["run", "list", "show"])
+    sp.add_argument("args", nargs="*")
+    sp.add_argument("--arm", action="append", metavar="NAME=JSON", help="a variant: its name and harness settings")
+    sp.add_argument("--repeat", type=int, default=1, help="run every case this many times per arm")
+    sp.add_argument("--no-cache", action="store_true", help="ask the model afresh (no response cache)")
+    sp.add_argument("-n", "--limit", type=int, default=20)
+
+    sp = add("experiment", cmd_experiment, "slow metrics from people's verdicts: new HYPOTHESIS --arm … | list | "
+                                           "show ID | decide ID | stop ID")
+    sp.add_argument("what", nargs="?", choices=["new", "list", "show", "decide", "stop"])
+    sp.add_argument("args", nargs="*")
+    sp.add_argument("--arm", action="append", metavar="NAME=JSON", help="a variant (the first is the control)")
+    sp.add_argument("--type", help="only runs of this task type")
+    sp.add_argument("--metric", choices=["accept_rate", "checklist_pass", "score"], default="accept_rate")
+    sp.add_argument("--min-n", type=int, default=20, help="measured runs per variant before a decision")
+    sp.add_argument("--status", choices=["running", "decided", "stopped"])
+    sp.add_argument("--apply", action="store_true", help="pin the winner's settings for the task type")
+    sp.add_argument("--force", action="store_true", help="decide before every variant has enough runs")
+    sp.add_argument("--reason")
 
     sp = add("journal", cmd_journal, "the decision journal: list | show ID | export | revoke ID | stats")
     sp.add_argument("what", nargs="?", choices=["list", "show", "export", "revoke", "stats"])

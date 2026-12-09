@@ -23,10 +23,12 @@ from typing import Any, Callable, Iterator, Mapping
 from . import prompts
 from ._version import __version__
 from .agent.recursive import Agent, Result
+from .bench import Bench
 from .checklist import Checker, Checklist, better, issues_of, journal_form, meets, regressed, render
 from .data import DataGraph, GraphRAG, Ingestor, Search
 from .data.graph import TEXT_TYPES
 from .events import Budget, BudgetExceeded, Events, Listener, Runs
+from .experiments import Experiments
 from .journal import Journal
 from .learn.evals import Evals
 from .learn.harness import Harness
@@ -86,6 +88,8 @@ class Engine:
         learn = cfg["learn"]
         semantic = None if getattr(self.embedder, "offline", False) else self.embedder
         self.skills = SkillLibrary(self.store, promote_after=int(learn.get("promote_after", 2)),
+                                   promote_by=str(learn.get("promote_by", "count")),
+                                   promote_target=float(learn.get("promote_target", 0.6)),
                                    retire_after=int(learn.get("retire_after", 3)), embedder=semantic)
         self.skill_rag = SkillRAG(self)  # agentic GraphRAG over the skill graph
         self.ops = CodeOps()
@@ -95,7 +99,9 @@ class Engine:
         self.playbook = Playbook(self.store)
         self.cases = Cases(self.store)
         self.feedbacks = Feedback(self.store)
-        self.harness = Harness(self.store, explore=bool(learn.get("explore", True)))
+        self.harness = Harness(self.store, explore=bool(learn.get("explore", True)),
+                               window=int(learn.get("window", 0) or 0),
+                               cost_weight=float(learn.get("cost_weight", 0.0) or 0.0))
         self.evals = Evals(self)
         self.checker = Checker(self)
         self.learner = Learner(self)
@@ -103,6 +109,8 @@ class Engine:
         ident = cfg.get("identity") or {}
         self.journal = Journal(self.store, actor={"kind": "person", "id": str(ident.get("person") or "local")},
                                scope={"level": "personal", "id": str(ident.get("person") or "local")})
+        self.bench = Bench(self)  # harness variants over a suite, with intervals and a response cache
+        self.experiments = Experiments(self)  # slow metrics: a hypothesis, variants, people's verdicts, a decision
         # tools
         perms = cfg["permissions"]
         self.tools = ToolRegistry(Policy(perms.get("mode", "ask"), perms.get("allow", []), perms.get("deny", [])),
@@ -175,16 +183,23 @@ class Engine:
         if not task:
             raise ValueError("an empty task")
         task_type = self.harness.classify(task)
-        arm, arm_config = None, {}
+        arm, arm_config, trial = None, {}, None
         overrides = {k: v for k, v in (harness or {}).items() if not k.startswith("_")}
         if record and not overrides and kind == "agent" and graph is None and not skill:
-            arm, arm_config = self.harness.choose(task_type)
+            trial = self.experiments.assign(task_type)  # a running experiment, not the bandit, sets its runs
+            if trial is not None:
+                arm_config = trial[2]
+            else:
+                arm, arm_config = self.harness.choose(task_type)
         merged = {**self.workspace.config["harness"], **arm_config, **(harness or {})}
         if context:
             merged.update({"_context": clip(context, 12000), "_context_title": "Context given with the task"})
         if checklist:
             merged["_checklist"] = Checklist.coerce(checklist, source="person").to_dict()["items"]
         ctx = self.open_run(task, kind=kind, task_type=task_type, harness=merged, arm=arm, record=record, run_id=run_id)
+        if trial is not None:
+            self.experiments.record(trial[0], ctx.run_id, trial[1])
+            ctx.emit("experiment.assigned", experiment=trial[0], arm=trial[1])
         try:
             if graph is not None:
                 result = self.agent.run_graph(task, graph, ctx, inputs=inputs)

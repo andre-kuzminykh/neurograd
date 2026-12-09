@@ -7,6 +7,15 @@ setting of a parent, the parent drawn in proportion to its mean reward and inver
 already has (Darwin Gödel Machine archive sampling). A child that falls clearly below its parent after a fair
 number of pulls is retired; the default arm never is. Single-setting edits, a noise margin and pruning are
 what keep harness search from overfitting its own history.
+
+Three refinements, each off by default and switched on in ``learn``:
+
+* ``window`` — only the last N pulls of an arm count: models, tools and tasks drift, and a reward from a
+  hundred runs ago describes a system that no longer exists (sliding-window UCB);
+* pooling — an arm's estimate is shrunk toward what the same configuration earned in other task types (or, for
+  a configuration seen nowhere else, toward this task type's mean), so a new arm is not judged on two pulls;
+* ``cost_weight`` — tokens are a cost: utility = estimated reward − weight × the arm's share of the costliest
+  arm's tokens per run.
 """
 from __future__ import annotations
 
@@ -14,6 +23,7 @@ import math
 import random
 from typing import Any
 
+from ..stats import trust
 from ..store import Store, loads
 from ..util import _stem, new_id, now, short_hash, tokenize
 
@@ -55,12 +65,18 @@ def classify(task: str) -> str:
 
 class Harness:
     def __init__(self, store: Store, *, explore: bool = True, margin: float = 0.15, min_pulls: int = 5,
-                 max_arms: int = 6) -> None:
+                 max_arms: int = 6, window: int = 0, cost_weight: float = 0.0, prior: float = 2.0) -> None:
         self.store = store
         self.explore = explore
         self.margin = margin
         self.min_pulls = min_pulls
         self.max_arms = max_arms
+        self.window = int(window or 0)
+        self.cost_weight = float(cost_weight or 0.0)
+        self.prior = float(prior)
+        store.execute("CREATE TABLE IF NOT EXISTS arm_pulls (arm_id TEXT, run_id TEXT, reward REAL, tokens INTEGER, "
+                      "ts TEXT)")
+        store.execute("CREATE INDEX IF NOT EXISTS arm_pulls_arm ON arm_pulls(arm_id)")
 
     classify = staticmethod(classify)
 
@@ -109,9 +125,56 @@ class Harness:
         untried = [a for a in arms if a["pulls"] == 0]
         if untried:
             return untried[0]["id"], dict(untried[0]["config"])
-        best = max(arms, key=lambda a: (a["mean"] + math.sqrt(2 * math.log(max(total, 1)) / a["pulls"]),
+        if not (self.window or self.cost_weight):
+            best = max(arms, key=lambda a: (a["mean"] + math.sqrt(2 * math.log(max(total, 1)) / a["pulls"]),
+                                            -arms.index(a)))
+            return best["id"], dict(best["config"])
+        est = {a["id"]: self.estimate(a, arms) for a in arms}
+        n_total = sum(x["n"] for x in est.values()) or total
+        best = max(arms, key=lambda a: (est[a["id"]]["utility"]
+                                        + math.sqrt(2 * math.log(max(n_total, 1)) / max(est[a["id"]]["n"], 1)),
                                         -arms.index(a)))
         return best["id"], dict(best["config"])
+
+    def pulls(self, arm_id: str) -> list[dict[str, Any]]:
+        """An arm's pulls, newest first (only the last ``window`` when a window is set)."""
+        sql = "SELECT * FROM arm_pulls WHERE arm_id=? ORDER BY rowid DESC"
+        return self.store.query(sql + (f" LIMIT {self.window}" if self.window else ""), [arm_id])
+
+    def estimate(self, arm: dict[str, Any], arms: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """The arm's windowed, pooled, cost-aware estimate: n, mean, pooled, tokens, utility, trust."""
+        rows = self.pulls(arm["id"])
+        if rows:
+            n, total_r = len(rows), sum(float(r["reward"] or 0) for r in rows)
+        else:  # pulls from before the per-pull log: the running totals
+            n, total_r = int(arm["pulls"]), float(arm["reward"])
+        tokens = [int(r["tokens"]) for r in rows if r.get("tokens") is not None]
+        avg_tokens = sum(tokens) / len(tokens) if tokens else None
+        prior = self._prior(arm)
+        pooled = (total_r + self.prior * prior) / (n + self.prior)
+        siblings = arms if arms is not None else self.arms(arm["task_type"])
+        costs = [self._tokens(a["id"]) for a in siblings]
+        peak = max([c for c in costs if c] or [0])
+        share = (avg_tokens / peak) if (avg_tokens and peak) else 0.0
+        return {"n": n, "mean": round(total_r / n, 4) if n else None, "pooled": round(pooled, 4),
+                "tokens": round(avg_tokens) if avg_tokens is not None else None,
+                "utility": round(pooled - self.cost_weight * share, 4), "trust": trust(total_r, n, target=0.7)}
+
+    def _tokens(self, arm_id: str) -> float | None:
+        row = self.store.one("SELECT AVG(tokens) AS t FROM arm_pulls WHERE arm_id=? AND tokens IS NOT NULL",
+                             [arm_id])
+        return float(row["t"]) if row and row["t"] is not None else None
+
+    def _prior(self, arm: dict[str, Any]) -> float:
+        """What the same configuration earned in other task types; else this task type's mean; else 0.5."""
+        same = [a for a in self.arms(None) if a["task_type"] != arm["task_type"] and a["config"] == arm["config"]
+                and a["pulls"] >= 3]
+        if same:
+            return sum(a["reward"] for a in same) / sum(a["pulls"] for a in same)
+        mine = [a for a in self.arms(arm["task_type"]) if a["pulls"]]
+        if mine:
+            return sum(a["reward"] for a in mine) / sum(a["pulls"] for a in mine)
+        return 0.5
 
     def _mutate(self, task_type: str, arms: list[dict[str, Any]], total: int) -> str | None:
         rng = random.Random(f"{task_type}:{total}")
@@ -128,14 +191,20 @@ class Harness:
                 return self._add(task_type, config, parent["id"])
         return None
 
-    def reward(self, arm_id: str, reward: float, *, was: float | None = None) -> None:
+    def reward(self, arm_id: str, reward: float, *, was: float | None = None, run_id: str | None = None,
+               tokens: int | None = None) -> None:
         """Credit one pull; ``was`` is a reward already credited for the same run, which this one replaces."""
         r = max(0.0, min(1.0, float(reward)))
         if was is not None:
             self.store.execute("UPDATE arms SET reward=MAX(0, reward+?) WHERE id=?",
                                [r - max(0.0, min(1.0, float(was))), arm_id])
+            if run_id:
+                self.store.execute("UPDATE arm_pulls SET reward=? WHERE rowid=(SELECT MAX(rowid) FROM arm_pulls "
+                                   "WHERE arm_id=? AND run_id=?)", [r, arm_id, run_id])
         else:
             self.store.execute("UPDATE arms SET pulls=pulls+1, reward=reward+? WHERE id=?", [r, arm_id])
+            self.store.execute("INSERT INTO arm_pulls (arm_id, run_id, reward, tokens, ts) VALUES (?, ?, ?, ?, ?)",
+                               [arm_id, run_id, r, tokens, now()])
         arm = self.get(arm_id)
         if not arm or not arm.get("parent") or arm["pulls"] < self.min_pulls:
             return

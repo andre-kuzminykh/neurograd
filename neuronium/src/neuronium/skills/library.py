@@ -4,7 +4,8 @@ Lifecycle (like an HTN planner that learns methods from its own successful decom
 
 * ``provisional`` — crystallized from one verified run, imported, or a new version from the optimizer;
   selectable, but discounted until it proves itself;
-* ``confirmed`` — succeeded ``promote_after`` times in later, fresh runs;
+* ``confirmed`` — succeeded ``promote_after`` times in later, fresh runs (or, with ``promote_by = "bound"``,
+  once the Wilson lower bound of its success rate clears ``promote_target``: three lucky runs are not enough);
 * ``retired`` — failed ``retire_after`` times in a row or was rejected; never selected. If an earlier
   version is still good, it becomes current again (a rollback is a pointer move, nothing is deleted).
 
@@ -22,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
+from ..stats import trust
 from ..store import Store, loads
 from ..util import clip, now, similarity, slugify, tokenize
 from .ir import SkillGraph
@@ -56,10 +58,14 @@ class Skill:
     def skill_graph(self) -> SkillGraph:
         return SkillGraph.from_dict(self.graph)
 
+    def trust(self, target: float = 0.8) -> dict[str, Any]:
+        """What its record says (``untested``, ``unproven``, ``proven``, ``failing``), from the bounds."""
+        return trust(self.stats.get("ok", 0), self.stats.get("runs", 0), target=target)
+
     def to_dict(self) -> dict[str, Any]:
         return {"name": self.name, "version": self.version, "description": self.description,
                 "status": self.status, "graph": self.graph, "doc": self.doc, "stats": self.stats,
-                "source": self.source, "created": self.created, "current": self.current}
+                "source": self.source, "created": self.created, "current": self.current, "trust": self.trust()}
 
 
 def _row(row: dict[str, Any] | None) -> Skill | None:
@@ -95,9 +101,12 @@ def same_instruction(a: str, b: str) -> float:
 
 
 class SkillLibrary:
-    def __init__(self, store: Store, *, promote_after: int = 2, retire_after: int = 3, embedder: Any = None) -> None:
+    def __init__(self, store: Store, *, promote_after: int = 2, retire_after: int = 3, embedder: Any = None,
+                 promote_by: str = "count", promote_target: float = 0.6) -> None:
         self.store = store
         self.promote_after = promote_after
+        self.promote_by = promote_by
+        self.promote_target = promote_target
         self.retire_after = retire_after
         self.embedder = embedder
 
@@ -198,7 +207,7 @@ class SkillLibrary:
         version = int((row or {}).get("v") or 0) + 1
         stats = {"runs": 0, "ok": 0, "fail": 0, "streak_fail": 0, "by_model": {}, **(meta or {})}
         prev = self.get(name) if version > 1 else None
-        for carried in ("examples", "acceptance", "io"):  # the same job: what it solved, what "done" means, its I/O
+        for carried in ("examples", "acceptance", "io", "must_pass"):  # the job: what it solved, what done means
             if prev is not None and carried not in stats and prev.stats.get(carried):
                 stats[carried] = copy.deepcopy(prev.stats[carried])
         with self.store.transaction() as db:
@@ -256,7 +265,11 @@ class SkillLibrary:
             st.setdefault("by_model", {})[model] = per
         change = None
         status = skill.status
-        if status == "provisional" and ok and st.get("ok", 0) >= self.promote_after:
+        if self.promote_by == "bound":
+            earned = trust(st.get("ok", 0), st.get("runs", 0), target=self.promote_target)["label"] == "proven"
+        else:
+            earned = st.get("ok", 0) >= self.promote_after
+        if status == "provisional" and ok and earned:
             status, change = "confirmed", "confirmed"
         elif status != "retired" and st["streak_fail"] >= self.retire_after:
             status, change = "retired", "retired"

@@ -48,6 +48,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "mcp_servers": {},
     "apis": {},
     "learn": {"gate": "eval", "no_eval": "low-risk", "promote_after": 2, "retire_after": 3,
+              "promote_by": "count", "promote_target": 0.6, "holdout": 0.0, "noise_runs": 0, "window": 0,
+              "cost_weight": 0.0,
               "auto_skills": True, "max_prompt_rules": 8, "tolerance": 0.0, "on_feedback": "auto",
               "crystallize_min_score": 0.7, "max_gradients": 8, "explore": True},
     "server": {"host": "127.0.0.1", "port": 8765, "token_env": "NEURONIUM_API_TOKEN",

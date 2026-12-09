@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from .. import prompts
 from ..events import BudgetExceeded
-from ..gate import compare
+from ..gate import compare, split
 from ..skills.ir import SkillGraph
 from ..skills.runtime import OpState, Outcome
 from ..store import loads
@@ -126,7 +126,8 @@ class Learner:
         arm = last.get("arm") or run.get("arm")
         if arm:
             was_r = last.get("reward") if last.get("arm") else None
-            e.harness.reward(arm, signal["reward"], was=was_r)
+            e.harness.reward(arm, signal["reward"], was=was_r, run_id=run["id"],
+                             tokens=int(run.get("tokens") or 0) if was_r is None else None)
             done.append(f"harness arm {arm} {'re-' if was_r is not None else ''}rewarded {signal['reward']:.2f}")
         e.events.emit(run["id"], "counted", by="feedback", ok=ok, score=signal["reward"], skill=name,
                       version=version, arm=arm, reward=signal["reward"] if arm else None,
@@ -250,20 +251,46 @@ class Learner:
         if p["kind"] != "skill_edit":
             return "pending", "unknown kind of proposal", {}
         pay = p["payload"]
-        cases = self.engine.evals.cases_for(skill=pay["skill"], task_type=pay.get("task_type"))[:10]
-        admission = [c for c in cases if c.get("source") != p.get("run_id")]
+        e = self.engine
+        cases = e.evals.cases_for(skill=pay["skill"], task_type=pay.get("task_type"))
+        cases = [c for c in cases if c.get("source") != p.get("run_id")]
+        # the regression set comes first: cases this skill once passed must keep passing
+        current = e.skills.get(pay["skill"])
+        must = list((current.stats.get("must_pass") or []) if current else [])
+        cases.sort(key=lambda c: c.get("id") not in must)
+        admission = cases[:max(10, len(must))]
         if not admission or str(self.cfg.get("gate", "eval")) != "eval":
             if policy == "manual":
                 return "pending", "no eval cases to validate on; waiting for a person", {}
             return "accepted", "no eval cases: committed as a provisional version (rollback-ready)", {}
         tol = float(self.cfg.get("tolerance", 0.0))
-        base = self.engine.evals.run_cases(admission, skill=pay["skill"])
+        dev, held = split(admission, float(self.cfg.get("holdout", 0.0)))
+        graph = SkillGraph.from_dict(pay["graph"])
+        base = e.evals.run_cases(dev, skill=pay["skill"])
+        noise = None
+        for _ in range(int(self.cfg.get("noise_runs", 0) or 0)):  # the baseline against itself: the noise floor
+            again = e.evals.run_cases(dev, skill=pay["skill"])
+            moved = [abs((a["score"] or 0) - (b["score"] or 0)) for a, b in zip(base["results"], again["results"])]
+            noise = max(noise or 0.0, sum(moved) / len(moved) if moved else 0.0)
         # the candidate runs as it would in production: with the documentation its version will carry
-        cand = self.engine.evals.run_cases(admission, graph=SkillGraph.from_dict(pay["graph"]), doc=pay.get("doc"))
-        verdict = compare(base, cand, tolerance=tol)
-        gate = {k: verdict[k] for k in ("cases", "baseline", "candidate", "regressed", "coverage", "flags")}
+        cand = e.evals.run_cases(dev, graph=graph, doc=pay.get("doc"))
+        verdict = compare(base, cand, tolerance=tol, noise=noise)
+        gate = {k: verdict[k] for k in ("cases", "baseline", "candidate", "regressed", "coverage", "flags",
+                                        "paired", "noise")}
+        if verdict["verdict"] == "accepted" and held:  # stage two: cases the first stage never saw
+            hb = e.evals.run_cases(held, skill=pay["skill"])
+            hc = e.evals.run_cases(held, graph=graph, doc=pay.get("doc"))
+            second = compare(hb, hc, tolerance=tol)
+            gate["holdout"] = {k: second[k] for k in ("verdict", "cases", "baseline", "candidate", "regressed",
+                                                      "paired")}
+            if second["verdict"] == "rejected":
+                return "rejected", "held-out cases: " + second["reason"], gate
+            base, cand = {"results": base["results"] + hb["results"]}, {"results": cand["results"] + hc["results"]}
         if verdict["verdict"] == "unscored":
             return ("pending" if policy == "manual" else "accepted"), verdict["reason"], gate
+        if verdict["verdict"] == "accepted":
+            passed = [c["id"] for c in cand["results"] if (c["score"] or 0) >= 1.0]
+            gate["must_pass"] = sorted(set(must) | set(passed))
         return verdict["verdict"], verdict["reason"], gate
 
     def apply(self, p: dict[str, Any], ctx: "Ctx | None" = None) -> None:
@@ -276,8 +303,10 @@ class Learner:
         elif p["kind"] == "skill_edit":
             cur = e.skills.get(pay["skill"])
             doc = pay["doc"] if "doc" in pay else (cur.doc if cur else "")
+            must = (p.get("gate") or {}).get("must_pass")
             e.skills.add(pay["skill"], SkillGraph.from_dict(pay["graph"]), description=cur.description if cur else "",
-                         doc=doc, status="provisional", source=f"learn:{p['id']}", refines=True)
+                         doc=doc, status="provisional", source=f"learn:{p['id']}", refines=True,
+                         meta={"must_pass": must} if must else None)
         elif p["kind"] == "skill_new":
             e.agent_crystallize_run(pay["run_id"], ctx)
         self._decide(p["id"], "applied", p.get("reason") or "", None)

@@ -197,6 +197,17 @@ class Api:
         r("GET", "/v1/tools", self.tools_list, "tools with their risk and permission")
         r("GET", "/v1/evals", self.evals_list, "eval suites")
         r("POST", "/v1/evals/(?P<suite>[^/]+)/run", self.evals_run, "run a suite")
+        r("POST", "/v1/bench", self.bench_run,
+          "harness variants over a suite: {suite, arms?: {name: harness}, repeat?, cache?}")
+        r("GET", "/v1/bench", self.bench_list, "past benches: ?limit=")
+        r("GET", "/v1/bench/(?P<bid>[^/]+)", self.bench_get, "one bench report")
+        r("POST", "/v1/experiments", self.experiments_new,
+          "start an experiment: {hypothesis, arms: {name: harness}, task_type?, metric?, min_n?}")
+        r("GET", "/v1/experiments", self.experiments_list, "experiments: ?status=running|decided|stopped")
+        r("GET", "/v1/experiments/(?P<xid>[^/]+)", self.experiments_get, "an experiment with its measurement")
+        r("POST", "/v1/experiments/(?P<xid>[^/]+)/decide", self.experiments_decide,
+          "decide from the measurement: {apply?, force?, reason?}")
+        r("POST", "/v1/experiments/(?P<xid>[^/]+)/stop", self.experiments_stop, "stop without a decision: {reason?}")
         r("GET", "/v1/trajectories", self.trajectories, "good runs with their model calls: ?min_score=&limit=")
         r("GET", "/v1/journal", self.journal_list, "the decision journal: ?run=&action=&origin=&effective=&limit=")
         r("GET", "/v1/journal/stats", self.journal_stats, "journal counts by action and origin")
@@ -761,6 +772,64 @@ class Api:
 
     def evals_run(self, suite: str, **_: Any) -> Any:
         return self.engine.evals.run_suite(suite)
+
+    def bench_run(self, body: dict[str, Any], **_: Any) -> Any:
+        arms = body.get("arms") or None
+        if arms is not None and not (isinstance(arms, dict) and all(isinstance(v, dict) for v in arms.values())):
+            raise HttpError(400, "arms is an object of {name: {knob: value}}")
+        try:
+            repeat = int(body.get("repeat", 1))
+        except (TypeError, ValueError) as exc:
+            raise HttpError(400, "repeat is an integer") from exc
+        if not 1 <= repeat <= 20:
+            raise HttpError(400, "repeat is between 1 and 20")
+        return self.engine.bench.run(str(self._need(body, "suite")), arms=arms, repeat=repeat,
+                                     cache=body.get("cache", True) is not False)
+
+    def bench_list(self, query: dict[str, str], **_: Any) -> Any:
+        return {"benches": self.engine.bench.list(self._int(query, "limit", 20, 500))}
+
+    def bench_get(self, bid: str, **_: Any) -> Any:
+        report = self.engine.bench.get(bid)
+        if report is None:
+            raise HttpError(404, f"no bench {bid!r}")
+        return report
+
+    def experiments_new(self, body: dict[str, Any], **_: Any) -> Any:
+        arms = self._need(body, "arms")
+        if not (isinstance(arms, dict) and all(isinstance(v, dict) for v in arms.values())):
+            raise HttpError(400, "arms is an object of {name: {knob: value}}")
+        try:
+            min_n = int(body.get("min_n", 20))
+        except (TypeError, ValueError) as exc:
+            raise HttpError(400, "min_n is an integer") from exc
+        return self.engine.experiments.create(str(self._need(body, "hypothesis")), arms=arms,
+                                              task_type=body.get("task_type") or None,
+                                              metric=str(body.get("metric") or "accept_rate"), min_n=min_n)
+
+    def experiments_list(self, query: dict[str, str], **_: Any) -> Any:
+        return {"experiments": self.engine.experiments.list(query.get("status") or None)}
+
+    def experiments_get(self, xid: str, **_: Any) -> Any:
+        exp = self.engine.experiments.get(xid)
+        if exp is None:
+            raise HttpError(404, f"no experiment {xid!r}")
+        return {**exp, "measurement": self.engine.experiments.measure(xid)}
+
+    def experiments_decide(self, xid: str, body: dict[str, Any], **_: Any) -> Any:
+        if self.engine.experiments.get(xid) is None:
+            raise HttpError(404, f"no experiment {xid!r}")
+        try:
+            return self.engine.experiments.decide(xid, apply=bool(body.get("apply")), force=bool(body.get("force")),
+                                                  reason=str(body.get("reason") or ""))
+        except ValueError as exc:
+            raise HttpError(409, str(exc)) from exc
+
+    def experiments_stop(self, xid: str, body: dict[str, Any], **_: Any) -> Any:
+        if self.engine.experiments.get(xid) is None:
+            raise HttpError(404, f"no experiment {xid!r}")
+        self.engine.experiments.stop(xid, str(body.get("reason") or ""))
+        return self.engine.experiments.get(xid)
 
     def trajectories(self, query: dict[str, str], **_: Any) -> Any:
         try:

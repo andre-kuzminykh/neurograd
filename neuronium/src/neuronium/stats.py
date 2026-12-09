@@ -68,3 +68,74 @@ def exact_upper(k: int, n: int, alpha: float = 0.05) -> float:
 def runs_needed(max_failure: float, alpha: float = 0.05) -> int:
     """Clean runs in a row before "the failure rate is below ``max_failure``" holds at confidence 1 − alpha."""
     return math.ceil(math.log(alpha) / math.log(1 - max_failure))
+
+
+# -- trust: what a record of successes says, in one word ------------------------------------------------------
+def trust(k: float, n: int, *, target: float = 0.8, z: float = Z95) -> dict[str, object]:
+    """A label for k successes in n runs against a target success rate:
+
+    * ``untested`` — no runs;
+    * ``proven`` — the Wilson lower bound clears the target;
+    * ``failing`` — the upper bound is below it;
+    * ``unproven`` — the interval still straddles it; ``more`` says how many further runs at the observed rate
+      would settle it (None when the observed rate is below the target)."""
+    if n <= 0:
+        return {"label": "untested", "n": 0, "ok": 0, "lower": 0.0, "upper": 1.0, "more": None, "target": target}
+    lo, hi = wilson(k, n, z)
+    label = "proven" if lo >= target else "failing" if hi < target else "unproven"
+    more = None
+    if label == "unproven" and k / n > target:
+        rate = k / n
+        for extra in range(1, 5000):
+            m = n + extra
+            if wilson(rate * m, m, z)[0] >= target:
+                more = extra
+                break
+    return {"label": label, "n": n, "ok": round(k, 3), "lower": round(lo, 3), "upper": round(hi, 3), "more": more,
+            "target": target}
+
+
+# -- paired comparisons: the same cases, before and after ------------------------------------------------------
+def sign_test(wins: int, losses: int) -> float:
+    """Two-sided exact sign test (ties dropped): the chance of a split at least this uneven if neither side
+    is better. Equivalent to the exact McNemar test on the discordant pairs."""
+    n = wins + losses
+    if n == 0:
+        return 1.0
+    tail = _tail_at_least(max(wins, losses), n, 0.5)
+    return min(1.0, 2 * tail)
+
+
+def bootstrap_mean_diff(a: list[float], b: list[float], *, iters: int = 2000, seed: int = 0,
+                        level: float = 0.95) -> tuple[float, float, float]:
+    """The mean of the paired differences b − a with a percentile bootstrap interval (deterministic seed)."""
+    import random
+
+    diffs = [y - x for x, y in zip(a, b)]
+    if not diffs:
+        return 0.0, 0.0, 0.0
+    mean = sum(diffs) / len(diffs)
+    rng = random.Random(seed)
+    means = sorted(sum(rng.choice(diffs) for _ in diffs) / len(diffs) for _ in range(iters))
+    lo = means[int((1 - level) / 2 * iters)]
+    hi = means[min(iters - 1, int((1 + level) / 2 * iters))]
+    return round(mean, 4), round(lo, 4), round(hi, 4)
+
+
+def bootstrap_mean(values: list[float], *, iters: int = 2000, seed: int = 0,
+                   level: float = 0.95) -> tuple[float, float, float]:
+    """A mean with a percentile bootstrap interval."""
+    return bootstrap_mean_diff([0.0] * len(values), values, iters=iters, seed=seed, level=level)
+
+
+def two_proportions(k1: int, n1: int, k2: int, n2: int, z: float = Z95) -> tuple[float, float, float]:
+    """The difference p2 − p1 of two success rates with Newcombe's hybrid score interval (from Wilson's)."""
+    if n1 <= 0 or n2 <= 0:
+        return 0.0, -1.0, 1.0
+    p1, p2 = k1 / n1, k2 / n2
+    l1, u1 = wilson(k1, n1, z)
+    l2, u2 = wilson(k2, n2, z)
+    d = p2 - p1
+    lo = d - math.sqrt((p2 - l2) ** 2 + (u1 - p1) ** 2)
+    hi = d + math.sqrt((u2 - p2) ** 2 + (p1 - l1) ** 2)
+    return round(d, 4), round(lo, 4), round(hi, 4)
