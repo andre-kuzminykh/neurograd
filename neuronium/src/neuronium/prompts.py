@@ -27,8 +27,9 @@ SKILL_DOC = "Skill instructions (where a step's own instruction differs, the ste
 
 
 def context_blocks(playbook: str = "", cases: str = "", skills: str = "", memory: str = "",
-                   skill_doc: str = "", records: str = "") -> str:
+                   skill_doc: str = "", records: str = "", criteria: str = "") -> str:
     return "".join([
+        _block("Acceptance criteria (the result will be judged item by item: every must has to hold)", criteria),
         _block("Playbook (lessons learned; cite ids you follow as [pb-…])", playbook),
         _block("Similar past tasks", cases),
         _block("Known skills (call by name with kind 'skill')", skills),

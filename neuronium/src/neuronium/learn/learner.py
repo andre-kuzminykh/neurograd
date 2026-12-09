@@ -36,6 +36,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from ..runctx import Ctx
 
 LOW_RISK = ("eval_add", "playbook_add", "skill_new")
+PRAISE = 0.8  # a verdict at least this good, with no correction, names no problem: there is nothing to attribute
 
 
 class Learner:
@@ -79,7 +80,14 @@ class Learner:
                   "correction": fb["correction"] or "", "node": fb["node"]}
         ok = signal["reward"] >= 0.5
         updates = self._statistics(run, signal, ok)
-        back = backward(e, run["id"], signal, ctx)
+        if signal["reward"] >= PRAISE and not signal["correction"] and not signal["node"]:
+            # asking for "the operation that caused the problem" after praise makes the model invent one, and its
+            # gradients would edit a skill nobody asked to change; reflection still keeps what worked
+            back: dict[str, Any] = {"run_id": run["id"], "diagnosis": {}, "grads": []}
+            ctx.emit("learn.backward_skipped", run=run["id"], reward=signal["reward"],
+                     reason="the verdict names no problem")
+        else:
+            back = backward(e, run["id"], signal, ctx)
         grads = flatten(back)
         proposals = []
         for p in self.propose(run, signal, back, grads, ctx):
@@ -151,7 +159,7 @@ class Learner:
         for lesson in self.reflect(run, signal, back, ctx):
             out.append({"kind": "playbook_add", "target": lesson["section"], "run_id": run["id"], "payload": lesson})
         out.extend(self._skill_edits(grads, signal, ctx))
-        if (signal["reward"] >= 0.8 and not run.get("skill") and run.get("kind") == "agent"
+        if (signal["reward"] >= PRAISE and not run.get("skill") and run.get("kind") == "agent"
                 and not e.store.one("SELECT name FROM skills WHERE source=?", [run["id"]])):
             out.append({"kind": "skill_new", "target": run["id"], "run_id": run["id"], "payload": {"run_id": run["id"]}})
         suspect = e.events.of_run(run["id"], ("integrity.suspect",))

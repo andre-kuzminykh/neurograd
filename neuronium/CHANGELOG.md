@@ -104,6 +104,28 @@ Found by a live run of the new subsystems, with a coding agent answering every m
   issues; the exit code is still 0, because the run itself finished. One bar (`PASS_SCORE`) serves case memory,
   processes and the command line.
 
+Seen in the same live run and fixed after it:
+
+* **Praise made the learner invent a problem.** "Perfect, exactly what I needed" still asked the model which op
+  caused the problem, and its gradients would have edited a skill nobody asked to change. A verdict of 0.8 or
+  better that carries no correction and names no step now skips the backward pass (`learn.backward_skipped`);
+  reflection still keeps what worked.
+* **A lesson reached every task.** A playbook bullet learned from a list of uses was shown to the planner of an
+  unrelated question. A bullet learned from a run is now shown only to tasks similar to the one it came from, or
+  to tasks its own text matches (`learn.lesson_min_relevance`, 0.15). Bullets added by hand reach every task.
+* **GraphRAG dropped the passage it was asked about.** With a dozen described entities, the evidence was cut to
+  the six best-ranked items and the document passage lost its place to entity descriptions, so the answer cited
+  no source. Document passages now come first, and at most two entity descriptions fill the remaining places.
+* **"At most 200 characters" went to a judge.** The model counted characters by eye and passed an answer of 240.
+  An item that is only a length limit in characters ("at most N characters", "не длиннее N символов") is now a
+  `max_len` or `min_len` rule, checked by code; a limit in words still goes to the judge.
+* **The planner did not see the criteria.** The person's checklist judged the result, but the planner was never
+  told what it said. Its items are now the first block of the context, each marked must or want.
+* **Every probe measurement hid the same canary.** A model that had seen one report could recognise the codes.
+  Each measurement now draws fresh canaries, and each probe result says which one it hid (`canary`).
+* **`skills run NAME --input …` asked for a task text.** A skill given its inputs has its work already named; the
+  skill's description now stands in for the task.
+
 Found by the end-to-end journeys and by live runs with a real model answering:
 
 * **Learned skills are reused.**

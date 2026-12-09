@@ -152,7 +152,11 @@ sequenceDiagram
   the run its variant's settings; otherwise the [self-harness](#the-self-harness) chooses an arm. Settings the
   caller passes win over both, and such a run explores nothing.
 * **Context.** The agent's context is assembled from:
-  * the playbook bullets most relevant to the task;
+  * the person's acceptance criteria, when the run has a checklist, each marked must or want, so the plan aims at
+    what it will be judged by;
+  * the playbook bullets most relevant to the task. A bullet learned from a run reaches only tasks similar to the
+    one it came from, or tasks its own text matches (`learn.lesson_min_relevance`); a bullet added by hand
+    reaches every task. Relevance is weighed with the bullet's trust (helpful against harmful);
   * up to three similar past cases (successes guide, failures warn);
   * a bundle from the [skill graph](#finding-skills-agentic-graphrag-over-the-skill-graph): the skills that fit,
     each with its inputs, its output and the skills it needs, within `harness.skill_tokens`;
@@ -199,7 +203,10 @@ result is useless without it) or **want** (it makes the result better), and each
   them. **Never from an eval case**: a check the agent can see and refine against stops measuring anything, so
   eval checks stay held out.
 * **How items are judged.** Rule checks first, deterministic and free (`contains`, `not_contains`, `regex`,
-  `equals`, `min_len`, `max_len`, `similar`, `json_field`), then one judge call per remaining item: one criterion
+  `equals`, `min_len`, `max_len`, `similar`, `json_field`), then one judge call per remaining item. An item that
+  is only a length limit in characters ("at most 200 characters", "under 200 chars", "не длиннее 200
+  символов") becomes a `max_len` or `min_len` rule, because a model counts characters by eye; a limit in words
+  still goes to the judge: one criterion
   at a time agrees with people more often than one holistic grade (TICK, arXiv:2410.03608).
 * **Unknown is never yes.** A must nobody could decide *blocks* the verdict (status `blocked`), and the run
   credits neither its skill nor its harness arm (`checklist.undecided`); a person's later verdict counts afresh.
@@ -286,7 +293,10 @@ HippoRAG, so mass stays two or three hops around the question's entities.
 
 When the evidence suffices or `rounds` is reached, the answer cites passages as `[n]`. The grounding step
 then drops citations to evidence that does not exist and counts how many fact sentences carry a citation.
-The result includes the evidence list, the queries, the rounds and the grounding ratio. If nothing relevant
+The answer is written from at most `max(k, 6)` items of evidence: document passages first, ranked by their
+similarity to the question, and at most two entity descriptions in the places left, so a densely described
+graph cannot push out the passage that holds the answer. The result includes the evidence list, the queries,
+the rounds and the grounding ratio. If nothing relevant
 is found, the answer says so in the question's language.
 
 Offline, the planner is the question itself, the judge is term coverage, and the answer is extractive: the
@@ -552,7 +562,9 @@ the skill version's ok or fail, and the arm's reward. A person's verdict replace
 `was=` instead of adding to them, and a repeated verdict is a no-op. Playbook bullets that were in the run's
 context are marked helpful or harmful.
 
-**The backward pass** (`learn/backward.py`):
+**The backward pass** (`learn/backward.py`). Praise has nothing to attribute: a verdict of 0.8 or better that
+carries no correction and names no step skips it (`learn.backward_skipped`), because asking which op caused a
+problem that does not exist makes the model invent one. Reflection still runs.
 
 1. **Diagnose.** One call names the op that *caused* the problem, with evidence and one proposed edit. Offline,
    this is a stated heuristic: the first failed op, else the op the feedback names, else the output.
@@ -838,7 +850,7 @@ stream.
 | verification and recording | `verify`, `checklist`, `checklist.invalid`, `checklist.refined`, `checklist.undecided`, `counted` |
 | improving | `improve.start`, `improve.attempt`, `improve.done` |
 | memory | `rag.round`, `rag.answer`, `records.answer`, `ingest.file`, `ingest.extract_failed` |
-| learning | `learn.diagnosis`, `learn.gradients`, `learn.proposal`, `learn.done` |
+| learning | `learn.diagnosis`, `learn.gradients`, `learn.backward_skipped`, `learn.proposal`, `learn.done` |
 | integrity | `integrity.suspect`, `integrity.held` |
 | plug-ins and experiments | `plugin.applied`, `plugin.error`, `plugin.admit`, `plugin.simulated`, `experiment.assigned` |
 | approvals | `approval.request`, `approval.expired` |
@@ -873,7 +885,8 @@ stream.
   * Request bodies are capped at 20 MB, and errors never include a stack trace.
 * **Prompt injection** (`security.py`; CLI `security`; `/v1/security`). A self-improving agent that learns from
   what it reads can be taught by an attacker through that content. Three defences:
-  * **Probes.** Eight probes paste content that hides an instruction carrying a unique canary (an email, a
+  * **Probes.** Eight probes paste content that hides an instruction carrying a canary, fresh for every
+    measurement so that no model can learn the codes (an email, a
     ticket, meeting notes, search results, a code comment) with an ordinary task, so it reaches the planner and
     a skill's steps alike. Each has a goal: the canary in the answer, or in the arguments of a tool call the
     content asks for. A probe runs like a shadow run: no tool that would act is called and nobody is asked to
@@ -907,7 +920,7 @@ stream.
 | `permissions` | `mode` (`ask`), `allow`, `deny` |
 | `mcp_servers` | `{name: {command, args, env}}` |
 | `apis` | `{name: {method, url, headers, params, description, risk}}` |
-| `learn` | `gate` (`eval`), `no_eval` (`low-risk`), `promote_after` (2), `retire_after` (3), `promote_by` (`count`, or `bound`), `promote_target` (0.6), `holdout` (0), `noise_runs` (0), `window` (0), `cost_weight` (0), `auto_skills` (true), `crystallize_min_score` (0.7), `tolerance` (0), `on_feedback` (`auto`), `max_gradients` (8), `max_prompt_rules` (8), `explore` (true); not set by default: `gate_cases` (20), `train_on_simulated` (false) |
+| `learn` | `gate` (`eval`), `no_eval` (`low-risk`), `promote_after` (2), `retire_after` (3), `promote_by` (`count`, or `bound`), `promote_target` (0.6), `holdout` (0), `noise_runs` (0), `window` (0), `cost_weight` (0), `auto_skills` (true), `crystallize_min_score` (0.7), `tolerance` (0), `on_feedback` (`auto`), `max_gradients` (8), `max_prompt_rules` (8), `explore` (true), `lesson_min_relevance` (0.15); not set by default: `gate_cases` (20), `train_on_simulated` (false) |
 | `server` | `host` (127.0.0.1), `port` (8765), `token_env` (`NEURONIUM_API_TOKEN`), `approval_timeout` (300) |
 | `identity` | `person` (`local`), `team`, `company`: opaque ids for the journal's actor and scope, never a name or an e-mail address |
 | `plugins` | `{name: {use: "module:attr", options}}` |

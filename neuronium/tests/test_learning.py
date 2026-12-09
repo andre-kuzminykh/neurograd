@@ -144,6 +144,51 @@ def test_a_good_rating_turns_a_run_into_a_skill(make_engine) -> None:
     assert e.skills.get("describe-list") is not None
 
 
+def test_praise_names_no_problem_so_nothing_is_blamed_or_edited(make_engine) -> None:
+    """Regression (live run): `accept -m "clear and concrete"` (reward 1.0) still ran the backward pass. Its
+    diagnosis prompt asks for "the operation that CAUSED the problem", so the model had to name one ("s1 — the
+    output operation"), and the gradients could feed a skill edit nobody asked for. A verdict this positive with
+    no correction now skips the backward pass; the statistics and the lessons from reflection still count."""
+    e, model = make_engine(LEARN_SCRIPT, NO_EXPLORE)
+    e.run("apples, pears, plums")
+    r2 = e.run("apples, pears, plums")
+    assert r2.skill == "describe-list"
+    before = len(model.calls)
+    fb = e.feedback(r2.run_id, "+", comment="clear and concrete")
+    asked = model.purposes()[before:]
+    assert "diagnose" not in asked and "gradient" not in asked and "reflect" in asked
+    kinds = [p["kind"] for p in fb["learn"]["proposals"]]
+    assert "skill_edit" not in kinds and "playbook_add" in kinds
+    assert e.skills.get("describe-list").version == 1  # praise edits no skill
+    assert any(ev["type"] == "learn.backward_skipped" for ev in e.events.of_tree(fb["learn"]["run_id"]))
+    # a mixed verdict still looks for the cause
+    r3 = e.run("figs, kiwis")
+    before = len(model.calls)
+    e.feedback(r3.run_id, 0.6, comment="fine, but number them")
+    assert "diagnose" in model.purposes()[before:]
+
+def test_a_lesson_reaches_the_tasks_like_the_one_it_came_from(make_engine) -> None:
+    """Regression (live run): a lesson learned on "List three uses of graphs in retrieval" ("for 'list N uses'
+    tasks give exactly N numbered lines") was put into every later prompt: the weekly digest, the injection
+    probes, the gate's eval cases. With twelve lessons or fewer the playbook gave all of them to every task. A
+    learned lesson now reaches the tasks like the one it was learned on; a rule a person wrote still applies
+    everywhere."""
+    e, model = make_engine(LIST_SCRIPT, NO_EXPLORE)
+    origin = e.run("List three uses of graphs in retrieval")
+    learned, _ = e.playbook.add("format", "For 'list N uses' tasks give exactly N numbered lines, each a short "
+                                          "label plus one concrete sentence.", source=origin.run_id)
+    rule, _ = e.playbook.add("strategy", "Name the source of every figure you give.", source="person")
+
+    def shown(task: str) -> list[str]:
+        r = e.run(task)
+        return next(ev["data"]["playbook"] for ev in e.events.of_run(r.run_id) if ev["type"] == "context")
+
+    before = len(model.calls)
+    assert shown("Write the weekly digest of my meeting notes") == [rule]
+    assert all("list N uses" not in c.messages[0].content for c in model.calls[before:])
+    assert shown("Summarize this customer email in one sentence.") == [rule]  # shares words, not the kind
+    assert set(shown("List five uses of embeddings in search")) == {learned, rule}
+
 def test_feedback_recurses_into_sub_agents(make_engine) -> None:
     parent_plan = {"steps": [{"id": "a", "kind": "agent", "task": "Research {{task}} history"},
                              {"id": "b", "kind": "llm", "prompt": "Write up {{a}}", "after": ["a"]}], "output": "b"}

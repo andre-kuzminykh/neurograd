@@ -118,6 +118,23 @@ def test_flow_and_skills(ws, capsys) -> None:
     assert code == 1 and "unknown tool" in err
 
 
+def test_a_skill_given_its_inputs_runs_without_a_task_text(ws, capsys, monkeypatch) -> None:
+    """Regression (live run): `skills run digest --input notes=@notes.txt` stopped with the usage line "skills run
+    NAME TASK", though the inputs were all the skill reads. With inputs and no task, the skill's own description
+    is the task; with neither, the usage line still says what is missing."""
+    flow = ws / "count-notes.json"
+    flow.write_text(json.dumps({"steps": [
+        {"id": "split", "kind": "code", "code": "text.split", "args": {"text": "{{notes}}"}},
+        {"id": "count", "kind": "code", "code": "list.count", "args": {"items": "{{split}}"}}], "output": "count"}))
+    w = ["-w", str(ws)]
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))  # nothing piped in
+    assert main(w + ["skills", "add", str(flow), "--name", "count-notes", "--description", "count the notes"]) == 0
+    capsys.readouterr()
+    code, out, _ = cli(capsys, *w, "-q", "skills", "run", "count-notes", "--input", "notes=a\nb\nc")
+    assert code == 0 and out.strip() == "3"
+    with pytest.raises(SystemExit, match="skills run NAME TASK"):
+        main(w + ["skills", "run", "count-notes"])
+
 def test_the_folder_skills_export_writes_imports_back(ws, capsys) -> None:
     """Regression: `skills import` of the folder `skills export --dir` had written failed ("No such file or
     directory: …/SKILL.md"): that folder holds one folder per skill, and import read only a skill's own folder."""

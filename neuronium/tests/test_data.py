@@ -176,6 +176,32 @@ def test_ask_with_a_model_uses_rounds_and_checks_citations(make_engine) -> None:
     assert "rag.answer" in model.purposes()
 
 
+def test_the_answer_keeps_the_source_passage_among_its_evidence(make_engine) -> None:
+    """Regression (live run): asked who founded Acme Logistics, GraphRAG gathered nine items and kept the eight
+    most similar to the question. Entity descriptions, short and full of the question's words, outranked the
+    document's own passage, so the answer cited what the model had written at extraction instead of the source.
+    Passages from documents now come first; descriptions fill the slots that are left."""
+    from neuronium.data.graph import norm
+
+    e, _ = make_engine({"rag.plan": {"queries": ["Acme Logistics founder", "Jane Roe company"]},
+                        "rag.judge": {"sufficient": True, "missing": "", "next_queries": []},
+                        "rag.answer": "Jane Roe founded Acme Logistics [1]."})
+    e.ingest(text="Acme Logistics was founded by Jane Roe in 2011 in Rotterdam. The company plans delivery routes "
+                  "for retailers across the Netherlands and Belgium, and its fleet grew to forty trucks.",
+             source="doc.md")
+    for name, kind in [("Jane Roe", "person"), ("Acme Logistics", "organization"), ("Rotterdam", "place"),
+                       ("Acme Founders Club", "organization"), ("Acme Logistics founding", "event"),
+                       ("Logistics founders", "concept"), ("Roe family", "organization"), ("Acme fleet", "product"),
+                       ("Founded companies", "concept"), ("Roe holdings", "organization"),
+                       ("Acme Logistics board", "organization"), ("Jane Roe biography", "concept")]:
+        e.graph.upsert(kind, name, key=f"ent:{norm(name)}",
+                       text=f"{name}: tied to who founded Acme Logistics (Jane Roe founded Acme Logistics).")
+    res = e.ask("Who founded Acme Logistics?")
+    assert len(res["evidence"]) == 8
+    assert any(ev["source"] == "doc.md" for ev in res["evidence"]), [ev["name"] for ev in res["evidence"]]
+    assert res["evidence"][0]["source"] == "doc.md"  # the document's own words, first
+    assert sum(1 for ev in res["evidence"] if ev["type"] != "chunk") >= 2  # descriptions still fill the rest
+
 def test_grounding_counts_cited_sentences() -> None:
     answer = ("Acme Corp was founded by Jane Roe [1]. The company quietly doubled revenue last year. "
               "Beta Ltd supplies Acme Corp with parts [2].")

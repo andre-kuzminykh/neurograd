@@ -212,7 +212,8 @@ class Agent:
     # == context ================================================================================================
     def context(self, task: str, ctx: "Ctx") -> tuple[str, dict[str, Any]]:
         e = self.engine
-        pb = e.playbook.select(task, k=6) if ctx.h("use_playbook", True) else []
+        pb = e.playbook.select(task, k=6, min_relevance=float(e.workspace.config["learn"].get(
+            "lesson_min_relevance", 0.15))) if ctx.h("use_playbook", True) else []
         cases = e.cases.similar(task, k=3, exclude=ctx.run_id) if ctx.h("use_cases", True) else []
         matches = e.skills.match(task, k=5, exclude=ctx.skills, model=e.model_name())
         # the planner sees a bundle from the skill graph: fused seeds, what they need, what goes with them
@@ -223,9 +224,12 @@ class Agent:
             if e.has_records() else ""
         playbook_text = e.playbook.render(pb)
         ctx.harness["_playbook"] = playbook_text
+        # the person's own criteria go to the planner with the task: it can aim at them, not learn of them after
+        criteria = "\n".join(f"- {'must' if i.get('must', True) else 'want'}: {i.get('text')}"
+                              for i in ctx.harness.get("_checklist") or [] if isinstance(i, dict) and i.get("text"))
         text = prompts.context_blocks(
             playbook=playbook_text, cases=e.cases.render(cases), skills=listing,
-            memory=memory, skill_doc=str(ctx.harness.get("_skill_doc") or ""), records=records)
+            memory=memory, skill_doc=str(ctx.harness.get("_skill_doc") or ""), records=records, criteria=criteria)
         if ctx.harness.get("_context"):
             title = str(ctx.harness.get("_context_title") or "Context from the parent agent")
             text = f"## {title}\n{ctx.harness['_context']}\n" + text

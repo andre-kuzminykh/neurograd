@@ -228,6 +228,8 @@ class Printer:
         elif t == "learn.diagnosis":
             why = _one_line(d.get("argument"), 100)
             self.write(s.dim(f"{g('dot')} diagnosis: step {d.get('step')}" + (f" — {why}" if why else "")), level)
+        elif t == "learn.backward_skipped":
+            self.write(s.dim(f"{g('dot')} no diagnosis: {d.get('reason')}"), level)
         elif t == "learn.gradients":
             self.write(s.dim(f"{g('dot')} {d.get('ops', 0)} textual gradient(s)"), level)
         elif t == "learn.proposal":
@@ -906,6 +908,8 @@ def cmd_skills(app: App) -> int:
         return 0 if n else 1
     if what == "run":
         task = " ".join(a.args[1:]) or (sys.stdin.read().strip() if not sys.stdin.isatty() else "")
+        if not task and a.input and lib.get(name) is not None:  # the inputs are the work: the skill says what it is
+            task = lib.get(name).description or name  # type: ignore[union-attr]
         if not task:
             raise SystemExit("neuronium: skills run NAME TASK")
         started = time.time()

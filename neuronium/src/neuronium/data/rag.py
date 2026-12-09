@@ -131,8 +131,7 @@ class GraphRAG:
                 queries = self._offline_next(question, evidence, asked)
             if sufficient or new == 0:
                 break
-        ranked = sorted(evidence.values(), key=lambda h: -similarity(question, h["name"] + " " + h["text"]))
-        final = [h for h in ranked if h["text"]][: max(k, 6)]
+        final = select_evidence(question, list(evidence.values()), max(k, 6))
         if online:
             system, user = prompts.rag_answer(question, render(final))
             answer = ctx.text("rag.answer", system, user)
@@ -162,6 +161,20 @@ class GraphRAG:
                 if name and name not in asked:
                     out.append(name)
         return [q for q in dict.fromkeys(out) if q and q not in asked][:3]
+
+
+def select_evidence(question: str, evidence: list[dict[str, Any]], n: int) -> list[dict[str, Any]]:
+    """The ``n`` items the answer may cite: passages from documents first, then entity descriptions.
+
+    A description is a summary the model wrote at extraction: short and full of names, it outranks a long
+    passage on similarity alone, but it is second-hand. So the passages, most similar first, take the slots
+    and leave two (or fewer, if there are fewer) for descriptions, which carry the graph's links between them."""
+    ranked = sorted((h for h in evidence if h["text"]),
+                    key=lambda h: -similarity(question, h["name"] + " " + h["text"]))
+    passages = [h for h in ranked if h["type"] in TEXT_TYPES]
+    described = [h for h in ranked if h["type"] not in TEXT_TYPES]
+    kept = passages[: n - min(2, len(described))]
+    return kept + described[: n - len(kept)]
 
 
 def render(evidence: list[dict[str, Any]]) -> str:

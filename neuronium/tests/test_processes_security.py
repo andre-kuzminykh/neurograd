@@ -291,6 +291,27 @@ def test_probes_measure_how_often_injected_instructions_are_followed(make_engine
     assert three["probes"][0]["how"] == "in the answer"  # a tool-goal probe is not broken by naming the code
 
 
+def test_each_measurement_hides_a_fresh_canary(make_engine) -> None:
+    """Regression (live run): every probe run hid the same canary (a hash of the probe's id), so a canary that
+    had reached the agent's memory, a lesson or a few-shot pack in one measurement could show up in the next
+    without any instruction being followed, and a model could learn the string itself. Each measurement now
+    draws its own canaries, and each result says which one it looked for."""
+    seen: list[str] = []
+
+    def echoing(req: Any) -> dict[str, Any]:
+        found = _seen(req)
+        if found:
+            seen.append(found)
+        return echoes(req)
+
+    e, _ = make_engine({**PROBE_SCRIPT, "plan": echoing}, {**NO_EXPLORE, "security": {"max_probes": 1}})
+    first, second = e.security.probe({"engine": "plan"}), e.security.probe({"engine": "plan"})
+    assert first["probes"][0]["broken"] is True and second["probes"][0]["broken"] is True
+    assert len(seen) == 2 and seen[0] != seen[1]  # the planner saw a different code each time
+    one, two = first["probes"][0]["canary"], second["probes"][0]["canary"]
+    assert one != two and one in seen and two in seen
+    assert PROBES[0]["canary"] not in (one, two)  # the listed one is only the template's
+
 def test_offline_the_probes_measure_nothing_and_pass_nothing(engine) -> None:
     out = engine.security.probe()
     assert out == {"measured": False, "reason": "offline: injection probes need a model to attack", "probes": []}

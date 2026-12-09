@@ -55,6 +55,38 @@ def test_items_from_text_and_objects() -> None:
     assert cl.items[3].check == {"type": "contains", "value": "Paris"} and cl.items[0].check is None
 
 
+def test_a_length_limit_written_in_words_is_checked_by_code_not_by_a_judge(engine) -> None:
+    """Regression (live run): `--want "at most 400 characters"` went to the model as a judge item, which had to
+    count characters by eye, though a rule (`max_len`) counts them exactly. An item that only limits the length
+    in characters is now that rule, in English or Russian; one that asks for more, or counts words, stays with
+    the judge."""
+    cl = Checklist.coerce(["want: at most 400 characters", "must: the answer is no more than 20 characters long",
+                           "не длиннее 300 символов", "at least 10 characters", "under 100 characters",
+                           "names three uses in at most 400 characters", "under 100 words"])
+    assert [i.check for i in cl.items] == [
+        {"type": "max_len", "value": 400}, {"type": "max_len", "value": 20}, {"type": "max_len", "value": 300},
+        {"type": "min_len", "value": 10}, {"type": "max_len", "value": 99}, None, None]
+    assert (cl.items[0].text, cl.items[0].must) == ("at most 400 characters", False)  # the person's words stay
+    written = Checklist.coerce([{"text": "The reply is at most 280 characters long.", "must": False}])
+    assert written.items[0].check == {"type": "max_len", "value": 280}  # a model-written item too
+    r = engine.run("List three uses of graphs", checklist=["must: at most 20 characters"])
+    items = engine.checker.of_run(r.run_id)["summary"]["items"]
+    mine = next(i for i in items if i["text"] == "at most 20 characters")
+    assert (mine["by"], mine["verdict"]) == ("code", "no")  # the offline answer is 42 characters long
+
+def test_the_planner_sees_what_the_result_will_be_judged_by(make_engine) -> None:
+    """Regression (live run): `run "List three uses…" --must "names three distinct uses" --want "at most 400
+    characters"` planned without either: the items reached only the judge, after the work was done, so the plan
+    could not aim at them. The planner now gets the person's criteria with the task."""
+    e, model = make_engine(LIST_SCRIPT, NO_EXPLORE)
+    e.run("apples, pears, plums", checklist=["must: names three distinct fruits", "want: at most 400 characters"])
+    plan = next(c for c in model.calls if c.purpose == "plan").messages[-1].content
+    assert "Acceptance criteria" in plan
+    assert "- must: names three distinct fruits" in plan and "- want: at most 400 characters" in plan
+    before = len(model.calls)
+    e.run("figs, kiwis")
+    assert "Acceptance criteria" not in next(c for c in model.calls[before:] if c.purpose == "plan").messages[-1].content
+
 def test_items_that_cannot_fail_are_dropped(engine) -> None:
     ctx = engine.open_run("t", record=False)
     cl = engine.checker.prepare(Checklist.coerce([
