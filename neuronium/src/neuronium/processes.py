@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from .skills.ir import MissingInputs
 from .stats import sign_test, two_proportions, wilson
 from .util import clip, new_id, now
 
@@ -204,11 +205,16 @@ class Processes:
 
     # -- running -------------------------------------------------------------------------------------------------
     def run(self, name: str, task: str, inputs: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Run the active version; the shadow version, if any, runs on the same task and inputs next to it."""
+        """Run the active version; the shadow version, if any, runs on the same task and inputs next to it. A call
+        without an input the active version reads is refused (``MissingInputs``) before either version runs."""
         proc = self.need(name)
         if proc["active"] is None:
             raise ValueError(f"{name} has no active version")
         active = self.version(name, proc["active"])
+        sk = self.engine.skills.get(proc["skill"], active["skill_version"])
+        missing = sk.skill_graph().missing({"task": task, **(inputs or {})}) if sk is not None else []
+        if missing:  # the caller's mistake, not the version's: no run of either version is counted
+            raise MissingInputs(f"process {name!r} (skill {proc['skill']!r} v{active['skill_version']})", missing)
         res = self._run(proc, active, task, inputs, role="active")
         out: dict[str, Any] = {"process": name, "version": active["version"], "result": res}
         if proc["shadow"] is not None:

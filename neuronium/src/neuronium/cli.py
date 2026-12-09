@@ -141,6 +141,9 @@ class Printer:
             self.write(s.dim(f"{g('dot')} mode {d.get('mode')}"), level)
         elif t == "skill.selected":
             self.write(s.magenta(f"{g('dot')} skill {d.get('skill')} v{d.get('version')} ({d.get('status')})"), level)
+        elif t == "skill.skipped":
+            self.write(s.dim(f"{g('dot')} skill {d.get('skill')} fits but needs {', '.join(d.get('missing') or [])}"),
+                       level)
         elif t == "skill.fallback":
             self.write(s.yellow(f"{g('warn')} skill {d.get('skill')} failed, planning anew: {_one_line(d.get('error'))}"),
                        level)
@@ -907,6 +910,8 @@ def cmd_skills(app: App) -> int:
         else:
             _out(result.text())
             _err(_summary_line(app, result, started))
+            if result.error:
+                _err(app.style.red(f"  {result.error}"))
         return 0 if result.ok else 1
     raise SystemExit(f"neuronium: unknown skills command {what!r}")
 

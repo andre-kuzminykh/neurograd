@@ -70,11 +70,11 @@ class Hit:
 
 
 def io_of(skill: Skill) -> dict[str, Any]:
-    """What a skill takes and gives: declared ``io`` in its meta, else its graph's inputs and a text output."""
+    """What a skill takes and gives: declared ``io`` in its meta, then every input its graph reads (declared or
+    only read, like ``{{notes}}`` in a flow file), and a text output."""
     declared = skill.stats.get("io") or {}
-    graph_inputs = list(skill.graph.get("inputs") or ["task"])
     inputs = dict(declared.get("inputs") or {})
-    for name in graph_inputs:
+    for name in skill.skill_graph().needs():
         inputs.setdefault(name, "text")
     return {"inputs": inputs, "output": str(declared.get("output") or "text")}
 

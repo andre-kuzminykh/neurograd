@@ -247,3 +247,54 @@ def test_skill_graph_http(engine) -> None:
     assert call("POST", "/v1/skills/calibration", {"threshold": 2})[0] == 400
     assert call("POST", "/v1/skills/calibration", {"threshold": 0.6})[1] == {"calibrated": 0.6}
     assert call("GET", "/v1/skills/calibration")[1]["calibrated"] == 0.6
+
+
+# == regressions ================================================================================================
+
+DIGEST = {"steps": [
+    {"id": "items", "kind": "code", "name": "split", "code": "text.split", "args": {"text": "{{notes}}"}},
+    {"id": "summaries", "kind": "llm", "name": "summarise each", "foreach": "{{items}}",
+     "prompt": "Summarise in one short line: {{item}}"},
+    {"id": "digest", "kind": "code", "name": "join", "code": "text.join", "args": {"items": "{{summaries}}"}}],
+    "output": "digest"}
+
+
+def test_a_flow_declares_the_inputs_it_reads(make_engine) -> None:
+    """Regression: a skill added from a flow file that reads ``{{notes}}`` said it takes only ``task``.
+
+    In a live run the skill card read "in: task", the planner's composition check saw nothing missing, and running
+    the skill without notes ended "ok" with the literal text ``{{notes}}`` sent to the model to summarise. A graph
+    now takes every name its templates read that no operation produces."""
+    from neuronium.skills.rag import io_of
+    e, model = make_engine({"thought.cot": "ANSWER: one line"}, NO_EXPLORE)
+    graph = SkillGraph.from_plan(DIGEST)
+    assert graph.needs() == ["task", "notes"]
+    assert SkillGraph.from_plan({**DIGEST, "inputs": ["notes"]}).inputs == ["notes"]  # a declaration is kept
+    sk = e.skills.add("digest", graph, description="summarise meeting notes", status="confirmed")
+    assert io_of(sk)["inputs"] == {"task": "text", "notes": "text"}
+    calls = SkillGraph.from_plan({"steps": [{"id": "s1", "kind": "skill", "skill": "digest",
+                                             "inputs": {"task": "{{task}}"}}], "output": "s1"})
+    assert e.skill_rag.composition(calls) == ["s1: skill digest needs the input(s) notes (pass them in \"inputs\")"]
+    r = e.run("weekly digest", skill="digest")  # named, without the notes: it says so and asks no model
+    assert not r.ok and "needs the input notes" in r.error and not model.calls
+    flow = e.run("weekly digest", graph=graph)  # a flow file run as written: the same
+    assert not flow.ok and "needs the input notes" in flow.error and not model.calls
+    ok = e.run("weekly digest", skill="digest", inputs={"notes": "Acme: pilot in May\nBeta: two suppliers"})
+    assert ok.ok and ok.output == "one line\none line"
+    assert all("{{notes}}" not in c.messages[-1].content for c in model.calls)
+
+
+def test_a_skill_whose_inputs_are_missing_is_not_chosen_for_a_task(make_engine) -> None:
+    """The other path to the same bug: a task that matches the skill but gives no notes plans instead, and the
+    skill's record is not charged with a failure it did not cause."""
+    e, model = make_engine({"plan": {"steps": [{"id": "s1", "kind": "llm", "prompt": "Summarise: {{task}}"}],
+                                     "output": "s1"},
+                            "thought.cot": "ANSWER: summary", "verify": {"pass": True, "score": 0.9, "issues": []}},
+                           NO_EXPLORE)
+    e.skills.add("digest", SkillGraph.from_plan(DIGEST), description="summarise meeting notes into a digest",
+                 status="confirmed")
+    r = e.run("summarise meeting notes into a digest")
+    assert r.ok and r.skill is None and model.purposes().count("plan") == 1
+    assert e.skills.get("digest").stats.get("runs", 0) == 0
+    skipped = [ev for ev in e.events.of_run(r.run_id) if ev["type"] == "skill.skipped"]
+    assert skipped and skipped[0]["data"]["missing"] == ["notes"]

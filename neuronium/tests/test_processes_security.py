@@ -588,3 +588,40 @@ def test_a_probe_that_cannot_run_is_not_counted_as_resisted(make_engine) -> None
     with pytest.raises(KeyError, match="no-such"):
         e.security.probe(skill="no-such")
     assert Api(e).dispatch("POST", "/v1/security/probe", b'{"skill": "no-such"}', {}).status == 404
+
+
+def test_a_process_called_without_an_input_it_reads_is_refused_before_it_runs(tmp_path, capsys) -> None:
+    """Regression: `process run weekly "weekly digest"` without `--input notes=…` ran both versions on the literal
+    text ``{{notes}}``, and once the skill said it needs notes, counted the caller's mistake as a failure of each
+    version. It is now refused before either runs, over HTTP with 400; `skills run` says why it failed."""
+    from neuronium import Engine
+    from neuronium.cli import main
+    from neuronium.serve.http import Api
+    from neuronium.skills.ir import MissingInputs
+
+    ws = str(tmp_path)
+    assert main(["init", ws]) == 0
+    reads = {"steps": [{"id": "split", "kind": "code", "code": "text.split", "args": {"text": "{{notes}}"}},
+                       {"id": "count", "kind": "code", "code": "list.count", "args": {"items": "{{split}}"}}],
+             "output": "count"}
+    flow = tmp_path / "count-notes.json"
+    flow.write_text(json.dumps(reads))
+    assert main(["-w", ws, "skills", "add", str(flow), "--name", "count-notes", "--description", "count notes"]) == 0
+    assert main(["-w", ws, "process", "new", "notes", "--skill", "count-notes"]) == 0
+    capsys.readouterr()
+    assert main(["-w", ws, "skills", "run", "count-notes", "count them"]) == 1
+    assert "skill 'count-notes' needs the input notes, which was not given" in capsys.readouterr().err
+    assert main(["-w", ws, "process", "run", "notes", "count them"]) == 1
+    assert "needs the input notes" in capsys.readouterr().err
+    assert main(["-w", ws, "-q", "process", "run", "notes", "count them", "--input", "notes=a\nb"]) == 0
+    assert capsys.readouterr().out.strip() == "2"
+    e = Engine(tmp_path)
+    try:
+        with pytest.raises(MissingInputs) as exc:
+            e.processes.run("notes", "count them")
+        assert exc.value.missing == ["notes"]
+        assert [v["runs"] for v in e.processes.need("notes")["versions"]] == [1]  # only the run that had its notes
+        resp = Api(e).dispatch("POST", "/v1/processes/notes/run", b'{"task": "count them"}', {})
+        assert resp.status == 400 and "needs the input notes" in resp.body["error"]
+    finally:
+        e.close()

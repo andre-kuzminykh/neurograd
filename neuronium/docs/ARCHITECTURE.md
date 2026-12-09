@@ -219,7 +219,8 @@ it is better and loses no must that passed (`checklist.refined`).
 **Redo, auto and accept** (`Engine.improve` and `Engine.accept`; CLI `redo`, `auto`, `accept`, `checklist`; chat
 `/redo`, `/auto`, `/accept`, `/check`; `POST /v1/runs/{id}/redo|auto|accept|checklist`):
 
-* `redo` makes one more attempt at what failed, with a person's note;
+* `redo` makes one more attempt at what failed, with a person's note. The checklist does not judge the note,
+  so an attempt that ties the result is taken: the person asked for the change;
 * `auto` makes attempts until the target is met (every must passes, and at least `harness.improve_target` of the
   wants), and stops on a plateau (`improve_patience` attempts without progress), at `improve_max_iter`, or when
   the budget ends. An attempt that loses a must that passed is discarded. With no checklist (given, stored, the
@@ -452,6 +453,9 @@ skills, sub-skills and replays.
   what usually goes with it surfaces even when its words do not match the task.
 * **The bundle.** The planner sees the best skills that fit `harness.skill_tokens`, each with its inputs, its
   output and the skills it needs; a skill brings the skills it requires along. A small library is shown whole.
+* **Inputs.** A skill takes what it declares and every name its graph reads that no step produces (`{{notes}}` in
+  a flow file). It is selected for a task only when the task gives those inputs (otherwise `skill.skipped`, and
+  the agent plans); run by name or as a step without them, it fails before any model is asked.
 * **Calibration.** `skills calibrate` reads the history of selections and recommends the lowest relevance
   threshold at which selected skills succeed at least as often as a target, by the Wilson lower bound, so three
   lucky runs do not lower it. `harness.skill_threshold = "auto"` uses it.
@@ -730,7 +734,8 @@ runs the gate, in this order:
    critic's or the learner's purposes, or carrying settings that loosen what counts as done;
 4. with the plug-in loaded and a model configured, the eval comparison a learned skill edit passes (up to
    `learn.gate_cases` cases with and without the artifact), then the measured checks, among them the injection
-   probes.
+   probes. An adapter that changed no request on any case (`plugin.applied` never fired) was not measured, and
+   stays pending.
 
 Offline, or with no eval cases, an artifact stays pending for a person; `force` is a person's override, recorded
 as such. `rollback` takes an artifact out of service. Every step is a journal entry.
@@ -823,7 +828,7 @@ stream.
 | Group | Types |
 |---|---|
 | runs | `run.start`, `run.end`, `run.crash`, `context`, `solve.mode`, `budget.exceeded` |
-| planning | `plan`, `plan.invalid`, `skill.selected`, `skill.judged`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
+| planning | `plan`, `plan.invalid`, `skill.selected`, `skill.skipped`, `skill.judged`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
 | the graph | `graph.start`, `graph.end`, `op.start`, `op.end`, `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed` |
 | recursion | `child.start`, `agent.inline` |
 | models and tools | `llm.call`, `llm.result`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `tool.dry_run`, `mcp.error` |

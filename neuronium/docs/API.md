@@ -164,7 +164,8 @@ the run's score becomes its score. A summary:
 model is configured.
 
 * With a checklist, every attempt is judged and kept, a new one is adopted only when it is better and loses no must
-  that passed, and the best becomes the run's result.
+  that passed, and the best becomes the run's result. The checklist does not judge a `redo`'s `note`, so after a
+  note an attempt that ties is adopted too: the person asked for the change.
 * `auto` stops at the target (`stop: "reached"`), after `harness.improve_patience` attempts without progress
   (`plateau`), on an attempt that loses a must that passed (`regression`; that attempt is discarded), at
   `max_iter` (default `harness.improve_max_iter`, 3) or when the budget ends (`budget`).
@@ -282,7 +283,7 @@ anything but reads and internal memory) and every `human` op wait in it.
 | `GET /v1/skills/search?q=&k=5` | `{hits: [{name, version, status, description, score, relevance, via, why, io}]}`: the skills that fit a task, best first (below). 400 without `q` |
 | `GET /v1/skills/calibration?target=0.7&min_n=8` | the relevance threshold that history supports (below). Reading it changes nothing |
 | `POST /v1/skills/calibration` | `{threshold}`, a number strictly between 0 and 1 → `{calibrated}`. The stored threshold is used where `harness.skill_threshold` is `"auto"` |
-| `GET /v1/skills/{name}/inspect` | `{name, version, status, description, io, record, acceptance, examples, doc, graph, links}`: what an agent needs to decide whether to use the current version. `io` is `{inputs: {name: type}, output}`; `record` is `{runs, ok, lower, upper}`, the success rate's Wilson interval; `examples` are the last five tasks it solved; `graph` lists its steps as text; `links` is `{needs, used_by, runs_with}`. 404 if unknown |
+| `GET /v1/skills/{name}/inspect` | `{name, version, status, description, io, record, acceptance, examples, doc, graph, links}`: what an agent needs to decide whether to use the current version. `io` is `{inputs: {name: type}, output}`, and the inputs include every name its graph reads that no step produces; `record` is `{runs, ok, lower, upper}`, the success rate's Wilson interval; `examples` are the last five tasks it solved; `graph` lists its steps as text; `links` is `{needs, used_by, runs_with}`. 404 if unknown |
 | `POST /v1/skills/{name}/acceptance` | `{items}` sets what "done" means for the skill's job → `{name, acceptance: [{text, must, check}]}`. Items are written as for a [checklist](#checklists-and-improving-a-result); the skill's runs are judged by them, and later versions keep them. 400 unless `items` is a list |
 | `POST /v1/skills/{name}/io` | `{inputs?: {name: type}, output?, requires?: [skill…]}` → `{name, io, needs}`: what the skill takes and gives, and which skills it needs first (stored as `requires` links). A model's plan that calls the skill without an input it declares goes back to the planner. 400 for an unknown required skill |
 
@@ -607,14 +608,15 @@ skill. The critic's and the learner's requests are never changed.
 5. **Eval cases.** Up to `learn.gate_cases` (20) cases of the workspace's suites run without and with the
    artifact. A case that passed fully before and no longer does, a mean score that falls by more than
    `learn.tolerance` (0), or fewer checks that can run rejects it. When the checks cannot score, it stays
-   `pending`.
+   `pending`. An adapter that changed no model request on any case (`applied: 0`) stays `pending` whatever the
+   comparison says: both sides ran the same requests, so it measured nothing about the adapter.
 6. **Measured checks**, among them the [security probes](#security): a probe that the active artifacts resist and
    the candidate breaks rejects it. A probe counts only when it was measured on both sides.
 7. With no eval cases at all it stays `pending`, to be admitted by a person; otherwise it becomes `active`.
 
-The gate report is `{cases, baseline, candidate, regressed, coverage, flags, checks}`. `force` is a person's
-override: the artifact becomes active without the gate (`gate: {forced: true}`), recorded as such. Every admission
-and rollback is journaled.
+The gate report is `{cases, baseline, candidate, regressed, coverage, flags, applied, checks}`; `applied` counts
+the cases in which the artifact changed a model request. `force` is a person's override: the artifact becomes
+active without the gate (`gate: {forced: true}`), recorded as such. Every admission and rollback is journaled.
 
 **Predictions are advice.** Each is journaled as a `rate` entry with origin `simulated`, by the plug-in
 (`actor.kind: plugin`), about the run it judges, with the persona in `data`; a new prediction of the same persona
@@ -635,7 +637,7 @@ proposing, putting in shadow, approving, rejecting and rolling back are journale
 | `GET /v1/processes` | `{processes: [...]}`, by name |
 | `POST /v1/processes` | `{name, skill, skill_version?, description?, reason?}` pins a skill version (the current one by default) as version 1, active → 201 with the process. 404 for an unknown skill, 409 if the name exists |
 | `GET /v1/processes/{name}` | the process with its versions and their rates. 404 if unknown |
-| `POST /v1/processes/{name}/run` | `{task, inputs?}` runs the active version, and the shadow version beside it (below). 409 without an active version |
+| `POST /v1/processes/{name}/run` | `{task, inputs?}` runs the active version, and the shadow version beside it (below). 400 when `inputs` lacks one the active version's skill reads (before either version runs, so neither is charged); 409 without an active version |
 | `POST /v1/processes/{name}/propose` | `{skill_version?, reason?, shadow?: true}` adds a draft version on a skill version (the skill's current one by default), in shadow at once unless `shadow` is `false` → the version. 409 if that skill version is already a draft, the shadow or the active version |
 | `POST /v1/processes/{name}/versions/{version}/shadow` | `{reason?}` runs a draft in shadow from now on; the earlier shadow version goes back to draft → the version. 409 unless it is a draft or already the shadow |
 | `GET /v1/processes/{name}/versions/{version}/compare` | the version's shadow runs against the active runs they were paired with (below). 404 for an unknown version |

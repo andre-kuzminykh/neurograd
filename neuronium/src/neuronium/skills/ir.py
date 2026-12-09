@@ -32,6 +32,21 @@ SPEC_KEYS = ("context", "tools", "role", "check", "mode")
 _REQUIRED = {"llm": "prompt", "tool": "tool", "code": "code", "skill": "skill", "agent": "task", "human": "prompt"}
 
 
+class MissingInputs(ValueError):
+    """A graph was asked to run without inputs it reads; ``missing`` names them."""
+
+    def __init__(self, what: str, missing: list[str]) -> None:
+        super().__init__(needs_inputs(what, missing))
+        self.missing = list(missing)
+
+
+def needs_inputs(what: str, missing: list[str]) -> str:
+    """``skill 'digest' needs the input notes, which was not given``."""
+    many = len(missing) > 1
+    return f"{what} needs the input{'s' if many else ''} {', '.join(missing)}, which {'were' if many else 'was'} " \
+           "not given"
+
+
 @dataclass
 class Op:
     id: str
@@ -151,6 +166,26 @@ class SkillGraph:
 
     def copy(self) -> "SkillGraph":
         return copy.deepcopy(self)
+
+    def free_refs(self) -> list[str]:
+        """Names the templates read that no operation produces and the runtime does not provide: what a caller
+        has to give (``{{notes}}`` in a flow that summarises notes), in the order they first appear."""
+        ids = set(self.ids())
+        found: list[str] = []
+        for op in self.ops:
+            for ref in sorted(set().union(*[refs(t) for t in op.templates()])):
+                if ref not in ids and ref not in RESERVED and ref not in found:
+                    found.append(ref)
+        return found
+
+    def needs(self) -> list[str]:
+        """Every input the graph reads: the declared ones, then the ones its templates read undeclared."""
+        declared = list(self.inputs or ["task"])
+        return declared + [r for r in self.free_refs() if r not in declared]
+
+    def missing(self, inputs: dict[str, Any]) -> list[str]:
+        """The inputs the graph reads that ``inputs`` does not give (the task always counts as given)."""
+        return [n for n in self.needs() if n != "task" and n not in inputs]
 
     # -- structure ---------------------------------------------------------------------------------------
     def normalize(self) -> "SkillGraph":
@@ -272,7 +307,9 @@ class SkillGraph:
             cond = step.get("if_route") or step.get("route")
             if isinstance(cond, dict) and cond.get("from") and cond.get("label"):
                 edges.append(Edge(str(cond["from"]), op.id, "cond", str(cond["label"]).lower()))
-        graph = cls(ops, edges, str(plan.get("output") or ""))
+        declared = plan.get("inputs")  # a flow file may name its inputs; a planner's plan reads the task
+        graph = cls(ops, edges, str(plan.get("output") or ""),
+                    [str(n) for n in declared] if isinstance(declared, (list, tuple, dict)) and declared else ["task"])
         ids = set(graph.ids())
         graph.edges = [e for e in graph.edges if e.src in ids]
         return graph.normalize()

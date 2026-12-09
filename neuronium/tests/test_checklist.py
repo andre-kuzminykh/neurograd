@@ -264,3 +264,30 @@ def test_checklist_http(engine) -> None:
     status, got = call("POST", f"/v1/runs/{rid}/accept", {"reason": "fine"})
     assert status == 200 and engine.journal.get(got["journal"])["action"] == "accept"
     assert call("GET", "/v1/runs/nope/checklist")[0] == 404
+
+
+# == regressions ================================================================================================
+
+def test_redo_takes_the_change_a_person_asked_for_when_the_checklist_cannot_tell_them_apart(make_engine) -> None:
+    """Regression: a redo with a note kept the old result whenever the new one scored the same.
+
+    In a live run the person asked "give each use as one short line with a concrete example", the model did exactly
+    that, and both versions passed the same two checklist items, so the redo said "the new attempt was no better:
+    the result is kept" and threw the person's change away. The checklist does not judge the note, so a tie says
+    nothing against it: the new attempt is now taken unless it loses a must or scores lower."""
+    e, _ = make_engine(capital(refine=["Paris, on the Seine."]), {**NO_EXPLORE, "harness": {"refine": False}})
+    r = e.run("What is the capital of France?", checklist=[PARIS])
+    report = e.improve(r.run_id, note="say which river it is on")
+    assert report["changed"] and report["output"] == "Paris, on the Seine." and report["stop"] == "reached"
+    assert e.runs.get(r.run_id)["output"] == "Paris, on the Seine."
+    assert [a["chosen"] for a in report["attempts"]] == [False, True]
+
+
+def test_redo_still_keeps_the_result_when_the_new_attempt_scores_lower(make_engine) -> None:
+    """The other side of the tie rule: a note does not buy an attempt that is worse on the checklist."""
+    e, _ = make_engine(capital(refine=["Paris."]), {**NO_EXPLORE, "harness": {"refine": False}})
+    r = e.run("What is the capital of France?", checklist=[PARIS, FRANCE])
+    e.runs.set(r.run_id, output="Paris, France.")
+    e.check_run(r.run_id)
+    report = e.improve(r.run_id, note="shorter")
+    assert not report["changed"] and report["stop"] == "not better" and report["output"] == "Paris, France."
