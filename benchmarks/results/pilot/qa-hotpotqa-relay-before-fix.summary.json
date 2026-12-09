@@ -1,0 +1,66 @@
+{
+ "pilot": "qa-hotpotqa-relay-before-fix",
+ "environment": {
+  "neuronium": "0.2.0",
+  "commit": "d31d5c0+dirty",
+  "python": "3.13.18",
+  "machine": "Linux x86_64",
+  "cpus": 4,
+  "date": "2026-12-09",
+  "passed_env": []
+ },
+ "set": "hotpotqa",
+ "label": "relay-before-fix",
+ "n": 10,
+ "seed": 0,
+ "em": {
+  "mean": 0.0,
+  "lo": 0.0,
+  "hi": 0.0,
+  "n": 10
+ },
+ "f1": {
+  "mean": 0.0755,
+  "lo": 0.0431,
+  "hi": 0.1169,
+  "n": 10
+ },
+ "contains": {
+  "mean": 0.8,
+  "lo": 0.5,
+  "hi": 1.0,
+  "n": 10
+ },
+ "correct": {
+  "mean": 0.8,
+  "lo": 0.5,
+  "hi": 1.0,
+  "n": 10
+ },
+ "evidence_recall": {
+  "mean": 0.9,
+  "lo": 0.75,
+  "hi": 1.0,
+  "n": 10
+ },
+ "not_found": 0,
+ "calls_per_question": {
+  "mean": 3.6,
+  "lo": 3.2,
+  "hi": 4.2,
+  "n": 10
+ },
+ "repeated_calls_per_question": {
+  "mean": 0.6,
+  "lo": 0.2,
+  "hi": 1.2,
+  "n": 10
+ },
+ "prompt_chars_per_question": {
+  "mean": 15402.4,
+  "lo": 12201.4,
+  "hi": 19824.9,
+  "n": 10
+ },
+ "note": "before the ask-loop fix; 'repeated' recounted from the relay's request log (prompts the judge had already been sent for the same question) and 'found' from each reply's text (said_not_found), as the fixed engine reports them"
+}

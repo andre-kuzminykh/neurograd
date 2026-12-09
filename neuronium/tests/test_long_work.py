@@ -117,6 +117,33 @@ def test_a_next_part_that_cannot_be_planned_fails_the_run_and_says_why(make_engi
                        "stopped there"]
 
 
+def test_the_trace_shows_each_part_and_why_a_plan_stopped(make_engine) -> None:
+    import io
+
+    from neuronium.cli import Printer, Style
+
+    def trace(responses: dict) -> list[str]:
+        e, _ = make_engine({**responses, "thought.cot": first_line, **DONE}, NO_EXPLORE)
+        seen: list[dict] = []
+        e.events.listeners.append(seen.append)
+        e.run("a long job")
+        buf = io.StringIO()
+        p = Printer(buf, style=Style(buf, color=False))
+        for ev in seen:
+            p(ev)
+        return [line.strip() for line in buf.getvalue().splitlines()]
+
+    part1 = {"steps": [{"id": "s1", "kind": "llm", "prompt": "first"}], "more": True, "remaining": "the rest"}
+    part2 = {"steps": [{"id": "s2", "kind": "llm", "prompt": "then {{s1}}"}], "more": False}
+    lines = trace({"plan": part1, "plan.extend": part2})
+    assert any(line.endswith("plan part 2: +1 op(s) · last part") for line in lines), lines
+    bad = {"steps": [{"id": "s2", "kind": "tool", "tool": "no_such_tool"}], "more": False}
+    lines = trace({"plan": part1, "plan.extend": bad})
+    assert any("part 2 of the plan invalid: " in line for line in lines), lines
+    assert any(line.endswith("part 2 of the plan not planned: no next part was planned") for line in lines), lines
+    assert any(line.endswith("plan not finished after 1 part: still to do: the rest") for line in lines), lines
+
+
 def test_a_huge_step_result_is_shortened_before_the_next_step_reads_it_but_never_in_tool_args(make_engine) -> None:
     plan = {"steps": [{"id": "s1", "kind": "llm", "prompt": "produce"},
                       {"id": "s2", "kind": "llm", "prompt": "Summarise: {{s1}}"},

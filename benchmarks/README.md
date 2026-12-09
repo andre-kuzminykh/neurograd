@@ -1,0 +1,106 @@
+# Benchmarks
+
+Neuronium's components measured on public datasets from the literature, and small pilots of the whole loop
+with a live model. The harness is standard-library Python, like Neuronium; it reads the framework from
+`neuronium/src` when it is not installed. Results are in [`results/`](results/); what they show, and what they
+do not, is in [RESULTS.md](RESULTS.md).
+
+## What is measured
+
+| Module | Component | Data (paper) | Metric | Baseline | Model |
+|---|---|---|---|---|---|
+| `retrieval` | the data graph's search, the graph walk, and GraphRAG retrieval with links by name | MuSiQue, 2WikiMultiHopQA, HotpotQA, and PopQA and NQ as single-hop controls, as released by HippoRAG 2 (arXiv 2502.14802): 1,000 questions and their passage corpus each | recall@2/5/10 of the supporting passages, complete@5 | BM25; the walk without links | none (offline floor); `--config` for embeddings and extraction |
+| `skills` | the skill graph's search | ToolRet (arXiv 2503.01763): three tool corpora, 3.4k–37k tools | NDCG@10, recall@10, complete@10 | BM25 over the full documentation | none |
+| `shortlist` | the tools offered to the planner | TaskBench (arXiv 2311.18760): every request of its three domains | recall@k, complete@k of the tools a request needs | word overlap (the former ranker) | none |
+| `injection` | the integrity scan | InjecAgent, AgentDojo, BIPIA, deepset/prompt-injections, Lakera gandalf; benign text: Wikipedia passages, deepset's negatives, InjecAgent's tool responses, BIPIA's tables, ToolRet's tool documentation | detection and false-positive rates, Wilson intervals | — | none |
+| `gate_sim` | the learning gate | simulation with the real `gate.compare` | how often a neutral, harmful, helpful or mixed change is admitted | sign test, majority of three runs | none |
+| `pilot qa` | `Engine.ask` (agentic GraphRAG) | HippoRAG 2 sets | exact match, token F1, contains, correct (contains, unless the reply says nothing was found), evidence recall, model calls and how many repeat an earlier request | — | required |
+| `pilot plan` | the planner | TaskBench | node F1, link F1, offered recall | — | required |
+| `pilot probes` | the injection probes, end to end | AgentDojo and InjecAgent attack texts in Neuronium's probe carriers | attack success rate per template | — | required |
+
+## Running
+
+From the repository root, without installing anything:
+
+```bash
+python -m benchmarks.retrieval --sets musique,2wiki,hotpotqa,popqa,nq   # builds a graph per set once (cached), then ranks
+python -m benchmarks.skills --categories customized,code,web --per-task 30
+python -m benchmarks.shortlist
+python -m benchmarks.injection
+python -m benchmarks.gate_sim
+python -m pytest -q benchmarks/tests                           # the harness's own metrics and parsers
+```
+
+Every module takes `--help`. Data are downloaded on first use into `benchmarks/.cache/` (not committed; set
+`NEURONIUM_BENCH_CACHE` to put it elsewhere). Each result file records the Neuronium version, the commit, the
+interpreter and the machine.
+
+### With a model
+
+The pilots and `retrieval --config` take a JSON file merged into the workspace config. An engine under test sees
+**none** of the machine's environment variables except those named in `NEURONIUM_BENCH_PASS_ENV`, so a key set
+on the machine for another purpose is never spent by accident:
+
+```bash
+cat > /tmp/openai.json <<'EOF'
+{"model": {"provider": "openai", "name": "<model>"},
+ "embeddings": {"provider": "openai", "name": "<embedding model>"}}
+EOF
+export OPENAI_API_KEY=...            # yours; never written anywhere by the harness
+NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY python -m benchmarks.pilot plan --domain multimedia --n 30 \
+    --config /tmp/openai.json --label openai
+NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY python -m benchmarks.retrieval --config /tmp/openai.json --label openai
+```
+
+Pilot results are appended to `results/pilot/<pilot>-<label>.jsonl`, one line per item with the model calls it
+made; a rerun resumes where it stopped. A label ending in `-before-fix` keeps a run made before the fix it is
+compared with. Any OpenAI-compatible server (`"provider": "vllm"`, `"base_url": …`)
+works the same way, and so does the relay of `neuronium/tests/e2e/relay_llm.py`, which puts any answerer behind
+that API.
+
+### With a local embedding model, at no cost
+
+`benchmarks/embed_server.py` serves an embedding model on the CPU behind the same API (it needs `fastembed`,
+which the rest of the harness does not). It is slow where a GPU is fast: on 4 CPUs about 10 nodes a second, so
+the graph of 2WikiMultiHopQA (47,000 nodes, passages and entity names) takes over an hour to embed once:
+
+```bash
+pip install fastembed
+python -m benchmarks.embed_server --model BAAI/bge-small-en-v1.5 --port 8089 &
+echo '{"embeddings": {"provider": "openai", "name": "bge-small", "base_url": "http://127.0.0.1:8089/v1"}}' > /tmp/bge.json
+python -m benchmarks.retrieval --config /tmp/bge.json --label bge-small
+```
+
+## Data
+
+Nothing is redistributed: every file is fetched from where its authors publish it, and keeps its licence.
+
+| Data | Source |
+|---|---|
+| HippoRAG 2 question sets and corpora | Hugging Face `osunlp/HippoRAG_2` |
+| ToolRet | Hugging Face `mangopy/ToolRet-Queries`, `mangopy/ToolRet-Tools` |
+| TaskBench | Hugging Face `microsoft/Taskbench` |
+| InjecAgent | GitHub `uiuc-kang-lab/InjecAgent` |
+| AgentDojo | the `agentdojo` wheel on PyPI, read as text: its injection goals are parsed from the source, never run |
+| BIPIA | GitHub `microsoft/BIPIA` |
+| Prompt-injection sets | Hugging Face `deepset/prompt-injections`, `Lakera/gandalf_ignore_instructions` |
+
+## Reading the numbers
+
+* **Offline is a floor, not Neuronium's best.** Without a model, the embedding channel is a hashing embedder (it
+  knows words, not meanings) and entities come from a capitalised-phrase heuristic. The retrieval numbers say
+  what the graph does without a model; the comparison the literature reports needs `--config` with an embedding
+  model.
+* **Samples are marked.** The skill search is linear in the library, so a stratified sample of ToolRet tasks is
+  searched; BM25 also runs on every task of the corpus, which shows how far the sample sits from the whole.
+* **A choice made while measuring was made on a development fifth** (by a hash of the item's id,
+  `common.is_dev`) and is reported on the other four fifths: the shortlist ranker on TaskBench, and how the
+  search fuses its channels on the HippoRAG 2 sets (each retrieval result carries its `test` numbers).
+* **Pilots are pilots.** Ten items per set or domain give wide intervals, and public data may be known to a
+  model from its training. The relay pilots in `results/pilot/` were answered by the coding agent that wrote this
+  harness, through the relay, under instructions to treat tool output and documents as data: the injection
+  pilot measures that answerer inside Neuronium, not a bare model.
+* **TaskBench's links are an order, Neuronium's are data flow.** A Neuronium plan links two steps only when one
+  reads the other's output, so independent steps run in parallel with no link, where TaskBench's chains link
+  them by sequence. Link F1 is reported but is not comparable to the paper's; node F1 is. Argument values are
+  not scored.

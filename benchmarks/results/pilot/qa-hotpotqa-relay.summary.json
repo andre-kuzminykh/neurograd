@@ -1,0 +1,66 @@
+{
+ "pilot": "qa-hotpotqa-relay",
+ "environment": {
+  "neuronium": "0.2.0",
+  "commit": "d31d5c0+dirty",
+  "python": "3.13.18",
+  "machine": "Linux x86_64",
+  "cpus": 4,
+  "date": "2026-12-09",
+  "passed_env": []
+ },
+ "set": "hotpotqa",
+ "label": "relay",
+ "n": 10,
+ "seed": 0,
+ "em": {
+  "mean": 0.0,
+  "lo": 0.0,
+  "hi": 0.0,
+  "n": 10
+ },
+ "f1": {
+  "mean": 0.0653,
+  "lo": 0.0429,
+  "hi": 0.0943,
+  "n": 10
+ },
+ "contains": {
+  "mean": 0.9,
+  "lo": 0.7,
+  "hi": 1.0,
+  "n": 10
+ },
+ "correct": {
+  "mean": 0.9,
+  "lo": 0.7,
+  "hi": 1.0,
+  "n": 10
+ },
+ "evidence_recall": {
+  "mean": 1.0,
+  "lo": 1.0,
+  "hi": 1.0,
+  "n": 10
+ },
+ "not_found": 1,
+ "calls_per_question": {
+  "mean": 3.5,
+  "lo": 3.1,
+  "hi": 4.1,
+  "n": 10
+ },
+ "repeated_calls_per_question": {
+  "mean": 0.0,
+  "lo": 0.0,
+  "hi": 0.0,
+  "n": 10
+ },
+ "prompt_chars_per_question": {
+  "mean": 17337.0,
+  "lo": 14205.2,
+  "hi": 21910.8,
+  "n": 10
+ },
+ "note": "after the ask-loop fix (judge view, answer from the judge's view, no repeated judge call); passages still cut at 900 characters in this run; 'found' recounted from each reply's text with the final said_not_found rule"
+}

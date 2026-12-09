@@ -174,9 +174,13 @@ class Printer:
                            level)
             else:
                 self.write(s.dim(f"{g('dot')} plan complete after part {int(d.get('part') or 1) - 1}"), level)
-        elif t in ("plan.extend_failed", "plan.unfinished"):
-            what = d.get("error") or f"still to do: {d.get('remaining') or '(not said)'}"
-            self.write(s.red(f"{g('fail')} plan not finished: {_one_line(what, 120)}"), level)
+        elif t == "plan.extend_failed":
+            self.write(s.red(f"{g('fail')} part {d.get('part')} of the plan not planned: "
+                             f"{_one_line(d.get('error'), 120)}"), level)
+        elif t == "plan.unfinished":
+            n = int(d.get("parts") or 1)
+            left = f": still to do: {_one_line(d.get('remaining'), 100)}" if d.get("remaining") else ""
+            self.write(s.red(f"{g('fail')} plan not finished after {n} part{'s' if n != 1 else ''}{left}"), level)
         elif t == "output.retried":
             self.write(s.yellow(f"{g('repair')} {d.get('purpose')}: cut off at {d.get('max_tokens')} tokens, "
                                 f"asking again with {d.get('retry')}"), level)

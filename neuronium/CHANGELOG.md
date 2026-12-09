@@ -116,6 +116,30 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   sample is one draw: its chance errors are shared by every gate that reuses it.
 * Events `fast.answered`, `fast.escalated` (`needs_plan`, `failed_check` or `empty`) and `fast.skipped` (with the
   reason), and the command line's "answered in one call" and "handed to the planner: …".
+* **Plans made in parts** (`harness.max_windows`, 10). A long task no longer has to fit one plan of
+  `harness.max_ops` steps: the planner plans the first part and says what is left (`more`, `remaining`). When that
+  part's result is done, it plans the next from one line per finished step and the ids it may read, so a later step
+  can use any earlier one. The run's budget (`max_total_ops`, `max_llm_calls`, `max_seconds`) still bounds the
+  whole run; raise it for long work. A run that ends with the plan still open fails, and says what was left.
+  Events `plan.extended`, `plan.extend_failed` and `plan.unfinished`; the command line prints each part.
+* **Answers cut off at the output limit are finished or reported.** A text answer is continued where it stopped
+  (`harness.max_continues`, 2). A JSON answer is asked again at twice the limit, up to `harness.max_tokens_cap`
+  (8192); a plan still cut off is asked for in parts. Events `output.continued`, `output.retried` and
+  `output.truncated`.
+* **A result says what did not go as asked** (`notes`, in the API's result and on the command line): a plan that
+  fell back to one step, a task planned in parts, answers cut off at the output limit (naming the role whose
+  `max_tokens` to raise), and inputs that were shortened.
+* **Large inputs are shortened, visibly** (`harness.input_chars`, 48,000). A step result read whole into a prompt
+  or into a sub-agent's task keeps its head and its tail, with a marker between them. Tool and code arguments are
+  passed whole. Event `input.clipped`.
+* **Links by name in retrieval** (`memory.links`, on; `memory.link_seeds`, 5). After the walk, the retrieval step
+  adds the documents the question names by title, and, when it names one, the documents the best passages name,
+  ranked by how much of the question's wording the naming sentence shares. No model is called. On the held-out
+  questions of HippoRAG 2's sets, recall@5 rose by 7.9 points (MuSiQue), 26.4 (2WikiMultiHopQA), 15.3 (HotpotQA)
+  and 23.9 (PopQA); NQ, whose questions rarely name a document, moved by +0.1 points, within chance. Evidence
+  found this way says so in its `via` (`title`, `link`). See "Links by name" in
+  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+* `Search.idf(terms)`, and weights for `rrf`.
 
 ### Fixed
 
@@ -263,6 +287,16 @@ Found by measuring against public benchmarks (the repository's `benchmarks/`, wh
 * **Every vector search looked for missing vectors and measured every stored vector again**, even when nothing
   had been written since the last search: a hybrid search on 2WikiMultiHopQA's passages took 0.225 s instead of
   0.059 s. Both are now done once per graph version.
+
+Found while making room for long work:
+
+* **A plan cut off at the output limit made the task run as one step, unannounced.** Its JSON did not parse, the
+  second attempt was cut off the same way, and the fallback showed only as an event. It is now asked again at
+  twice the limit, then in parts, and a fallback is in the result's `notes`.
+* **A text answer cut off at the output limit was returned half-written.** It is continued where it stopped, and
+  one still cut off is reported in `notes`.
+* **A plan longer than `harness.max_ops` was sent back once and then dropped**: the task ran as one step. The
+  planner is asked to plan it in parts.
 
 ### Added
 

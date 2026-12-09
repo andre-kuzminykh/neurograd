@@ -303,6 +303,29 @@ vectors of a 12,000-passage graph take about 330 MB.
 **Walking.** `DataGraph.ppr` computes Personalized PageRank by local forward push. Damping is 0.5, as in
 HippoRAG, so mass stays two or three hops around the question's entities.
 
+**Links by name** (`data/links.py`). Search finds passages that look like the question. The second passage of a
+multi-hop question often does not: for "Who is the mother of the director of *Tours*?", the director's own page
+need not mention the film. The walk reaches it, but ranks it low. Where documents are titled by what they describe
+(a wiki, notes named by their subject, a record per customer), the title that one passage uses for another is the
+strongest link available without a model. After the walk, the retrieval step:
+
+1. finds the documents the question names by title: case-insensitive, at a capitalised word, and a trailing
+   qualifier such as "(film)" may be left out. Their best passages are counted twice in the fusion;
+2. only when the question names a document, reads the passages it starts from (the named ones and the best
+   `memory.link_seeds`, 5) for the titles they use. It ranks those documents by where the naming passage stood and
+   by how much of the question's rare wording the naming sentence shares: the sentence "directed by X" counts
+   for a question about a director. This is the term activation of SAG2 (arXiv 2610.22588) without its decision
+   model;
+3. fuses the walk's order, the named passages and the linked ones by weighted reciprocal rank (1, 2, 1).
+
+A passage found this way says so in its `via` (`title`, `link`). A question that names no document gets no links:
+on NQ, whose questions mostly name nothing ("who has the oldest team in the nba"), the names in the top passages
+led nowhere and cost 8 points of recall@5 on the questions used to choose the method. On the held-out questions of
+the HippoRAG 2 sets, the links raised recall@5 by 8 to 26 points on the three multi-hop sets and by 24 on PopQA,
+whose answer page the subject's page names, and moved NQ by +0.1 points, within chance. The numbers are in
+[benchmarks/RESULTS.md](../../benchmarks/RESULTS.md). The links help only where titles are the names other
+documents use; a folder of `notes-3.md` files gains nothing from them. `memory.links: false` turns them off.
+
 **Agentic GraphRAG** (`data/rag.py`, `engine.ask`). A planner adds up to three queries to the question. Each
 round:
 
@@ -457,6 +480,17 @@ skills, sub-skills and replays.
   returns the router's own output as an answer.
 * Each op's state (status, output, error, attempts, note) and every repair are saved with the run as its
   **realized graph**. `trace` and `GET /v1/runs/{id}/graph` show it, and the learner differentiates through it.
+* **A plan made in parts.** One planner answer holds at most `max_ops` steps. A task that needs more is planned
+  in parts: the planner sets `"more": true` and says in `"remaining"` what is left. When nothing is left to run
+  and the part reached its output, the runtime asks the agent for the next part (`plan.extend`). The planner then
+  sees the task, its context, one line per finished step with a preview of its result, and what it said was left,
+  and its new steps (ids from the next `sN` on) may read any earlier step whole (`{{s3}}`) or wait for it
+  (`after`). The part joins the graph (`plan.extended`); a taken id is renamed `w<part>_<id>`. The parts are
+  capped by `harness.max_windows` (10), and the shared budget (`max_total_ops`, `max_llm_calls`, `max_seconds`)
+  caps the whole run as before: long work needs a larger budget. A run that stops while its plan is still open
+  (no next part could be planned, a part failed, the cap was reached) **fails** with "the plan was not
+  finished … still to do: …" (`plan.unfinished`): the first part of a long task is never reported as its answer.
+  A re-plan may itself plan only the next part.
 
 ### The library
 
@@ -882,6 +916,19 @@ Both live adapters use `urllib` through an injectable transport, so tests never 
 adapter does not carry thinking blocks from one turn to the next: turn extended thinking on (through `extra`) for
 roles that make single calls, not for the worker, whose tool loop would send its turns without them.
 
+**Answers cut off at the output limit** (`finish` is `length` or `max_tokens`) are never passed on as if they
+were whole. A text answer is asked to go on from where it stopped (`prompts.CONTINUE`), up to
+`harness.max_continues` (2) times, and the pieces are joined (`output.continued`). A JSON answer (a plan, a
+verdict) is asked once more with twice the limit, up to `harness.max_tokens_cap` (8192) (`output.retried`); cut
+off again, it raises `Truncated`. The planner then asks for a shorter first part of the plan, the rest planned
+later. What stays cut off is in the trace (`output.truncated`) and in the result's `notes`, with the role whose
+`max_tokens` to raise. A planner writes long JSON: give the `planner` role a larger `max_tokens` than the worker.
+
+**Results too big for the next step.** A reasoning step or a sub-agent's task reads an earlier step's result
+whole (`{{s3}}`); each value longer than `harness.input_chars` (48,000 characters) is shortened to its head and
+its tail with the cut marked (`input.clipped`, and a note on the result). Tool and code arguments are data and
+are never shortened.
+
 ## What a task costs
 
 A run pays for model calls and for the prompts they send. The engine keeps both down:
@@ -957,10 +1004,10 @@ stream.
 |---|---|
 | runs | `run.start`, `run.end`, `run.crash`, `context`, `solve.mode`, `budget.exceeded` |
 | the fast path | `fast.answered`, `fast.escalated` (`needs_plan`, `failed_check` or `empty`), `fast.skipped` (with the reason) |
-| planning | `plan`, `plan.invalid`, `skill.selected`, `skill.skipped`, `skill.judged`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
+| planning | `plan`, `plan.invalid` (with `fallback` when the task then ran as one step, `part` for a later part), `plan.extended`, `plan.extend_failed`, `plan.unfinished`, `skill.selected`, `skill.skipped`, `skill.judged`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
 | the graph | `graph.start`, `graph.end`, `op.start`, `op.end`, `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed` |
 | recursion | `child.start`, `agent.inline` |
-| models and tools | `llm.call`, `llm.result`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `tool.dry_run`, `mcp.error` |
+| models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.truncated`, `input.clipped`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `tool.dry_run`, `mcp.error` |
 | loop mode | `loop.compacted`, `loop.stuck`, `loop.turn_limit` |
 | verification and recording | `verify`, `checklist`, `checklist.invalid`, `checklist.refined`, `checklist.undecided`, `counted` |
 | improving | `improve.start`, `improve.attempt`, `improve.done` |
@@ -1032,9 +1079,9 @@ stream.
 | `model` | `provider` (`offline`), `name`, `base_url`, `api_key_env`, `timeout` (120), `retries` (3), `json_mode` (true), `max_tokens` (2048), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
 | `roles` | `{role: {…}}`: any key of `model`, per role; a role on another provider inherits nothing (see [Models and roles](#models-and-roles)) |
 | `embeddings` | `provider` (`hashing`), `dim` (1024), `name`, `base_url`, `api_key_env`, `min_similarity` (0.2 for hashing, 0 for models) |
-| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (12), `parallel` (4), `tool_top_k` (12), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15) |
+| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (12), `parallel` (4), `tool_top_k` (12), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
 | `ingest` | `extract` (`auto`), `chunk_chars` (1200), `overlap` (150), `max_llm_chunks` (200), `max_file_bytes` (5 MB) |
-| `memory` | `episodes` (true), `rag_types` (`chunk`, `note`) |
+| `memory` | `episodes` (true), `rag_types` (`chunk`, `note`), `links` (true), `link_seeds` (5) |
 | `trace` | `full` (true), `max_chars` (20000) |
 | `permissions` | `mode` (`ask`), `allow`, `deny` |
 | `mcp_servers` | `{name: {command, args, env}}` |

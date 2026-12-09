@@ -1,0 +1,257 @@
+{
+ "benchmark": "skills-toolret-code",
+ "environment": {
+  "neuronium": "0.2.0",
+  "commit": "d31d5c0+dirty",
+  "python": "3.13.18",
+  "machine": "Linux x86_64",
+  "cpus": 4,
+  "date": "2026-12-09",
+  "passed_env": []
+ },
+ "per_task": 50,
+ "seed": 0,
+ "result": {
+  "category": "code",
+  "tools": 3794,
+  "queries_sampled": 343,
+  "library_seconds": 3.1,
+  "search_ms_p50": 118.0,
+  "search_ms_p90": 192.6,
+  "systems": {
+   "bm25": {
+    "ndcg@10": {
+     "mean": 0.2531,
+     "lo": 0.2137,
+     "hi": 0.2948,
+     "n": 343
+    },
+    "recall@10": {
+     "mean": 0.3333,
+     "lo": 0.2857,
+     "hi": 0.3824,
+     "n": 343
+    },
+    "complete@10": {
+     "mean": 0.3236,
+     "lo": 0.277,
+     "hi": 0.3732,
+     "n": 343
+    },
+    "complete@10_multi_tool": {
+     "mean": 0.2059,
+     "lo": 0.0882,
+     "hi": 0.3529,
+     "n": 34
+    }
+   },
+   "neuronium": {
+    "ndcg@10": {
+     "mean": 0.2589,
+     "lo": 0.2184,
+     "hi": 0.2996,
+     "n": 343
+    },
+    "recall@10": {
+     "mean": 0.3377,
+     "lo": 0.2896,
+     "hi": 0.3863,
+     "n": 343
+    },
+    "complete@10": {
+     "mean": 0.3265,
+     "lo": 0.277,
+     "hi": 0.3761,
+     "n": 343
+    },
+    "complete@10_multi_tool": {
+     "mean": 0.2353,
+     "lo": 0.0882,
+     "hi": 0.3824,
+     "n": 34
+    },
+    "vs_bm25_ndcg@10": {
+     "mean": 0.0058,
+     "lo": -0.0081,
+     "hi": 0.0191,
+     "n": 343
+    }
+   },
+   "seed_bm25": {
+    "ndcg@10": {
+     "mean": 0.2589,
+     "lo": 0.2184,
+     "hi": 0.2996,
+     "n": 343
+    },
+    "recall@10": {
+     "mean": 0.3377,
+     "lo": 0.2896,
+     "hi": 0.3863,
+     "n": 343
+    },
+    "complete@10": {
+     "mean": 0.3265,
+     "lo": 0.277,
+     "hi": 0.3761,
+     "n": 343
+    },
+    "complete@10_multi_tool": {
+     "mean": 0.2353,
+     "lo": 0.0882,
+     "hi": 0.3824,
+     "n": 34
+    },
+    "vs_bm25_ndcg@10": {
+     "mean": 0.0058,
+     "lo": -0.0081,
+     "hi": 0.0191,
+     "n": 343
+    }
+   },
+   "seed_bm25_full_doc": {
+    "ndcg@10": {
+     "mean": 0.2583,
+     "lo": 0.2185,
+     "hi": 0.2991,
+     "n": 343
+    },
+    "recall@10": {
+     "mean": 0.3362,
+     "lo": 0.2891,
+     "hi": 0.3844,
+     "n": 343
+    },
+    "complete@10": {
+     "mean": 0.3236,
+     "lo": 0.2741,
+     "hi": 0.3732,
+     "n": 343
+    },
+    "complete@10_multi_tool": {
+     "mean": 0.2059,
+     "lo": 0.0882,
+     "hi": 0.3529,
+     "n": 34
+    },
+    "vs_bm25_ndcg@10": {
+     "mean": 0.0053,
+     "lo": -0.0081,
+     "hi": 0.0187,
+     "n": 343
+    }
+   },
+   "seed_fit": {
+    "ndcg@10": {
+     "mean": 0.2208,
+     "lo": 0.1822,
+     "hi": 0.2587,
+     "n": 343
+    },
+    "recall@10": {
+     "mean": 0.2954,
+     "lo": 0.2483,
+     "hi": 0.3426,
+     "n": 343
+    },
+    "complete@10": {
+     "mean": 0.2828,
+     "lo": 0.2362,
+     "hi": 0.3294,
+     "n": 343
+    },
+    "complete@10_multi_tool": {
+     "mean": 0.2059,
+     "lo": 0.0882,
+     "hi": 0.3529,
+     "n": 34
+    },
+    "vs_bm25_ndcg@10": {
+     "mean": -0.0323,
+     "lo": -0.0542,
+     "hi": -0.0111,
+     "n": 343
+    }
+   },
+   "seed_fused": {
+    "ndcg@10": {
+     "mean": 0.2332,
+     "lo": 0.194,
+     "hi": 0.272,
+     "n": 343
+    },
+    "recall@10": {
+     "mean": 0.3115,
+     "lo": 0.2648,
+     "hi": 0.3591,
+     "n": 343
+    },
+    "complete@10": {
+     "mean": 0.3003,
+     "lo": 0.2536,
+     "hi": 0.3499,
+     "n": 343
+    },
+    "complete@10_multi_tool": {
+     "mean": 0.2059,
+     "lo": 0.0882,
+     "hi": 0.3529,
+     "n": 34
+    },
+    "vs_bm25_ndcg@10": {
+     "mean": -0.0198,
+     "lo": -0.0392,
+     "hi": -0.0004,
+     "n": 343
+    }
+   }
+  },
+  "bm25_all_queries": {
+   "ndcg@10": {
+    "mean": 0.3335,
+    "lo": 0.3141,
+    "hi": 0.3526,
+    "n": 1749
+   },
+   "queries": 1749
+  },
+  "by_task": {
+   "craft-math-algebra": {
+    "n": 50,
+    "bm25": 0.4965,
+    "neuronium": 0.4926
+   },
+   "craft-tabmwp": {
+    "n": 50,
+    "bm25": 0.1232,
+    "neuronium": 0.1098
+   },
+   "craft-vqa": {
+    "n": 50,
+    "bm25": 0.3563,
+    "neuronium": 0.3192
+   },
+   "gorilla-huggingface": {
+    "n": 50,
+    "bm25": 0.2738,
+    "neuronium": 0.2725
+   },
+   "gorilla-pytorch": {
+    "n": 43,
+    "bm25": 0.1907,
+    "neuronium": 0.2265
+   },
+   "gorilla-tensor": {
+    "n": 50,
+    "bm25": 0.033,
+    "neuronium": 0.047
+   },
+   "toolink": {
+    "n": 50,
+    "bm25": 0.2893,
+    "neuronium": 0.3403
+   }
+  },
+  "seconds": 61.07
+ }
+}

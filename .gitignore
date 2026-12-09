@@ -26,3 +26,6 @@ htmlcov/
 .idea/
 .vscode/
 .DS_Store
+
+# benchmark datasets are downloaded, never committed
+benchmarks/.cache/

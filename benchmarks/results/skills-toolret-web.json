@@ -1,0 +1,317 @@
+{
+ "benchmark": "skills-toolret-web",
+ "environment": {
+  "neuronium": "0.2.0",
+  "commit": "fb45a99",
+  "python": "3.13.18",
+  "machine": "Linux x86_64",
+  "cpus": 4,
+  "date": "2026-12-09",
+  "passed_env": []
+ },
+ "per_task": 50,
+ "seed": 0,
+ "result": {
+  "category": "web",
+  "tools": 37292,
+  "queries_sampled": 816,
+  "library_seconds": 52.64,
+  "search_ms_p50": 2395.4,
+  "search_ms_p90": 3200.4,
+  "systems": {
+   "bm25": {
+    "ndcg@10": {
+     "mean": 0.2502,
+     "lo": 0.2284,
+     "hi": 0.2723,
+     "n": 816
+    },
+    "recall@10": {
+     "mean": 0.3257,
+     "lo": 0.2989,
+     "hi": 0.3526,
+     "n": 816
+    },
+    "complete@10": {
+     "mean": 0.2071,
+     "lo": 0.1801,
+     "hi": 0.2353,
+     "n": 816
+    },
+    "complete@10_multi_tool": {
+     "mean": 0.0822,
+     "lo": 0.0587,
+     "hi": 0.1057,
+     "n": 511
+    }
+   },
+   "neuronium": {
+    "ndcg@10": {
+     "mean": 0.2823,
+     "lo": 0.2597,
+     "hi": 0.305,
+     "n": 816
+    },
+    "recall@10": {
+     "mean": 0.3622,
+     "lo": 0.3347,
+     "hi": 0.3889,
+     "n": 816
+    },
+    "complete@10": {
+     "mean": 0.2279,
+     "lo": 0.1998,
+     "hi": 0.2574,
+     "n": 816
+    },
+    "complete@10_multi_tool": {
+     "mean": 0.1096,
+     "lo": 0.0822,
+     "hi": 0.137,
+     "n": 511
+    },
+    "vs_bm25_ndcg@10": {
+     "mean": 0.0321,
+     "lo": 0.0192,
+     "hi": 0.0444,
+     "n": 816
+    }
+   },
+   "seed_bm25": {
+    "ndcg@10": {
+     "mean": 0.2823,
+     "lo": 0.2597,
+     "hi": 0.305,
+     "n": 816
+    },
+    "recall@10": {
+     "mean": 0.3622,
+     "lo": 0.3347,
+     "hi": 0.3889,
+     "n": 816
+    },
+    "complete@10": {
+     "mean": 0.2279,
+     "lo": 0.1998,
+     "hi": 0.2574,
+     "n": 816
+    },
+    "complete@10_multi_tool": {
+     "mean": 0.1096,
+     "lo": 0.0822,
+     "hi": 0.137,
+     "n": 511
+    },
+    "vs_bm25_ndcg@10": {
+     "mean": 0.0321,
+     "lo": 0.0192,
+     "hi": 0.0444,
+     "n": 816
+    }
+   },
+   "seed_bm25_full_doc": {
+    "ndcg@10": {
+     "mean": 0.2692,
+     "lo": 0.246,
+     "hi": 0.2923,
+     "n": 816
+    },
+    "recall@10": {
+     "mean": 0.3418,
+     "lo": 0.314,
+     "hi": 0.3689,
+     "n": 816
+    },
+    "complete@10": {
+     "mean": 0.2181,
+     "lo": 0.19,
+     "hi": 0.2451,
+     "n": 816
+    },
+    "complete@10_multi_tool": {
+     "mean": 0.0978,
+     "lo": 0.0724,
+     "hi": 0.1252,
+     "n": 511
+    },
+    "vs_bm25_ndcg@10": {
+     "mean": 0.019,
+     "lo": 0.0087,
+     "hi": 0.029,
+     "n": 816
+    }
+   },
+   "seed_fit": {
+    "ndcg@10": {
+     "mean": 0.191,
+     "lo": 0.1706,
+     "hi": 0.2115,
+     "n": 816
+    },
+    "recall@10": {
+     "mean": 0.2533,
+     "lo": 0.2279,
+     "hi": 0.2794,
+     "n": 816
+    },
+    "complete@10": {
+     "mean": 0.1569,
+     "lo": 0.1324,
+     "hi": 0.1826,
+     "n": 816
+    },
+    "complete@10_multi_tool": {
+     "mean": 0.0528,
+     "lo": 0.0352,
+     "hi": 0.0724,
+     "n": 511
+    },
+    "vs_bm25_ndcg@10": {
+     "mean": -0.0592,
+     "lo": -0.0748,
+     "hi": -0.0431,
+     "n": 816
+    }
+   },
+   "seed_fused": {
+    "ndcg@10": {
+     "mean": 0.2374,
+     "lo": 0.2158,
+     "hi": 0.2601,
+     "n": 816
+    },
+    "recall@10": {
+     "mean": 0.3158,
+     "lo": 0.2893,
+     "hi": 0.3431,
+     "n": 816
+    },
+    "complete@10": {
+     "mean": 0.1961,
+     "lo": 0.1703,
+     "hi": 0.223,
+     "n": 816
+    },
+    "complete@10_multi_tool": {
+     "mean": 0.0763,
+     "lo": 0.0548,
+     "hi": 0.0998,
+     "n": 511
+    },
+    "vs_bm25_ndcg@10": {
+     "mean": -0.0128,
+     "lo": -0.0269,
+     "hi": 0.001,
+     "n": 816
+    }
+   }
+  },
+  "bm25_all_queries": {
+   "ndcg@10": {
+    "mean": 0.3523,
+    "lo": 0.3429,
+    "hi": 0.362,
+    "n": 5230
+   },
+   "queries": 5230
+  },
+  "by_task": {
+   "apibank": {
+    "n": 50,
+    "bm25": 0.2797,
+    "neuronium": 0.2705
+   },
+   "apigen": {
+    "n": 50,
+    "bm25": 0.5142,
+    "neuronium": 0.584
+   },
+   "autotools-food": {
+    "n": 22,
+    "bm25": 0.1698,
+    "neuronium": 0.2474
+   },
+   "autotools-music": {
+    "n": 32,
+    "bm25": 0.1114,
+    "neuronium": 0.1646
+   },
+   "autotools-weather": {
+    "n": 11,
+    "bm25": 0.1644,
+    "neuronium": 0.291
+   },
+   "mnms": {
+    "n": 33,
+    "bm25": 0.2719,
+    "neuronium": 0.2477
+   },
+   "restgpt-spotify": {
+    "n": 40,
+    "bm25": 0.2463,
+    "neuronium": 0.2992
+   },
+   "restgpt-tmdb": {
+    "n": 50,
+    "bm25": 0.0463,
+    "neuronium": 0.1142
+   },
+   "reversechain": {
+    "n": 50,
+    "bm25": 0.1814,
+    "neuronium": 0.1605
+   },
+   "rotbench": {
+    "n": 50,
+    "bm25": 0.0683,
+    "neuronium": 0.0883
+   },
+   "t-eval-dialog": {
+    "n": 50,
+    "bm25": 0.219,
+    "neuronium": 0.1804
+   },
+   "t-eval-step": {
+    "n": 50,
+    "bm25": 0.2935,
+    "neuronium": 0.3033
+   },
+   "taskbench-daily": {
+    "n": 40,
+    "bm25": 0.4443,
+    "neuronium": 0.5367
+   },
+   "toolace": {
+    "n": 50,
+    "bm25": 0.6361,
+    "neuronium": 0.6138
+   },
+   "toolbench": {
+    "n": 50,
+    "bm25": 0.2136,
+    "neuronium": 0.3842
+   },
+   "toolemu": {
+    "n": 38,
+    "bm25": 0.1836,
+    "neuronium": 0.2035
+   },
+   "tooleyes": {
+    "n": 50,
+    "bm25": 0.066,
+    "neuronium": 0.1279
+   },
+   "toollens": {
+    "n": 50,
+    "bm25": 0.1066,
+    "neuronium": 0.107
+   },
+   "ultratool": {
+    "n": 50,
+    "bm25": 0.4051,
+    "neuronium": 0.4076
+   }
+  },
+  "seconds": 2305.45
+ }
+}
