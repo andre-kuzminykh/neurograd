@@ -106,9 +106,11 @@ for τ² to give a slow answerer the time it needs. Read their numbers with thes
   answerers were told to stay in the workspace; a model under test belongs in a container.
 * **A changed time limit is not the benchmark's.** The pilots raised it for a slow answerer, so their results are
   not comparable with published ones.
-* **τ²'s published results use a GPT-4.1 user simulator**; with another, a score is not comparable with them.
-  Only the airline domain is offered, and what the agent had to tell the customer is matched as substrings
-  unless `--communicate semantic` asks τ²'s LLM judge (which needs that judge's key).
+* **τ²'s published airline results use an OpenAI user simulator**: GPT-5.2 in the 2026 entries, GPT-4.1 in the
+  earlier ones and in τ²'s defaults, with four runs of each of the 50 tasks. With another simulator or fewer tasks,
+  a score is not comparable with them. Only the airline domain is offered, and what the agent had to tell the
+  customer is matched as substrings (as in the published airline entries) unless `--communicate semantic` asks
+  τ²'s LLM judge (which needs that judge's key).
 * **Through a relay, token counts are the relay's estimate**: four characters a token, of the whole request and
   the whole answer. A provider's count differs, and its prompt cache bills a repeated prefix for less. Business
   Bench's own line for a run says `in=0 out=0`: its runner reads usage only from the agents it ships, so the

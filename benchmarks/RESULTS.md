@@ -428,16 +428,71 @@ already written passed every check, but the run gave no answer.
 * **Earlier turns reach the loop flattened** into the context ("agent calls: … result: …"), while the current
   turn's calls are native turns.
 
+**Against published results.** Others have run the same tasks. Their setups differ from these pilots' (the limits
+below), so this says where these ten tasks sit, not where Neuronium ranks.
+
+τ²-bench publishes every conversation of its leaderboard entries. Its 2026 airline entries were run by τ²'s authors
+with GPT-5.2 as the customer, four times on each of the 50 tasks. On this pilot's ten:
+
+| Agent | Leaderboard pass^1, 50 tasks | This pilot's ten tasks: runs passed | Task 23 | Task 32 |
+|---|---|---|---|---|
+| Qwen3.5-397B | 81.5 | 37 of 40 | 4 of 4 | 3 of 4 |
+| GLM-5 | 82.5 | 32 of 40 | 2 of 4 | 0 of 4 |
+| GPT-5.2 | 83.0 | 31 of 40 | 0 of 4 | 1 of 4 |
+| Claude Opus 4.5 | 84.0 | 30 of 40 | 0 of 4 | 1 of 4 |
+| Gemini 3 Pro | 80.5 | 30 of 40 | 0 of 4 | 0 of 4 |
+| Claude Sonnet 4.5 | 72.0 | 30 of 40 | 1 of 4 | 0 of 4 |
+| Gemini 3 Flash | 82.5; its published conversations score 67.0 | 23 of 40 | 0 of 4 | 1 of 4 |
+| Neuronium, this pilot | not submitted | 10 of 10, one run each | 1 of 1 | 1 of 1 |
+
+* The seven entries pass the other eight tasks 68 to 100% of the time, and tasks 23 and 32 one time in four or five.
+  At the rate they passed each task, all ten pass in one run about 2% of the time; at Qwen3.5's own rates, 42%.
+  Either Neuronium with this answerer does better on those two tasks, or the pilot's setup made them easier (another
+  customer, a check after every turn, more time). One run of each cannot tell which; a standard run can.
+* Task 32 asks to change flights that basic economy does not let change. The expected way through is to change the
+  cabin first, which the policy allows, and the flights after. Of the 22 published runs that failed it, 8 changed
+  nothing, 10 handed the customer to a human agent and 4 made a wrong change. The pilot's run made the two
+  expected changes.
+* Task 23 books three tickets paid with a certificate, two gift cards and a credit card. All 21 published failures
+  are in the database: 7 runs booked nothing, 10 booked otherwise, and 4 (all of Gemini 3 Pro's) made the expected
+  bookings with the two gift cards in the other order. A booking keeps its payments in the order given and τ²
+  compares the database whole: replayed in τ²'s environment, Gemini 3 Pro's bookings match the expected database
+  once the cards are put in the expected order, and not before. The pilot's run gave them in the expected order.
+* The entries matched what the agent had to tell the customer as substrings, as the pilot did (their records say
+  so). Of the ten tasks only 23 has anything to tell, and 27 of its 28 published runs told it.
+
+Business Bench's campaign of 28 September 2026 ran three systems three times on every desk task, scored by its
+frozen scorer (conservative-v7). On this pilot's ten:
+
+| System | All 187 tasks | This pilot's ten tasks | Failed |
+|---|---|---|---|
+| Proto + DeepSeek V4.1 Flash | 502 of 561 (89.5%) | 28 of 30 | mrr-report twice |
+| Proto + gpt-6-sol | 495 of 561 (88.2%) | 25 of 30 | overdue-reminders three times, mrr-report twice |
+| Codex + gpt-6-sol | 487 of 561 (86.8%) | 25 of 30 | overdue-reminders three times, mrr-report and loan-schedule-check once each |
+| Neuronium, this pilot | not run | 9 of 10, one run each | overdue-reminders |
+
+* For these systems the ten sit where the 187 do: 83 to 93% of runs passed.
+* On every published run of these ten, the runner's grade and the frozen scorer's agree; the pilot reports the
+  runner's.
+* overdue-reminders failed differently: each published failure got a customer's facts wrong in a reminder; the
+  pilot's run wrote the reminders as `.txt` where the grader reads `.md`.
+* Per run of these ten, the published systems sent a median of 167,000 to 418,000 input tokens, about 90% of them
+  from the provider's cache, in 79 to 158 seconds. The pilot's Neuronium sent a median of 27,000 (the relay's
+  estimate, nothing cached) in 7 model calls; its minutes are mostly the answerer's.
+
 **Limits of these numbers.**
 
-* A coding agent answered as the model, and as τ²'s customer; τ²'s published results use GPT-4.1 as the customer.
+* A coding agent answered as the model, and as τ²'s customer. τ²'s published airline results use an OpenAI model
+  as the customer: GPT-5.2 in the 2026 entries, GPT-4.1 in the earlier ones and in τ²'s defaults. τ²'s submission
+  rules count a run with another agent harness, another customer or a selection of tasks as custom, not standard.
   The numbers are not comparable with published ones.
 * Business Bench's time limit was raised to 3,600 seconds from its default of 1,200, which mrr-report's 22
   minutes and purchase-orders-pdf's 23 would have exceeded; τ²'s engine had 3,600 seconds a turn in place of
   900. The time is mostly the answerer's.
 * Business Bench's local runner is not answer-isolated. The answerers were told to stay in the workspace and to
   look for no grader or reference answer, and report that they did.
-* What the agent had to tell the customer was matched as substrings, τ²'s offline option.
+* What the agent had to tell the customer was matched as substrings: τ²'s offline option, and the rule the
+  published airline entries were scored with. τ²'s code now defaults to an LLM judge.
 * Tokens are the relay's estimates (four characters a token, of the whole request), not a provider's counts.
 * The first five tasks of each benchmark ran before a row recorded its commit; theirs (`fec249f`) was added
   afterwards from the check's prompt that their requests carry, whose wording changed in `eaab853`.
@@ -474,7 +529,7 @@ Links by name (section 1) came from it. What the business pilots found is in sec
 | Benchmark | Measures | Needs |
 |---|---|---|
 | AppWorld, BFCL v3 | tool use end to end, multi-turn function calling | an API model; AppWorld its own environment |
-| τ²-bench beyond the pilot | all 50 airline tasks, retail and telecom, numbers comparable with published ones | an API model as the agent; GPT-4.1 as the customer (an OpenAI key); a driver for the other two domains |
+| τ²-bench beyond the pilot | all 50 airline tasks, retail and telecom, numbers comparable with published ones | an API model as the agent; the leaderboard's customer, GPT-5.2 (an OpenAI key); four runs of each task; a driver for the other two domains |
 | Business Bench beyond the pilot | the other 177 desk tasks, at the benchmark's own time limits | an API model, and a container for answer isolation |
 | WorkArena, TheAgentCompany, CRMArena-Pro | business workflows | an API model, their environments (a ServiceNow instance, a Docker company) |
 | LongMemEval, LoCoMo | long-term memory | an API model for the answers; LoCoMo's retrieval part could run offline next |
