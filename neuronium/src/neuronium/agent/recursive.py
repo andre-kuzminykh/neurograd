@@ -40,6 +40,9 @@ if TYPE_CHECKING:  # pragma: no cover
     from ..tools.base import Tool
 
 
+PASS_SCORE = 0.5  # a finished run scored below this counts as failed: in case memory, processes and the CLI
+
+
 @dataclass
 class Result:
     run_id: str
@@ -57,6 +60,11 @@ class Result:
     @property
     def ok(self) -> bool:
         return self.status == "ok"
+
+    @property
+    def passed(self) -> bool:
+        """Finished, and its check (verifier or checklist) did not score it below the bar."""
+        return self.ok and (self.score is None or self.score >= PASS_SCORE)
 
     def text(self) -> str:
         return as_text(self.output)
@@ -481,7 +489,7 @@ class Agent:
     def record(self, task: str, ctx: "Ctx", result: Result, outcome: Outcome, chosen: Skill | None, *,
                replaced: str | None = None) -> None:
         e = self.engine
-        ok = result.ok and (result.score is None or result.score >= 0.5)
+        ok = result.passed
         e.cases.add(ctx.run_id, task, result.task_type, summary=summarize(outcome),
                     outcome="ok" if ok else "failed", score=result.score)
         # a must nobody could decide is no evidence either way: the skill and the harness arm are not credited

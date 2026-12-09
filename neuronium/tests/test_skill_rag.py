@@ -268,8 +268,6 @@ def test_a_flow_declares_the_inputs_it_reads(make_engine) -> None:
     from neuronium.skills.rag import io_of
     e, model = make_engine({"thought.cot": "ANSWER: one line"}, NO_EXPLORE)
     graph = SkillGraph.from_plan(DIGEST)
-    assert graph.needs() == ["task", "notes"]
-    assert SkillGraph.from_plan({**DIGEST, "inputs": ["notes"]}).inputs == ["notes"]  # a declaration is kept
     sk = e.skills.add("digest", graph, description="summarise meeting notes", status="confirmed")
     assert io_of(sk)["inputs"] == {"task": "text", "notes": "text"}
     calls = SkillGraph.from_plan({"steps": [{"id": "s1", "kind": "skill", "skill": "digest",
@@ -282,6 +280,8 @@ def test_a_flow_declares_the_inputs_it_reads(make_engine) -> None:
     ok = e.run("weekly digest", skill="digest", inputs={"notes": "Acme: pilot in May\nBeta: two suppliers"})
     assert ok.ok and ok.output == "one line\none line"
     assert all("{{notes}}" not in c.messages[-1].content for c in model.calls)
+    assert graph.needs() == ["task", "notes"]
+    assert SkillGraph.from_plan({**DIGEST, "inputs": ["notes"]}).inputs == ["notes"]  # a declaration is kept
 
 
 def test_a_skill_whose_inputs_are_missing_is_not_chosen_for_a_task(make_engine) -> None:

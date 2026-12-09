@@ -98,6 +98,11 @@ Found by a live run of the new subsystems, with a coding agent answering every m
 * **The plug-in gate admitted an artifact it never saw work.** A few-shot pack whose one example was too far from
   both gate cases to be shown changed no request, so both sides ran alike and it was admitted on "1.00 → 1.00". The
   gate now counts the cases the artifact changed (`applied`), and an adapter that changed none stays pending.
+* **The command line called a rejected result "ok".** A task that gave no meeting notes finished with the verifier
+  rejecting the answer twice (score 0.30). The engine filed the case as a failure, but the headline read a green
+  "✔ ok". A finished run scored below 0.5 now reads "! done, the check did not pass" and lists the verifier's
+  issues; the exit code is still 0, because the run itself finished. One bar (`PASS_SCORE`) serves case memory,
+  processes and the command line.
 
 Found by the end-to-end journeys and by live runs with a real model answering:
 

@@ -597,7 +597,6 @@ def test_a_process_called_without_an_input_it_reads_is_refused_before_it_runs(tm
     from neuronium import Engine
     from neuronium.cli import main
     from neuronium.serve.http import Api
-    from neuronium.skills.ir import MissingInputs
 
     ws = str(tmp_path)
     assert main(["init", ws]) == 0
@@ -615,6 +614,8 @@ def test_a_process_called_without_an_input_it_reads_is_refused_before_it_runs(tm
     assert "needs the input notes" in capsys.readouterr().err
     assert main(["-w", ws, "-q", "process", "run", "notes", "count them", "--input", "notes=a\nb"]) == 0
     assert capsys.readouterr().out.strip() == "2"
+    from neuronium.skills.ir import MissingInputs
+
     e = Engine(tmp_path)
     try:
         with pytest.raises(MissingInputs) as exc:

@@ -257,3 +257,22 @@ def test_context_given_with_the_task_reaches_the_planner(make_engine) -> None:
     plan_req = next(c for c in model.calls if c.purpose == "plan")
     text = "\n".join(m.content for m in plan_req.messages)
     assert "Context given with the task" in text and "say hello" in text
+
+
+def test_a_result_the_verifier_rejected_is_not_reported_as_ok(make_engine) -> None:
+    """Regression (live run): a task that gave no meeting notes ended with the verifier rejecting the answer twice
+    (score 0.30); the engine filed the case as a failure, yet the command line's headline read a green "✔ ok". A
+    finished run scored below the bar now says that its check did not pass, and lists why."""
+    from neuronium.cli import App, Style, _summary_line, build_parser
+
+    e, _ = make_engine({**LIST_SCRIPT, "verify": {"pass": False, "score": 0.3, "issues": ["the notes were not given"]}},
+                       NO_EXPLORE)
+    r = e.run("apples, pears, cherries")
+    assert r.ok and r.score == 0.3 and e.cases.get(r.run_id)["outcome"] == "failed"  # what the engine itself files
+    app = App(build_parser().parse_args(["run", "x"]))
+    app.engine, app.style = e, Style(color=False)
+    line = _summary_line(app, r, time.time())
+    assert "check did not pass" in line and " ok " not in f" {line} "
+    assert not r.passed  # finished, and below the bar
+    good = e.run("figs, plums", harness={"verify": False})
+    assert good.passed and "ok" in _summary_line(app, good, time.time()).split("·")[0]

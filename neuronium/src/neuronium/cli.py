@@ -405,7 +405,10 @@ def _summary_line(app: App, result: Any, started: float) -> str:
     if usage["runs"] > 1:
         parts.append(f"{usage['runs'] - 1} sub-run(s)")
     parts.append(f"{time.time() - started:.1f}s")
-    head = s.green(f"{g('ok')} ok") if result.ok else s.red(f"{g('fail')} {result.status}")
+    if result.ok and not result.passed:  # finished, but its check scored it below the bar: the engine files a failure
+        head = s.yellow(f"{g('warn')} done, the check did not pass")
+    else:
+        head = s.green(f"{g('ok')} ok") if result.ok else s.red(f"{g('fail')} {result.status}")
     return f"{head} {s.dim(' · '.join(parts))}"
 
 
@@ -478,6 +481,8 @@ def cmd_run(app: App) -> int:
             _err(_summary_line(app, result, started))
             if result.error:
                 _err(app.style.red(f"  {result.error}"))
+            if result.ok and not result.passed and result.issues and not result.checklist:
+                _err(app.style.yellow(f"  {'; '.join(_one_line(i) for i in result.issues[:3])}"))
             if result.checklist:
                 _err(_checklist_line(app, result.checklist))
             if result.created_skill:

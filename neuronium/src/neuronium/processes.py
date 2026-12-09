@@ -232,7 +232,7 @@ class Processes:
             harness["_shadow"] = True
         result = self.engine.run(task, skill=proc["skill"], inputs=inputs, harness=harness, kind="process",
                                  record=role == "active")
-        ok = result.status == "ok" and (result.score is None or result.score >= 0.5)
+        ok = result.passed
         self.engine.store.insert("process_runs", {
             "id": new_id("pr"), "name": proc["name"], "version": v["version"], "role": role, "run_id": result.run_id,
             "pair": pair, "ok": int(ok), "score": result.score, "error": clip(result.error or "", 300) or None,

@@ -143,7 +143,9 @@ sequenceDiagram
 ```
 
 * **Status.** A run ends `ok`, `failed` or `cancelled`. A run that used up its budget ends `failed`, and the
-  error names the budget that was exhausted.
+  error names the budget that was exhausted. `ok` says the run finished, not that its result is good: a finished
+  run whose check scored it below 0.5 (`PASS_SCORE`) is not `passed`. Case memory and processes count it as a
+  failure, and the command line reads "done, the check did not pass" instead of "ok".
 * **Task type.** A cheap classification (`general`, `code`, `ops`, `research`, `writing`, `data` and so on)
   chooses the harness population and the default mode: loop for `code` and `ops`, plan otherwise.
 * **Settings.** A running [experiment](#measuring-statistics-the-bench-and-experiments) for the task type gives
