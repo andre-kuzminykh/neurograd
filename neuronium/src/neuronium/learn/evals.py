@@ -6,7 +6,8 @@ A suite is a JSON-lines file in ``.neuronium/evals/``; one case per line::
 
 Checks: ``contains``, ``not_contains``, ``regex``, ``equals``, ``json_field`` (``path`` + ``value``),
 ``min_len``, ``max_len``, ``similar`` (``value`` + ``min``, lexical), ``judge`` (``criteria``, model-graded —
-skipped offline, never counted as a pass). A correction a person gives becomes a case here, so every lesson
+skipped offline, never counted as a pass). A case's score is the share of ALL its checks that passed: a check
+that could not run counts against it, and the share that ran is reported as its *coverage*. A correction a person gives becomes a case here, so every lesson
 learned from feedback is also a regression test. The learner never edits existing cases: the yardstick is
 kept outside of what the system optimizes.
 """
@@ -89,10 +90,12 @@ class Evals:
         for chk in case.get("checks") or []:
             ok, note = self._one(chk, text, case)
             details.append({"type": chk.get("type"), "ok": ok, "note": note})
-        counted = [d for d in details if d["ok"] is not None]
-        if not counted:
+        ran = [d for d in details if d["ok"] is not None]
+        if not ran:
             return None, details
-        return round(sum(1 for d in counted if d["ok"]) / len(counted), 3), details
+        # a check that could not run is not a pass, and leaving it out of the denominator would let a change
+        # raise its score by making checks unrunnable; how many ran is reported as the coverage
+        return round(sum(1 for d in ran if d["ok"]) / len(details), 3), details
 
     def _one(self, chk: dict[str, Any], text: str, case: dict[str, Any]) -> tuple[bool | None, str]:
         kind = chk.get("type")
@@ -142,22 +145,25 @@ class Evals:
             return None, f"judge failed: {exc}"
 
     def run_case(self, case: dict[str, Any], *, graph: "SkillGraph | None" = None, skill: str | None = None,
-                 doc: str | None = None) -> dict[str, Any]:
+                 doc: str | None = None, extra: dict[str, Any] | None = None) -> dict[str, Any]:
         """Run one case: as the named skill, or as a ``graph`` (with ``doc``, the documentation a skill version
-        built from it would carry, so a candidate is judged as it would run)."""
-        harness = {**(case.get("harness") or {}), **({"_skill_doc": doc} if doc else {})} or None
+        built from it would carry, so a candidate is judged as it would run). ``extra`` adds harness settings
+        for the run (``_artifacts``: the plug-in artifacts to apply, for a gate's trial)."""
+        harness = {**(case.get("harness") or {}), **({"_skill_doc": doc} if doc else {}), **(extra or {})} or None
         result = self.engine.run(case["task"], skill=skill or (None if graph is not None else case.get("skill")),
                                  graph=graph, record=False, kind="eval", harness=harness)
         score, details = self.check(case, result.output) if result.ok else (0.0, [{"ok": False, "note": result.error}])
         return {"id": case.get("id"), "task": clip(case["task"], 200), "score": score, "run_id": result.run_id,
-                "output": clip(result.text(), 600), "details": details}
+                "output": clip(result.text(), 600), "details": details, "coverage": coverage(details)}
 
     def run_cases(self, cases: list[dict[str, Any]], *, graph: "SkillGraph | None" = None,
                   skill: str | None = None, doc: str | None = None) -> dict[str, Any]:
-        results = [self.run_case(c, graph=graph, skill=skill, doc=doc) for c in cases]
-        scored = [r["score"] for r in results if r["score"] is not None]
-        return {"cases": len(results), "scored": len(scored),
-                "score": round(sum(scored) / len(scored), 3) if scored else None, "results": results}
+        return _report([self.run_case(c, graph=graph, skill=skill, doc=doc) for c in cases])
+
+    def run_cases_with(self, cases: list[dict[str, Any]], extra: dict[str, Any]) -> dict[str, Any]:
+        """Run cases as they come (their own skill or none) with extra harness settings on every run."""
+        results = [self.run_case(c, extra=extra) for c in cases]
+        return _report(results)
 
     def run_suite(self, suite: str) -> dict[str, Any]:
         report = self.run_cases(self.load(suite))
@@ -167,3 +173,18 @@ class Evals:
     def _path(self, suite: str) -> Path:
         name = re.sub(r"[^\w.-]", "_", suite)
         return self.folder / (name if name.endswith(".jsonl") else name + ".jsonl")
+
+
+def _report(results: list[dict[str, Any]]) -> dict[str, Any]:
+    scored = [r["score"] for r in results if r["score"] is not None]
+    covered = [r["coverage"] for r in results if r["coverage"] is not None]
+    return {"cases": len(results), "scored": len(scored),
+            "score": round(sum(scored) / len(scored), 3) if scored else None,
+            "coverage": round(sum(covered) / len(covered), 3) if covered else None, "results": results}
+
+
+def coverage(details: list[dict[str, Any]]) -> float | None:
+    """The share of a case's checks that could run (None for a case with no checks)."""
+    if not details:
+        return None
+    return round(sum(1 for d in details if d.get("ok") is not None) / len(details), 3)

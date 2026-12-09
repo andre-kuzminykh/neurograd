@@ -48,6 +48,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
               "crystallize_min_score": 0.7, "max_gradients": 8, "explore": True},
     "server": {"host": "127.0.0.1", "port": 8765, "token_env": "NEURONIUM_API_TOKEN",
                "approval_timeout": 300},
+    # who decides in this workspace: opaque ids only (never a name or an e-mail address)
+    "identity": {"person": "local", "team": "", "company": ""},
+    # plug-ins from other frameworks of the family: {name: {"use": "module:attr", "options": {...}}}
+    "plugins": {},
 }
 
 # Environment variables that override the config at load time (never written back).

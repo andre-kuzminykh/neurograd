@@ -182,6 +182,16 @@ class Api:
         r("GET", "/v1/evals", self.evals_list, "eval suites")
         r("POST", "/v1/evals/(?P<suite>[^/]+)/run", self.evals_run, "run a suite")
         r("GET", "/v1/trajectories", self.trajectories, "good runs with their model calls: ?min_score=&limit=")
+        r("GET", "/v1/journal", self.journal_list, "the decision journal: ?run=&action=&origin=&effective=&limit=")
+        r("GET", "/v1/journal/stats", self.journal_stats, "journal counts by action and origin")
+        r("GET", "/v1/journal/(?P<jid>[^/]+)", self.journal_get, "one journal entry")
+        r("POST", "/v1/journal/(?P<jid>[^/]+)/revoke", self.journal_revoke, "withdraw an entry: {reason}")
+        r("GET", "/v1/plugins", self.plugins_list, "configured plug-ins and their role")
+        r("GET", "/v1/artifacts", self.artifacts_list, "plug-in artifacts: ?status=")
+        r("POST", "/v1/artifacts", self.artifacts_submit, "submit an artifact manifest: {manifest, plugin?}")
+        r("GET", "/v1/artifacts/(?P<aid>[^/]+)", self.artifacts_get, "one artifact with its gate report")
+        r("POST", "/v1/artifacts/(?P<aid>[^/]+)/admit", self.artifacts_admit, "run the gate: {force?, reason?}")
+        r("POST", "/v1/artifacts/(?P<aid>[^/]+)/rollback", self.artifacts_rollback, "take it out of service: {reason?}")
 
     def route(self, method: str, pattern: str, fn: Handler, doc: str) -> None:
         self.routes.append((method, re.compile(pattern + "$"), fn, doc))
@@ -408,9 +418,13 @@ class Api:
 
     def run_feedback(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
         run = self._run(rid)
-        return self.engine.feedback(run["id"], body.get("rating"), comment=str(body.get("comment") or ""),
-                                    correction=str(body.get("correction") or ""), node=body.get("node"),
-                                    source=str(body.get("source") or "api"), learn=body.get("learn"))
+        try:
+            return self.engine.feedback(run["id"], body.get("rating"), comment=str(body.get("comment") or ""),
+                                        correction=str(body.get("correction") or ""), node=body.get("node"),
+                                        source=str(body.get("source") or "api"), learn=body.get("learn"),
+                                        scope=body.get("scope"))
+        except ValueError as exc:
+            raise HttpError(400, str(exc)) from exc
 
     def run_cancel(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
         run = self._run(rid)
@@ -510,13 +524,13 @@ class Api:
         status = str(self._need(body, "status"))
         if status not in ("confirmed", "retired", "provisional"):
             raise HttpError(400, "status is confirmed, provisional or retired")
-        sk = self.engine.skills.set_status(name, status, body.get("version"))
+        sk = self.engine.set_skill_status(name, status, body.get("version"), reason=str(body.get("reason") or ""))
         if sk is None:
             raise HttpError(404, f"no skill {name!r}")
         return sk.to_dict()
 
-    def skills_rollback(self, name: str, **_: Any) -> Any:
-        sk = self.engine.skills.rollback(name)
+    def skills_rollback(self, name: str, body: dict[str, Any], **_: Any) -> Any:
+        sk = self.engine.rollback_skill(name, reason=str(body.get("reason") or ""))
         if sk is None:
             raise HttpError(409, f"{name!r} has no earlier version to go back to")
         return sk.to_dict()
@@ -562,9 +576,64 @@ class Api:
         status = str(self._need(body, "status"))
         if status not in ("active", "retired"):
             raise HttpError(400, "status is active or retired")
-        if not self.engine.playbook.set_status(pid, status):
+        if not self.engine.set_lesson_status(pid, status, reason=str(body.get("reason") or "")):
             raise HttpError(404, f"no lesson {pid!r}")
         return self.engine.playbook.get(pid)
+
+    def journal_list(self, query: dict[str, str], **_: Any) -> Any:
+        e = self.engine
+        run = self._run(query["run"])["id"] if query.get("run") else None
+        rows = e.journal.query(run_id=run, actions=[query["action"]] if query.get("action") else None,
+                               origin=query.get("origin") or None, effective=self._flag(query, "effective"))
+        return {"entries": rows[-self._int(query, "limit", 100, 10_000):]}
+
+    def journal_stats(self, **_: Any) -> Any:
+        return self.engine.journal.stats()
+
+    def journal_get(self, jid: str, **_: Any) -> Any:
+        entry = self.engine.journal.get(jid)
+        if entry is None:
+            raise HttpError(404, f"no journal entry {jid!r}")
+        return entry
+
+    def journal_revoke(self, jid: str, body: dict[str, Any], **_: Any) -> Any:
+        if self.engine.journal.get(jid) is None:
+            raise HttpError(404, f"no journal entry {jid!r}")
+        return Response(201, self.engine.journal.revoke(jid, str(body.get("reason") or "revoked by a person")))
+
+    def plugins_list(self, **_: Any) -> Any:
+        return {"plugins": self.engine.plugins.describe()}
+
+    def artifacts_list(self, query: dict[str, str], **_: Any) -> Any:
+        return {"artifacts": self.engine.plugins.list(query.get("status") or None)}
+
+    def artifacts_submit(self, body: dict[str, Any], **_: Any) -> Any:
+        manifest = self._need(body, "manifest")
+        if not isinstance(manifest, dict):
+            raise HttpError(400, "'manifest' must be an object")
+        try:
+            return Response(201, self.engine.plugins.submit(manifest, plugin=body.get("plugin")))
+        except ValueError as exc:
+            raise HttpError(400, str(exc)) from exc
+
+    def artifacts_get(self, aid: str, **_: Any) -> Any:
+        art = self.engine.plugins.get(aid)
+        if art is None:
+            raise HttpError(404, f"no artifact {aid!r}")
+        return art
+
+    def artifacts_admit(self, aid: str, body: dict[str, Any], **_: Any) -> Any:
+        if self.engine.plugins.get(aid) is None:
+            raise HttpError(404, f"no artifact {aid!r}")
+        try:
+            return self.engine.plugins.admit(aid, force=bool(body.get("force")), reason=str(body.get("reason") or ""))
+        except ValueError as exc:
+            raise HttpError(409, str(exc)) from exc
+
+    def artifacts_rollback(self, aid: str, body: dict[str, Any], **_: Any) -> Any:
+        if self.engine.plugins.get(aid) is None:
+            raise HttpError(404, f"no artifact {aid!r}")
+        return self.engine.plugins.rollback(aid, str(body.get("reason") or "rolled back by a person"))
 
     def harness_list(self, query: dict[str, str], **_: Any) -> Any:
         return {"arms": self.engine.harness.arms(query.get("type") or None,

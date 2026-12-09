@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from neuronium.learn.evals import coverage
 from neuronium.learn.harness import Harness, classify
 from neuronium.learn.memory import reward_of
 from neuronium.store import Store
@@ -192,9 +193,27 @@ def test_eval_checks(engine) -> None:
                                     {"type": "json_field", "path": "city", "value": "Lisbon"},
                                     {"type": "judge", "criteria": "polite"}]}
     score, details = engine.evals.check(case, '{"city": "Lisbon", "year": 1999}')
-    assert score == 1.0 and details[-1]["ok"] is None and details[-1]["note"] == "skipped offline"
+    assert details[-1]["ok"] is None and details[-1]["note"] == "skipped offline"
+    assert score == round(5 / 6, 3) and coverage(details) == round(5 / 6, 3)  # the skipped judge is not a pass
     score, _ = engine.evals.check(case, '{"city": "Rome"}')
     assert score < 0.5
+
+
+def test_an_unrunnable_check_never_raises_the_score(engine) -> None:
+    """Regression: a check that could not run was left out of the denominator, so an answer that broke the
+    judge (or any check) scored higher than one the judge failed: 1/1 = 1.0 against 1/2 = 0.5. It now counts
+    against the score, and the gate refuses a candidate whose coverage fell."""
+    from neuronium.gate import compare
+
+    case = {"task": "t", "checks": [{"type": "contains", "value": "Lisbon"}, {"type": "judge", "criteria": "polite"}]}
+    judged_fail = [{"ok": True}, {"ok": False}]
+    broke_judge = [{"ok": True}, {"ok": None}]
+    assert engine.evals.check(case, "Lisbon")[0] == 0.5  # offline: the judge cannot run
+    def report(details):
+        return {"cases": 1, "score": sum(1 for d in details if d["ok"]) / len(details), "coverage": coverage(details),
+                "results": [{"id": "c", "score": 0.5, "coverage": coverage(details)}]}
+    verdict = compare(report(judged_fail), report(broke_judge))
+    assert verdict["verdict"] == "rejected" and "coverage fell" in verdict["reason"]
 
 
 def test_eval_suite_runs_without_touching_memory(engine) -> None:

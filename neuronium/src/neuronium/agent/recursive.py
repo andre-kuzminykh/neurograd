@@ -302,7 +302,7 @@ class Agent:
                   check: str = "", mode: str | None = None, skill_doc: str = "") -> Result:
         """Spawn a sub-agent one level deeper: its own run, context, tool grant and postcondition."""
         e = self.engine
-        harness = {k: v for k, v in ctx.harness.items() if not k.startswith("_")}
+        harness = inherited(ctx.harness)
         harness.update({"_context": context, "_check": check, "_skill_doc": skill_doc})
         if isinstance(tools, list) and tools:
             harness["_tools"] = [str(t) for t in tools]
@@ -330,7 +330,7 @@ class Agent:
         if sk is None or sk.status == "retired":
             raise OpError(f"no usable skill named {name!r}")
         task = as_text(inputs.get("task", ""))
-        harness = {**{k: v for k, v in ctx.harness.items() if not k.startswith("_")}, "_skill_doc": sk.doc}
+        harness = {**inherited(ctx.harness), "_skill_doc": sk.doc}
         child = e.open_run(task or name, kind="skill", parent=ctx, depth=ctx.depth, skill=name, harness=harness)
         child = dataclasses.replace(child, skills=ctx.skills + (name,))
         child.emit("skill.selected", skill=name, version=sk.version, status=sk.status)
@@ -473,6 +473,14 @@ class Agent:
                                               "examples": [clip(task, 300)]})
         ctx.emit("skill.created", skill=name, ops=len(template.ops))
         return name
+
+
+INHERITED = ("_artifacts",)  # private settings a sub-run keeps: a gate's trial covers the whole tree
+
+
+def inherited(harness: dict[str, Any]) -> dict[str, Any]:
+    """The settings a child run inherits: the public knobs, and the private ones in ``INHERITED``."""
+    return {k: v for k, v in harness.items() if not k.startswith("_") or k in INHERITED}
 
 
 def restates(sub: str, task: str) -> bool:

@@ -25,6 +25,7 @@ from .agent.recursive import Agent, Result
 from .data import DataGraph, GraphRAG, Ingestor, Search
 from .data.graph import TEXT_TYPES
 from .events import Budget, BudgetExceeded, Events, Listener, Runs
+from .journal import Journal
 from .learn.evals import Evals
 from .learn.harness import Harness
 from .learn.learner import Learner
@@ -32,6 +33,7 @@ from .learn.memory import Cases, Feedback, Playbook
 from .models.base import Model
 from .models.embed import build_embedder
 from .models.router import Router
+from .plugins import Plugins
 from .reason.thoughts import Reasoner
 from .runctx import Ctx
 from .skills.ir import SkillGraph
@@ -92,6 +94,10 @@ class Engine:
         self.harness = Harness(self.store, explore=bool(learn.get("explore", True)))
         self.evals = Evals(self)
         self.learner = Learner(self)
+        # the decision journal (every person's verdict, approval and rollback) and the family's plug-ins
+        ident = cfg.get("identity") or {}
+        self.journal = Journal(self.store, actor={"kind": "person", "id": str(ident.get("person") or "local")},
+                               scope={"level": "personal", "id": str(ident.get("person") or "local")})
         # tools
         perms = cfg["permissions"]
         self.tools = ToolRegistry(Policy(perms.get("mode", "ask"), perms.get("allow", []), perms.get("deny", [])),
@@ -104,6 +110,7 @@ class Engine:
             self.tools.add_loader(mcp_loader(cfg["mcp_servers"], workspace.expand, str(workspace.project_root),
                                              on_error=self._mcp_error, clients=self.mcp_clients))
         self.approver = approve
+        self.plugins = Plugins(self)
         self.live: dict[str, Budget] = {}  # root run id → its budget, while it runs (for cancel)
         self._memory_version = -1
         self._memory_size = 0
@@ -263,16 +270,66 @@ class Engine:
         return {"answer": answer, "strategy": graph["strategy"], "graph": graph, "run_id": ctx.run_id}
 
     def feedback(self, run_ref: str, rating: Any = None, *, comment: str = "", correction: str = "",
-                 node: str | None = None, source: str = "user", learn: bool | None = None) -> dict[str, Any]:
-        """Rate a run (``+``/``-``, -1…1 or 1…5), say why, give the right answer; learning follows."""
+                 node: str | None = None, source: str = "user", learn: bool | None = None,
+                 scope: str | None = None, checklist: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Rate a run (``+``/``-``, -1…1 or 1…5), say why, give the right answer; learning follows.
+
+        The verdict is also a decision-journal entry (accept, reject, edit or rate), which supersedes the same
+        person's earlier verdict on the run. ``scope`` (personal, team, company) says whom the lesson is for."""
         run = self.runs.resolve(run_ref)
         if run is None:
             raise KeyError(f"no run {run_ref!r}")
         fb = self.feedbacks.add(run["id"], rating=rating, comment=comment, correction=correction, node=node,
                                 source=source)
+        entry = self.journal_verdict(run, fb, scope=scope, checklist=checklist)
         auto = str(self.workspace.config["learn"].get("on_feedback", "auto")) == "auto"
         report = self.learner.learn(run["id"]) if (learn if learn is not None else auto) else None
-        return {"feedback": fb, "learn": report}
+        return {"feedback": fb, "journal": entry["id"], "learn": report}
+
+    def journal_verdict(self, run: dict[str, Any], fb: dict[str, Any], *, scope: str | None = None,
+                        checklist: dict[str, Any] | None = None) -> dict[str, Any]:
+        reward = float(fb["rating"] if fb["rating"] is not None else 0.5)
+        action = "edit" if fb.get("correction") else ("accept" if reward >= 0.75 else "reject" if reward <= 0.25
+                                                       else "rate")
+        origin = "agent" if fb.get("source") in ("agent", "system", "check") else "human"
+        who = self.journal.actor if origin == "human" else {"kind": "agent", "id": str(fb.get("source"))}
+        return self.journal.verdict(action, run["id"], actor=who, origin=origin, scope=self.scope_of(scope),
+                                    task=run.get("task"), task_type=run.get("task_type"), output=run.get("output"),
+                                    correction=fb.get("correction") or None, reason=fb.get("comment") or None,
+                                    rating=reward, checklist=checklist,
+                                    data={"node": fb.get("node")} if fb.get("node") else None)
+
+    def scope_of(self, level: str | None) -> dict[str, Any]:
+        """The journal scope for a level: personal (this person), team or company (from ``identity``)."""
+        ident = self.workspace.config.get("identity") or {}
+        level = (level or "personal").lower()
+        if level not in ("personal", "team", "company"):
+            raise ValueError(f"scope is personal, team or company, not {level!r}")
+        key = {"personal": "person"}.get(level, level)
+        return {"level": level, "id": str(ident.get(key) or ("local" if level == "personal" else level))}
+
+    # == decisions a person makes about learned things ==================================================================
+    def set_skill_status(self, name: str, status: str, version: int | None = None, *, reason: str = "") -> Any:
+        """Promote, confirm or retire a skill by hand; the decision is journaled."""
+        sk = self.skills.set_status(name, status, version)
+        if sk is not None:
+            self.journal.write("promote" if status == "confirmed" else "demote" if status == "retired" else "decide",
+                               "skill", sk.name, version=sk.version, reason=reason or f"set to {status} by a person")
+        return sk
+
+    def rollback_skill(self, name: str, *, reason: str = "") -> Any:
+        sk = self.skills.rollback(name)
+        if sk is not None:
+            self.journal.write("rollback", "skill", sk.name, version=sk.version,
+                               reason=reason or "rolled back by a person")
+        return sk
+
+    def set_lesson_status(self, lesson_id: str, status: str, *, reason: str = "") -> bool:
+        ok = self.playbook.set_status(lesson_id, status)
+        if ok:
+            self.journal.write("demote" if status == "retired" else "promote", "lesson", lesson_id,
+                               reason=reason or f"set to {status} by a person")
+        return ok
 
     def learn(self, run_ref: str | None = None) -> dict[str, Any]:
         return self.learner.learn(run_ref)

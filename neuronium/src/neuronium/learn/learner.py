@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from .. import prompts
 from ..events import BudgetExceeded
+from ..gate import compare
 from ..skills.ir import SkillGraph
 from ..skills.runtime import OpState, Outcome
 from ..store import loads
@@ -259,16 +260,11 @@ class Learner:
         base = self.engine.evals.run_cases(admission, skill=pay["skill"])
         # the candidate runs as it would in production: with the documentation its version will carry
         cand = self.engine.evals.run_cases(admission, graph=SkillGraph.from_dict(pay["graph"]), doc=pay.get("doc"))
-        regressed = [b["id"] for b, c in zip(base["results"], cand["results"])
-                     if (b["score"] or 0) >= 1.0 and (c["score"] or 0) < 1.0]
-        gate = {"cases": len(admission), "baseline": base["score"], "candidate": cand["score"], "regressed": regressed}
-        if base["score"] is None or cand["score"] is None:
-            return ("pending" if policy == "manual" else "accepted"), "the checks could not score (offline judge?)", gate
-        if regressed:
-            return "rejected", f"regressed on {len(regressed)} case(s) that passed before", gate
-        if cand["score"] + 1e-9 < base["score"] - tol:
-            return "rejected", f"score fell {base['score']:.2f} → {cand['score']:.2f}", gate
-        return "accepted", f"validated: {base['score']:.2f} → {cand['score']:.2f} on {len(admission)} case(s)", gate
+        verdict = compare(base, cand, tolerance=tol)
+        gate = {k: verdict[k] for k in ("cases", "baseline", "candidate", "regressed", "coverage", "flags")}
+        if verdict["verdict"] == "unscored":
+            return ("pending" if policy == "manual" else "accepted"), verdict["reason"], gate
+        return verdict["verdict"], verdict["reason"], gate
 
     def apply(self, p: dict[str, Any], ctx: "Ctx | None" = None) -> None:
         e = self.engine
@@ -315,6 +311,8 @@ class Learner:
         if p["status"] not in ("pending", "rejected"):
             raise ValueError(f"proposal {pid} is already {p['status']}")
         self._decide(pid, "accepted", "accepted by a person", None)
+        self.engine.journal.write("approve", "proposal", pid, reason="accepted by a person",
+                                  data={"kind": p["kind"], "target": p["target"]})
         self.apply(self.get(pid))  # type: ignore[arg-type]
         return self.get(pid)  # type: ignore[return-value]
 
@@ -325,6 +323,7 @@ class Learner:
         if p["status"] == "applied":
             raise ValueError(f"proposal {pid} is already applied; roll the skill back instead")
         self._decide(pid, "rejected", reason, None)
+        self.engine.journal.write("reject", "proposal", pid, reason=reason, data={"kind": p["kind"], "target": p["target"]})
         return self.get(pid)  # type: ignore[return-value]
 
     def _decide(self, pid: str, status: str, reason: str, gate: dict[str, Any] | None) -> None:

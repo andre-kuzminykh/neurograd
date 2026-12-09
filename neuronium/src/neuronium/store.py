@@ -56,6 +56,15 @@ CREATE TABLE IF NOT EXISTS proposals (
 CREATE TABLE IF NOT EXISTS approvals (
     id TEXT PRIMARY KEY, run_id TEXT, node TEXT, kind TEXT, prompt TEXT, status TEXT, answer TEXT,
     created TEXT);
+CREATE TABLE IF NOT EXISTS journal (
+    id TEXT PRIMARY KEY, ts TEXT, actor_kind TEXT, actor_id TEXT, origin TEXT, scope TEXT, scope_id TEXT,
+    action TEXT, target_kind TEXT, target_id TEXT, target_version TEXT, run_id TEXT, supersedes TEXT,
+    entry TEXT);
+CREATE INDEX IF NOT EXISTS journal_run ON journal(run_id);
+CREATE INDEX IF NOT EXISTS journal_target ON journal(target_kind, target_id);
+CREATE TABLE IF NOT EXISTS artifacts (
+    id TEXT PRIMARY KEY, kind TEXT, plugin TEXT, manifest TEXT, status TEXT, gate TEXT, created TEXT,
+    decided TEXT);
 """
 
 
@@ -100,6 +109,16 @@ class Store:
         where = " AND ".join(f"{k}=?" for k in key)
         self.execute(f"UPDATE {table} SET {sets} WHERE {where}",
                      [_cell(v) for v in values.values()] + list(key.values()))
+
+    def ensure_columns(self, table: str, columns: dict[str, str]) -> list[str]:
+        """Add the columns a newer version needs to a table an older version created; returns those added.
+        ``CREATE TABLE IF NOT EXISTS`` leaves an existing table as it was, so new columns need this."""
+        with self._lock:
+            have = {r["name"] for r in self.query(f"PRAGMA table_info({table})")}
+            added = [c for c in columns if c not in have]
+            for col in added:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {columns[col]}")
+            return added
 
     def transaction(self):
         """``with store.transaction(): ...`` groups writes atomically."""

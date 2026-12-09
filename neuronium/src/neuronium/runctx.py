@@ -68,6 +68,12 @@ class Ctx:
         if user is not None:
             msgs.append(Message("user", user))
         self.budget.charge_llm(0)
+        request = ModelRequest(messages=msgs, tools=list(tools or []), json=json, temperature=temperature,
+                               max_tokens=max_tokens, purpose=purpose, role=role or purpose)
+        plugins = getattr(self.engine, "plugins", None)
+        if plugins is not None and (plugins.loaded or self.harness.get("_artifacts")):
+            request = plugins.adapt(request, self)  # an admitted Adapter's artifact (few-shot, prompt pack)
+            msgs = request.messages
         full = self.engine.workspace.config.get("trace", {}).get("full", True)
         limit = int(self.engine.workspace.config.get("trace", {}).get("max_chars", 20000))
         call_data: dict[str, Any] = {"purpose": purpose, "model": model.name, "tools": [t.name for t in tools or []],
@@ -75,8 +81,6 @@ class Ctx:
         if full:
             call_data["messages"] = [_message_dict(m, limit) for m in msgs]
         self.emit("llm.call", **call_data)
-        request = ModelRequest(messages=msgs, tools=list(tools or []), json=json, temperature=temperature,
-                               max_tokens=max_tokens, purpose=purpose, role=role or purpose)
         response = model.complete(request)
         tokens = response.usage.total
         self.budget.add_tokens(tokens)

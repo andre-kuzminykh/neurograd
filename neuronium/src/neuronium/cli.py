@@ -706,14 +706,14 @@ def cmd_skills(app: App) -> int:
         _out(str(path))
         return 0
     if what in ("promote", "retire", "confirm"):
-        sk = lib.set_status(name, "retired" if what == "retire" else "confirmed", a.version)
+        sk = e.set_skill_status(name, "retired" if what == "retire" else "confirmed", a.version)
         if sk is None:
             _err(f"no skill {name!r}")
             return 1
         _out(f"{sk.name} v{sk.version}: {sk.status}")
         return 0
     if what == "rollback":
-        sk = lib.rollback(name)
+        sk = e.rollback_skill(name)
         if sk is None:
             _err(f"{name!r} has no earlier version to go back to")
             return 1
@@ -793,11 +793,12 @@ def _feedback(app: App, run: str, rating: Any) -> int:
     a = app.args
     e = app.open(trace=a.verbose > 0)
     learn = False if a.no_learn else None
-    report = e.feedback(run, rating, comment=a.message or "", correction=a.fix or "", node=a.node, learn=learn)
+    report = e.feedback(run, rating, comment=a.message or "", correction=a.fix or "", node=a.node, learn=learn,
+                        scope=getattr(a, "scope", None))
     if a.json:
         _json(report)
         return 0
-    _out(f"feedback {report['feedback']['id']} on {report['feedback']['run_id']}")
+    _out(f"feedback {report['feedback']['id']} on {report['feedback']['run_id']} (journal {report['journal']})")
     if report.get("learn") is None:
         _err(app.style.dim("  stored; learn from it with `neuronium learn`"))
     _print_learn(app, report.get("learn"))
@@ -876,7 +877,7 @@ def cmd_playbook(app: App) -> int:
         _out(f"{pid} {'added' if created else 'merged into an existing lesson'}")
         return 0
     if what in ("retire", "restore"):
-        ok = all(e.playbook.set_status(pid, "retired" if what == "retire" else "active") for pid in a.args)
+        ok = all(e.set_lesson_status(pid, "retired" if what == "retire" else "active") for pid in a.args)
         _out("done" if ok else "no such lesson")
         return 0 if ok else 1
     raise SystemExit(f"neuronium: unknown playbook command {what!r}")
@@ -1130,6 +1131,109 @@ def cmd_harness(app: App) -> int:
     return 0
 
 
+def cmd_journal(app: App) -> int:
+    """The decision journal: list | show ID | export | revoke ID | stats."""
+    a = app.args
+    e = app.open(trace=False)
+    what = a.what or "list"
+    j = e.journal
+    if what == "show":
+        if not a.args:
+            raise SystemExit("neuronium: journal show ID")
+        entry = j.get(a.args[0])
+        if entry is None:
+            _err(f"no journal entry {a.args[0]!r}")
+            return 1
+        _json(entry)
+        return 0
+    if what == "revoke":
+        if not a.args:
+            raise SystemExit("neuronium: journal revoke ID --reason WHY")
+        entry = j.revoke(a.args[0], a.reason or "revoked by a person")
+        _out(f"{entry['id']} revokes {a.args[0]}")
+        return 0
+    if what == "stats":
+        _json(j.stats())
+        return 0
+    rows = j.query(run_id=e.runs.resolve(a.run)["id"] if a.run else None,
+                   actions=[a.action] if a.action else None, origin=a.origin, effective=a.effective)
+    if what == "export":
+        out = open(a.output, "w", encoding="utf-8") if a.output else sys.stdout
+        try:
+            n = j.export(out, run_id=e.runs.resolve(a.run)["id"] if a.run else None,
+                         actions=[a.action] if a.action else None, origin=a.origin, effective=a.effective)
+        finally:
+            if a.output:
+                out.close()
+        _err(f"{n} journal entr{'y' if n == 1 else 'ies'} written" + (f" to {a.output}" if a.output else ""))
+        return 0
+    if a.json:
+        _json(rows[-a.limit:])
+        return 0
+    gone = j.superseded()
+    for r in rows[-a.limit:]:
+        t = r["target"]
+        mark = app.style.dim(" (superseded)") if r["id"] in gone else ""
+        what_ = f"{t['kind']}:{t.get('id') or '-'}" + (f" v{t['version']}" if t.get("version") is not None else "")
+        _out(f"{r['id']}  {_ago(r['ts'])}  {r['action']:8} {clip(what_, 34):34} {r['origin']:9} "
+             f"{clip(r.get('reason') or '', 60)}{mark}")
+    if not rows:
+        _out("the journal is empty — verdicts, approvals and rollbacks are written here")
+    return 0
+
+
+def cmd_plugins(app: App) -> int:
+    """Plug-ins from the family: list | artifacts | compile NAME | admit ID | rollback ID | show ID."""
+    a = app.args
+    e = app.open(trace=a.verbose > 0)
+    pl = e.plugins
+    what = a.what or "list"
+    if what == "list":
+        rows = pl.describe()
+        if a.json:
+            _json(rows)
+            return 0
+        for r in rows:
+            _out(f"{r['name']:16} {r.get('role') or 'broken':10} " + (r.get("class") or r.get("error") or ""))
+        if not rows:
+            _out('no plug-ins configured — add one under "plugins" in the config, e.g. '
+                 '{"fewshot": {"use": "syntropy.fewshot:FewShotCompiler"}}')
+        return 0
+    if what == "artifacts":
+        rows = pl.list(a.status)
+        if a.json:
+            _json(rows)
+            return 0
+        for r in rows:
+            _out(f"{r['id']}  {r['status']:11} {r['kind']:14} {r['plugin'] or '-':14} {_ago(r['created'])}")
+        if not rows:
+            _out("no artifacts")
+        return 0
+    if not a.args:
+        raise SystemExit(f"neuronium: plugins {what} needs a name or an id")
+    if what == "compile":
+        art = pl.compile(a.args[0])
+        _out(f"{art['id']} {art['kind']} submitted ({art['manifest'].get('journal', {}).get('entries', 0)} journal "
+             f"entries); admit it with `neuronium plugins admit {art['id']}`")
+        return 0
+    if what == "admit":
+        art = pl.admit(a.args[0], force=a.force, reason=a.reason or "")
+        _out(f"{art['id']}: {art['status']} — {art['reason']}")
+        return 0 if art["status"] == "active" else 1
+    if what == "rollback":
+        art = pl.rollback(a.args[0], a.reason or "rolled back by a person")
+        _out(f"{art['id']}: {art['status']}")
+        return 0
+    if what == "show":
+        art = pl.get(a.args[0])
+        if art is None:
+            _err(f"no artifact {a.args[0]!r}")
+            return 1
+        _json(art)
+        return 0
+    raise SystemExit(f"neuronium: unknown plugins command {what!r}")
+
+
 def cmd_info(app: App) -> int:
     e = app.open(trace=False)
     _json(e.info())
@@ -1245,6 +1349,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--fix", help="the right answer")
         sp.add_argument("--node", help="the op the feedback is about")
         sp.add_argument("--no-learn", action="store_true", help="store it; learn later with `neuronium learn`")
+        sp.add_argument("--scope", choices=["personal", "team", "company"],
+                        help="whom the lesson is for (default: personal)")
 
     sp = add("feedback", cmd_feedback, "rate a run: + / - / -1…1 / 1…5")
     sp.add_argument("run")
@@ -1322,6 +1428,25 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("args", nargs="*")
     sp.add_argument("--type")
     sp.add_argument("--all", action="store_true")
+
+    sp = add("journal", cmd_journal, "the decision journal: list | show ID | export | revoke ID | stats")
+    sp.add_argument("what", nargs="?", choices=["list", "show", "export", "revoke", "stats"])
+    sp.add_argument("args", nargs="*")
+    sp.add_argument("--run", help="only entries about this run")
+    sp.add_argument("--action", help="only this action (accept, reject, edit, approve, rollback …)")
+    sp.add_argument("--origin", choices=["human", "agent", "simulated"])
+    sp.add_argument("--effective", action="store_true", help="leave out superseded entries and revocations")
+    sp.add_argument("-n", "--limit", type=int, default=50)
+    sp.add_argument("-o", "--output", help="export to this file (JSON lines)")
+    sp.add_argument("--reason")
+
+    sp = add("plugins", cmd_plugins, "plug-ins from the family: list | artifacts | compile NAME | admit ID | "
+                                     "rollback ID | show ID")
+    sp.add_argument("what", nargs="?", choices=["list", "artifacts", "compile", "admit", "rollback", "show"])
+    sp.add_argument("args", nargs="*")
+    sp.add_argument("--status", choices=["pending", "active", "rejected", "rolled_back"])
+    sp.add_argument("--force", action="store_true", help="admit without the gate (a person's override, journaled)")
+    sp.add_argument("--reason")
 
     add("info", cmd_info, "workspace, model and memory at a glance")
     return p

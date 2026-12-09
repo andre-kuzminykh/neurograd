@@ -42,6 +42,9 @@ version = { attr = "neuronium._version.__version__" }
 where = ["src"]
 include = ["neuronium*"]
 
+[tool.setuptools.package-data]
+"neuronium.contracts" = ["*.schema.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
