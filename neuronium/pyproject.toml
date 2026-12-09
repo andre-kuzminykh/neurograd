@@ -44,6 +44,7 @@ include = ["neuronium*"]
 
 [tool.setuptools.package-data]
 "neuronium.contracts" = ["*.schema.json"]
+"neuronium.records" = ["*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

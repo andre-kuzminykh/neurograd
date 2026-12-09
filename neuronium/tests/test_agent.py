@@ -7,7 +7,7 @@ import time
 from neuronium.agent.recursive import restates
 from neuronium.skills.ir import SkillGraph
 
-from scripts import LIST_PLAN, LIST_SCRIPT, NO_EXPLORE, first_line  # noqa: E402
+from scripts import LIST_SCRIPT, NO_EXPLORE, first_line  # noqa: E402
 
 
 def test_offline_run_is_honest_end_to_end(engine) -> None:

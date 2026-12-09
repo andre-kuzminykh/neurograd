@@ -1,0 +1,153 @@
+{
+  "format": "neuronium.er/1",
+  "name": "demo-company",
+  "version": "1",
+  "description": "A small fictional B2B company: its departments and people, customers, contracts, invoices and payments, projects, decisions and policies. A demonstration of the record layer, not a reference model.",
+  "entities": {
+    "COMPANY": {
+      "description": "A legal entity: the company itself or a group member.",
+      "key": "name",
+      "attributes": {
+        "name": {"type": "string", "required": true},
+        "industry": {"type": "string"},
+        "country": {"type": "string"}
+      }
+    },
+    "DEPARTMENT": {
+      "description": "A unit of the company with a budget.",
+      "key": "name",
+      "fresh_days": 365,
+      "attributes": {
+        "name": {"type": "string", "required": true},
+        "budget": {"type": "number", "min": 0, "unit": "currency"},
+        "currency": {"type": "enum", "values": ["EUR", "USD", "RUB"]}
+      }
+    },
+    "EMPLOYEE": {
+      "description": "A person who works for the company (an opaque id or a work name, never private data).",
+      "key": "name",
+      "attributes": {
+        "name": {"type": "string", "required": true},
+        "role": {"type": "string"},
+        "grade": {"type": "enum", "values": ["junior", "middle", "senior", "lead"]},
+        "hired": {"type": "date"}
+      }
+    },
+    "CUSTOMER": {
+      "description": "An organisation that buys from the company.",
+      "key": "name",
+      "fresh_days": 365,
+      "attributes": {
+        "name": {"type": "string", "required": true},
+        "segment": {"type": "enum", "values": ["smb", "mid", "enterprise"]},
+        "country": {"type": "string"}
+      }
+    },
+    "PRODUCT": {
+      "description": "Something the company sells, with a list price.",
+      "key": "sku",
+      "fresh_days": 180,
+      "attributes": {
+        "sku": {"type": "string", "required": true},
+        "name": {"type": "string", "required": true},
+        "price": {"type": "number", "min": 0, "unit": "currency"},
+        "currency": {"type": "enum", "values": ["EUR", "USD", "RUB"]}
+      }
+    },
+    "CONTRACT": {
+      "description": "An agreement with a customer for a period and an amount.",
+      "key": "number",
+      "attributes": {
+        "number": {"type": "string", "required": true},
+        "amount": {"type": "number", "min": 0, "unit": "currency"},
+        "currency": {"type": "enum", "values": ["EUR", "USD", "RUB"]},
+        "signed": {"type": "date", "required": true},
+        "ends": {"type": "date"}
+      },
+      "rules": [{"kind": "after", "attr": "ends", "than": "signed"}]
+    },
+    "INVOICE": {
+      "description": "A bill sent under a contract; its status changes as it is paid.",
+      "key": "number",
+      "fresh_days": 30,
+      "attributes": {
+        "number": {"type": "string", "required": true},
+        "amount": {"type": "number", "min": 0, "required": true, "unit": "currency"},
+        "currency": {"type": "enum", "values": ["EUR", "USD", "RUB"]},
+        "issued": {"type": "date", "required": true},
+        "due": {"type": "date"},
+        "status": {"type": "enum", "values": ["draft", "sent", "paid", "overdue", "cancelled"]}
+      },
+      "rules": [
+        {"kind": "after", "attr": "due", "than": "issued"},
+        {"kind": "total", "via": "SETTLES", "sum": "amount", "max": "amount"}
+      ]
+    },
+    "PAYMENT": {
+      "description": "Money received against an invoice.",
+      "key": "number",
+      "attributes": {
+        "number": {"type": "string", "required": true},
+        "amount": {"type": "number", "min": 0, "required": true, "unit": "currency"},
+        "paid": {"type": "date", "required": true}
+      }
+    },
+    "PROJECT": {
+      "description": "A piece of work for a customer, with an owner.",
+      "key": "code",
+      "fresh_days": 90,
+      "attributes": {
+        "code": {"type": "string", "required": true},
+        "name": {"type": "string", "required": true},
+        "status": {"type": "enum", "values": ["planned", "active", "done", "cancelled"]},
+        "started": {"type": "date"},
+        "ends": {"type": "date"}
+      },
+      "rules": [{"kind": "after", "attr": "ends", "than": "started"}]
+    },
+    "DECISION": {
+      "description": "A decision someone made, with its outcome (a decision-journal entry maps onto one).",
+      "key": "ref",
+      "attributes": {
+        "ref": {"type": "string", "required": true},
+        "summary": {"type": "string", "required": true},
+        "decided": {"type": "date", "required": true},
+        "outcome": {"type": "enum", "values": ["accepted", "rejected", "deferred"]}
+      }
+    },
+    "POLICY": {
+      "description": "A rule the company follows from a date.",
+      "key": "code",
+      "attributes": {
+        "code": {"type": "string", "required": true},
+        "title": {"type": "string", "required": true},
+        "text": {"type": "text"},
+        "effective": {"type": "date", "required": true}
+      }
+    }
+  },
+  "relations": {
+    "PART_OF": {"from": "DEPARTMENT", "to": "COMPANY", "cardinality": "N:1", "required": true,
+                "description": "a department belongs to one company"},
+    "WORKS_IN": {"from": "EMPLOYEE", "to": "DEPARTMENT", "cardinality": "N:1", "required": true,
+                 "description": "a person works in one department at a time"},
+    "HEADS": {"from": "EMPLOYEE", "to": "DEPARTMENT", "cardinality": "1:1",
+              "description": "one head per department, one department per head"},
+    "SIGNED_WITH": {"from": "CONTRACT", "to": "CUSTOMER", "cardinality": "N:1", "required": true,
+                    "description": "a contract is with one customer"},
+    "COVERS": {"from": "CONTRACT", "to": "PRODUCT", "cardinality": "N:M",
+               "description": "what a contract sells"},
+    "BILLS": {"from": "INVOICE", "to": "CONTRACT", "cardinality": "N:1", "required": true,
+              "description": "an invoice bills one contract"},
+    "SETTLES": {"from": "PAYMENT", "to": "INVOICE", "cardinality": "N:1", "required": true,
+                "description": "a payment settles one invoice (an invoice may be paid in parts)"},
+    "FOR_CUSTOMER": {"from": "PROJECT", "to": "CUSTOMER", "cardinality": "N:1",
+                     "description": "the customer a project is for"},
+    "OWNS": {"from": "EMPLOYEE", "to": "PROJECT", "cardinality": "1:N",
+             "description": "one owner per project"},
+    "DECIDED_BY": {"from": "DECISION", "to": "EMPLOYEE", "cardinality": "N:1", "required": true,
+                   "description": "who made the decision"},
+    "ABOUT": {"from": "DECISION", "to": "PROJECT", "cardinality": "N:M", "description": "what it was about"},
+    "GOVERNS": {"from": "POLICY", "to": "DEPARTMENT", "cardinality": "N:M", "description": "where a policy applies"}
+  }
+}

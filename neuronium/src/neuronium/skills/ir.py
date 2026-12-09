@@ -192,7 +192,6 @@ class SkillGraph:
                  code: Iterable[str] | None = None, can_delegate: bool = True, max_ops: int | None = None
                  ) -> list[str]:
         problems: list[str] = []
-        ids = self.ids()
         if not self.ops:
             return ["the graph has no operations"]
         if max_ops and len(self.ops) > max_ops:

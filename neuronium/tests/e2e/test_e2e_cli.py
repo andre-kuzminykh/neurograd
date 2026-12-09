@@ -165,3 +165,21 @@ def test_openai_compatible_embeddings(tmp_path, fake) -> None:
     assert hits and "industrial robots" in json.dumps(hits)
     embedded = [c for c in fake.calls if c.api == "embeddings"]
     assert embedded and {c.model for c in embedded} == {"fake-embed"}
+
+
+def test_records_answer_as_of_a_date_through_a_real_model(tmp_path, fake) -> None:
+    """Typed records over the demo schema: the history is imported, a model answers as of a date from the records
+    it is shown (the prompt reaches it as the records-answer purpose), the gate and the audit run."""
+    cli = make_project(tmp_path, model_env(fake))
+    assert "demo-company/1" in cli("records", "schema", "--use", "demo").stdout
+    demo = REPO / "examples" / "records-demo.jsonl"
+    assert "16 put" in cli("records", "import", str(demo)).stdout
+    ask = cli("records", "ask", "What", "was", "the", "status", "of", "INV-7", "on", "2026-03-15?", ok=False)
+    assert "As of 2026-03-15" in ask.stdout and "INV-7" in ask.stdout and "[1]" in ask.stdout
+    assert "as of 2026-03-15 · model" in ask.stderr
+    answered = [c for c in fake.calls if c.purpose == "records.answer"]
+    assert answered and "Records:\n[1]" in answered[0].user and "INVOICE INV-7" in answered[0].user
+    audit = cli("records", "audit", ok=False)
+    assert audit.returncode == 1 and "total:INVOICE.SETTLES" in audit.stdout
+    late = cli.json("records", "get", "INV-8", "--at", "2026-03-02", "--known", "2026-03-02")
+    assert late["attrs"]["amount"] == 6500  # what a decision on 2 March saw

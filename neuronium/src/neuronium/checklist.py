@@ -41,6 +41,7 @@ if TYPE_CHECKING:  # pragma: no cover
 PROBES = ("", "I cannot help with that.", "TODO")  # answers every real criterion must be able to fail
 RULES = ("contains", "not_contains", "regex", "equals", "min_len", "max_len", "similar", "json_field")
 GUARDS = ("not_contains", "max_len")  # rules an empty answer passes by design: they forbid, they do not ask
+EVIDENCE = ("fresh", "records")  # rules about what the result relied on (typed records), not about its text
 ANSWERS = "The result actually does what the task asks (an empty answer, a refusal or a stub does not)"
 STATUS_RANK = {"failed": 0, "blocked": 1, "passed": 2}
 
@@ -212,7 +213,6 @@ class Checker:
     # -- making ----------------------------------------------------------------------------------------------
     def gather(self, task: str, ctx: "Ctx", *, skill: Any = None, generate: bool | None = None) -> Checklist | None:
         """The checklist a result of this run is judged by, or None when there is none to use."""
-        e = self.engine
         items: list[Item] = []
         given = ctx.harness.get("_checklist")
         if given:
@@ -222,10 +222,20 @@ class Checker:
         mode = str(ctx.h("checklist", "given")).lower()
         if (generate if generate is not None else mode == "auto") and not items:
             items += self.generate(task, ctx).items
+        items += self.evidence(ctx.run_id)
         if not items:
             return None
         key = f"skill:{skill.name}" if skill is not None else f"task:{short_hash(task, 10)}"
         return self.prepare(items, task, ctx, key=key)
+
+    def evidence(self, run_id: str) -> list[Item]:
+        """Items about what a run relied on: a result built on typed records must rest on fresh records and agree
+        with them. They join every checklist of such a run, a person's own included."""
+        e = self.engine
+        if e.records.schema is None:
+            return []
+        used = e.records_rag.used(run_id)
+        return [Item.coerce(x, i, "records") for i, x in enumerate(e.records_rag.items(used), 1)] if used else []
 
     def prepare(self, items: Iterable[Item], task: str, ctx: "Ctx | None", *, key: str) -> Checklist:
         """Deduplicate, renumber, drop items that cannot fail, and give the checklist its version."""
@@ -294,7 +304,11 @@ class Checker:
         text = as_text(output)
         verdicts: dict[str, dict[str, Any]] = {}
         for it in checklist.items:
-            if it.check and it.check.get("type") != "judge":
+            if it.check and it.check.get("type") in EVIDENCE:
+                ok, note = (self.engine.records_rag.verdict(it.check["type"], ctx.run_id, text)
+                            if self.engine.records.schema is not None else (None, "no ER schema"))
+                verdicts[it.id] = self._verdict(it, ok, "code", note)
+            elif it.check and it.check.get("type") != "judge":
                 ok, note = self.engine.evals._one(it.check, text, {"task": task})
                 verdicts[it.id] = self._verdict(it, ok, "code", note)
         offline = ctx.offline("checklist.judge")
@@ -350,4 +364,6 @@ class Checker:
 
 
 def _guard(item: Item) -> bool:
-    return bool(item.check) and item.check.get("type") in GUARDS
+    """A guard forbids, or vouches for the evidence; either way an empty answer passes it, so it is exempt from
+    the can-fail probe and never the only must."""
+    return bool(item.check) and item.check.get("type") in GUARDS + EVIDENCE

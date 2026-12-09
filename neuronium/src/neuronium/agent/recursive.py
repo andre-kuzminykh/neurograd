@@ -191,11 +191,13 @@ class Agent:
         listed, listing = e.skill_rag.bundle(task, budget=int(ctx.h("skill_tokens", 1200)), exclude=ctx.skills,
                                              model=e.model_name())
         memory = e.memory_snippets(task, k=4) if ctx.h("use_memory", True) else ""
+        records = e.records.schema.describe(e.records.schema.mentioned(task) or None, width=1600) \
+            if e.has_records() else ""
         playbook_text = e.playbook.render(pb)
         ctx.harness["_playbook"] = playbook_text
         text = prompts.context_blocks(
             playbook=playbook_text, cases=e.cases.render(cases), skills=listing,
-            memory=memory, skill_doc=str(ctx.harness.get("_skill_doc") or ""))
+            memory=memory, skill_doc=str(ctx.harness.get("_skill_doc") or ""), records=records)
         if ctx.harness.get("_context"):
             title = str(ctx.harness.get("_context_title") or "Context from the parent agent")
             text = f"## {title}\n{ctx.harness['_context']}\n" + text
@@ -216,7 +218,8 @@ class Agent:
 
     def tools_for(self, task: str, ctx: "Ctx") -> list["Tool"]:
         e = self.engine
-        memory = ["memory_search", "memory_ask"] if e.has_memory() else []
+        memory = (["memory_search", "memory_ask"] if e.has_memory() else []) + \
+            (["records_ask", "records_find", "records_get"] if e.has_records() else [])
         grant = ctx.harness.get("_tools")
         if grant:
             named = [t for t in (e.tools.get(str(n)) for n in grant) if t is not None]

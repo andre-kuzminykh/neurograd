@@ -58,6 +58,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "identity": {"person": "local", "team": "", "company": ""},
     # plug-ins from other frameworks of the family: {name: {"use": "module:attr", "options": {...}}}
     "plugins": {},
+    # typed business records: an ER schema file ("demo" for the bundled one), the evidence gate's grounding
+    # floor, and the precision below which an answer check is advice instead of a verdict
+    "records": {"schema": "", "k": 8, "min_grounded": 0.8, "noisy_at": 0.7},
 }
 
 # Environment variables that override the config at load time (never written back).

@@ -59,6 +59,7 @@ MARKERS: list[tuple[str, str, str]] = [
     ("thought.refine", "user", "Rewrite the solution fixing"),
     ("thought.final", "user", "Using this reasoning, give the complete final answer"),
     ("cot", "user", "Think step by step, then give the complete final answer after a line 'ANSWER:'"),
+    ("records.answer", "system", "You answer from the company's TYPED RECORDS"),
     ("worker", "system", "You are part of Neuronium"),
 ]
 
@@ -283,6 +284,12 @@ class Brain:
             return json.dumps({"sufficient": True, "missing": "", "next_queries": []}), []
         if p == "rag.answer":
             return rag_answer(u), []
+        if p == "records.answer":  # the best record's own facts, cited, as of the date asked
+            as_of = section(u, "As of: ", "\n")
+            first = re.search(r"^\[(\d+)\] (.+?)(?: \(holds |  !!|$)", section(u, "Records:\n", "\n\nSchema:"), re.M)
+            if not first:
+                return "The records do not answer this.", []
+            return f"As of {as_of}: {first.group(2)} [{first.group(1)}].", []
         if p == "diagnose":
             listing = section(u, "Executed graph (each operation with its input and output):\n", "\n\nFinal output:")
             ids = re.findall(r"^(s\d+)\b", listing, re.M) or ["s1"]

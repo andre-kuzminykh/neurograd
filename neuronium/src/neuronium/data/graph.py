@@ -93,6 +93,18 @@ class DataGraph:
             [src, dst, type, float(weight), json.dumps(attrs or {}, ensure_ascii=False)])
         self._dirty = True
 
+    def remove(self, key: str) -> bool:
+        """Remove one node by key, with its edges and vector (a record that no longer holds)."""
+        row = self.store.one("SELECT id FROM kg_nodes WHERE key=?", [key])
+        if not row:
+            return False
+        with self.store.transaction() as db:
+            db.db.execute("DELETE FROM kg_edges WHERE src=? OR dst=?", [row["id"], row["id"]])
+            db.db.execute("DELETE FROM kg_vectors WHERE id=?", [row["id"]])
+            db.db.execute("DELETE FROM kg_nodes WHERE id=?", [row["id"]])
+        self._dirty = True
+        return True
+
     def node(self, nid: str) -> dict[str, Any] | None:
         row = self.store.one("SELECT * FROM kg_nodes WHERE id=?", [nid])
         return _decode(row)

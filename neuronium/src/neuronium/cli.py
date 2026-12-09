@@ -23,6 +23,7 @@ from typing import Any, Callable, Sequence
 
 from ._version import __version__
 from .checklist import render as render_check
+from .records.schema import show
 from .util import clip
 
 # == presentation =============================================================================================
@@ -112,7 +113,7 @@ class Printer:
                 what = d.get("skill") or d.get("kind")
                 self.write(s.cyan(f"{g('child')} {what}: ") + _one_line(d.get("task"), 100) + s.dim(f"  [{rid}]"),
                            level)
-            elif d.get("kind") in ("agent", "eval", "think", "ask"):
+            elif d.get("kind") in ("agent", "eval", "think", "ask", "records"):
                 self.write(s.bold(f"{g('run')} {_one_line(d.get('task'), 110)}") + s.dim(f"  [{rid}]"), level)
             return
         level = self.indent.get(rid, 0) + 1
@@ -783,8 +784,8 @@ def cmd_skills(app: App) -> int:
                 _err("nothing to apply")
                 return 1
             e.skill_rag.apply_calibration(report["recommended"])
-            _err(f"stored; it is used where harness.skill_threshold is \"auto\" "
-                 f"(`neuronium config set harness.skill_threshold auto`)")
+            _err("stored; it is used where harness.skill_threshold is \"auto\" "
+                 "(`neuronium config set harness.skill_threshold auto`)")
         return 0
     if what == "import":
         for path in a.args:
@@ -1507,6 +1508,188 @@ def cmd_experiment(app: App) -> int:
     return 0
 
 
+RECORD_ACTIONS = ["stats", "schema", "put", "update", "end", "retract", "confirm", "link", "unlink", "get", "find",
+                  "history", "ask", "audit", "alarms", "settle", "import", "project"]
+
+
+def cmd_records(app: App) -> int:
+    """Typed records over an ER schema, on two time axes (valid time and transaction time)."""
+    a = app.args
+    e = app.open(trace=False)
+    R = e.records
+    what = a.what or "stats"
+    args = list(a.args or [])
+    when = {"valid_from": a.valid_from, "valid_to": a.valid_to}
+    meta = {"source": a.source or "cli", "note": a.note or ""}
+
+    def need(n: int, usage: str) -> None:
+        if len(args) < n:
+            raise SystemExit(f"neuronium: records {what} {usage}")
+
+    def show_record(r: dict[str, Any] | None) -> int:
+        if a.json:
+            _json(r)
+            return 0 if r else 1
+        if not r:
+            _err("no such record holds then" + (f" (as known {a.known})" if a.known else ""))
+            return 1
+        _out(R.line(r))
+        return 0
+
+    if what == "schema":
+        if a.use:
+            schema = e.set_schema(a.use, reason=a.reason or "")
+            _out(f"records are typed by {schema.id}: {len(schema.entities)} entities, {len(schema.relations)} "
+                 f"relations, {len(schema.checks())} checks")
+            return 0
+        schema = R.need_schema()
+        if a.json:
+            _json(schema.to_dict())
+            return 0
+        _out(schema.describe(schema.mentioned(" ".join(args)) or None if args else None, width=100_000))
+        return 0
+    if what == "stats":
+        st = R.stats()
+        if a.json:
+            _json({**st, "alarms": e.alarms.stats(), "error": R.error or None})
+            return 0
+        if R.schema is None:
+            _out(f"no ER schema{': ' + R.error if R.error else ''} — `neuronium records schema --use demo` (or a file)")
+            return 0
+        _out(f"schema {st['schema']} · {st['records']} records · {st['links']} links · {st['versions']} versions")
+        for t, n in sorted(st["by_type"].items()):
+            _out(f"  {t:14} {n}")
+        return 0
+    if what == "put":
+        need(1, "TYPE KEY=VALUE … [--from DATE] [--to DATE]")
+        r = R.put(args[0], _pairs(args[1:], "attribute"), id=a.id, **when, **meta)
+        return show_record(r)
+    if what == "update":
+        need(2, "ID KEY=VALUE … [--from DATE] [--to DATE]")
+        return show_record(R.update(args[0], _pairs(args[1:], "attribute"), **when, **meta))
+    if what == "end":
+        need(1, "ID [--to DATE]")
+        n = R.end(args[0], a.valid_to, **meta)
+        _out(f"{R.resolve(args[0])} holds until {a.valid_to or 'now'} ({n} version(s) cut)")
+        return 0
+    if what == "retract":
+        need(1, "ID [--note WHY]")
+        n = R.retract(args[0], note=a.note or "")
+        _out(f"retracted {R.resolve(args[0])}: {n} version(s) withdrawn, its links with it")
+        return 0
+    if what == "confirm":
+        need(1, "ID [--at DATE]")
+        return show_record(R.confirm(args[0], at=a.at, source=a.source or "cli"))
+    if what in ("link", "unlink"):
+        need(3, "REL SRC DST [--from DATE] [--to DATE]")
+        if what == "unlink":
+            n = R.unlink(args[0], args[1], args[2], valid_to=a.valid_to, note=a.note or "")
+            _out(f"{args[0]} {args[1]} → {args[2]} ends {a.valid_to or 'now'} ({n} version(s) cut)")
+            return 0
+        ln = R.link(args[0], args[1], args[2], **when, **meta)
+        if a.json:
+            _json(ln)
+        else:
+            _out(f"{ln.get('src')} -{ln.get('rel')}-> {ln.get('dst')} (from {show(ln.get('valid_from'))})")
+        return 0
+    if what == "get":
+        need(1, "ID [--at DATE] [--known DATE]")
+        r = R.get(args[0], at=a.at, known=a.known)
+        code = show_record(r)
+        if r and not a.json:
+            for ln in R.links(r["id"], at=a.at, known=a.known):
+                _out(f"  {ln['src']} -{ln['rel']}-> {ln['dst']}")
+            if R.stale(r, a.at):
+                _err(app.style.dim("stale: " + str(R.stale(r, a.at))))
+        return code
+    if what == "find":
+        etype = args[0] if args and "=" not in args[0] else None
+        rows = R.find(etype, where=_pairs([x for x in args if "=" in x], "filter") or None, at=a.at, known=a.known,
+                      limit=a.limit)
+        if a.json:
+            _json(rows)
+            return 0
+        for r in rows:
+            _out(R.line(r, times=False))
+        if not rows:
+            _out("no record holds then")
+        return 0
+    if what == "history":
+        need(1, "ID")
+        rows = R.history(args[0])
+        if a.json:
+            _json(rows)
+            return 0
+        for r in rows:
+            gone = f" · superseded {show(r['superseded'])}" if r["superseded"] else ""
+            _out(R.line(r) + gone + (f" · {r['note']}" if r.get("note") else ""))
+        return 0
+    if what == "ask":
+        res = e.records_ask(_task_text(args), at=a.at, known=a.known)
+        if a.json:
+            _json(res)
+            return 0
+        _out(res["answer"])
+        for x in res.get("evidence") or []:
+            if not res.get("cited") or x["n"] in res["cited"]:
+                _err(app.style.dim(f"  [{x['n']}] {x['line']}" + (f"  — {x['stale'] or x['changed']}"
+                                                                   if x.get("stale") or x.get("changed") else "")))
+        gate = res.get("gate") or {}
+        verdict = "passed" if gate.get("passed") else "held: " + "; ".join(gate.get("reasons") or [])
+        if not a.quiet:
+            _err(app.style.dim(f"as of {show(res.get('as_of'))} · {res.get('mode')} · gate {verdict} · run "
+                               f"{res.get('run_id')}"))
+        return 0 if gate.get("passed") else 1
+    if what == "audit":
+        rows = e.records_audit(at=a.at, known=a.known)
+        if a.json:
+            _json(rows)
+            return 0
+        for p in rows:
+            _out(f"{p['alarm']}  {p['check']:32} {p['detail']}")
+        if not rows:
+            _out("the records agree with the schema")
+        return 1 if rows else 0
+    if what == "alarms":
+        if a.check or args:
+            prec = e.alarms.precision(a.check or args[0])
+            if a.json:
+                _json(prec)
+                return 0
+            pr = "n/a" if prec["precision"] is None else f"{prec['precision']:.2f}"
+            _out(f"{prec['check']}: fired {prec['fired']} · confirmed {prec['confirmed']} · dismissed "
+                 f"{prec['dismissed']} · open {prec['open']} · precision {pr} (95% CI {_ci(prec['precision_ci'])}) "
+                 f"· {prec['label']}" + (f" — {prec['more']}" if prec.get("more") else ""))
+            return 0
+        rows = e.alarms.list(a.status, limit=a.limit)
+        if a.json:
+            _json({"alarms": rows, "checks": e.alarms.stats()})
+            return 0
+        for r in rows:
+            _out(f"{r['id']}  {r['status']:9} {r['kind']:6} {r['check_id']:32} {clip(r['detail'], 80)}")
+        for c in e.alarms.stats():
+            pr = "n/a" if c["precision"] is None else f"{c['precision']:.2f}"
+            _out(app.style.dim(f"  {c['check']:32} fired {c['fired']:>3} · precision {pr} · {c['label']}"))
+        if not rows:
+            _out("no alarms")
+        return 0
+    if what == "settle":
+        need(2, "ALARM confirmed|dismissed")
+        r = e.alarms.settle(args[0], args[1])
+        _out(f"{r['id']} {r['status']}: {r['check_id']} — {clip(r['detail'], 80)}")
+        return 0
+    if what == "import":
+        need(1, "FILE.jsonl (one operation per line)")
+        text = sys.stdin.read() if args[0] == "-" else Path(args[0]).read_text(encoding="utf-8")
+        done = R.load(json.loads(line) for line in text.splitlines() if line.strip())
+        _out("imported " + ", ".join(f"{n} {op}" for op, n in done.items()))
+        return 0
+    if what == "project":
+        _out(f"projected {R.project_all()} record(s) into the data graph")
+        return 0
+    raise SystemExit(f"neuronium: records {what}?")
+
+
 def cmd_journal(app: App) -> int:
     """The decision journal: list | show ID | export | revoke ID | stats."""
     a = app.args
@@ -1857,6 +2040,24 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--apply", action="store_true", help="pin the winner's settings for the task type")
     sp.add_argument("--force", action="store_true", help="decide before every variant has enough runs")
     sp.add_argument("--reason")
+
+    sp = add("records", cmd_records, "typed business records on two time axes: schema | put | update | end | retract "
+                                     "| confirm | link | unlink | get | find | history | ask | audit | alarms | "
+                                     "settle | import | project")
+    sp.add_argument("what", nargs="?", choices=RECORD_ACTIONS)
+    sp.add_argument("args", nargs="*")
+    sp.add_argument("--use", metavar="SCHEMA", help="schema: type the records by \"demo\" or a schema file")
+    sp.add_argument("--from", dest="valid_from", metavar="DATE", help="holds from this date (default now)")
+    sp.add_argument("--to", dest="valid_to", metavar="DATE", help="holds until this date (default open)")
+    sp.add_argument("--at", metavar="DATE", help="as it held on this date (default now)")
+    sp.add_argument("--known", metavar="DATE", help="as it was known on this date (default now)")
+    sp.add_argument("--id", help="put: the record's id when its type has no key attribute")
+    sp.add_argument("--source", help="where the fact comes from (a system, a document, a person)")
+    sp.add_argument("--note")
+    sp.add_argument("--status", choices=["open", "confirmed", "dismissed"])
+    sp.add_argument("--check", help="alarms: the precision of one check (or a family: answer-enum)")
+    sp.add_argument("--reason")
+    sp.add_argument("-n", "--limit", type=int, default=200)
 
     sp = add("journal", cmd_journal, "the decision journal: list | show ID | export | revoke ID | stats")
     sp.add_argument("what", nargs="?", choices=["list", "show", "export", "revoke", "stats"])

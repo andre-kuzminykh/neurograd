@@ -27,12 +27,14 @@ SKILL_DOC = "Skill instructions (where a step's own instruction differs, the ste
 
 
 def context_blocks(playbook: str = "", cases: str = "", skills: str = "", memory: str = "",
-                   skill_doc: str = "") -> str:
+                   skill_doc: str = "", records: str = "") -> str:
     return "".join([
         _block("Playbook (lessons learned; cite ids you follow as [pb-…])", playbook),
         _block("Similar past tasks", cases),
         _block("Known skills (call by name with kind 'skill')", skills),
         _block("Relevant memory (from the data graph)", memory),
+        _block("Business records (typed by this schema; read them with records_ask or records_find, as of a "
+               "date)", records),
         _block(SKILL_DOC, skill_doc),
     ])
 
@@ -230,6 +232,17 @@ def rag_answer(question: str, evidence: str) -> tuple[str, str]:
         "in memory and what is missing."
     )
     return system, f"Question:\n{question}\n\nEvidence:\n{evidence}"
+
+
+def records_answer(question: str, as_of: str, evidence: str, schema: str) -> tuple[str, str]:
+    system = BASE + (
+        "\n\nYou answer from the company's TYPED RECORDS as they held on one date. Use ONLY the numbered records. "
+        "Put a citation like [1] after every sentence that states a fact. Give statuses, amounts and dates exactly "
+        "as the records give them, and say which date the answer is as of. A record marked STALE or CHANGED may be "
+        "out of date: say so instead of presenting it as current. If the records do not answer the question, say "
+        "what is missing."
+    )
+    return system, f"As of: {as_of}\n\nQuestion:\n{question}\n\nRecords:\n{evidence}\n\nSchema:\n{schema}"
 
 
 # --- learning: gradients through the graph -----------------------------------------------------------------

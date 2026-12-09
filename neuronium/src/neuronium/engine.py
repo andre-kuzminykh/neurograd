@@ -39,6 +39,7 @@ from .models.embed import build_embedder
 from .models.router import Router
 from .plugins import Plugins
 from .reason.thoughts import Reasoner
+from .records import Alarms, Records, RecordsRAG, Schema
 from .runctx import Ctx
 from .skills.ir import SkillGraph
 from .skills.library import SkillLibrary
@@ -84,6 +85,15 @@ class Engine:
         self.rag = GraphRAG(self.graph, self.search,
                             tuple((cfg.get("memory") or {}).get("rag_types") or ("chunk", "note")))
         self.ingestor = Ingestor(self.graph, cfg.get("ingest"))
+        # typed business records over an ER schema, projected into the data graph
+        rec = cfg.get("records") or {}
+        self.records = Records(self.store, graph=self.graph)
+        try:
+            self.records.schema = self._load_schema(rec.get("schema"))
+        except ValueError as exc:  # a broken schema leaves the records off, not the engine
+            self.records.error = str(exc)
+        self.alarms = Alarms(self.store, noisy_at=float(rec.get("noisy_at", 0.7)))
+        self.records_rag = RecordsRAG(self)
         # the skill graph and what runs it
         learn = cfg["learn"]
         semantic = None if getattr(self.embedder, "offline", False) else self.embedder
@@ -305,9 +315,65 @@ class Engine:
         fb = self.feedbacks.add(run["id"], rating=rating, comment=comment, correction=correction, node=node,
                                 source=source)
         entry = self.journal_verdict(run, fb, scope=scope, checklist=checklist)
+        if entry["origin"] == "human" and entry["action"] in ("accept", "reject", "edit"):
+            self.alarms.settle_run(run["id"], accepted=entry["action"] == "accept")
         auto = str(self.workspace.config["learn"].get("on_feedback", "auto")) == "auto"
         report = self.learner.learn(run["id"]) if (learn if learn is not None else auto) else None
         return {"feedback": fb, "journal": entry["id"], "learn": report}
+
+    # == typed records ============================================================================================
+    def _load_schema(self, value: Any) -> Schema | None:
+        """The ER schema a config value names: "" (none), "demo", a file (from the project or the workspace)."""
+        if value in (None, ""):
+            return None
+        if isinstance(value, dict):
+            return Schema.load(value)
+        text = str(value).strip()
+        if text.lower() == "demo":
+            return Schema.load("demo")
+        path = Path(text).expanduser()
+        if not path.is_absolute():
+            path = next((base / path for base in (self.workspace.project_root, self.workspace.home)
+                         if (base / path).exists()), self.workspace.project_root / path)
+        return Schema.load(path)
+
+    def set_schema(self, source: Any, *, reason: str = "") -> Schema:
+        """Type the records by a schema ("demo", a file, or a schema object); saved in the config and journaled.
+        Records already stored are kept: an attribute the new schema lacks shows up in the audit."""
+        schema = self._load_schema(source)
+        if schema is None:
+            raise ValueError("give a schema: \"demo\" or a schema file")
+        self.workspace.set("records.schema", source if isinstance(source, str) else schema.to_dict())
+        self.records.schema, self.records.error = schema, ""
+        self.records.project_all()
+        self.journal.write("decide", "record", "schema", version=schema.version,
+                           reason=reason or f"the records are typed by {schema.id}")
+        return schema
+
+    def has_records(self) -> bool:
+        return self.records.schema is not None and \
+            self.store.one("SELECT 1 FROM records WHERE superseded IS NULL LIMIT 1") is not None
+
+    def records_ask(self, question: str, *, at: Any = None, known: Any = None, k: int | None = None) -> dict[str, Any]:
+        """Answer from the typed records as they held on ``at`` (as known at ``known``), in a run of its own: a
+        person's verdict on that run settles the alarms its answer raised."""
+        self.records.need_schema()
+        ctx = self.open_run(question, kind="records")
+        try:
+            res = self.records_rag.ask(question, ctx, at=at, known=known, k=k)
+        except BudgetExceeded as exc:
+            self.close_run(ctx, "failed", error=str(exc))
+            return {"answer": "", "error": str(exc), "run_id": ctx.run_id, "evidence": [], "gate": {"passed": False}}
+        self.close_run(ctx, "ok", output=res["answer"])
+        res["run_id"] = ctx.run_id
+        return res
+
+    def records_audit(self, *, at: Any = None, known: Any = None) -> list[dict[str, Any]]:
+        """What the schema says is wrong with the records, each problem as an alarm a person can settle."""
+        problems = self.records.audit(at=at, known=known)
+        for p in problems:
+            p["alarm"] = self.alarms.raise_alarm(p["check"], kind="audit", record=p["record"], detail=p["detail"])["id"]
+        return problems
 
     # == acceptance: check, redo, improve to a target, accept ============================================================
     def check_run(self, run_ref: str, checklist: Any = None, *, verdicts: dict[str, str] | None = None,
@@ -322,6 +388,9 @@ class Engine:
         summary = self.checker.evaluate(cl, run["task"], run.get("output") or "", ctx)
         if verdicts:
             summary = self._override(summary, verdicts)
+            for it in cl.items:  # a person's call on "agrees with the records" settles that check's alarms
+                if (it.check or {}).get("type") == "records" and str(verdicts.get(it.id, "")).lower() in ("yes", "no"):
+                    self.alarms.settle_run(run["id"], accepted=str(verdicts[it.id]).lower() == "yes")
         last = self.checker.of_run(run["id"])
         self.checker.save(run["id"], cl, summary, iteration=(last or {}).get("iteration", 0))
         self.runs.set(run["id"], score=summary["score"])
@@ -459,7 +528,7 @@ class Engine:
 
     def _checklist_for(self, run: dict[str, Any], ctx: Ctx, given: Any, *, generate: bool) -> Checklist | None:
         if given:
-            items = Checklist.coerce(given, source="person").items
+            items = Checklist.coerce(given, source="person").items + self.checker.evidence(run["id"])
             return self.checker.prepare(items, run["task"], ctx, key=f"task:{_key(run['task'])}")
         last = self.checker.of_run(run["id"])
         if last and last["checklist"].get("items"):
@@ -692,6 +761,48 @@ class Engine:
             nid = self.remember(str(args["text"]), source="agent", ctx=t.ctx, title=args.get("title"))
             return f"remembered as {nid}"
 
+        def records_ask(args: dict[str, Any], t: ToolCtx) -> str:
+            res = self.records_rag.ask(str(args["question"]), t.ctx, at=args.get("as_of"), known=args.get("known"))
+            lines = [res["answer"], "", f"As of {res['as_of'][:10]}. Records:"]
+            lines += [f"[{x['n']}] {x['line']}" + (f" — {x['stale'] or x['changed']}" if x["stale"] or x["changed"]
+                                                    else "") for x in res["evidence"]]
+            if not res["gate"]["passed"]:
+                lines.append("Evidence gate: " + "; ".join(res["gate"]["reasons"]))
+            return "\n".join(lines)
+
+        def records_find(args: dict[str, Any], t: ToolCtx) -> str:
+            rows = self.records.find(args.get("type") or None, where=args.get("where") or None,
+                                     at=args.get("as_of"), limit=int(args.get("limit") or 30))
+            if not rows:
+                return "no records match"
+            return "\n".join(f"{r['id']}: {self.records.line(r)}" for r in rows)
+
+        def records_get(args: dict[str, Any], t: ToolCtx) -> str:
+            r = self.records.get(str(args["id"]), at=args.get("as_of"), known=args.get("known"))
+            if r is None:
+                raise ToolError(f"no record {args['id']!r} holds at that time")
+            lines = [f"{r['id']}: {self.records.line(r)}"]
+            for ln in self.records.links(r["id"], at=args.get("as_of"), known=args.get("known")):
+                lines.append(f"  {ln['src']} -{ln['rel']}-> {ln['dst']} (from {ln['valid_from'][:10]})")
+            return "\n".join(lines)
+
+        def records_history(args: dict[str, Any], t: ToolCtx) -> str:
+            rows = self.records.history(str(args["id"]))
+            return "\n".join(f"{'  ' if r['superseded'] else '* '}{self.records.line(r)}"
+                             + (f" superseded {r['superseded'][:10]}" if r["superseded"] else "") for r in rows)
+
+        def records_put(args: dict[str, Any], t: ToolCtx) -> str:
+            r = self.records.put(str(args["type"]), dict(args.get("attrs") or {}), valid_from=args.get("valid_from"),
+                                 source=str(args.get("source") or "agent"),
+                                 run_id=t.ctx.run_id if t.ctx is not None else None, actor="agent")
+            return f"recorded {r['id']}: {self.records.line(r)}"
+
+        def records_link(args: dict[str, Any], t: ToolCtx) -> str:
+            ln = self.records.link(str(args["relation"]), str(args["src"]), str(args["dst"]),
+                                   valid_from=args.get("valid_from"), source="agent",
+                                   run_id=t.ctx.run_id if t.ctx is not None else None, actor="agent")
+            return f"linked {ln.get('src')} -{ln.get('rel')}-> {ln.get('dst')}"
+
         def skill_search(args: dict[str, Any], t: ToolCtx) -> str:
             hits = self.skill_rag.search(str(args["query"]), k=int(args.get("k") or 5), model=self.model_name())
             if not hits:
@@ -770,6 +881,24 @@ class Engine:
             Tool("remember", "Store a fact in the knowledge graph for later tasks (linked to the entities it "
                  "mentions).", schema({"text": "string", "title": "string"}, ["text"]), remember, "internal",
                  source="engine"),
+            Tool("records_ask", "Answer a question from the company's typed records as they held on a date "
+                 "(as_of, default today), citing each record; says when evidence may be out of date.",
+                 schema({"question": "string", "as_of": "string", "known": "string"}, ["question"]), records_ask,
+                 "read", source="engine"),
+            Tool("records_find", "List typed records of a type (e.g. INVOICE) whose attributes equal `where`, as "
+                 "they held on a date.", schema({"type": "string", "where": "object", "as_of": "string",
+                                                "limit": "integer"}), records_find, "read", source="engine"),
+            Tool("records_get", "One typed record (e.g. invoice:INV-7) as it held on a date, as known on a date, "
+                 "with its links.", schema({"id": "string", "as_of": "string", "known": "string"}, ["id"]),
+                 records_get, "read", source="engine"),
+            Tool("records_history", "Every version of a typed record: what held when, and when it was learned.",
+                 schema({"id": "string"}, ["id"]), records_history, "read", source="engine"),
+            Tool("records_put", "Record a typed business record (checked against the schema) from a date.",
+                 schema({"type": "string", "attrs": "object", "valid_from": "string", "source": "string"},
+                        ["type", "attrs"]), records_put, "write", source="engine"),
+            Tool("records_link", "Link two typed records by a relation of the schema from a date.",
+                 schema({"relation": "string", "src": "string", "dst": "string", "valid_from": "string"},
+                        ["relation", "src", "dst"]), records_link, "write", source="engine"),
             Tool("skill_search", "Search the library of learned skills (methods that worked before) for a task: "
                  "returns the best fits, what each takes and gives, and the skills each needs.",
                  schema({"query": "string", "k": "integer"}, ["query"]), skill_search, "read", source="engine"),

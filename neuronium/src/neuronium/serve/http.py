@@ -208,6 +208,31 @@ class Api:
         r("POST", "/v1/experiments/(?P<xid>[^/]+)/decide", self.experiments_decide,
           "decide from the measurement: {apply?, force?, reason?}")
         r("POST", "/v1/experiments/(?P<xid>[^/]+)/stop", self.experiments_stop, "stop without a decision: {reason?}")
+        r("GET", "/v1/records/schema", self.records_schema, "the ER schema the records are typed by")
+        r("POST", "/v1/records/schema", self.records_schema_set,
+          "type the records by a schema: {schema: \"demo\" | {…schema…}, reason?}")
+        r("GET", "/v1/records/stats", self.records_stats, "records, links and versions by type; alarm precision")
+        r("POST", "/v1/records/ask", self.records_ask,
+          "answer from the typed records as of a date: {question, at?, known?, k?}")
+        r("GET", "/v1/records/audit", self.records_audit, "what the schema says is wrong: ?at=&known=")
+        r("GET", "/v1/records/alarms", self.records_alarms, "alarms and each check's precision: ?status=&check=")
+        r("POST", "/v1/records/alarms/(?P<aid>[^/]+)", self.records_settle,
+          "settle an alarm: {verdict: confirmed | dismissed}")
+        r("POST", "/v1/records/links", self.records_link,
+          "link two records: {rel, src, dst, valid_from?, valid_to?, attrs?, source?, note?}")
+        r("POST", "/v1/records/links/end", self.records_unlink, "end a link: {rel, src, dst, valid_to?, note?}")
+        r("POST", "/v1/records/import", self.records_import, "apply operations in order: {lines: [{op, …}]}")
+        r("GET", "/v1/records", self.records_find, "records that hold: ?type=&at=&known=&limit=&ATTR=VALUE")
+        r("POST", "/v1/records", self.records_put,
+          "state a record: {type, attrs, id?, valid_from?, valid_to?, source?, note?}")
+        r("GET", "/v1/records/(?P<rid>[^/]+)", self.records_get, "a record as of a date: ?at=&known=")
+        r("GET", "/v1/records/(?P<rid>[^/]+)/history", self.records_history, "every version, superseded ones too")
+        r("POST", "/v1/records/(?P<rid>[^/]+)/update", self.records_update,
+          "change attributes for a period: {changes, valid_from?, valid_to?, source?, note?}")
+        r("POST", "/v1/records/(?P<rid>[^/]+)/end", self.records_end, "it stops holding: {valid_to?, note?}")
+        r("POST", "/v1/records/(?P<rid>[^/]+)/retract", self.records_retract, "it was never true: {note?}")
+        r("POST", "/v1/records/(?P<rid>[^/]+)/confirm", self.records_confirm,
+          "someone checked it and it is still right: {at?, source?}")
         r("GET", "/v1/trajectories", self.trajectories, "good runs with their model calls: ?min_score=&limit=")
         r("GET", "/v1/journal", self.journal_list, "the decision journal: ?run=&action=&origin=&effective=&limit=")
         r("GET", "/v1/journal/stats", self.journal_stats, "journal counts by action and origin")
@@ -830,6 +855,108 @@ class Api:
             raise HttpError(404, f"no experiment {xid!r}")
         self.engine.experiments.stop(xid, str(body.get("reason") or ""))
         return self.engine.experiments.get(xid)
+
+    # -- typed records ----------------------------------------------------------------------------------------
+    def records_schema(self, **_: Any) -> Any:
+        rec = self.engine.records
+        return {"schema": rec.schema.to_dict() if rec.schema else None, "error": rec.error or None}
+
+    def records_schema_set(self, body: dict[str, Any], **_: Any) -> Any:
+        source = self._need(body, "schema")
+        if not (isinstance(source, dict) or str(source).strip().lower() == "demo"):
+            raise HttpError(400, "schema is \"demo\" or a schema object (a file is set from the command line)")
+        schema = self.engine.set_schema(source, reason=str(body.get("reason") or ""))
+        return {"schema": schema.id, "entities": len(schema.entities), "relations": len(schema.relations),
+                "checks": len(schema.checks())}
+
+    def records_stats(self, **_: Any) -> Any:
+        return {**self.engine.records.stats(), "alarms": self.engine.alarms.stats(),
+                "error": self.engine.records.error or None}
+
+    def records_ask(self, body: dict[str, Any], **_: Any) -> Any:
+        k = body.get("k")
+        return self.engine.records_ask(str(self._need(body, "question")), at=body.get("at"), known=body.get("known"),
+                                       k=int(k) if k not in (None, "") else None)
+
+    def records_audit(self, query: dict[str, str], **_: Any) -> Any:
+        return {"problems": self.engine.records_audit(at=query.get("at"), known=query.get("known"))}
+
+    def records_alarms(self, query: dict[str, str], **_: Any) -> Any:
+        alarms = self.engine.alarms
+        out: dict[str, Any] = {"alarms": alarms.list(status=query.get("status") or None,
+                                                     check=query.get("check") or None,
+                                                     limit=self._int(query, "limit", 200, 5000)),
+                               "checks": alarms.stats()}
+        if query.get("check"):
+            out["precision"] = alarms.precision(query["check"])
+        return out
+
+    def records_settle(self, aid: str, body: dict[str, Any], **_: Any) -> Any:
+        return self.engine.alarms.settle(aid, str(self._need(body, "verdict")))
+
+    def _meta(self, body: dict[str, Any]) -> dict[str, Any]:
+        return {"source": str(body.get("source") or "http"), "note": str(body.get("note") or "")}
+
+    def records_link(self, body: dict[str, Any], **_: Any) -> Any:
+        attrs = body.get("attrs")
+        if attrs is not None and not isinstance(attrs, dict):
+            raise HttpError(400, "attrs is an object")
+        return self.engine.records.link(str(self._need(body, "rel")), str(self._need(body, "src")),
+                                        str(self._need(body, "dst")), valid_from=body.get("valid_from"),
+                                        valid_to=body.get("valid_to"), attrs=attrs, **self._meta(body))
+
+    def records_unlink(self, body: dict[str, Any], **_: Any) -> Any:
+        n = self.engine.records.unlink(str(self._need(body, "rel")), str(self._need(body, "src")),
+                                       str(self._need(body, "dst")), valid_to=body.get("valid_to"),
+                                       note=str(body.get("note") or ""))
+        return {"cut": n}
+
+    def records_import(self, body: dict[str, Any], **_: Any) -> Any:
+        lines = self._need(body, "lines")
+        if not (isinstance(lines, list) and all(isinstance(x, dict) for x in lines)):
+            raise HttpError(400, "lines is a list of operations ({op, …})")
+        return {"done": self.engine.records.load(lines)}
+
+    def records_find(self, query: dict[str, str], **_: Any) -> Any:
+        where = {k: v for k, v in query.items() if k not in ("type", "at", "known", "limit")}
+        rows = self.engine.records.find(query.get("type") or None, where=where or None, at=query.get("at"),
+                                        known=query.get("known"), limit=self._int(query, "limit", 200, 5000))
+        return {"records": rows}
+
+    def records_put(self, body: dict[str, Any], **_: Any) -> Any:
+        attrs = self._need(body, "attrs")
+        if not isinstance(attrs, dict):
+            raise HttpError(400, "attrs is an object of {attribute: value}")
+        return self.engine.records.put(str(self._need(body, "type")), attrs, id=body.get("id") or None,
+                                       valid_from=body.get("valid_from"), valid_to=body.get("valid_to"),
+                                       **self._meta(body))
+
+    def records_get(self, rid: str, query: dict[str, str], **_: Any) -> Any:
+        rec = self.engine.records
+        r = rec.get(rid, at=query.get("at"), known=query.get("known"))
+        if r is None:
+            raise HttpError(404, f"no record {rid!r} holds then")
+        return {"record": r, "links": rec.links(r["id"], at=query.get("at"), known=query.get("known")),
+                "stale": rec.stale(r, query.get("at"))}
+
+    def records_history(self, rid: str, **_: Any) -> Any:
+        return {"versions": self.engine.records.history(rid)}
+
+    def records_update(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
+        changes = self._need(body, "changes")
+        if not isinstance(changes, dict):
+            raise HttpError(400, "changes is an object of {attribute: value}")
+        return self.engine.records.update(rid, changes, valid_from=body.get("valid_from"),
+                                          valid_to=body.get("valid_to"), **self._meta(body))
+
+    def records_end(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
+        return {"cut": self.engine.records.end(rid, body.get("valid_to"), **self._meta(body))}
+
+    def records_retract(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
+        return {"retracted": self.engine.records.retract(rid, note=str(body.get("note") or ""))}
+
+    def records_confirm(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
+        return self.engine.records.confirm(rid, at=body.get("at"), source=str(body.get("source") or "http"))
 
     def trajectories(self, query: dict[str, str], **_: Any) -> Any:
         try:

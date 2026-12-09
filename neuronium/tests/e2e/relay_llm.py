@@ -130,7 +130,7 @@ def cmd_serve(a: argparse.Namespace) -> int:
 
 
 def cmd_start(a: argparse.Namespace) -> int:
-    folder, jobs = Path(a.folder), Path(a.folder) / "jobs"
+    jobs = Path(a.folder) / "jobs"
     jobs.mkdir(parents=True, exist_ok=True)
     for suffix in ("exit", "reported", "log"):
         (jobs / f"{a.name}.{suffix}").unlink(missing_ok=True)
