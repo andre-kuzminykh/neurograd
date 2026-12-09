@@ -33,6 +33,14 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 * **A skill edit is probed for injections only after its eval cases accept it.** The cheap scan of the new
   instruction still runs first; the probe pass, which costs a run per probe, is skipped for an edit the cases
   reject, and the gate's `security` says so ("not probed").
+* **The learner's gate takes up to 20 eval cases** (`learn.gate_cases`; it took 10). With a tenth of the cases
+  flaky, a harmful skill edit got through about one time in five on ten cases, and one in twenty-five on twenty
+  (`benchmarks/gate_sim.py`); the plug-in gate already took twenty.
+* **A skill search over 3,800 skills takes 108 ms instead of 586**, with the same rankings: the BM25 counts are kept
+  between searches and rebuilt only when a skill's text changes, and each text is split into words once.
+* **A vector search over a model's embeddings is 3.6 times faster** on Python 3.12 and later (a dot product in C;
+  0.3 s instead of 1.1 s over 80,000 vectors of 384 dimensions). The offline embedder's sparse vectors keep their
+  own loop.
 * **The tool loop shortens old tool outputs four at a time**, or all at once when the transcript is over
   `harness.context_tokens`: every rewrite of earlier text costs the prompt cache from that point on.
 
@@ -210,6 +218,51 @@ Found by the end-to-end journeys and by live runs with a real model answering:
 * **Skill names proposed by the model keep their words** (`count-file-lines-and-calc`).
 * **`doctor` calls the model and the embedder.** It sends one tiny request to each distinct role model and to the
   embedder, instead of reporting a configuration it never tried. `--no-call` checks only the configuration.
+
+Found by measuring against public benchmarks (the repository's `benchmarks/`, where the numbers are kept):
+
+* **The judge never saw what a follow-up query found.** Each round showed the judge the items gathered first, so
+  what the next round's queries found reached neither the judge nor the answer, and a round that added nothing
+  asked the judge the same question again: in a pilot of 30 questions, 24 requests repeated an earlier one word
+  for word. The judge now reads at most 12 items: those it said bear on the answer (a new `relevant` field in its
+  reply), then the new hits, with half the places kept for items it has not read. A round that brings nothing it
+  has not read ends the loop, and the answer is written from what the judge read. In the same pilot (ten
+  questions from each HippoRAG 2 set, a coding agent answering as the model), correct answers went from 6, 5 and 8
+  to 7, 9 and 9 of ten (MuSiQue, 2WikiMultiHopQA, HotpotQA), and no request repeated. Ten questions a set is a
+  pilot, not a measurement.
+* **An answer that found nothing could be reported as found.** `found` was false only for the exact sentence the
+  prompt suggests; a model that said in its own words that the memory holds nothing counted as an answer. Now an
+  answer whose first sentence says so, and cites nothing, is not found.
+* **The judge read passages cut at 900 characters.** Chunks run to 1,350 (1,200 and a 150-character overlap), so
+  an eighth of 2WikiMultiHopQA's passages lost their tail before anyone read them. A passage is now shown whole, up
+  to `ingest.chunk_chars` + `ingest.overlap` characters.
+* **Vectors took eight times the memory they need.** The cache held each vector as a list of Python floats: the
+  81,000 vectors of a 12,000-passage graph took 2.6 GB, and two benchmark runs were killed for lack of memory. They
+  are float32 arrays now; the 2WikiMultiHopQA run peaked at 432 MB instead of 2,075, and a vector search took
+  147 ms instead of 335.
+* **BM25 measured passages against entity names.** One set of statistics served every node type, so thousands of
+  two-word entity names made the average length 18 words where passages average 54, and diluted each word's
+  rarity. Searching passages scored 2 to 5 points of recall@5 below plain BM25 on the HippoRAG 2 question sets.
+  Each node type is now scored against its own statistics, which brings it level with plain BM25.
+* **Offline, the embedding channel voted as BM25's equal.** The hashing embedder knows words, not meanings, so a
+  passage that shared the question's common words could pass the only passage naming its rare one; fused as an
+  equal it cost 4 to 9 points of recall@5 against BM25 alone on the HippoRAG 2 question sets. Offline, its hits
+  now follow BM25's, adding only what BM25 missed (a run-together or misspelt word). With an embedding model the
+  two are still fused by reciprocal rank.
+* **The skill search's second seed was a weaker copy of the first.** It ranked every skill by word overlap with
+  the skill's own text, and fusing it with BM25 pulled the ranking below BM25's alone on ToolRet (nDCG@10 0.408
+  against 0.458 on its `customized` tasks). The second seed is now the tasks a skill has already solved, matched by
+  instruction as the selector matches them; a skill that has solved nothing gets no vote there. nDCG@10 is 0.456
+  on `customized`, where the change was chosen, and 0.259 instead of 0.233 on `code`, held out.
+* **The tool shortlist ranked by plain word overlap**, divided by the square root of a description's length, so a
+  long description naming the request's rare words lost to a short one sharing a common word. It is BM25 now. On
+  TaskBench's held-out requests, the twelve tools offered include every tool a request needs for 85%, 78% and 81%
+  of them (daily life, Hugging Face, multimedia), against 82%, 72% and 76%.
+* **Ingesting a folder took time quadratic in its size**: after each file, a pass looked for nodes without a
+  vector across the whole graph. The folder is embedded once, at the end.
+* **Every vector search looked for missing vectors and measured every stored vector again**, even when nothing
+  had been written since the last search: a hybrid search on 2WikiMultiHopQA's passages took 0.225 s instead of
+  0.059 s. Both are now done once per graph version.
 
 ### Added
 

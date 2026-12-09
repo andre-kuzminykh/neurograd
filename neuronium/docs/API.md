@@ -289,7 +289,9 @@ anything but reads and internal memory) and every `human` op wait in it.
 | `POST /v1/skills/{name}/io` | `{inputs?: {name: type}, output?, requires?: [skill…]}` → `{name, io, needs}`: what the skill takes and gives, and which skills it needs first (stored as `requires` links). A model's plan that calls the skill without an input it declares goes back to the planner. 400 for an unknown required skill |
 
 **Search.** Three rankers are fused by reciprocal rank: BM25 over each skill's name, description, doc, solved tasks
-and acceptance items; the fit the selector uses; and dense similarity when an embedding model is configured. Then
+and acceptance items; how well a task the skill already solved fits this one, matched as the selector matches them
+(`solved`; a skill that has solved nothing gets no vote); and dense similarity when an embedding model is
+configured. Then
 personalized PageRank over the skill graph's links (`uses`, `requires`, `co_used`, and weakly `derived_from`) adds
 what the best hits need or run with.
 

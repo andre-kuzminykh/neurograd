@@ -26,8 +26,8 @@ from typing import TYPE_CHECKING, Any
 
 from .. import prompts
 from ..data.rag import NOT_FOUND_EN, NOT_FOUND_RU, _SENT, ground, is_russian
-from ..skills.rag import bm25, ppr
-from ..util import clip, stems
+from ..skills.rag import ppr
+from ..util import bm25, clip, stems
 from .schema import Schema, instant, parse_number, show
 
 if TYPE_CHECKING:  # pragma: no cover

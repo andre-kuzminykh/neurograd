@@ -84,8 +84,10 @@ class Engine:
         self.graph = DataGraph(self.store, self.embedder)
         floor = cfg["embeddings"].get("min_similarity")
         self.search = Search(self.graph, self.embedder, min_similarity=None if floor in (None, "") else float(floor))
+        ingest = cfg.get("ingest") or {}
         self.rag = GraphRAG(self.graph, self.search,
-                            tuple((cfg.get("memory") or {}).get("rag_types") or ("chunk", "note")))
+                            tuple((cfg.get("memory") or {}).get("rag_types") or ("chunk", "note")),
+                            passage_chars=int(ingest.get("chunk_chars", 1200)) + int(ingest.get("overlap", 150)))
         self.ingestor = Ingestor(self.graph, cfg.get("ingest"))
         # typed business records over an ER schema, projected into the data graph
         rec = cfg.get("records") or {}

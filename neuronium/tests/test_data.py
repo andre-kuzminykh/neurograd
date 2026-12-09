@@ -94,6 +94,181 @@ def test_ingest_folder_confined_and_reported(engine, tmp_path) -> None:
     assert engine.ingest(folder)["unchanged"] == 1
 
 
+def _scans(engine) -> list[str]:
+    """Count the graph-wide scans for nodes without a vector, the cost that grew with the graph."""
+    seen: list[str] = []
+    query = engine.store.query
+
+    def counting(sql, params=()):
+        if "LEFT JOIN kg_vectors" in sql:
+            seen.append(sql)
+        return query(sql, params)
+
+    engine.store.query = counting
+    return seen
+
+
+def test_ingesting_a_folder_embeds_once_not_after_every_file(engine, tmp_path) -> None:
+    """Regression (benchmarks): every file of a folder ended with a scan of the whole graph for nodes without a
+    vector, so ingesting N files cost O(N²): 3,000 Wikipedia passages took 40 s, against 22 s embedded once.
+    The folder is now embedded once at the end, and every node still gets its vector."""
+    folder = tmp_path / "many"
+    folder.mkdir()
+    for i in range(6):
+        (folder / f"f{i}.md").write_text(f"Project P{i} is led by Person Number{i} in Town{i}.")
+    scans = _scans(engine)
+    rep = engine.ingest(folder)
+    assert rep["files"] == 6 and rep["embedded"] > 0
+    assert len(scans) == 1
+    missing = engine.store.one("SELECT COUNT(*) AS n FROM kg_nodes n LEFT JOIN kg_vectors v ON v.id=n.id "
+                               "WHERE v.id IS NULL")
+    assert missing["n"] == 0
+    assert engine.search.vector("Project P3 Town3", 3)  # what was ingested is searchable by its vectors
+
+
+def test_a_search_does_not_rescan_an_unchanged_graph_for_missing_vectors(engine) -> None:
+    """Regression (benchmarks): each vector search first scanned the whole graph for nodes without a vector,
+    even when nothing had been written since the last pass. Now a pass is skipped until the graph changes."""
+    engine.ingest(text=DOC, source="acme.txt")
+    scans = _scans(engine)
+    for _ in range(3):
+        engine.search.hybrid("Acme Corp founder", k=3)
+    assert scans == []
+    engine.remember("The deploy window is Tuesday 14:00 UTC.")  # a write: the next pass must look again
+    assert len(scans) == 1
+    assert engine.search.hybrid("deploy window", k=3, types=("note",))[0]["type"] == "note"
+
+
+def test_a_search_measures_each_stored_vector_once_per_graph_version(engine, monkeypatch) -> None:
+    """Regression (benchmarks): every vector query computed the length of every stored vector again, which made
+    a hybrid search on 2WikiMultiHopQA's passages 3.8 times slower than with the lengths kept (0.225 s against
+    0.059 s per query, the same hits). The lengths are now measured when the vectors are read."""
+    import math
+
+    import neuronium.data.graph as graph_module
+    import neuronium.data.search as search_module
+
+    engine.ingest(text=DOC, source="acme.txt")
+    lengths = {"graph": 0, "search": 0}  # square roots taken where the vectors are read, and per query
+
+    def counting(where: str):
+        class Counting:
+            def __getattr__(self, name):
+                return getattr(math, name)
+
+            @staticmethod
+            def sqrt(x):
+                lengths[where] += 1
+                return math.sqrt(x)
+
+        return Counting()
+
+    monkeypatch.setattr(graph_module, "math", counting("graph"), raising=False)
+    monkeypatch.setattr(search_module, "math", counting("search"))
+    first = engine.search.hybrid("Acme Corp founder", k=3)
+    stored = len(engine.graph.vectors()[0])
+    for _ in range(3):
+        assert engine.search.hybrid("Acme Corp founder", k=3) == first
+    assert stored and lengths == {"graph": stored, "search": 4}  # each vector once; each query its own length
+    engine.remember("The deploy window is Tuesday 14:00 UTC.")
+    engine.search.hybrid("deploy window", k=3)
+    engine.search.hybrid("deploy window", k=3)
+    now = len(engine.graph.vectors()[0])
+    assert now > stored and lengths == {"graph": stored + now, "search": 6}  # a new version: read and measured once
+
+
+def test_the_vector_cache_keeps_four_bytes_a_number(engine) -> None:
+    """Regression (benchmarks): the cache held each vector as a list of Python floats, 32 bytes a number, so the
+    81,000 vectors of a 12,000-passage graph took 2.6 GB and two retrieval runs were killed for lack of memory.
+    It holds float32 arrays now, 4 bytes a number — and a vector search runs faster for it."""
+    import sys
+
+    engine.ingest(text=DOC, source="acme.txt")
+    _, vecs = engine.graph.vectors()
+    assert vecs and all(sys.getsizeof(v) < 5 * len(v) + 128 for v in vecs)  # a list: 8 bytes of pointer alone
+    assert engine.search.vector("Who founded Acme Corp?")  # and they still answer a query
+
+
+def _passages(engine, words: list[str]) -> None:
+    """Ten passages of six words each: the first holds ``alpha``, the next three ``beta``."""
+    filler = ["river", "stone", "lamp", "cloud", "field", "glass", "paper", "tower", "music", "garden"]
+    for i in range(10):
+        word = "alpha" if i == 0 else "beta" if i <= 3 else filler[i]
+        text = " ".join([word] + words[:5])
+        engine.graph.upsert("chunk", f"page #{i + 1}", key=f"chunk:page#{i}", text=text, source="pages.txt")
+
+
+def test_a_passage_scores_the_same_however_many_entities_the_graph_holds(engine) -> None:
+    """Regression (benchmarks): BM25 kept one set of statistics for every node type, so the thousands of short
+    entity names shrank the average length a passage was measured against (18 words, where passages average 54
+    on MuSiQue) and diluted each word's rarity. Searching passages scored 2 to 5 points of recall@5 below plain
+    BM25 on the HippoRAG 2 sets (dev fifth). Each type is now scored against its own statistics."""
+    _passages(engine, ["one", "two", "three", "four", "five"])
+    before = engine.search.bm25("alpha beta", 10, types=("chunk",))
+    for i in range(40):  # entity names that never mention the query's words
+        engine.graph.upsert("concept", f"Delta {i}", key=f"ent:delta {i}")
+    assert engine.search.bm25("alpha beta", 10, types=("chunk",)) == before
+
+
+def test_a_word_many_entity_names_share_still_singles_out_the_passage_that_has_it(engine) -> None:
+    """Regression (benchmarks): one set of statistics for every node type made a word that thirty entity names
+    share look common, though a single passage holds it, and the passages with a commoner word ranked first."""
+    _passages(engine, ["one", "two", "three", "four", "five"])
+    for i in range(30):
+        engine.graph.upsert("concept", f"Alpha {i}", key=f"ent:alpha {i}")
+    top = engine.search.bm25("alpha beta", 4, types=("chunk",))
+    assert engine.graph.node(top[0][0])["name"] == "page #1"  # alpha: one passage in ten; beta: three
+
+
+def test_a_dense_query_ranks_the_vectors_by_cosine(engine) -> None:
+    """A model's embeddings are dense: the search takes their dot product in C where Python has it (3.12 and
+    later), and ranks exactly as the cosine does."""
+    import zlib
+
+    from neuronium.models.embed import cosine
+
+    class Dense:
+        name, offline, dim = "dense-test", False, 32
+
+        def embed(self, texts):
+            return [[((zlib.crc32(t.encode()) >> (i % 24)) % 97 + 1) / 97 for i in range(self.dim)] for t in texts]
+
+    engine.graph.embedder = engine.search.embedder = Dense()
+    engine.search.min_similarity = 0.0
+    engine.ingest(text=DOC, source="acme.txt")
+    engine.remember("The deploy window is Tuesday 14:00 UTC.")
+    ids, vecs = engine.graph.vectors()
+    q = Dense().embed(["Who founded Acme Corp?"])[0]
+    expected = sorted(((nid, cosine(q, v)) for nid, v in zip(ids, vecs)), key=lambda x: (-x[1], x[0]))[:5]
+    got = engine.search.vector("Who founded Acme Corp?", 5)
+    assert [nid for nid, _ in got] == [nid for nid, _ in expected]
+    assert all(abs(a - b) < 1e-9 for (_, a), (_, b) in zip(got, expected))
+
+
+NOTES = ["Zephyr is the codename of the new billing service.",
+         "The billing service team keeps the billing service schedule and the service runbook.",
+         "Billing service schedule: the billing service runbook and the service team.",
+         "Weekly schedule: the team plans the work for the service desk.",
+         "Lunch menu for the office: soup, bread and tea.",
+         "The parking garage closes at nine in the evening."]
+
+
+def test_offline_the_vectors_add_to_what_bm25_found_and_do_not_reorder_it(engine) -> None:
+    """Regression (benchmarks): the offline embedder knows words, not meanings, yet it voted as BM25's equal, so a
+    passage that shared the query's common words passed the only passage naming the rare one. On the HippoRAG 2
+    question sets this cost 4 to 9 points of recall@5 against BM25 alone. Offline, the vectors now add only what
+    BM25 missed, after BM25's hits."""
+    for i, text in enumerate(NOTES):
+        engine.graph.upsert("chunk", f"note #{i + 1}", key=f"chunk:note#{i}", text=text, source="notes.txt")
+    query = "zephyr billing service schedule"
+    lexical = [nid for nid, _ in engine.search.bm25(query, 12, ("chunk",))]
+    hits = engine.search.hybrid(query, k=4, types=("chunk",))
+    assert [h["id"] for h in hits] == lexical[:4]
+    assert hits[0]["name"] == "note #1" and hits[0]["via"] == "bm25+vector"
+    rescued = engine.search.hybrid("parkinggarage", k=3, types=("chunk",))  # a run-together word BM25 cannot see
+    assert [(h["name"], h["via"]) for h in rescued] == [("note #6", "vector")]
+
+
 def test_hybrid_search_and_rrf(engine) -> None:
     engine.ingest(text=DOC, source="acme.txt")
     engine.remember("The deploy window is Tuesday 14:00 UTC.")
@@ -180,10 +355,12 @@ def test_the_answer_keeps_the_source_passage_among_its_evidence(make_engine) -> 
     """Regression (live run): asked who founded Acme Logistics, GraphRAG gathered nine items and kept the eight
     most similar to the question. Entity descriptions, short and full of the question's words, outranked the
     document's own passage, so the answer cited what the model had written at extraction instead of the source.
-    Passages from documents now come first; descriptions fill the slots that are left."""
+    Passages from documents now come first; descriptions fill the slots that are left. (The answer now reads what
+    the judge read, up to twelve items, chosen by the same rule.)"""
     from neuronium.data.graph import norm
 
-    e, _ = make_engine({"rag.plan": {"queries": ["Acme Logistics founder", "Jane Roe company"]},
+    e, _ = make_engine({"rag.plan": {"queries": ["Acme Logistics founder", "Roe family holdings and ventures",
+                                                 "Acme fleet trucks and board"]},
                         "rag.judge": {"sufficient": True, "missing": "", "next_queries": []},
                         "rag.answer": "Jane Roe founded Acme Logistics [1]."})
     e.ingest(text="Acme Logistics was founded by Jane Roe in 2011 in Rotterdam. The company plans delivery routes "
@@ -193,14 +370,132 @@ def test_the_answer_keeps_the_source_passage_among_its_evidence(make_engine) -> 
                        ("Acme Founders Club", "organization"), ("Acme Logistics founding", "event"),
                        ("Logistics founders", "concept"), ("Roe family", "organization"), ("Acme fleet", "product"),
                        ("Founded companies", "concept"), ("Roe holdings", "organization"),
-                       ("Acme Logistics board", "organization"), ("Jane Roe biography", "concept")]:
+                       ("Acme Logistics board", "organization"), ("Jane Roe biography", "concept"),
+                       ("Acme Logistics trucks", "product"), ("Roe ventures", "organization"),
+                       ("Acme Logistics founding year", "event"), ("Founders of logistics firms", "concept")]:
         e.graph.upsert(kind, name, key=f"ent:{norm(name)}",
                        text=f"{name}: tied to who founded Acme Logistics (Jane Roe founded Acme Logistics).")
     res = e.ask("Who founded Acme Logistics?")
-    assert len(res["evidence"]) == 8
+    assert len(res["evidence"]) == 12  # a full view: more items than places
     assert any(ev["source"] == "doc.md" for ev in res["evidence"]), [ev["name"] for ev in res["evidence"]]
     assert res["evidence"][0]["source"] == "doc.md"  # the document's own words, first
     assert sum(1 for ev in res["evidence"] if ev["type"] != "chunk") >= 2  # descriptions still fill the rest
+
+def _bridge_corpus(e) -> None:
+    """Fourteen reports on Acme Corp that share the question's words, the passage that names its supplier, and the
+    passage that says who started the supplier, which shares none of them: the bridge a two-hop answer needs."""
+    for i in range(14):
+        e.ingest(text=f"Acme Corp report {i}: the founders of Acme Corp met the supplier board in {2000 + i}.",
+                 source=f"report-{i}.txt")
+    e.ingest(text="Beta Ltd supplies Acme Corp with machine parts.", source="supply.txt")
+    e.ingest(text="John Smith started Beta Ltd in 1990 in Leeds.", source="beta.txt")
+
+
+def _prompts(model, purpose: str) -> list[str]:
+    return [c.messages[-1].content for c in model.calls if c.purpose == purpose]
+
+
+def test_the_judge_sees_what_a_follow_up_query_found(make_engine) -> None:
+    """Regression (QA pilot, MuSiQue): the judge was shown the first twelve items gathered, so the hits of its own
+    follow-up queries, gathered after the first round's dozens, never reached it: seven questions in ten had the
+    judge read the same twelve passages two or three times in a row. Each round now shows it that round's hits."""
+    e, model = make_engine({
+        "rag.plan": {"queries": ["Acme Corp supplier", "Acme Corp board 2001 2003 2004 2007",
+                                 "Acme Corp board 2009 2011 2013"]},
+        "rag.judge": [{"sufficient": False, "missing": "who started Beta Ltd", "next_queries": ["Beta Ltd started"]},
+                      {"sufficient": True, "missing": "", "next_queries": []}],
+        "rag.answer": "John Smith [1]."})
+    _bridge_corpus(e)
+    res = e.ask("Who founded the supplier of Acme Corp?")
+    first = next(ev["data"] for ev in e.events.of_tree(res["run_id"]) if ev["type"] == "rag.round")
+    judged = _prompts(model, "rag.judge")
+    assert first["total"] > 12  # more than the judge sees at once, as in the pilot
+    assert len(judged) == 2 and "John Smith" not in judged[0]
+    assert "John Smith started Beta Ltd" in judged[1]
+
+
+def test_the_answer_is_written_from_the_evidence_the_judge_saw(make_engine) -> None:
+    """Regression (QA pilot, 2WikiMultihopQA): the judge read the passage that settled the question and said the
+    evidence sufficed, but the answer got eight items chosen again by word overlap with the question. A bridge
+    passage shares few of its words, so it was dropped and the answer said the fact was not found. The answer now
+    gets what the judge saw."""
+    e, model = make_engine({
+        "rag.plan": {"queries": ["Beta Ltd started"]},
+        "rag.judge": {"sufficient": True, "missing": "", "next_queries": []},
+        "rag.answer": "John Smith [1]."})
+    _bridge_corpus(e)
+    e.ask("Who founded the supplier of Acme Corp?")
+    assert "John Smith started Beta Ltd" in _prompts(model, "rag.judge")[0]
+    assert "John Smith started Beta Ltd" in _prompts(model, "rag.answer")[0]
+
+
+def test_what_the_judge_relies_on_stays_in_view(make_engine) -> None:
+    """The judge names the items it relies on: they stay in view while the next round's hits come in, and the
+    answer gets them first."""
+    import re
+
+    def judge(request) -> dict:
+        items = dict(re.findall(r"^\[(\d+)\] \([^)]*\)\n(.*)$", request.messages[-1].content, re.M))
+        supply = [int(n) for n, body in items.items() if "supplies Acme" in body]
+        started = [int(n) for n, body in items.items() if "John Smith started" in body]
+        if not started:
+            return {"sufficient": False, "relevant": supply, "missing": "who started Beta Ltd",
+                    "next_queries": ["Beta Ltd started"]}
+        return {"sufficient": True, "relevant": supply + started, "missing": "", "next_queries": []}
+
+    e, model = make_engine({"rag.plan": {"queries": ["who supplies Acme Corp"]}, "rag.judge": judge,
+                            "rag.answer": "Beta Ltd [1] was started by John Smith [2]."})
+    _bridge_corpus(e)
+    res = e.ask("Who founded the supplier of Acme Corp?")
+    judged = _prompts(model, "rag.judge")
+    assert len(judged) == 2 and all("Beta Ltd supplies Acme Corp" in j for j in judged)
+    assert [ev["source"] for ev in res["evidence"][:2]] == ["supply.txt", "beta.txt"]
+
+
+def test_a_round_with_nothing_new_to_show_does_not_ask_the_judge_again(make_engine) -> None:
+    """Regression (QA pilot): 24 of 56 judge calls repeated the previous judge prompt word for word. A round whose
+    hits the judge has all seen ends the loop instead of asking it again."""
+    e, model = make_engine({
+        "rag.plan": {"queries": []},
+        "rag.judge": {"sufficient": False, "missing": "more", "next_queries": ["Acme Corp Lisbon"]},
+        "rag.answer": "It was not found in memory."})
+    e.ingest(text=DOC, source="acme.txt")
+    e.ask("Who founded Acme Corp?")
+    assert model.purposes().count("rag.judge") == 1
+
+
+def test_the_judge_reads_a_passage_to_its_end(make_engine) -> None:
+    """Regression (QA pilot, 2WikiMultihopQA): ingestion cuts passages of up to 1,200 characters plus a 150-character
+    overlap, but the judge and the answer were shown each item cut at 900 — an eighth of the passages lost their
+    tail, and a director's birthplace stayed out of sight for three rounds. A passage is now shown whole."""
+    e, model = make_engine({"rag.plan": {"queries": []},
+                            "rag.judge": {"sufficient": True, "missing": "", "next_queries": []},
+                            "rag.answer": "Mary Major [1]."})
+    filler = " ".join(f"In {1900 + i} the Acme Corp mill on the river added a new loom and a second shift."
+                      for i in range(12))
+    e.ingest(text=filler + " Acme Corp was founded by Mary Major.", source="mill.txt")
+    e.ask("Who founded Acme Corp?")
+    judged, answered = _prompts(model, "rag.judge")[0], _prompts(model, "rag.answer")[0]
+    assert len(filler) > 900 and "founded by Mary Major" in judged and "founded by Mary Major" in answered
+
+
+def test_a_model_answer_that_found_nothing_is_reported_as_not_found(make_engine) -> None:
+    """Regression (QA pilot, 2WikiMultihopQA): five answers opened by saying the answer was not found in memory,
+    as the answer prompt asks, then cited what they did find on the way — yet the result said found: only the
+    engine's own canned sentence counted. An answer whose first sentence says so, citing nothing, is not found;
+    one that opens with a cited fact and names a missing detail later answered the question."""
+    from neuronium.data.rag import said_not_found
+
+    e, _ = make_engine({"rag.plan": {"queries": []},
+                        "rag.judge": {"sufficient": True, "missing": "", "next_queries": []},
+                        "rag.answer": "Who founded it was not found in memory. Acme Corp is based in Lisbon [1]."})
+    e.ingest(text=DOC, source="acme.txt")
+    res = e.ask("Who founded Acme Corp?")
+    assert res["found"] is False
+    assert said_not_found("В памяти не найдено, кто основал компанию.")
+    assert not said_not_found("Jane Roe founded Acme Corp [1]; when it moved was not found in memory.")
+    assert not said_not_found("Jane Roe founded Acme Corp [1]. Its revenue was not found in memory.")
+
 
 def test_grounding_counts_cited_sentences() -> None:
     answer = ("Acme Corp was founded by Jane Roe [1]. The company quietly doubled revenue last year. "

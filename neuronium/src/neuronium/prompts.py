@@ -243,8 +243,8 @@ def rag_plan(question: str) -> str:
 
 def rag_judge(question: str, evidence: str) -> str:
     return (f"Question:\n{question}\n\nEvidence found so far:\n{evidence}\n\nIs this evidence sufficient to answer "
-            "fully and correctly? Return ONLY JSON: {\"sufficient\": true|false, \"missing\": \"what is missing\", "
-            "\"next_queries\": [\"query\", ...]}.")
+            "fully and correctly? Return ONLY JSON: {\"sufficient\": true|false, \"relevant\": [numbers of the items "
+            "that bear on the answer], \"missing\": \"what is missing\", \"next_queries\": [\"query\", ...]}.")
 
 
 def rag_answer(question: str, evidence: str) -> tuple[str, str]:

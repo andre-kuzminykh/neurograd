@@ -298,7 +298,9 @@ class Learner:
         current = e.skills.get(pay["skill"])
         must = list((current.stats.get("must_pass") or []) if current else [])
         cases.sort(key=lambda c: c.get("id") not in must)
-        admission = cases[:max(10, len(must))]
+        # as many cases as the plug-in gate takes: with ten, a tenth of them flaky, a harmful edit got through
+        # about one time in five; with twenty, one in twenty-five (benchmarks/gate_sim.py)
+        admission = cases[:max(int(self.cfg.get("gate_cases", 20)), len(must))]
         if not admission or str(self.cfg.get("gate", "eval")) != "eval":
             if policy == "manual":
                 return "pending", "no eval cases to validate on; waiting for a person", {}

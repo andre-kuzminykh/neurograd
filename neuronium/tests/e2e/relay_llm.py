@@ -72,8 +72,8 @@ def write(path: Path, text: str) -> None:
     tmp.replace(path)  # atomic: the other side never reads half a file
 
 
-def render(req: dict[str, Any]) -> str:
-    """The request as the model sees it, plus how to reply."""
+def render(req: dict[str, Any], folder: Path | str = "Q") -> str:
+    """The request as the model sees it, plus how to reply (to the queue ``folder``)."""
     wants_json = req["json"] or req["purpose"] in JSON_PURPOSES
     out = [f"=== request {req['id']} · {req['api']} · model label {req['model']!r} · "
            f"purpose (guessed from the prompt): {req['purpose']}" + (" · reply with ONE JSON object only"
@@ -92,7 +92,7 @@ def render(req: dict[str, Any]) -> str:
             params = (spec.get("parameters") or {}).get("properties") or {}
             args = ", ".join(f"{k}: {(v or {}).get('type', 'any')}" for k, v in params.items())
             out.append(f"- {spec['name']}({args}) — {spec.get('description', '')}")
-    out.append(f"=== answer: python tests/e2e/relay_llm.py answer Q {req['id']} <<'EOF' ... EOF ===")
+    out.append(f"=== answer: python tests/e2e/relay_llm.py answer {folder} {req['id']} <<'EOF' ... EOF ===")
     return "\n".join(out)
 
 
@@ -155,7 +155,7 @@ def cmd_next(a: argparse.Namespace) -> int:
     while True:
         waiting = pending(folder)
         if waiting:
-            print(render(waiting[0]))
+            print(render(waiting[0], folder))
             if len(waiting) > 1:
                 print(f"({len(waiting) - 1} more request(s) waiting after this one)")
             return 0

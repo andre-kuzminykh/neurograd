@@ -10,11 +10,12 @@ without a model. It is computed by local forward push, so its cost follows the n
 from __future__ import annotations
 
 import json
+import math
 import threading
 from collections import defaultdict
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
-from ..models.embed import pack, unpack
+from ..models.embed import floats, pack
 from ..store import Store, loads
 from ..util import _stem, clip, new_id, now, short_hash, tokenize
 
@@ -35,7 +36,8 @@ class DataGraph:
         self._lock = threading.Lock()
         self._dirty = False
         self._adj: tuple[int, dict[str, list[tuple[str, float]]]] | None = None
-        self._vec: tuple[int, list[str], list[list[float]]] | None = None
+        self._vec: tuple[int, list[str], list[Sequence[float]], list[float]] | None = None
+        self._embedded: tuple[int, str] | None = None  # (graph version, embedder) after the last complete pass
 
     # -- versioning (cache invalidation across processes) --------------------------------------------
     def flush(self) -> int:
@@ -205,6 +207,8 @@ class DataGraph:
         if self.embedder is None:
             return 0
         ident = self.embedder_id()
+        if self._embedded == (self.version(), ident):  # nothing was written since the last complete pass
+            return 0
         if self.store.get_meta("embedder") != ident:
             with self.store.transaction() as db:
                 db.db.execute("DELETE FROM kg_vectors")
@@ -223,18 +227,28 @@ class DataGraph:
             done += len(part)
         if done:
             self._dirty = True
+        # a search calls this before every vector query: without the mark, each query scanned the whole graph for
+        # nodes without a vector. version() publishes this pass's own writes, so the mark is the version after them
+        self._embedded = (self.version(), ident)
         return done
 
-    def vectors(self) -> tuple[list[str], list[list[float]]]:
+    def vectors(self) -> tuple[list[str], list[Sequence[float]]]:
+        ids, vecs, _ = self.vector_index()
+        return ids, vecs
+
+    def vector_index(self) -> tuple[list[str], list[Sequence[float]], list[float]]:
+        """The stored vectors with their ids and lengths (never 0), read and measured once per graph version: a
+        search measured every stored vector's length on every query. Held as float32 arrays (see ``floats``)."""
         version = self.version()
         cached = self._vec
         if cached and cached[0] == version:
-            return cached[1], cached[2]
+            return cached[1], cached[2], cached[3]
         rows = self.store.query("SELECT id, vec FROM kg_vectors")
         ids = [r["id"] for r in rows]
-        vecs = [unpack(r["vec"]) for r in rows]
-        self._vec = (version, ids, vecs)
-        return ids, vecs
+        vecs = [floats(r["vec"]) for r in rows]
+        norms = [math.sqrt(sum(x * x for x in v)) or 1.0 for v in vecs]
+        self._vec = (version, ids, vecs, norms)
+        return ids, vecs, norms
 
     # -- walking: personalized PageRank -------------------------------------------------------------------
     def adjacency(self) -> dict[str, list[tuple[str, float]]]:

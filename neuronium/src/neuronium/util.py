@@ -9,12 +9,13 @@ import json
 import math
 import re
 import uuid
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
 __all__ = [
     "new_id", "now", "canonical_json", "short_hash", "extract_json", "tokenize", "token_set",
-    "similarity", "estimate_tokens", "clip", "head_tail", "slugify", "as_text",
+    "similarity", "bm25", "BM25Index", "estimate_tokens", "clip", "head_tail", "slugify", "as_text",
 ]
 
 
@@ -170,6 +171,40 @@ def similarity(a: str, b: str) -> float:
     if not sa or not sb:
         return 0.0
     return len(sa & sb) / math.sqrt(len(sa) * len(sb))
+
+
+class BM25Index:
+    """Okapi BM25 over documents (lists of :func:`stems`), counted once and asked many times: a query touches only
+    the documents that hold its terms. Scores equal :func:`bm25`'s to the bit."""
+
+    def __init__(self, docs: list[list[str]], k1: float = 1.2, b: float = 0.75) -> None:
+        self.n, self.k1, self.b = len(docs), k1, b
+        self.lens = [len(d) for d in docs]
+        self.avgdl = (sum(self.lens) / self.n or 1.0) if self.n else 1.0
+        self.postings: dict[str, list[tuple[int, int]]] = {}
+        for i, d in enumerate(docs):
+            for t, f in Counter(d).items():
+                self.postings.setdefault(t, []).append((i, f))
+
+    def scores(self, query: list[str]) -> list[float]:
+        out = [0.0] * self.n
+        k1, b, avgdl, lens = self.k1, self.b, self.avgdl, self.lens
+        for t in set(query):
+            hits = self.postings.get(t)
+            if not hits:
+                continue
+            idf = math.log(1 + (self.n - len(hits) + 0.5) / (len(hits) + 0.5))
+            for i, f in hits:
+                out[i] += idf * f * (k1 + 1) / (f + k1 * (1 - b + b * lens[i] / avgdl))
+        return out
+
+
+def bm25(query: list[str], docs: list[list[str]], k1: float = 1.2, b: float = 0.75) -> list[float]:
+    """Okapi BM25 of each document (a list of :func:`stems`) for the query terms; :class:`BM25Index` keeps the
+    counts for a list asked again."""
+    if not docs or not query:
+        return [0.0] * len(docs)
+    return BM25Index(docs, k1, b).scores(query)
 
 
 def estimate_tokens(text: str) -> int:

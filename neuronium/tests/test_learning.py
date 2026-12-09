@@ -106,6 +106,23 @@ def test_the_gate_accepts_an_edit_that_holds_the_evals(make_engine) -> None:
     assert edit["status"] == "applied" and edit["reason"].startswith("validated")
 
 
+@pytest.mark.parametrize("config,expected", [(None, 20), ({"gate_cases": 12}, 12)])
+def test_the_learners_gate_takes_as_many_cases_as_the_plugin_gate(make_engine, config, expected) -> None:
+    """Regression: the learner judged a skill edit on at most ten eval cases, however many the skill had. In a
+    simulation with the real comparison (benchmarks/gate_sim.py), ten cases of which a tenth are flaky let a
+    harmful edit through about one time in five, twenty about one in twenty-five. It now takes
+    ``learn.gate_cases`` cases, the plug-in gate's setting (20)."""
+    e, model = make_engine(LEARN_SCRIPT, {"learn": {**NO_EXPLORE["learn"], **(config or {})}})
+    e.run("apples, pears, plums")
+    for i in range(25):
+        e.evals.add_case("lists", {"task": f"kiwis, figs, item {i}", "skill": "describe-list",
+                                   "checks": [{"type": "contains", "value": "Combine"}]})
+    r2 = e.run("apples, pears, plums")
+    fb = e.feedback(r2.run_id, "-", comment="List is not numbered")
+    edit = next(p for p in fb["learn"]["proposals"] if p["kind"] == "skill_edit")
+    assert e.learner.get(edit["id"])["gate"]["cases"] == expected
+
+
 def test_both_arms_of_a_skill_edits_gate_run_the_same_way(make_engine) -> None:
     """Regression: the gate ran the current version through the whole solve (lessons, the verifier, a refinement
     after a failed check) and the candidate as a bare graph, so it compared a method plus a harness with a bare

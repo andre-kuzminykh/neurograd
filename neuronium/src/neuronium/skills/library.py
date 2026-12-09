@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,7 +26,7 @@ from typing import Any, Iterable
 
 from ..stats import trust
 from ..store import Store, loads
-from ..util import clip, now, similarity, slugify, tokenize
+from ..util import clip, now, similarity, slugify, token_set, tokenize
 from .ir import SkillGraph
 
 STATUS_WEIGHT = {"confirmed": 1.0, "provisional": 0.85, "retired": 0.0}
@@ -109,6 +110,7 @@ class SkillLibrary:
         self.promote_target = promote_target
         self.retire_after = retire_after
         self.embedder = embedder
+        self._words: dict[str, set[str]] = {}  # text → its stemmed words, for the texts the last match asked about
 
     # -- reading ----------------------------------------------------------------------------------------
     def get(self, name: str, version: int | None = None) -> Skill | None:
@@ -163,21 +165,40 @@ class SkillLibrary:
         Lexical: the best of the skill's text and the tasks it solved (by instruction when both carry their input
         inline). With an embedding model, relevance blends in the dense similarity but never falls below the
         lexical one."""
+        return self.fits(task, cands)[0]
+
+    def fits(self, task: str, cands: list[Skill]
+             ) -> tuple[list[tuple[float, float, float | None]], list[float]]:
+        """:meth:`relevances`, and how well the tasks each candidate already solved fit ``task`` (0 for a skill
+        that has solved none), in one pass. Each text's words are kept for the next call, so a library asked
+        again tokenizes only what changed: tokenizing every skill on every query was nine tenths of a search."""
         texts = [f"{s.name.replace('-', ' ')} {s.description} {clip(s.doc, 400)}" for s in cands]
-        head = instruction(task)
+        words = self._word_sets(texts + [ex for s in cands for ex in s.stats.get("examples") or []])
+        head, mine = instruction(task), token_set(task)
+
+        def overlap(text: str) -> float:  # util.similarity, with the task's words counted once
+            other = words[text]
+            return len(mine & other) / math.sqrt(len(mine) * len(other)) if mine and other else 0.0
 
         def fit(example: str) -> float:  # two "instruction: input" tasks are alike when their instructions are
             other = instruction(example) if head else ""
-            return same_instruction(head, other) if other else similarity(task, example)
+            return same_instruction(head, other) if other else overlap(example)
 
-        lex = [max([similarity(task, t)] + [fit(ex) for ex in s.stats.get("examples") or []])
-               for s, t in zip(cands, texts)]
+        solved = [max([fit(ex) for ex in s.stats.get("examples") or []], default=0.0) for s in cands]
+        lex = [max(overlap(t), sv) for t, sv in zip(texts, solved)]
         if self.embedder is None or not cands:
-            return [(lx, lx, None) for lx in lex]
+            return [(lx, lx, None) for lx in lex], solved
         vecs = self.embedder.embed([task] + texts)
         q = vecs[0]
         sem = [max(0.0, sum(a * b for a, b in zip(q, v))) for v in vecs[1:]]
-        return [(max(lx, 0.6 * lx + 0.4 * sm), lx, sm) for lx, sm in zip(lex, sem)]
+        return [(max(lx, 0.6 * lx + 0.4 * sm), lx, sm) for lx, sm in zip(lex, sem)], solved
+
+    def _word_sets(self, texts: list[str]) -> dict[str, set[str]]:
+        """The stemmed words of ``texts``: those of the texts asked about last time are reused, the rest are
+        tokenized. Only this call's texts are kept, so the store never outgrows the library."""
+        known = self._words
+        self._words = got = {t: known[t] if t in known else token_set(t) for t in texts}
+        return got
 
     # -- writing ------------------------------------------------------------------------------------------
     def unique_name(self, base: str) -> str:

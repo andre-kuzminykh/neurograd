@@ -92,6 +92,12 @@ def pack(vec: Sequence[float]) -> bytes:
 
 
 def unpack(blob: bytes) -> list[float]:
+    return list(floats(blob))
+
+
+def floats(blob: bytes) -> "array[float]":
+    """A packed vector as a float32 array, for vectors held in memory: a list of Python floats takes eight times
+    the room (32 bytes a number, not 4) — 2.6 GB for the 81,000 vectors of a 12,000-passage graph."""
     arr = array("f")
     arr.frombytes(blob)
-    return list(arr)
+    return arr

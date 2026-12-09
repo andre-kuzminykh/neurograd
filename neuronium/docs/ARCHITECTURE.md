@@ -284,37 +284,50 @@ capitalized only because they start a sentence. Names are normalized across infl
 "Иваном Петровым" and "Иван Петров" become one node. The normalized form is only the key: a node keeps its name
 as written, including a relation's endpoint that the model did not list as an entity (typed `other`).
 
-**Search** (`data/search.py`) combines two channels and fuses them by reciprocal rank (RRF, k = 60), which
-needs no score calibration:
+**Search** (`data/search.py`) combines two channels:
 
-* BM25 over stemmed words;
+* BM25 over stemmed words. Each node type is scored against its own statistics (its count, its words' rarity,
+  its average length), so thousands of two-word entity names do not change how a passage is measured;
 * cosine over embeddings.
+
+With an embedding model, the two are fused by reciprocal rank (RRF, k = 60), which needs no score calibration.
+The offline hashing embedder knows words, not meanings: it is a second, weaker BM25, and fused as an equal it
+lost 4 to 9 points of recall@5 on the HippoRAG 2 question sets (`benchmarks/`). Offline, its hits follow BM25's,
+adding only what BM25 missed, such as a run-together or misspelt word.
 
 A vector hit counts only above `embeddings.min_similarity`. The default is 0.2 for the offline hashing
 embedder, where unrelated texts stay below it, and no floor for real models. If the embedder changes, every
-vector is re-embedded.
+vector is re-embedded. Vectors are read into memory once per graph version, as 4-byte floats: the 81,000
+vectors of a 12,000-passage graph take about 330 MB.
 
 **Walking.** `DataGraph.ppr` computes Personalized PageRank by local forward push. Damping is 0.5, as in
 HippoRAG, so mass stays two or three hops around the question's entities.
 
-**Agentic GraphRAG** (`data/rag.py`, `engine.ask`). Each round:
+**Agentic GraphRAG** (`data/rag.py`, `engine.ask`). A planner adds up to three queries to the question. Each
+round:
 
-1. Search for every query.
+1. Search for every query not asked yet.
 2. Seed a PPR walk from the entities the hits mention, and collect the passages linked to the top-ranked
    entities (multi-hop).
-3. A judge decides whether the evidence answers the question. If it does not, it names what is missing and the
-   next queries.
+3. A judge reads at most 12 items: those it said bear on the answer last round (`relevant`), then this round's
+   hits, each query's best in turn and passages before entity descriptions, with at least half the places kept
+   for items it has not read. It says whether they suffice, which of them bear on the answer, what is missing and
+   the next queries.
 
-When the evidence suffices or `rounds` is reached, the answer cites passages as `[n]`. The grounding step
-then drops citations to evidence that does not exist and counts how many fact sentences carry a citation.
-The answer is written from at most `max(k, 6)` items of evidence: document passages first, ranked by their
-similarity to the question, and at most two entity descriptions in the places left, so a densely described
-graph cannot push out the passage that holds the answer. The result includes the evidence list, the queries,
-the rounds and the grounding ratio. If nothing relevant
-is found, the answer says so in the question's language.
+The loop stops when the judge says the evidence suffices, after three rounds, or when a round brings nothing the
+judge has not read: its last verdict then stands, and it is not asked again. The answer is written from what the
+judge read last, the items it relied on first, so what a follow-up query found reaches the answer. A passage is
+shown whole: up to `ingest.chunk_chars` + `ingest.overlap` characters (1,350 by default), the longest a chunk can
+be. The answer cites passages as `[n]`; the grounding step then drops citations to evidence that does not exist
+and counts how many fact sentences carry a citation. If nothing relevant is found, the answer says so in the
+question's language; an answer whose first sentence says the memory holds nothing on the question, and cites
+nothing, is reported as not found (`found: false`) in whatever words the model chose. The result includes the
+evidence list, the queries, the rounds and the grounding ratio.
 
 Offline, the planner is the question itself, the judge is term coverage, and the answer is extractive: the
-best-matching sentences, each with its citation.
+best-matching sentences, each with its citation, from at most `max(k, 6)` items of evidence: document passages
+first, ranked by their similarity to the question, and at most two entity descriptions in the places left, so a
+densely described graph cannot push out the passage that holds the answer.
 
 ## Typed records
 
@@ -473,8 +486,11 @@ skills, sub-skills and replays.
   and the skills it `requires`, in its meta or its SKILL.md. A plan that calls a skill without an input the skill
   needs goes back to the planner before it runs (the composition check).
 * **Seeds.** Three rankers: BM25 over a skill's name, description, documentation, the tasks it solved and its
-  acceptance criteria; the instruction-aware fit the selector gates on; dense similarity when an embedding model
-  is configured. They are fused by reciprocal rank (RRF, k = 60), so no ranker's scale dominates.
+  acceptance criteria; how well a task the skill has already solved fits this one, matched by instruction as the
+  selector matches them (a skill that has solved nothing gets no vote here: its own words are BM25's); dense
+  similarity when an embedding model is configured. They are fused by reciprocal rank (RRF, k = 60, or half the
+  library when that is smaller), so no ranker's scale dominates. The BM25 counts are kept between searches and
+  rebuilt only when a skill's text changes.
 * **Expansion.** Personalized PageRank from the seeds over `uses`, `requires` and co-use: what a method needs and
   what usually goes with it surfaces even when its words do not match the task.
 * **The bundle.** The planner sees the best skills that fit `harness.skill_tokens`, each with its inputs, its
@@ -600,7 +616,7 @@ carries its evidence, its gate result and its fate.
 | `eval_add` | a correction | applied: the case joins the `feedback` suite, so every lesson is also a regression test |
 | `playbook_add` | a lesson from reflection | applied: deterministic merge; a near-duplicate strengthens the existing bullet |
 | `skill_new` | a highly rated run with no skill | applied as a `provisional` skill |
-| `skill_edit` | a gradient on a skill's op | one bounded edit to one instruction, which makes a new version. The gate runs the old and the new version on up to 10 eval cases: the skill's own, or cases of the same task type that name no skill. Cases derived from this very feedback are excluded, because they trained the edit. Both arms run the same way, as graphs with the documentation their version carries (the candidate's records the change), with no lessons, verifier or refinement on either side, so the comparison is of the two methods. No case that passed before may fail, and the mean score may not drop by more than `learn.tolerance`. Without cases (or when the checks cannot score), `learn.no_eval` decides: `low-risk` commits it as provisional, `manual` leaves it pending |
+| `skill_edit` | a gradient on a skill's op | one bounded edit to one instruction, which makes a new version. The gate runs the old and the new version on up to `learn.gate_cases` (20) eval cases, the regression set first: the skill's own, or cases of the same task type that name no skill. Cases derived from this very feedback are excluded, because they trained the edit. Both arms run the same way, as graphs with the documentation their version carries (the candidate's records the change), with no lessons, verifier or refinement on either side, so the comparison is of the two methods. No case that passed before may fail, and the mean score may not drop by more than `learn.tolerance`. Without cases (or when the checks cannot score), `learn.no_eval` decides: `low-risk` commits it as provisional, `manual` leaves it pending |
 
 **The gate's comparison** (`gate.py`) is the one every candidate passes, a learned skill edit and a plug-in's
 artifact alike:
@@ -614,6 +630,14 @@ artifact alike:
   than its own noise is flagged;
 * **a held-out stage**: with `learn.holdout`, a deterministic share of the cases is kept back and run only when
   the first stage accepts, so that a gate consulted again and again cannot be fitted to.
+
+**How often the gate errs.** A run of an agent is a draw, so the gate errs both ways. Simulated with this very
+comparison (`benchmarks/gate_sim.py`: a tenth of the cases flaky, 2,000 gates per cell), an edit that costs a
+third of the cases 0.4 of their pass rate is admitted 21% of the time on 10 cases, 4% on 20 and 1% on 30; an edit
+that adds as much is admitted 72%, 56% and 40% of the time. The no-regression rule grows stricter with every
+case a run can fail by chance, so more cases buy safety with missed gains. `learn.noise_runs` = 1 admits almost
+no harmful edit (0.5% on 20 cases) and a third of the helpful ones; running each case three times per arm and
+taking the majority, which the gate does not do today, admitted 7.5% and 86% on 20 cases.
 
 Before any of that, a skill edit whose new instruction reads like an injection is refused. After it, with a
 model, the edited skill must resist every probe its current version resisted (see [Security](#security-model)).

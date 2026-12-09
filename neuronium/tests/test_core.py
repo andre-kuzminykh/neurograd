@@ -75,6 +75,28 @@ def test_policy_modes_and_rules() -> None:
         Policy("yolo")
 
 
+def test_the_tool_shortlist_offers_the_tool_a_long_description_matches(engine) -> None:
+    """Regression: the planner's tool shortlist ranked by word overlap, which counts each shared word once and
+    divides by the square root of the description's length. The one tool that reads text out of an image (its
+    description long, saying "text" four times) fell behind four short text tools and three built-ins, so the
+    planner was never offered it. Measured on TaskBench (benchmarks/shortlist.py); BM25 ranks it third."""
+    from neuronium.tools.base import Tool
+
+    params = {"type": "object", "properties": {"input": {"type": "string"}}, "required": ["input"]}
+    for name, description in {
+        "image_to_text": "Image to text models output a text from a given image. Image captioning or optical "
+                         "character recognition can be considered as the most common applications of image to text.",
+        "text_generation": "Generate text from a prompt.",
+        "summarization": "Summarize a text.",
+        "translation": "Translate a text into another language.",
+        "text_to_image": "Generate an image from a text.",
+    }.items():
+        engine.tools.add(Tool(name, description, params, lambda args, ctx: "ok"))
+    offered = [t.name for t in engine.tools.select("Extract the text from my screenshot example.jpg.", 5)]
+    assert "image_to_text" in offered
+    assert engine.tools.select("Extract the text", 5, include=["calc"])[0].name == "calc"  # a forced tool stays
+
+
 def test_budget_stops_the_tree() -> None:
     b = Budget(max_llm_calls=2, max_ops=10, max_seconds=60)
     b.charge_llm()
