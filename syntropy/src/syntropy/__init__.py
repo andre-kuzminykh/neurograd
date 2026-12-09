@@ -1,0 +1,26 @@
+"""Syntropy — learning from people's corrections.
+
+Syntropy reads the decision journal (``neurograd.journal/1``: every accept, reject and edit a person made about
+a result) and turns it into something a model can use:
+
+* with a model behind an API, a few-shot pack (``FewShotCompiler``): corrections and well-rated answers become
+  worked examples, added to the requests they resemble;
+* in a closed perimeter, training data (``syntropy.datasets``): supervised examples, preference pairs and
+  binary good/bad examples, for your own fine-tuning stack. Syntropy does not train models itself.
+
+It is a plug-in for Neuronium (an Adapter: ``compile`` → an ``artifact/1`` manifest, ``apply`` → an adapted
+request) and works without it. It imports no other framework; the contracts it reads are copied into
+``syntropy/contracts``. By default it learns only from people's own decisions, never from simulated ones.
+"""
+from ._version import __version__
+from .contracts import ARTIFACT, JOURNAL, validate
+from .datasets import binary_feedback, export, preference_pairs, sft_examples, write_jsonl
+from .fewshot import FewShotCompiler, is_worker, render, select
+from .journal import check, digest, effective, learnable, load, origins_allowed, wanted_answer, with_origin
+
+__all__ = [
+    "__version__", "ARTIFACT", "JOURNAL", "validate",
+    "FewShotCompiler", "is_worker", "select", "render",
+    "load", "check", "effective", "with_origin", "origins_allowed", "learnable", "wanted_answer", "digest",
+    "sft_examples", "preference_pairs", "binary_feedback", "write_jsonl", "export",
+]
