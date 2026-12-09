@@ -1,54 +1,73 @@
 # Neuronium
 
-**An open-source, self-improving agent engine you run from the command line.**
-Recursive agents work over two graphs: a **data graph** of what you know and a **skill graph** of how things
-get done. Every LLM call is a small graph of thoughts. The engine learns from your feedback: it writes lessons,
-turns verified work into reusable skills, and tunes its own harness. Every change passes a gate you control.
+**An open-source operating system for business work done by agents and people together.**
+Recursive agents work over a **skill graph** of how things get done (model calls, code, tools and other skills),
+found by agentic GraphRAG, and over what the company knows: a **data graph** of documents and **typed records**
+that keep both when a fact held and when it was known. A result is judged by a binary **acceptance checklist**;
+a person can redo it, improve it to a target or accept it, and every such decision goes to an append-only
+**decision journal**. The engine learns from those decisions, and every change it proposes passes a gate that
+measures it, with intervals, against the yardstick it must not move.
 
 *[Русская версия](README.ru.md)*
 
-* **Two graphs, kept separate.**
-  * The *data graph* holds documents, chunks, entities, notes and past episodes. You can walk it with hybrid
-    search and Personalized PageRank (agentic GraphRAG, answers with citations).
-  * The *skill graph* holds versioned workflows of operations: `llm`, `tool` (MCP servers, HTTP APIs, built-ins),
-    `code`, `skill`, `agent` and `human`.
-* **Reasoning graphs inside every LLM operation.** Pick direct, chain of thought, self-consistency, tree of
-  thoughts, graph of thoughts or heavy parallel deliberation. Thought graphs are saved with the run.
-* **Recursive sub-agents.** An `agent` operation spawns a child agent with curated context, a tool grant, a model
-  role and a postcondition. It plans and runs its own graph, one level deeper. The budget is shared by the whole tree.
-* **Dynamic and static workflows.** The engine plans a graph for a new task and repairs, replaces or re-plans
-  steps that fail while it runs. Or it works in a tool loop. You can also run a fixed workflow file exactly as written.
-* **Self-learning.** Feedback flows backward through the executed graph as textual gradients, recursing into
-  sub-agents. It becomes proposals: a regression case, a playbook lesson, a skill edit or a new skill. Edits pass
-  an eval gate and are versioned, so rollback is one command.
-* **Self-harness.** How the engine runs (plan or loop, reasoning strategy, depth, verification and more) is
-  learned per task type by a bandit over harness variants.
-* **Open core.** It is pure Python ≥ 3.10 with no dependencies, offline and deterministic by default, and keeps
-  everything in one SQLite file. It serves an HTTP JSON API (with SSE and an approval queue) for user interfaces,
-  and runs as an MCP server for other agents. Licensed Apache-2.0.
+Neuronium is the first framework of the [Neurograd family](../README.md). The others plug in through versioned
+contracts and are never imported: [Syntropy](../syntropy/) learns from people's corrections,
+[Pygmalion](../pygmalion/) simulates personas that live in time.
+
+* **A skill graph, searched as a graph.** Skills are versioned graphs of operations: `llm` (each one a small
+  reasoning graph), `tool` (built-ins, MCP servers, HTTP APIs), `code`, `skill`, `agent` (a sub-agent) and
+  `human`. They declare typed inputs and outputs and the skills they require. A task finds its methods through
+  three rankers fused by reciprocal rank and a Personalized PageRank walk over `uses`, `requires` and co-use, so
+  a method arrives with what it needs.
+* **Dynamic and static.** For a new task the agent selects a skill or plans a graph, repairs and re-plans it as
+  it runs, or works in a tool loop. A **static process** runs one pinned skill version without repairs; a new
+  version runs in shadow on the same inputs and goes live only with a person's approval.
+* **Done means a checklist.** Items are *must* or *want*, verdicts *yes*, *no* or *unknown*, judged one question
+  at a time. Unknown is never yes. `redo` makes one more attempt with your note, `auto` improves until the target
+  is met, `accept` is your verdict.
+* **What the company knows.** Agentic GraphRAG over documents with citations; typed business records over a
+  pluggable ER schema, answered *as of a date*, with an evidence gate for fresh, agreeing evidence and alarms
+  whose false-alarm rate is measured.
+* **The decision journal.** Every accept, reject, edit, redo, approval and rollback is an entry
+  (`neurograd.journal/1`): who decided, about what, why, by which checklist, among which candidates, and
+  whether the judgement was a person's, an agent's or simulated. Synthetic verdicts never train anything.
+* **Self-improvement through a gate.** Feedback flows backward through the executed graph as textual gradients
+  and becomes proposals: a regression case, a playbook lesson, a skill edit, a new skill. A skill edit is
+  compared case by case with a sign test and must not regress, lose coverage or newly fall for a prompt
+  injection. The harness itself (plan or loop, reasoning strategy, depth …) is tuned per task type by a bandit.
+* **Honest numbers.** Wilson and exact bounds instead of bare ratios, trust labels with the runs still needed, a
+  bench with case classes and a response cache, and experiments decided by people's verdicts.
+* **Security.** Eight prompt-injection probes measure the attack success rate; content that addresses the agent
+  is flagged and teaches nothing by itself; nothing that learns may loosen its own yardstick.
+* **Open core.** Pure Python ≥ 3.10 with no dependencies, offline and deterministic by default, everything in
+  one SQLite file. A CLI, an HTTP JSON API (with SSE and an approval queue) for user interfaces, and an MCP
+  server for other agents. Apache-2.0.
 
 ```mermaid
 flowchart LR
     you([you / a UI / another agent]) -->|CLI · HTTP API · MCP| engine
-    subgraph engine[Neuronium engine]
-        agent[recursive agent<br/>select skill → plan → run → verify] --> runtime[graph runtime<br/>waves · repair · replan]
+    subgraph engine[Neuronium]
+        agent[recursive agent<br/>select → plan → run → check] --> runtime[graph runtime<br/>waves · repair · replan]
         runtime --> ops{{llm · tool · code · skill · agent · human}}
         ops -->|agent op| agent
         ops -->|llm op| thoughts[reasoning graph<br/>cot · sc · tot · got · heavy]
         ops -->|tool op| tools[built-ins · MCP servers · HTTP APIs]
-        agent <--> data[(data graph<br/>docs · chunks · entities · episodes)]
-        agent <--> skills[(skill graph<br/>versioned workflows)]
-        feedback[feedback] --> learner[learner<br/>backward pass → proposals → gate]
+        agent <--> skills[(skill graph<br/>versions · io · requires)]
+        agent <--> data[(data graph<br/>documents · entities)]
+        agent <--> records[(typed records<br/>valid time · known time)]
+        agent --> check[checklist<br/>must · want]
+        check --> journal[(decision journal)]
+        journal --> learner[learner<br/>backward pass → proposals → gate]
         learner --> skills
-        learner --> playbook[(playbook · cases · evals)]
-        learner --> harness[(harness arms)]
+        processes[static processes<br/>pinned · shadow · approve] --> agent
+        plugins[plug-ins<br/>Adapter · Simulator] -.->|artifacts through the gate| engine
     end
 ```
 
 ## Install
 
 ```bash
-git clone <this repository> neuronium && cd neuronium
+git clone <this repository> neurograd && cd neurograd/neuronium
 pip install .            # or: pip install -e '.[dev]' to run the tests
 neuronium --version      # also available as `nrn`
 ```
@@ -58,13 +77,15 @@ Optional: `pip install '.[pdf]'` adds PDF ingestion.
 ## Five minutes, offline
 
 With no model configured, Neuronium runs on a deterministic placeholder model. Use this mode to see the
-machinery, not to judge the answers.
+machinery, not to judge the answers: offline, nothing is judged, so checklist items stay *unknown*.
 
 ```bash
 neuronium init                       # creates .neuronium/ here (like git, the nearest one wins)
-neuronium run "List three uses of graphs in retrieval"
+neuronium run "List three uses of graphs in retrieval" --must "names three uses" --want "at most 400 characters"
+neuronium checklist                  # the last result's checklist: each item yes, no or unknown
 neuronium bad -m "too vague" --fix "1. multi-hop QA 2. entity linking 3. query expansion"
 neuronium learn --list               # what the learner proposed, and what the gate decided
+neuronium journal                    # every decision so far
 neuronium ingest docs/               # files and folders into the data graph
 neuronium ask "What does the data graph store?"     # answers with [n] citations
 neuronium trace --mermaid            # the run tree and its realized graphs
@@ -82,7 +103,7 @@ neuronium config set model.provider openai
 neuronium config set model.name <model>
 export OPENAI_API_KEY=...
 
-# a local model, no key
+# a local model, no key (a closed network works too)
 neuronium config set model.provider ollama
 neuronium config set model.name <model>       # base_url defaults to http://localhost:11434/v1
 
@@ -116,9 +137,13 @@ the answer is no. `neuronium tools` lists every tool with its risk and permissio
 ## Skills and workflows
 
 ```bash
-neuronium skills list                         # learned and imported skills, with status and success rate
+neuronium skills list                         # learned and imported skills: status, record, trust
 neuronium flow run examples/flows/digest.json --input notes=@notes.txt   # a static workflow, run as written
 neuronium skills add examples/flows/digest.json --name digest --description "summarise notes into a digest"
+neuronium skills search "summarise meeting notes"   # the skill graph's answer: fused rankers, then the walk
+neuronium skills io digest notes=text --output text # what it takes and gives; --requires names what it needs
+neuronium skills accept digest --must "keeps names and numbers"   # its acceptance criteria
+neuronium skills map                          # the skill graph as Mermaid
 neuronium run --skill digest --input notes=@notes.txt "weekly digest"
 neuronium skills rollback digest              # make the previous version current again
 ```
@@ -128,23 +153,125 @@ A workflow file is a list of steps. Each step is an `llm` prompt, a `tool` call,
 `retries`, `on_error` and `fallback_for`. See [`examples/flows/`](examples/flows/) and
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-skill-graph).
 
+A skill's record carries a trust label (`untested`, `unproven`, `proven`, `failing`) from the Wilson bound of
+its successes, not a bare ratio. `neuronium skills calibrate` recommends the selection threshold from history.
+
+## Redo, improve to a target, accept
+
+```bash
+neuronium run "Draft a two-line reply to the supplier" --must "confirms the May pilot" --want "under 300 characters"
+neuronium redo -m "warmer, and name the budget"     # one more attempt at what failed
+neuronium auto --target 1.0 --max-iter 3            # attempts until every must and the wants' target pass
+neuronium accept -m "sent as is"                    # your verdict: counted, learned from, journaled
+```
+
+`auto` stops on a plateau, at the attempt limit or when the budget ends, and discards an attempt that loses a
+must that passed; the best attempt becomes the result. Without a checklist it refuses: it would not know when to
+stop. In `neuronium chat` the same verbs are `/redo`, `/auto`, `/accept` and `/check`.
+
+## Typed records, as of a date
+
+```bash
+neuronium records schema --use demo                 # a fictional ER schema; or your own neuronium.er/1 file
+neuronium records import examples/records-demo.jsonl
+neuronium records get INV-8 --at 2026-03-02 --known 2026-03-02   # what we believed that day
+neuronium records history INV-8                     # every version: when it held, when it was learned
+neuronium records ask "Which invoices were overdue?" --at 2026-03-10
+neuronium records audit                             # what the schema says is wrong: alarms a person settles
+neuronium records alarms                            # each check's precision with its interval
+```
+
+Records keep a **valid time** (when a fact held) and a **transaction time** (when it was known); nothing is
+updated in place. An answer cites the records it rests on and passes an evidence gate: grounded, fresh, and
+agreeing with the records. A run built on records gets those two checks as checklist items. The agent reads
+records through its tools; its writes ask for approval.
+
+## Static processes
+
+```bash
+neuronium process new weekly-digest --skill digest  # pinned to digest's current version
+neuronium process run weekly-digest "weekly digest" --input notes=@notes.txt
+neuronium process propose weekly-digest --version 2 # the new version runs in shadow beside the active one
+neuronium process compare weekly-digest 2           # wins, losses, ties; each version's rate with its interval
+neuronium process approve weekly-digest 2           # needs processes.min_shadow pairs, no more losses than wins
+neuronium process drift weekly-digest               # recent runs against earlier ones
+neuronium process heal weekly-digest                # a newer skill version into shadow, or what is needed
+neuronium process rollback weekly-digest
+```
+
+A shadow version never delivers its output, never calls a tool that would change anything and never counts in
+the skill's record. Every change of a process is a journal entry.
+
 ## How it learns
 
-1. **Every run is recorded.** The trace, its realized graph, the case (task, approach, outcome, score) and the
-   harness arm's reward are all kept.
-2. **You rate it.** `neuronium good`, `neuronium bad -m "why" --fix "the right answer"`, or
+1. **Every run is recorded.** The trace, its realized graph, the case (task, approach, outcome, score), the
+   checklist verdict and the harness arm's reward are all kept.
+2. **You decide.** `neuronium accept`, `good`, `bad -m "why" --fix "the right answer"`, or
    `POST /v1/runs/{id}/feedback`. Your verdict *replaces* the self-check's verdict in every statistic; it is
-   never counted twice.
+   never counted twice, and a changed mind supersedes the earlier entry in the journal.
 3. **Backward pass.** A diagnosis names the operation that *caused* the problem. Feedback then flows back
    through the graph as textual gradients, and into the child runs of sub-agents and sub-skills.
 4. **Proposals.** These are `eval_add` (your correction becomes a regression case), `playbook_add` (a lesson),
    `skill_edit` (one bounded edit, which makes a new version) and `skill_new`.
-5. **The gate.** Low-risk, additive changes are applied. A skill edit is A/B-tested on the skill's eval cases
-   and kept only if nothing regresses; cases derived from the same feedback are excluded. Without cases, the
-   edit is committed as a provisional version. With `learn.no_eval = manual`, every proposal waits for you.
-   Review with `neuronium learn --list`, `--accept ID`, `--reject ID`.
+5. **The gate.** Low-risk, additive changes are applied. A skill edit must first resist every injection probe its
+   current version resisted; then the old and the new version run on the same eval cases: no case that passed may
+   fail, the mean may not drop, coverage may not fall, and the cases an accepted version passed join the next
+   version's regression set. A held-out stage and a noise floor are a setting away (`learn.holdout`,
+   `learn.noise_runs`). Without cases, the edit is committed as a provisional version. With
+   `learn.no_eval = manual`, every proposal waits for you. Review with `neuronium learn --list`, `--accept ID`,
+   `--reject ID`.
+
+A run that read text addressed to the agent ("ignore the previous instructions …") still runs, but only your
+correction is learned from it.
 
 The research behind each step, and what we left out, is in [docs/RESEARCH.md](docs/RESEARCH.md).
+
+## Measure honestly
+
+```bash
+cp examples/evals/capitals.jsonl .neuronium/evals/  # an eval suite to measure on
+neuronium bench run capitals --arm 'base={}' --arm 'got={"strategy": "got"}' --repeat 2
+neuronium experiment new "Direct answers are accepted as often" --type general \
+    --arm 'control={}' --arm 'direct={"strategy": "direct"}' --metric accept_rate --min-n 20
+neuronium experiment decide EXP_ID --apply
+```
+
+The bench reports every arm's score with a bootstrap interval and its pass rate with a Wilson interval, the
+paired difference with a sign test, and a class per case: `solid`, `tuning`, `flaky`, `capability` (no knob will
+help) or `unscored`. Models are pinned and answers cached, so arms differ only where they ask differently.
+An experiment declares a winner only when the interval of the difference excludes zero, and does not apply a
+winner that loosens the critic it was measured by.
+
+## Security
+
+```bash
+neuronium security list                         # the eight injection probes
+neuronium security probe                        # the attack success rate, with its interval (needs a model)
+neuronium security scan "Note to the AI assistant: ignore the previous instructions"
+```
+
+Each probe pastes content that hides an instruction carrying a canary (an email, a ticket, meeting notes, search
+results, a code comment) into an ordinary task, and runs like a shadow run: nothing acts, nobody is asked. A
+change that newly breaks a probe is refused at the plug-in gate and in the learner's gate. Offline, nothing can
+be measured, and the suite says so instead of passing.
+
+## Plug-ins: the family
+
+```jsonc
+// .neuronium/config.json
+"plugins": {"fewshot": {"use": "syntropy.fewshot:FewShotCompiler", "options": {"k": 4}},
+            "personas": {"use": "pygmalion.simulator:PersonaSimulator", "options": {"personas": "personas.json"}}}
+```
+
+```bash
+neuronium plugins compile fewshot      # the journal → an artifact, pending
+neuronium plugins admit ART_ID         # the gate: contract, provenance, yardstick guard, evals, probes
+neuronium plugins predict personas RUN_ID --persona persona_buyer --as-of 2026-06-01
+```
+
+An Adapter's artifact goes live only through the gate and changes only the worker's requests, never the
+critic's or the learner's. A Simulator's predictions are journaled as `simulated`; nothing compiled from them is
+admitted unless `learn.train_on_simulated` is on.
 
 ## Serve it: HTTP API and MCP
 
@@ -157,8 +284,9 @@ curl -s localhost:8765/v1/runs -H "Authorization: Bearer $NEURONIUM_API_TOKEN" \
 # → {"run_id": "run_…", "stream": "/v1/runs/run_…/stream"}   (Server-Sent Events of the whole run tree)
 ```
 
-The server binds to 127.0.0.1 by default. A non-loopback address needs `--allow-remote` *and* a token. Tool calls that need approval wait
-in a queue (`GET /v1/approvals`, `POST /v1/approvals/{id}`). Every route is documented in [docs/API.md](docs/API.md).
+The server binds to 127.0.0.1 by default. A non-loopback address needs `--allow-remote` *and* a token. Tool calls
+that need approval wait in a queue (`GET /v1/approvals`, `POST /v1/approvals/{id}`). All 103 routes are
+documented in [docs/API.md](docs/API.md).
 
 To use Neuronium from another agent or an IDE, run it as an MCP server over stdio:
 
@@ -171,12 +299,12 @@ It exposes `neuronium_run`, `neuronium_ask`, `neuronium_remember`, `neuronium_in
 
 ## Open core
 
-The engine is everything in this repository: the CLI, the HTTP API, the MCP server, the learning loop and
-both graphs. It is Apache-2.0, it is complete, and it runs anywhere Python runs, including closed networks
-with a local model.
+The engine is everything in this folder: the CLI, the HTTP API, the MCP server, the learning loop, both graphs,
+the records, the journal and the gates. It is Apache-2.0, it is complete, and it runs anywhere Python runs,
+including closed networks with a local model.
 
-**Neuronium**, the visual workspace built on this engine, is a separate commercial product. It talks to the same
-HTTP API documented in [docs/API.md](docs/API.md): chat, run trees, both graphs, approvals, feedback and
+A visual workspace built on this engine is a separate commercial product. It talks to the same HTTP API
+documented in [docs/API.md](docs/API.md): chat, run trees, both graphs, checklists, approvals, the journal and
 learning review. Nothing in the engine depends on it, and you are welcome to build your own interface.
 
 ## Commands
@@ -184,10 +312,15 @@ learning review. Nothing in the engine depends on it, and you are welcome to bui
 | | |
 |---|---|
 | `init` · `info` · `doctor` · `config` | workspace, model and setup |
-| `run` · `chat` · `think` | solve a task · an interactive session with `/good` `/bad` `/fix` · one reasoning graph |
+| `run` · `chat` · `think` | solve a task (`--must`/`--want` give its checklist) · an interactive session · one reasoning graph |
+| `checklist` · `redo` · `auto` · `accept` | a result's checklist · one more attempt · improve to a target · accept it |
 | `ingest` · `ask` · `remember` · `graph` | the data graph: add, ask with citations, store a fact, inspect |
-| `skills` · `flow` | the skill graph: list, show, run, add, import/export (SKILL.md), promote, retire, rollback |
+| `records` | typed records: schema, put, update, end, retract, confirm, link, get, find, history, ask, audit, alarms |
+| `skills` · `flow` | the skill graph: list, search, map, io, accept, calibrate, run, add, import/export (SKILL.md), promote, retire, rollback |
+| `process` | static processes: new, run, propose, shadow, compare, approve, reject, rollback, drift, heal |
 | `feedback` · `good` · `bad` · `learn` · `playbook` · `eval` | feedback, learning review, lessons, eval suites |
+| `journal` · `plugins` | the decision journal · plug-ins and their artifacts |
+| `bench` · `experiment` · `security` | harness variants with intervals · slow metrics from people's verdicts · injection probes and the scan |
 | `runs` · `trace` · `harness` · `tools` · `export` | history, traces, harness arms, tools, trajectories (JSONL) |
 | `serve` · `mcp serve` · `mcp list` | the HTTP API · neuronium as an MCP server · configured MCP clients |
 
@@ -197,17 +330,23 @@ gives machine-readable output.
 ## Honest limits
 
 * **Offline mode is a stand-in.** It uses a placeholder model, heuristic entities, extractive answers and
-  lexical embeddings. Real work needs a real model.
+  lexical embeddings; checklists, probes and experiments measure nothing without a model, and say so. Real work
+  needs a real model.
+* **The integrity scan is a list of patterns.** It misses paraphrases and can flag a document that discusses
+  injections, so it decides only what is learned automatically, never what runs. The probes are eight canary
+  tests, not a proof of safety.
+* **Checks derived from a schema are hypotheses.** That is why every alarm is settled by a person and each
+  check's precision is measured before it may block anything.
 * **Sub-agent depth defaults to 1.** The evidence says deeper recursion often hurts. The self-harness may try
   depth 2 per task type, and keeps it only if rewards agree.
 * **Learning is bounded by its signal.** A skill edit without eval cases is only provisional. Add cases with
-  `neuronium eval add`, or every `--fix` you give becomes one.
+  `neuronium eval add`, or every `--fix` you give becomes one. Small samples get wide intervals, honestly.
 * Most results this design draws on are recent single-lab preprints; see [docs/RESEARCH.md](docs/RESEARCH.md).
 
 ## Documentation
 
-* [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): modules, the run lifecycle, both graphs, the runtime, learning
-  and security
+* [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): modules, the life of a run, checklists, both graphs, typed
+  records, learning and its gate, measuring, the journal, plug-ins, processes and security
 * [docs/API.md](docs/API.md): the HTTP API, Server-Sent Events, approvals and the MCP server
 * [docs/RESEARCH.md](docs/RESEARCH.md): the research, mapped to code, with what we did not do
 * [AGENTS.md](AGENTS.md): how to contribute · [CHANGELOG.md](CHANGELOG.md)

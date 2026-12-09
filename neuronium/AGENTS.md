@@ -42,12 +42,24 @@ src/neuronium/
   cli.py           the command line
   serve/           HTTP API (http.py) and MCP server (mcp_server.py)
   agent/           recursive agent (plan mode) and tool loop
-  skills/          IR, runtime, expressions, code ops, library
+  skills/          IR, runtime, expressions, code ops, library, and rag.py: agentic GraphRAG over the skill
+                   graph (search, typed io, composition check, calibration)
   reason/          reasoning graphs inside llm ops
   data/            data graph, ingestion, search, agentic GraphRAG
+  records/         typed records: schema (ER), bi-temporal store, alarms, records RAG as of a date
   learn/           feedback, playbook, cases, evals, backward pass, learner, self-harness
   models/          offline/scripted models, OpenAI-compatible and Anthropic adapters, router, embeddings
   tools/           registry, permission policy, built-ins, MCP client, HTTP API tools
+  contracts/       the family contracts journal/1 and artifact/1, byte-identical copies of ../contracts/
+  checklist.py     binary acceptance checklists (must/want, yes/no/unknown, one judge call per item)
+  journal.py       the decision journal: append-only, the one format the family reads
+  plugins.py       Adapter/Simulator protocols and admitting a plug-in's artifact through the gate
+  gate.py          the gate's yardstick: paired comparison, no regression, holdout, noise floor
+  stats.py         honest numbers from few runs: Wilson and exact bounds, sign test, bootstrap
+  bench.py         the same cases under several harness variants, with intervals
+  experiments.py   slow metrics from people's verdicts over days; a winner only when the interval says so
+  processes.py     static processes: a pinned skill version, shadow runs, approval, rollback, drift, heal
+  security.py      injection probes, the integrity scan, the yardstick guard
   store.py events.py runctx.py workspace.py prompts.py util.py
 tests/             one file per area; conftest.py has the fixtures, scripts.py shared scripted answers
   e2e/             user journeys through the real surfaces (CLI, HTTP API, MCP server) as subprocesses,

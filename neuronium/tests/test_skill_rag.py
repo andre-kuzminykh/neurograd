@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from neuronium.serve.http import Api
 from neuronium.skills.ir import SkillGraph
 from neuronium.skills.rag import bm25, ppr, rrf
@@ -203,6 +205,23 @@ def test_skill_graph_cli(tmp_path, capsys) -> None:
     assert json.loads(capsys.readouterr().out)["io"]["output"] == "payment order"
     assert main(w + ["skills", "calibrate"]) == 0
     assert "not enough evidence" in capsys.readouterr().out
+
+
+def test_inputs_written_after_the_skill_name_are_declared(tmp_path, capsys) -> None:
+    """Regression: `skills io NAME notes=text` printed the skill's io unchanged and exited 0: inputs were read only
+    from --input, and the pairs after the name were dropped without a word."""
+    from neuronium import Engine
+    from neuronium.cli import main
+    assert main(["init", str(tmp_path)]) == 0
+    with Engine(tmp_path) as e:
+        library(e)
+    capsys.readouterr()
+    w = ["-w", str(tmp_path)]
+    assert main(w + ["skills", "io", "book-payment", "invoice=text", "--input", "payee=text"]) == 0
+    io = json.loads(capsys.readouterr().out)["io"]
+    assert io["inputs"] == {"invoice": "text", "payee": "text"}
+    with pytest.raises(SystemExit, match="not key=value"):  # said, not swallowed
+        main(w + ["skills", "io", "book-payment", "invoice"])
 
 
 def test_skill_graph_http(engine) -> None:

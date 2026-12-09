@@ -36,10 +36,10 @@ that use on (`learn.train_on_simulated`, meant for a closed perimeter with a val
 
 [`artifact-1.schema.json`](artifact-1.schema.json). A plug-in never changes the host directly: it hands over an
 artifact (`fewshot-pack`, `prompt-pack`, `router`, `lora`, `model`, `persona-ranker`) with the journal slice it
-was compiled from (count, first and last entry, a SHA-256 of the slice, the origins in it), whom it is for, what
-it applies to, a kind-specific payload, and the producer's own metrics. The host measures it again — the
-producer's metrics are not trusted — and admits it, rejects it, or leaves it for a person. An admitted artifact
-can be rolled back.
+was compiled from (count, first and last entry, a SHA-256 of the slice, the ids of the entries read and the
+origins in it), whom it is for, what it applies to, a kind-specific payload, and the producer's own metrics. The
+host trusts none of it: it recomputes the origins from the entries the ids name, measures the artifact again,
+and admits it, rejects it, or leaves it for a person. An admitted artifact can be rolled back.
 
 ## The plug-in protocols
 
@@ -55,7 +55,10 @@ def apply(self, artifact: dict, request: dict) -> dict   # a model request → t
 
 A request is `{"purpose", "role", "json", "task_type", "task", "messages": [{"role", "content"}]}`. The host
 keeps tools, JSON mode and the purpose as they were, and never passes the yardstick to an adapter: requests of
-the critic and the learner (verification, judging, checklists, gradients) are not adapted.
+the critic and the learner (verification, judging, checklists, gradients) are not adapted. By default an artifact
+reaches only the worker's prose calls; its manifest may name other purposes in `applies_to.purposes`, never
+the critic's or the learner's. An artifact aimed at them, or carrying settings that loosen what counts as done,
+is refused at the gate from its manifest alone.
 
 **Simulator** (Pygmalion):
 

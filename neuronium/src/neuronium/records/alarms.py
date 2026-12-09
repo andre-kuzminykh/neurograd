@@ -36,13 +36,17 @@ class Alarms:
 
     def raise_alarm(self, check: str, *, kind: str, record: str | None = None, run_id: str | None = None,
                     detail: str = "") -> dict[str, Any]:
-        """Store one firing; an open alarm of the same check about the same record and run is not repeated."""
+        """Store one firing. It is not repeated while an alarm of the same check about the same record and run
+        is open, nor once a person has settled the same finding (the same detail): a dismissed false alarm is not
+        raised by every audit, and a confirmed problem is not asked about again until its facts change."""
+        detail = clip(detail, 500)
         same = self.store.one("SELECT * FROM record_alarms WHERE check_id=? AND IFNULL(record,'')=? AND "
-                              "IFNULL(run_id,'')=? AND status='open'", [check, record or "", run_id or ""])
+                              "IFNULL(run_id,'')=? AND (status='open' OR detail=?) ORDER BY rowid DESC LIMIT 1",
+                              [check, record or "", run_id or "", detail])
         if same:
             return same
         row = {"id": new_id("al"), "check_id": check, "kind": kind, "run_id": run_id, "record": record,
-               "detail": clip(detail, 500), "status": "open", "ts": now(), "settled": None, "settled_by": None}
+               "detail": detail, "status": "open", "ts": now(), "settled": None, "settled_by": None}
         self.store.insert("record_alarms", row)
         return row
 

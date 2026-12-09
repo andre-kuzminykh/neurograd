@@ -131,8 +131,9 @@ class Experiments:
     # -- decision -----------------------------------------------------------------------------------------------
     def decide(self, eid: str, *, apply: bool = False, force: bool = False, reason: str = "") -> dict[str, Any]:
         """Decide when every variant has ``min_n`` measured runs (or ``force``): the variant whose difference from
-        the control has an interval above zero wins; otherwise the control stays. ``apply`` pins the winner's
-        settings for the task type — unless the critic measured it and the winner loosens the critic (a lower
+        the control has an interval above zero wins; otherwise the control stays. ``apply`` adds the winner's
+        settings to the task type's harness as a variant the bandit tries next (it then competes like any other,
+        it is not pinned) — unless the critic measured it and the winner loosens the critic (a lower
         target, verification off, …): a yardstick that moves with what it measures proves nothing, so that
         winner is held for a person. The decision, with its numbers, goes to the journal."""
         exp = self.get(eid)
@@ -177,5 +178,7 @@ class Experiments:
         exp = self.get(eid)
         if exp is None:
             raise KeyError(f"no experiment {eid!r}")
+        if exp["status"] != "running":
+            raise ValueError(f"experiment {eid} is {exp['status']}; only a running experiment can be stopped")
         self.engine.store.update("experiments", {"id": eid}, {"status": "stopped", "decided": now()})
         self.engine.journal.write("decide", "experiment", eid, reason=reason or "stopped without a decision")

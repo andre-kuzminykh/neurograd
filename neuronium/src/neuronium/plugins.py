@@ -22,7 +22,8 @@ and only then is it ``active``. ``rollback`` takes it out of service. Every step
 Adapters never touch the yardstick: requests whose purpose belongs to the critic or the learner (verification,
 judging, checklists, textual gradients) reach the model unchanged. By default an artifact applies only to the
 worker's answers (not JSON calls, not the planner's, the extractor's or the summarizer's); its manifest may name
-other purposes in ``applies_to.purposes``. A plug-in that raises is logged and skipped; it never breaks a run.
+other purposes in ``applies_to.purposes``, and narrow it to task types (``applies_to.task_types``) or to the steps
+of named skills (``applies_to.skills``). A plug-in that raises is logged and skipped; it never breaks a run.
 
 A plug-in whose constructor takes ``root`` gets the project folder, so relative paths in its options resolve
 there and not wherever the process was started.
@@ -298,6 +299,8 @@ class Plugins:
                 continue
             if fits.get("task_types") and run.get("task_type") not in fits["task_types"]:
                 continue
+            if fits.get("skills") and not {str(s) for s in fits["skills"]} & set(ctx.skills):
+                continue  # scoped to skills: only inside one of them (a planned step is in none)
             plugin = self._plugin_of(manifest)
             if not isinstance(plugin, Adapter):
                 continue

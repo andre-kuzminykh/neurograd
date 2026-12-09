@@ -368,6 +368,23 @@ def test_records_on_the_command_line(tmp_path, capsys) -> None:
     assert main(w + ["records", "stats"]) == 0 and "schema demo-company/1" in capsys.readouterr()[0]
 
 
+def test_listing_the_alarms_on_the_command_line(tmp_path, capsys) -> None:
+    """Regression: `neuronium records alarms` crashed with a TypeError. It passed the status filter by position to
+    a method that takes it by keyword, and the only test named a check, which takes another path."""
+    w = ["-w", str(tmp_path)]
+    assert main(["init", str(tmp_path)]) == 0
+    assert main(w + ["records", "schema", "--use", "demo"]) == 0
+    assert main(w + ["records", "import", str(DEMO)]) == 0
+    assert main(w + ["records", "audit"]) == 1
+    capsys.readouterr()
+    assert main(w + ["records", "alarms"]) == 0
+    out = capsys.readouterr()[0]
+    assert "open" in out and "total:INVOICE.SETTLES" in out
+    assert main(w + ["records", "alarms", "--status", "dismissed"]) == 0 and "no alarms" in capsys.readouterr()[0]
+    assert main(w + ["--json", "records", "alarms", "--status", "open"]) == 0
+    assert json.loads(capsys.readouterr()[0])["alarms"][0]["status"] == "open"
+
+
 def test_records_over_http(engine) -> None:
     api = Api(engine, token="t0k3n-123", cors=None, approval_timeout=5)
 
@@ -413,3 +430,16 @@ def test_records_over_http(engine) -> None:
     assert status == 200 and body["precision"]["dismissed"] == 1 and body["checks"]
     status, body = call("GET", "/v1/records/stats")
     assert status == 200 and body["records"] == 15 and body["error"] is None  # +Cobalt, −Cobalt, −PAY-5
+
+
+def test_a_settled_finding_is_not_raised_again(rec) -> None:
+    """Regression: only an open alarm stopped a repeat, so once a person settled a finding every later audit raised
+    it again: a dismissed false alarm came back each time, and each repeat counted as a new firing."""
+    first = rec.records_audit()[0]
+    rec.alarms.settle(first["alarm"], "dismissed")
+    again = rec.records_audit()[0]
+    assert (again["alarm"], again["alarm_status"]) == (first["alarm"], "dismissed")
+    assert rec.alarms.list(status="open") == [] and rec.alarms.precision("total:INVOICE.SETTLES")["fired"] == 1
+    changed = rec.alarms.raise_alarm("total:INVOICE.SETTLES", kind="audit", record="invoice:INV-7",
+                                     detail="the amount linked by SETTLES is 7000, above invoice:INV-7's amount 6000")
+    assert changed["id"] != first["alarm"] and changed["status"] == "open"  # new facts: a new finding

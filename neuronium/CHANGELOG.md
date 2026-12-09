@@ -5,9 +5,84 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ## Unreleased
 
+### Changed
+
+* **The engine is Neuronium**, the first framework of the Neurograd family, in its own folder with its own
+  package, tests and release. What users already have keeps working: a `.neurograd/` workspace and its
+  `neurograd.db` are still found, a `NEUROGRAD_*` variable is read when its `NEURONIUM_*` name is unset, and
+  SKILL.md files exported with the old graph fence still import. The CLI is `neuronium` (short: `nrn`); the
+  distribution is `neuronium`, because `neurograd` is taken on PyPI.
+* **The agent judges a result by its checklist** when there is one (the caller's, or the skill's acceptance
+  criteria), one yes/no question per item, instead of one holistic grade.
+* **Skills are found through the skill graph** (see Added), and the planner sees a budgeted bundle of skills,
+  each with the inputs it takes and the skills it needs.
+* **The HTTP API has 103 routes** (41 in 0.1.0); none was removed. They are listed in [docs/API.md](docs/API.md).
+
+### Added
+
+* **The decision journal** (`neurograd.journal/1`): every accept, reject, edit, rating, redo, approval, promotion
+  and rollback is an append-only entry saying who decided, about what, why, by which checklist and among which
+  candidates. A changed verdict supersedes the earlier one; every entry says whether its judgement was a
+  person's, an agent's or simulated. CLI `journal`; `GET /v1/journal`.
+* **Contracts and plug-ins.** The family's `journal/1` and `artifact/1` schemas with a stdlib validator
+  (`neuronium.contracts`). An Adapter (Syntropy) and a Simulator (Pygmalion) are structural protocols Neuronium
+  never imports. An artifact goes live only through the gate: the contract, the provenance rule (simulated
+  verdicts never train, recomputed from the journal ids the manifest names), the yardstick guard, the eval
+  comparison a learned skill edit passes, and the security probes. Adapters change the worker's requests only;
+  the critic and the learner always see prompts as written. CLI `plugins`; `/v1/plugins`, `/v1/artifacts`.
+* **Binary acceptance checklists.** Items are must or want, verdicts yes, no or unknown; rule checks first, then
+  one judge call per item. Unknown is never yes: an undecided must blocks. An item that cannot fail is dropped,
+  and a checklist of prohibitions gets a must that an empty answer fails. Checklists are versioned by their items
+  and never come from eval cases. A person can **redo** with a note, **improve to a target** (`auto`: stops on a
+  plateau, a regression or the budget) or **accept**. CLI `checklist`, `redo`, `auto`, `accept`; chat `/redo`,
+  `/auto`, `/accept`, `/check`.
+* **Agentic GraphRAG over the skill graph.** Three rankers (BM25 over a skill's name, doc, solved tasks and
+  acceptance; the instruction-aware fit; dense similarity with an embedding model) fused by reciprocal rank,
+  expanded by personalized PageRank over `uses`, `requires` and co-use. Skills declare typed inputs and outputs; a
+  plan that calls a skill without an input it needs goes back to the planner. The selection threshold can be
+  calibrated by the Wilson lower bound. The agent gets `skill_search`, `skill_inspect` and `skill_propose`.
+  CLI `skills search|map|accept|io|calibrate`.
+* **Honest statistics.** Wilson and exact one-sided bounds, trust labels (untested, unproven, proven, failing),
+  the exact sign test, bootstrap intervals, Newcombe's interval for two rates. Skills can be promoted by the
+  lower bound (`learn.promote_by = "bound"`). The gate compares paired cases with a sign test, can measure the
+  baseline's noise (`learn.noise_runs`), keeps a held-out set (`learn.holdout`) and a regression set carried from
+  version to version. The harness bandit can forget old pulls (`learn.window`) and pay for tokens
+  (`learn.cost_weight`).
+* **Bench** (`bench`, `/v1/bench`): harness variants over a suite, repeated, with intervals, a paired verdict,
+  case classes (solid, tuning, flaky, capability, unscored), pinned models and a response cache.
+* **Experiments** (`experiment`, `/v1/experiments`) for slow metrics such as people's accept rate: variants
+  alternate over matching runs, and a winner is declared only when the interval of the difference excludes zero.
+* **Typed business records** over a pluggable ER schema (`neuronium.er/1`; a fictional demo schema ships with the
+  package), kept on two time axes: when a fact held and when it was known. The audit derives checks from the
+  schema; every problem is an alarm a person settles, and each check's precision is measured. The records RAG
+  answers as of a date with citations and an evidence gate (grounded, fresh, agrees with the records). Agent
+  tools `records_ask`, `records_find`, `records_get`, `records_history`, `records_put` and `records_link` (writes
+  need approval). CLI `records`; `/v1/records`.
+* **Static processes** (`process`, `/v1/processes`): a business process runs one pinned skill version, without
+  run-time repairs. A new version runs in shadow on the same inputs (tools that change anything are dry-run);
+  approval needs enough shadow pairs and no more losses than wins; rollback follows what each version replaced.
+  `drift` compares recent runs with earlier ones; `heal` proposes a newer skill version or says which verdict is
+  needed.
+* **Security** (`security`, `/v1/security`). Eight prompt-injection probes, each with a canary, measure the attack
+  success rate with an interval; a change that newly breaks a probe is refused at the plug-in gate and in the
+  learner's gate for skill edits. The context and tool outputs are scanned for instructions addressed to the
+  agent: a run that read them is flagged, and only a person's eval case is learned from it. The yardstick guard
+  refuses an artifact aimed at the critic's or the learner's calls, offline too, and an experiment measured by
+  the critic does not apply a winner that loosens the critic.
+
 ### Fixed
 
-Found by the new end-to-end journeys and by live runs with a real model answering.
+* **Breaking the judge raised the eval score.** A check that could not run was left out of the denominator. It now
+  counts against the score, the share of checks that ran is reported as coverage, and the gate rejects a
+  candidate whose coverage fell.
+* **The learning lines of the trace said "null" and "None".** `feedback` printed "diagnosis: step s1 — null" and
+  "None textual gradient(s)": the printer read fields the backward pass never wrote. It now names the step with
+  the diagnosis's reason and counts the gradients.
+* **`skills import` of the skills folder failed.** `skills export` writes each skill into its own folder
+  (`<dir>/<name>/SKILL.md`), but importing that `<dir>` stopped at "No such file …/SKILL.md". A folder without a
+  `SKILL.md` of its own now imports every skill folder directly under it.
+
+Found by the end-to-end journeys and by live runs with a real model answering:
 
 * **Learned skills are reused.**
   * Selection was gated on the rank (relevance × status × reliability). A fresh provisional skill needed a

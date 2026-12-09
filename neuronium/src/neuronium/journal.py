@@ -6,7 +6,8 @@ checklist and among which candidates. Nothing edits or deletes an entry. A later
 *supersedes* the earlier one by naming it, so the history stays whole and the effective verdict is the last.
 
 The journal is the one format every framework of the Neurograd family reads: Syntropy compiles adaptations
-from it, Pygmalion calibrates personas against it, and Neuronium's own learner and statistics count from it.
+from it, Neuronium's own learner and statistics count from it, and Pygmalion's personas are to be calibrated
+against it (not yet: their weights are chosen, not fitted).
 In a company's ER model an entry is a DECISION; its candidates are the DECISION's options, its checklist items
 the criteria, its actor the ACTOR, its evidence the source fragments.
 
@@ -103,8 +104,7 @@ class Journal:
             raise KeyError(f"no journal entry {entry_id!r}")
         t = old["target"]
         return self.write("revoke", t["kind"], t.get("id"), version=t.get("version"), actor=actor,
-                          origin=old.get("origin") if actor is None else None, scope=old.get("scope"),
-                          run_id=old.get("run_id"), reason=reason, supersedes=entry_id)
+                          scope=old.get("scope"), run_id=old.get("run_id"), reason=reason, supersedes=entry_id)
 
     # -- reading ------------------------------------------------------------------------------------------
     def get(self, entry_id: str) -> dict[str, Any] | None:
@@ -115,8 +115,9 @@ class Journal:
               target_kind: str | None = None, target_id: str | None = None, origin: str | Iterable[str] | None = None,
               scope: str | None = None, scope_id: str | None = None, actor_id: str | None = None,
               since: str | None = None, until: str | None = None, effective: bool = False,
-              limit: int = 10_000) -> list[dict[str, Any]]:
-        """Entries oldest first. ``effective`` drops entries a later entry superseded, and revocations."""
+              limit: int | None = None) -> list[dict[str, Any]]:
+        """Entries oldest first: all that match, or the newest ``limit`` of them. ``effective`` drops entries a
+        later entry superseded, and revocations."""
         where, params = [], []
         for col, value in (("run_id", run_id), ("target_kind", target_kind), ("target_id", target_id),
                            ("scope", scope), ("scope_id", scope_id), ("actor_id", actor_id)):
@@ -135,7 +136,11 @@ class Journal:
             where.append("ts<=?")
             params.append(until)
         sql = "SELECT entry FROM journal" + (" WHERE " + " AND ".join(where) if where else "")
-        rows = [loads(r["entry"]) for r in self.store.query(sql + " ORDER BY rowid LIMIT ?", params + [int(limit)])]
+        if limit is None:
+            found = self.store.query(sql + " ORDER BY rowid", params)
+        else:  # the newest ``limit``, read newest first and turned back to oldest first
+            found = self.store.query(sql + " ORDER BY rowid DESC LIMIT ?", params + [max(0, int(limit))])[::-1]
+        rows = [loads(r["entry"]) for r in found]
         if effective:
             gone = self.superseded()
             rows = [r for r in rows if r["id"] not in gone and r["action"] != "revoke"]

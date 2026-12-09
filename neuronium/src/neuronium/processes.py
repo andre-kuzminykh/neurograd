@@ -92,10 +92,11 @@ class Processes:
         return v
 
     def runs(self, name: str, version: int | None = None, *, limit: int = 1000) -> list[dict[str, Any]]:
+        """The newest ``limit`` runs, oldest first (drift compares the latest runs with the ones before them)."""
         sql, params = "SELECT * FROM process_runs WHERE name=?", [name]
         if version is not None:
             sql, params = sql + " AND version=?", params + [int(version)]
-        return self.engine.store.query(sql + " ORDER BY ts, rowid LIMIT ?", params + [int(limit)])
+        return self.engine.store.query(sql + " ORDER BY ts DESC, rowid DESC LIMIT ?", params + [int(limit)])[::-1]
 
     def _count(self, name: str, version: int) -> tuple[int, int]:
         row = self.engine.store.one("SELECT COUNT(*) AS n, SUM(ok) AS k FROM process_runs WHERE name=? AND version=?",
@@ -134,17 +135,25 @@ class Processes:
                                   {"kind": "agent", "id": "healer"},
                                   reason=reason or f"proposed {proc['skill']} v{sk.version}", data={"origin": origin})
         if shadow:
-            self.shadow(name, v)
+            self._to_shadow(name, v)  # the proposal's entry above covers it
         return self.version(name, v)
 
-    def shadow(self, name: str, version: int) -> dict[str, Any]:
-        """Run a draft version in shadow from now on (an earlier shadow goes back to draft)."""
+    def shadow(self, name: str, version: int, *, reason: str = "") -> dict[str, Any]:
+        """Run a draft version in shadow from now on (an earlier shadow goes back to draft); journaled."""
+        was = self._to_shadow(name, version)
+        self.engine.journal.write("decide", "process", name, version=int(version),
+                                  reason=reason or f"v{version} runs in shadow" + (f" instead of v{was}" if was else ""),
+                                  data={"shadow": int(version), "previous_shadow": was})
+        return self.version(name, version)
+
+    def _to_shadow(self, name: str, version: int) -> int | None:
         v = self.version(name, version)
         if v["status"] not in ("draft", "shadow"):
             raise ValueError(f"{name} v{version} is {v['status']}; only a draft can go into shadow")
+        was = self.need(name)["shadow"]
         self.engine.store.execute("UPDATE process_versions SET status='draft' WHERE name=? AND status='shadow'", [name])
         self._status(name, version, "shadow")
-        return self.version(name, version)
+        return was if was != int(version) else None
 
     def approve(self, name: str, version: int, *, force: bool = False, reason: str = "") -> dict[str, Any]:
         """Promote a shadow version: enough pairs, no more lost than won — or a person's override (``force``)."""
@@ -279,8 +288,8 @@ class Processes:
         failed = [r for r in self.runs(name, proc["active"]) if r["role"] == "active" and not r["ok"]] \
             if proc["active"] is not None else []
         active = self.version(name, proc["active"]) if proc["active"] is not None else None
-        taken = {v["skill_version"] for v in proc["versions"] if v["status"] in ("draft", "shadow", "active",
-                                                                                 "rejected")}
+        # every skill version this process already had: live, rejected, or retired (replaced, or rolled back)
+        taken = {v["skill_version"] for v in proc["versions"]}
         newer = [s for s in self.engine.skills.versions(proc["skill"])
                  if active and s.version > active["skill_version"] and s.version not in taken and s.status != "retired"]
         if newer:

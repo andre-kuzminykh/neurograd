@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 import urllib.request
+from pathlib import Path
 
 import pytest
 
@@ -185,3 +187,28 @@ def test_over_a_real_socket(engine, monkeypatch) -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _route_forms(pattern: str) -> list[str]:
+    """A route's regex as the documentation writes it: each parameter is ``{…}``; a parameter that is one of a
+    few words may also be written as each of them."""
+    path = pattern.rstrip("$")
+    forms = [path]
+    for group in re.finditer(r"\(\?P<\w+>([^)]*)\)", path):
+        body = group.group(1)
+        words = body.split("|") if re.fullmatch(r"[a-z_]+(\|[a-z_]+)+", body) else []
+        forms = [f.replace(group.group(0), w, 1) for f in forms for w in (["{}"] + words)]
+    return forms
+
+
+def test_every_route_is_documented_and_every_documented_route_exists(api) -> None:
+    """docs/API.md is the contract a UI and other clients are built from: it lists every route the server has,
+    and no route it does not."""
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "API.md").read_text(encoding="utf-8")
+    documented = {(m, re.sub(r"\{[^}]*\}", "{}", p)) for m, p in re.findall(r"\b(GET|POST) (/v1[^\s`?|)]*)", doc)}
+    served = {(m, f) for m, rx, _, _ in api.routes for f in _route_forms(rx.pattern)}
+    missing = sorted(f"{m} {_route_forms(rx.pattern)[0]}" for m, rx, _, _ in api.routes
+                     if not any((m, f) in documented for f in _route_forms(rx.pattern)))
+    stale = sorted(f"{m} {p}" for m, p in documented if (m, p) not in served)
+    assert not missing, "routes missing from docs/API.md:\n" + "\n".join(missing)
+    assert not stale, "docs/API.md documents routes the server does not have:\n" + "\n".join(stale)

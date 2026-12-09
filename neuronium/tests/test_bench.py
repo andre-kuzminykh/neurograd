@@ -336,3 +336,19 @@ def test_bench_and_experiments_on_the_command_line(tmp_path, capsys) -> None:
     assert main(w + ["experiment", "show", xid]) == 0 and "control" in capsys.readouterr()[0]
     assert main(w + ["experiment", "decide", xid]) == 1 and "not yet" in capsys.readouterr()[0]
     assert main(w + ["experiment", "stop", xid]) == 0
+
+
+def test_a_decided_experiment_cannot_be_stopped(make_engine) -> None:
+    """Regression: ``stop`` worked on a decided experiment: it overwrote the decision's status and time, and
+    journaled "stopped without a decision" after the decision."""
+    from neuronium.serve.http import Api
+
+    e, _ = make_engine({"plan": ONE, "*": "ANSWER: ok"}, {"learn": {"explore": False, "on_feedback": "off"}})
+    x = e.experiments.create("lean is as good", arms={"control": {}, "lean": {"verify": False}}, min_n=3)
+    for i in range(2):
+        e.run(f"note {i}")
+    e.experiments.decide(x["id"], force=True)
+    with pytest.raises(ValueError, match="decided"):
+        e.experiments.stop(x["id"])
+    assert e.experiments.get(x["id"])["status"] == "decided"
+    assert Api(e).dispatch("POST", f"/v1/experiments/{x['id']}/stop", b"{}", {}).status == 409

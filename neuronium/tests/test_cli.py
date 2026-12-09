@@ -118,6 +118,21 @@ def test_flow_and_skills(ws, capsys) -> None:
     assert code == 1 and "unknown tool" in err
 
 
+def test_the_folder_skills_export_writes_imports_back(ws, capsys) -> None:
+    """Regression: `skills import` of the folder `skills export --dir` had written failed ("No such file or
+    directory: …/SKILL.md"): that folder holds one folder per skill, and import read only a skill's own folder."""
+    flow = ws / "count.json"
+    flow.write_text(json.dumps({"steps": [
+        {"id": "split", "kind": "code", "code": "text.split", "args": {"text": "{{task}}", "sep": ","}},
+        {"id": "count", "kind": "code", "code": "list.count", "args": {"items": "{{split}}"}}], "output": "count"}))
+    assert cli(capsys, "-w", str(ws), "skills", "add", str(flow), "--name", "count-items")[0] == 0
+    assert cli(capsys, "-w", str(ws), "skills", "export", "count-items", "--dir", str(ws / "exported"))[0] == 0
+    code, out, _ = cli(capsys, "-w", str(ws), "skills", "import", str(ws / "exported"))
+    assert code == 0 and "imported count-items v2" in out
+    code, _, err = cli(capsys, "-w", str(ws), "skills", "import", str(ws / ".neuronium" / "evals"))
+    assert code == 1 and "no SKILL.md" in err
+
+
 def test_shipped_examples_are_valid(ws, capsys) -> None:
     """Every example in examples/ parses and validates, and runs offline as the docs say."""
     examples = Path(__file__).resolve().parent.parent / "examples"
@@ -193,6 +208,25 @@ def test_printer_shows_a_tree() -> None:
     sub = next(l for l in lines if "sub task" in l)
     done = next(l for l in lines if "c1" in l)
     assert len(sub) - len(sub.lstrip()) == 2 and len(done) - len(done.lstrip()) == 4
+
+
+def test_learning_lines_name_the_step_and_count_the_gradients(engine) -> None:
+    """Regression: the printer read fields the backward pass never wrote, so every `feedback` and `accept` printed
+    "diagnosis: step s1 — null" and "None textual gradient(s)"."""
+    seen: list[dict] = []
+    engine.events.listeners.append(seen.append)
+    r = engine.run("List three uses of graphs in retrieval")
+    engine.feedback(r.run_id, "-", comment="too vague", correction="1. multi-hop QA 2. entity linking 3. expansion")
+    learned = [ev for ev in seen if ev["type"] in ("learn.diagnosis", "learn.gradients")]
+    assert {ev["type"] for ev in learned} == {"learn.diagnosis", "learn.gradients"}
+    assert next(ev for ev in learned if ev["type"] == "learn.diagnosis")["data"]["argument"]
+    buf = io.StringIO()
+    p = Printer(buf, style=Style(buf, color=False))
+    for ev in learned:
+        p(ev)
+    out = buf.getvalue()
+    assert "null" not in out and "None" not in out, out
+    assert "diagnosis: step " in out and " textual gradient(s)" in out
 
 
 def test_prompter_answers() -> None:

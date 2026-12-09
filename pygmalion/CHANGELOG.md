@@ -4,6 +4,13 @@ All notable changes to Pygmalion are listed here. The project follows [semantic 
 until 1.0, minor versions may change the personas file format (`pygmalion.personas/0`) and the simulator's
 heuristics, and every such change is listed here.
 
+## Unreleased
+
+### Added
+
+* **`PersonaSimulator(..., root=...)`**: where a relative personas path is found. Neuronium passes its project
+  folder, so `"options": {"personas": "personas.json"}` works wherever the process was started.
+
 ## 0.1.0 — 2026-12-09
 
 The first release: a deterministic reference simulator for wiring and tests, not a validated model of a person.

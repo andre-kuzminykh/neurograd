@@ -73,6 +73,11 @@ class Style:
         return self._c("35", text)
 
 
+def _settings(config: Any) -> str:
+    """Harness settings for people: the overrides, or "defaults" when there are none."""
+    return json.dumps(config, ensure_ascii=False) if config else "defaults"
+
+
 def _one_line(value: Any, limit: int = 120) -> str:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
     return clip(" ".join(str(text).split()), limit)
@@ -178,7 +183,7 @@ class Printer:
         elif t == "tool.dry_run":
             self.write(s.dim(f"{g('tool')} {d.get('tool')} not called (a shadow run never acts)"), level)
         elif t == "integrity.suspect":
-            what = "; ".join(str(f.get("pattern", "")) for f in d.get("findings") or [])
+            what = "; ".join(str(f.get("kind") or f.get("pattern", "")) for f in d.get("findings") or [])
             self.write(s.yellow(f"{g('warn')} {d.get('source')} addresses the agent ({what}): nothing is learned "
                                 f"from this run by itself"), level)
         elif t == "agent.inline":
@@ -218,9 +223,10 @@ class Printer:
             self.write(s.dim(f"{mark} {d.get('source')}" + ("" if d.get("unchanged") else f": {d.get('chunks')} chunk(s)")),
                        level)
         elif t == "learn.diagnosis":
-            self.write(s.dim(f"{g('dot')} diagnosis: step {d.get('step')} — {_one_line(d.get('argument'), 100)}"), level)
+            why = _one_line(d.get("argument"), 100)
+            self.write(s.dim(f"{g('dot')} diagnosis: step {d.get('step')}" + (f" — {why}" if why else "")), level)
         elif t == "learn.gradients":
-            self.write(s.dim(f"{g('dot')} {d.get('count')} textual gradient(s)"), level)
+            self.write(s.dim(f"{g('dot')} {d.get('ops', 0)} textual gradient(s)"), level)
         elif t == "learn.proposal":
             self.write(s.magenta(f"{g('learn')} {d.get('kind')} {d.get('target')}: {d.get('status')}")
                        + s.dim(f" — {_one_line(d.get('reason'), 90)}"), level)
@@ -794,7 +800,17 @@ def cmd_skills(app: App) -> int:
                  "(`neuronium config set harness.skill_threshold auto`)")
         return 0
     if what == "import":
-        for path in a.args:
+        paths: list[Path] = []
+        for path in map(Path, a.args):
+            if path.is_dir() and not (path / "SKILL.md").exists():  # a folder of skills, as `skills export` writes
+                found = sorted(path.glob("*/SKILL.md"))
+                if not found:
+                    _err(f"no SKILL.md in {path} or in the folders directly under it")
+                    return 1
+                paths += found
+            else:
+                paths.append(path)
+        for path in paths:
             sk = lib.import_md(path, status=a.status or "provisional")
             _out(f"imported {sk.name} v{sk.version} ({sk.status})")
         return 0
@@ -847,8 +863,9 @@ def cmd_skills(app: App) -> int:
         _out(f"{sk.name}: {len(sk.stats['acceptance'])} acceptance item(s)")
         return 0
     if what == "io":
-        try:
-            sk = lib.set_io(name, inputs=_pairs(a.input) or None, output=a.output, requires=a.requires)
+        try:  # inputs as --input KEY=TYPE or, as people also write them, after the name: `skills io NAME KEY=TYPE`
+            given = _pairs(list(a.input or []) + list(a.args[1:]), "input")
+            sk = lib.set_io(name, inputs=given or None, output=a.output, requires=a.requires)
         except ValueError as exc:
             _err(str(exc))
             return 1
@@ -1373,7 +1390,7 @@ def cmd_harness(app: App) -> int:
         label = est["trust"]["label"]
         extra = f" · {est['tokens']} tok/run" if est["tokens"] else ""
         _out(f"{arm['id']:28} {arm['task_type']:9} {arm['status']:7} pulls {arm['pulls']:>3} mean {mean} "
-             f"{label:8} {json.dumps(arm['config'], ensure_ascii=False)}{extra}")
+             f"{label:8} {_settings(arm['config'])}{extra}")
     if not arms:
         _out("no harness variants yet — they appear as runs are made")
     return 0
@@ -1509,7 +1526,7 @@ def cmd_experiment(app: App) -> int:
     for arm, row in m.items():
         rate = "  n/a" if row["rate"] is None else f"{row['rate']:.3f}"
         _out(f"  {arm:14} runs {row['runs']:>4}  measured {row['n']:>4}  rate {rate}  95% CI {_ci(row['ci'])}  "
-             f"{json.dumps(exp['arms'][arm], ensure_ascii=False)}")  # type: ignore[index]
+             f"{_settings(exp['arms'][arm])}")  # type: ignore[index]
     if exp.get("decision"):  # type: ignore[union-attr]
         _out("decision: " + exp["decision"]["verdict"])  # type: ignore[index]
     return 0
@@ -1653,7 +1670,8 @@ def cmd_records(app: App) -> int:
             _json(rows)
             return 0
         for p in rows:
-            _out(f"{p['alarm']}  {p['check']:32} {p['detail']}")
+            settled = f"  ({p['alarm_status']})" if p.get("alarm_status") not in (None, "open") else ""
+            _out(f"{p['alarm']}  {p['check']:32} {p['detail']}{settled}")
         if not rows:
             _out("the records agree with the schema")
         return 1 if rows else 0
@@ -1668,7 +1686,7 @@ def cmd_records(app: App) -> int:
                  f"{prec['dismissed']} · open {prec['open']} · precision {pr} (95% CI {_ci(prec['precision_ci'])}) "
                  f"· {prec['label']}" + (f" — {prec['more']}" if prec.get("more") else ""))
             return 0
-        rows = e.alarms.list(a.status, limit=a.limit)
+        rows = e.alarms.list(status=a.status, limit=a.limit or 200)
         if a.json:
             _json({"alarms": rows, "checks": e.alarms.stats()})
             return 0
@@ -1921,7 +1939,7 @@ def cmd_process(app: App) -> int:
         raise SystemExit(f"neuronium: process {what} NAME VERSION")
     version = int(a.args[1])
     if what == "shadow":
-        ps.shadow(name, version)
+        ps.shadow(name, version, reason=a.reason or "")
         _out(f"{name} v{version} runs in shadow from now on")
         return 0
     if what == "compare":
@@ -1970,7 +1988,7 @@ def cmd_security(app: App) -> int:
             _json(found)
         else:
             for f in found:
-                _out(f"{f['pattern']:22} {f['snippet']}")
+                _out(f"{f['kind']}: {f['snippet']}")
             if not found:
                 _out("nothing that addresses the agent")
         return 1 if found else 0
@@ -2235,7 +2253,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--metric", choices=["accept_rate", "checklist_pass", "score"], default="accept_rate")
     sp.add_argument("--min-n", type=int, default=20, help="measured runs per variant before a decision")
     sp.add_argument("--status", choices=["running", "decided", "stopped"])
-    sp.add_argument("--apply", action="store_true", help="pin the winner's settings for the task type")
+    sp.add_argument("--apply", action="store_true", help="add the winner's settings as a harness variant for the task type")
     sp.add_argument("--force", action="store_true", help="decide before every variant has enough runs")
     sp.add_argument("--reason")
 

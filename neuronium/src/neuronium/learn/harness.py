@@ -217,7 +217,8 @@ class Harness:
         return max(arms, key=lambda a: a["mean"]) if arms else None
 
     def set(self, task_type: str, config: dict[str, Any]) -> str:
-        """Pin a configuration for a task type (a person's choice): added as an arm and tried next."""
+        """Add a configuration for a task type (a person's choice) as an arm, tried next; it then competes with
+        the other arms on its rewards: it is not pinned."""
         return self._add(task_type, config, None)
 
 

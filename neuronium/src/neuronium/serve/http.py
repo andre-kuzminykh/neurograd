@@ -757,7 +757,8 @@ class Api:
         run = self._run(query["run"])["id"] if query.get("run") else None
         rows = e.journal.query(run_id=run, actions=[query["action"]] if query.get("action") else None,
                                origin=query.get("origin") or None, effective=self._flag(query, "effective"))
-        return {"entries": rows[-self._int(query, "limit", 100, 10_000):]}
+        limit = self._int(query, "limit", 100, 10_000)
+        return {"entries": rows[-limit:] if limit else []}
 
     def journal_stats(self, **_: Any) -> Any:
         return self.engine.journal.stats()
@@ -885,7 +886,7 @@ class Api:
         ps, v, reason = self.engine.processes, int(version), str(body.get("reason") or "")
         try:
             if action == "shadow":
-                return ps.shadow(name, v)
+                return ps.shadow(name, v, reason=reason)
             if action == "approve":
                 return ps.approve(name, v, force=bool(body.get("force")), reason=reason)
             return ps.reject(name, v, reason=reason)
@@ -977,7 +978,10 @@ class Api:
     def experiments_stop(self, xid: str, body: dict[str, Any], **_: Any) -> Any:
         if self.engine.experiments.get(xid) is None:
             raise HttpError(404, f"no experiment {xid!r}")
-        self.engine.experiments.stop(xid, str(body.get("reason") or ""))
+        try:
+            self.engine.experiments.stop(xid, str(body.get("reason") or ""))
+        except ValueError as exc:
+            raise HttpError(409, str(exc)) from exc
         return self.engine.experiments.get(xid)
 
     # -- typed records ----------------------------------------------------------------------------------------

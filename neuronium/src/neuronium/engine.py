@@ -322,6 +322,7 @@ class Engine:
         run = self.runs.resolve(run_ref)
         if run is None:
             raise KeyError(f"no run {run_ref!r}")
+        self.scope_of(scope)  # a bad scope is refused before anything is stored, not after the rating
         fb = self.feedbacks.add(run["id"], rating=rating, comment=comment, correction=correction, node=node,
                                 source=source)
         entry = self.journal_verdict(run, fb, scope=scope, checklist=checklist)
@@ -381,8 +382,9 @@ class Engine:
     def records_audit(self, *, at: Any = None, known: Any = None) -> list[dict[str, Any]]:
         """What the schema says is wrong with the records, each problem as an alarm a person can settle."""
         problems = self.records.audit(at=at, known=known)
-        for p in problems:
-            p["alarm"] = self.alarms.raise_alarm(p["check"], kind="audit", record=p["record"], detail=p["detail"])["id"]
+        for p in problems:  # a finding a person already settled keeps its alarm (and says how it was settled)
+            alarm = self.alarms.raise_alarm(p["check"], kind="audit", record=p["record"], detail=p["detail"])
+            p["alarm"], p["alarm_status"] = alarm["id"], alarm["status"]
         return problems
 
     # == acceptance: check, redo, improve to a target, accept ============================================================
@@ -613,6 +615,9 @@ class Engine:
 
     # == people in the loop ============================================================================================
     def ask_human(self, question: str, ctx: Ctx) -> str | None:
+        if ctx.harness.get("_shadow"):  # a shadow run (and an injection probe) never asks a person
+            ctx.emit("human.dry_run", question=clip(question, 2000))
+            return f"(shadow run: no person was asked: {clip(question, 300)})"
         if self.approver is None:
             return None
         answer = self.approver({"kind": "question", "prompt": question, "run_id": ctx.run_id, "node": ctx.node})

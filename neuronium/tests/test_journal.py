@@ -260,3 +260,51 @@ def test_journal_and_artifacts_over_http(engine) -> None:
     admitted = api.dispatch("POST", f"/v1/artifacts/{good.body['id']}/admit", b'{"force": true}', {})
     assert admitted.status == 200 and admitted.body["status"] == "active"
     assert api.dispatch("GET", "/v1/journal/stats", b"", {}).body["by_action"]["admit"] == 1
+
+
+def test_a_bad_scope_stores_no_rating(engine) -> None:
+    """Regression: the rating was stored before its scope was checked, so a refused verdict (400 over HTTP) still
+    left a rating behind, with no journal entry to say whose it was."""
+    run = engine.run("Say hello")
+    with pytest.raises(ValueError, match="scope"):
+        engine.feedback(run.run_id, "+", learn=False, scope="planet")
+    assert engine.store.query("SELECT id FROM feedback WHERE run_id=?", [run.run_id]) == []
+    assert engine.journal.query(run_id=run.run_id) == []
+
+
+def test_a_limit_keeps_the_newest_entries(engine) -> None:
+    """Regression: the journal read the oldest 10,000 matching entries, so past that size a listing never showed a
+    new entry, an export stopped there, and plug-ins compiled from a stale journal; ``limit=0`` listed everything."""
+    from neuronium.serve.http import Api
+
+    ids = [engine.journal.write("decide", "skill", f"s{i}", reason=f"r{i}")["id"] for i in range(15)]
+    assert [x["id"] for x in engine.journal.query(limit=4)] == ids[-4:]  # the newest four, oldest first
+    assert [x["id"] for x in engine.journal.query()] == ids  # no silent cap
+    api = Api(engine)
+    assert [x["id"] for x in api.dispatch("GET", "/v1/journal?limit=3", b"", {}).body["entries"]] == ids[-3:]
+    assert api.dispatch("GET", "/v1/journal?limit=0", b"", {}).body["entries"] == []
+
+
+def test_a_revocation_is_the_revokers_decision(engine) -> None:
+    """Regression: a person's revocation copied the origin of the entry it revoked, so withdrawing an agent's or a
+    simulated verdict was recorded as the agent's or the simulation's own decision."""
+    made = engine.journal.write("decide", "skill", "s1", actor={"kind": "agent", "id": "healer"}, reason="auto")
+    assert made["origin"] == "agent"
+    undone = engine.journal.revoke(made["id"], "wrong call")
+    assert (undone["actor"]["kind"], undone["origin"]) == ("person", "human")
+
+
+def test_an_adapter_scoped_to_skills_applies_only_inside_them(make_engine) -> None:
+    """Regression: ``applies_to.skills`` was ignored, so an artifact meant for one skill's steps changed every
+    request of its purpose, in every run."""
+    from neuronium.skills.ir import SkillGraph
+
+    reply = {"steps": [{"id": "s1", "kind": "llm", "prompt": "Reply to: {{task}}"}], "output": "s1"}
+    e, _ = make_engine({"plan": reply, "thought.cot": caps_if_told,
+                        "verify": {"pass": True, "score": 0.9, "issues": []}}, config=NO_EXPLORE)
+    e.plugins.load("shouter", Shouter())
+    e.skills.add("greet", SkillGraph.from_plan(reply), description="greet a colleague by name")
+    art = {**Shouter().compile([]), "id": "art_shout_greet", "applies_to": {"skills": ["greet"]}}
+    e.plugins.admit(e.plugins.submit(art, plugin="shouter")["id"], force=True)
+    assert e.run("say hi", mode="plan").text().startswith("done")  # a planned run is in no skill: untouched
+    assert e.run("say hi", skill="greet").text().startswith("DONE")  # the skill's steps are adapted

@@ -3,6 +3,14 @@
 All notable changes to Syntropy are listed here. The project follows [semantic versioning](https://semver.org/);
 until 1.0, minor versions may change the pack's payload and the export files, and every such change is listed here.
 
+## Unreleased
+
+### Changed
+
+* **The pack's journal digest lists the ids of the entries it read** (`ids`, in order), as `artifact/1` now
+  allows. Neuronium's gate recomputes the entries' origins from those ids instead of trusting the `origins` the
+  manifest states, so a pack that claims only people's verdicts but read simulated ones is refused.
+
 ## 0.1.0 — 2026-12-09
 
 The first release: a reference implementation, small on purpose.

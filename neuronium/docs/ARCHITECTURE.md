@@ -1,14 +1,24 @@
 # Architecture
 
 Neuronium is one Python package with no third-party dependencies. All state lives in a single SQLite file
-per workspace. Behind one `Engine` object sit five parts:
+per workspace. Behind one `Engine` object sit:
 
-* the **data graph** (what is known);
-* the **skill graph** (how things are done);
-* the **recursive agent**, which runs skill graphs and plans new ones, with a **reasoning graph** inside
-  every LLM operation;
-* the **learner**, which turns feedback into gated, versioned changes;
-* the **self-harness**, which learns how the agent should run.
+* the **data graph** (what documents say) and the **typed records** (what the business's own systems say, on two
+  time axes), each searched by agentic GraphRAG;
+* the **skill graph** (how things are done), searched by agentic GraphRAG too, so that a method is found
+  together with the methods it needs;
+* the **recursive agent**, which runs skill graphs and plans new ones, with a **reasoning graph** inside every LLM
+  operation, and judges a result by a binary **acceptance checklist**;
+* the **decision journal**: every decision a person makes about a result, append-only, in the one format every
+  framework of the family reads;
+* the **learner**, which turns feedback into gated, versioned changes, and the **self-harness**, which learns how
+  the agent should run;
+* the **yardstick** every change is measured by: eval suites, honest statistics, the bench, experiments and the
+  security suite;
+* **static processes**: business processes pinned to one skill version, changed only through shadow runs and a
+  person's approval;
+* **plug-ins** from the other frameworks of the family (an Adapter such as Syntropy, a Simulator such as
+  Pygmalion), which Neuronium never imports and admits only through its gate.
 
 The CLI, the HTTP API and the MCP server are thin layers over that `Engine`.
 
@@ -16,8 +26,12 @@ Principles:
 
 * **Offline and deterministic by default.**
 * **Secrets only in the environment.**
-* **Nothing changes silently.** Every learned change is a logged proposal with its evidence and its gate result.
+* **Nothing changes silently.** Every learned change is a logged proposal with its evidence and its gate result;
+  every decision a person makes is a journal entry.
 * **Honest failure.** A run that did not work says so; the engine never reports a guess as an answer.
+* **Bounds, not ratios.** A number from a few runs comes with what it supports: an interval, a trust label, the
+  runs still needed.
+* **The yardstick is not optimized.** Nothing that learns may change what it is measured by.
 
 ```mermaid
 flowchart TB
@@ -26,33 +40,44 @@ flowchart TB
         http[serve/http.py<br/>HTTP JSON API · SSE · approvals]
         mcps[serve/mcp_server.py<br/>MCP server on stdio]
     end
-    engine[engine.py — Engine: run · ask · ingest · think · feedback · learn · cancel]
+    engine[engine.py — Engine: run · ask · ingest · think · feedback · improve · accept · learn · cancel]
     surfaces --> engine
     subgraph core[Solving]
-        agent[agent/recursive.py<br/>select → plan → run → verify → record → crystallize]
+        agent[agent/recursive.py<br/>select → plan → run → check → record → crystallize]
         loop[agent/loop.py<br/>tool loop · delegate]
         runtime[skills/runtime.py<br/>waves · routes · loops · repair]
         thoughts[reason/thoughts.py<br/>direct · cot · sc · tot · got · heavy]
+        check[checklist.py<br/>must · want · yes · no · unknown]
     end
-    subgraph knowledge[Two graphs]
+    subgraph knowledge[Knowledge]
         data[data/<br/>graph · ingest · search · rag]
-        skills[skills/<br/>ir · library · ops · expr]
+        records[records/<br/>ER schema · bi-temporal store · alarms · rag]
+        skills[skills/<br/>ir · library · ops · expr · rag]
     end
-    subgraph learning[Learning]
+    subgraph decisions[Decisions]
+        journal[journal.py<br/>neurograd.journal/1]
+        processes[processes.py<br/>pinned · shadow · approve · heal]
+        plugins[plugins.py · contracts/<br/>Adapter · Simulator · artifacts]
+    end
+    subgraph learning[Learning and measuring]
         learner[learn/learner.py · backward.py]
         memory[learn/memory.py<br/>feedback · playbook · cases]
-        evals[learn/evals.py]
+        evals[learn/evals.py · gate.py]
         harness[learn/harness.py]
+        measure[stats.py · bench.py · experiments.py]
+        security[security.py<br/>probes · integrity · yardstick guard]
     end
     subgraph infra[Infrastructure]
-        models[models/<br/>router · offline · openai_compat · anthropic · embed]
+        models[models/<br/>router · offline · openai_compat · anthropic · embed · cache]
         tools[tools/<br/>registry · policy · builtin · mcp · http_api]
         store[store.py · events.py · runctx.py · workspace.py · prompts.py]
     end
-    engine --> agent
-    agent --> runtime & loop & thoughts & data & skills & memory & harness
-    learner --> skills & memory & evals & harness
-    agent & learner & data --> models
+    engine --> agent & records & journal & processes & plugins & measure
+    processes --> agent
+    agent --> runtime & loop & thoughts & check & data & skills & memory & harness
+    learner --> skills & memory & evals & harness & security
+    plugins --> evals & security & journal
+    agent & learner & data & records --> models
     runtime & loop --> tools
     engine --> store
 ```
@@ -67,13 +92,23 @@ flowchart TB
 | `events.py` | The append-only event log with live listeners (the CLI printer, SSE); the runs table and its queries; `Budget` and `BudgetExceeded`. |
 | `runctx.py` | `Ctx`, a run's context: run id, depth, harness settings, budget, the model call helpers (`ask`, `ask_json`), tool calls through the policy, and `emit`. |
 | `prompts.py` | Every prompt in one registry. Each call names its *purpose* (`plan`, `verify`, `gradient` …). The purpose routes the call to a model role and lets tests script a model per purpose. |
-| `models/` | Provider-neutral types; `EchoModel` (offline) and `ScriptedModel` (tests); OpenAI-compatible and Anthropic adapters over `urllib`; the role router; embedders. |
+| `models/` | Provider-neutral types; `EchoModel` (offline) and `ScriptedModel` (tests); OpenAI-compatible and Anthropic adapters over `urllib`; the role router; embedders; the bench's response cache. |
 | `tools/` | The registry and the permission policy; built-in tools; the MCP client over stdio; declarative HTTP API tools. |
 | `data/` | The data graph, ingestion, hybrid search, Personalized PageRank and the agentic GraphRAG loop. |
-| `skills/` | The operation-graph IR, the runtime, the template/expression language, deterministic code ops, and the versioned skill library with SKILL.md import/export. |
+| `skills/` | The operation-graph IR, the runtime, the template/expression language, deterministic code ops, the versioned skill library with SKILL.md import/export, and agentic GraphRAG over the skill graph (`rag.py`). |
 | `reason/thoughts.py` | Reasoning graphs inside one `llm` op. |
 | `agent/` | The recursive agent (plan mode) and the tool loop (loop mode). |
 | `learn/` | Feedback, playbook, cases, evals, the backward pass, the learner and its gate, the self-harness. |
+| `checklist.py` | Binary acceptance checklists: where items come from, rule checks and one judge call per item, the summary ("6 of 8"), versions. |
+| `records/` | The ER schema (`neuronium.er/1`), the bi-temporal record store and its projection into the data graph, alarms with measured precision, the records RAG. |
+| `journal.py` | The decision journal (`neurograd.journal/1`): append-only entries, supersession, effective verdicts, export. |
+| `contracts/` | Byte-identical copies of the family's `journal/1` and `artifact/1` schemas, and a stdlib validator. |
+| `plugins.py` | The Adapter and Simulator protocols, loading plug-ins, artifacts and their gate, adapting requests, journaling simulated predictions. |
+| `gate.py` | The comparison every candidate passes: paired cases, regressions, the mean, coverage, the sign test, the noise floor, the held-out split. |
+| `stats.py` | Wilson and exact bounds, trust labels, runs needed, the sign test, bootstrap and Newcombe intervals. |
+| `bench.py` · `experiments.py` | Harness variants over an eval suite with intervals and case classes; experiments decided by people's verdicts. |
+| `processes.py` | Static processes: versions pinned to skill versions, shadow runs, approval, rollback, drift, healing. |
+| `security.py` | Prompt-injection probes, the integrity scan, the yardstick guard. |
 | `serve/` | The HTTP API and the MCP server. |
 | `cli.py` | The command line. |
 
@@ -87,38 +122,46 @@ sequenceDiagram
     participant A as Agent
     participant R as Runtime
     participant L as Library / memories
-    U->>E: run(task, skill?, inputs?, context?, harness?, graph?)
-    E->>E: classify the task type, open the root run (budget)
-    E->>H: choose an arm (UCB1), unless settings were given
+    U->>E: run(task, skill?, inputs?, context?, harness?, graph?, checklist?)
+    E->>E: classify the task type, open the root run (budget), scan the context
+    E->>H: a running experiment's variant, else an arm (UCB1), unless settings were given
     E->>A: solve(task, ctx)
-    A->>L: context: playbook lessons, similar cases, matching skills, memory snippets
-    alt a skill matches (≥ skill_threshold) or was named
+    A->>L: context: playbook lessons, similar cases, the skill graph's bundle, memory snippets
+    alt a skill fits (relevance ≥ threshold) or was named
         A->>R: run the skill's graph
     else plan mode
-        A->>A: plan a graph (validated before it runs)
+        A->>A: plan a graph (validated, and every skill call checked for its inputs, before it runs)
         A->>R: run it, repairing, replacing or re-planning failed ops
     else loop mode
         A->>A: tool loop (delegate = sub-agent)
     end
-    A->>A: verify → refine once if the verifier found issues
+    A->>A: judge by the checklist (or, with none, verify) → refine once against what failed
     A->>L: record: case, skill stats, arm reward, a "counted" event
     A->>L: crystallize a verified new graph: a provisional skill, or the failed skill's next version
     E->>E: close the run, remember the episode in the data graph
-    E-->>U: Result(run_id, status, output, score, skill, mode, issues, created_skill)
+    E-->>U: Result(run_id, status, output, score, skill, mode, issues, created_skill, checklist)
 ```
 
 * **Status.** A run ends `ok`, `failed` or `cancelled`. A run that used up its budget ends `failed`, and the
   error names the budget that was exhausted.
 * **Task type.** A cheap classification (`general`, `code`, `ops`, `research`, `writing`, `data` and so on)
   chooses the harness population and the default mode: loop for `code` and `ops`, plan otherwise.
+* **Settings.** A running [experiment](#measuring-statistics-the-bench-and-experiments) for the task type gives
+  the run its variant's settings; otherwise the [self-harness](#the-self-harness) chooses an arm. Settings the
+  caller passes win over both, and such a run explores nothing.
 * **Context.** The agent's context is assembled from:
   * the playbook bullets most relevant to the task;
   * up to three similar past cases (successes guide, failures warn);
-  * skills that match the task (the whole library when fewer than five match);
+  * a bundle from the [skill graph](#finding-skills-agentic-graphrag-over-the-skill-graph): the skills that fit,
+    each with its inputs, its output and the skills it needs, within `harness.skill_tokens`;
   * snippets from the data graph;
-  * the `context` a parent agent or the caller supplied.
-* **Selection before generation.** An existing skill runs if its *relevance* to the task reaches
-  `harness.skill_threshold` (0.55). Relevance is how well the skill's description, or a task it has already
+  * the `context` a parent agent or the caller supplied. It is scanned for text that addresses the agent with
+    instructions; a run that read such text is flagged (`integrity.suspect`) and teaches nothing by itself (see
+    [Security](#security-model)).
+* **Selection before generation.** An existing skill runs if its *relevance* to the task reaches the threshold:
+  `harness.skill_threshold` (0.55), or, set to `"auto"`, the threshold calibrated from history. With
+  `harness.skill_judge` on, a model is asked whether the best skill fits when its relevance falls just below the
+  threshold (within `skill_judge_band`). Relevance is how well the skill's description, or a task it has already
   solved, fits this one. When the task carries its input inline (`Summarize these notes: …`), its instruction is
   compared with the instructions of the solved tasks, and must say nearly the same thing (≥ 0.8): otherwise two
   summaries of different notes would look unrelated, and the same notes under another instruction would look
@@ -126,9 +169,11 @@ sequenceDiagram
   first. The threshold is not on the rank, because a fresh provisional skill would then need a near-verbatim
   repeat of its task to run again, and could never earn its promotion. If the skill fails, the agent falls back
   to planning (`skill.fallback`).
-* **Verification.** A critic model checks the result against the task and returns `{pass, score, issues}`. If
-  it finds issues, the agent refines once. Offline, nothing is verified and the score stays empty. The engine
-  never claims a check it did not run.
+* **Acceptance.** With a checklist (the caller's, or the skill's acceptance criteria), the result is judged item
+  by item and refined once against the items that failed; see [Acceptance checklists](#acceptance-checklists).
+  Without one, a critic model checks the result against the task and returns `{pass, score, issues}`, and the
+  agent refines once if it found issues. Offline, nothing is judged and the score stays empty. The engine never
+  claims a check it did not run.
 * **Recording.** Recording updates the case memory, the skill's statistics and the harness arm's reward. It
   then emits a `counted` event that states what was added. A person's later feedback replaces those numbers
   instead of adding to them.
@@ -139,6 +184,51 @@ sequenceDiagram
   for a task that an existing skill already covers (relevance ≥ 0.8) adds nothing (`skill.exists`). A graph that
   solved a task a skill had just failed becomes that skill's next version (`skill.refined`); it keeps the
   skill's name and description, and the failed version stays one rollback away.
+
+## Acceptance checklists
+
+`checklist.py` says what "done" means for one result, as a list of atomic items. Each item is **must** (the
+result is useless without it) or **want** (it makes the result better), and each verdict is `yes`, `no` or
+`unknown`.
+
+* **Where items come from.** The caller (`run(..., checklist=[...])`: `"must: …"` / `"want: …"` lines, or
+  objects with a rule check), the skill that ran (its acceptance criteria, carried from version to version and
+  through SKILL.md), and, when asked (`harness.checklist = "auto"`, or before an improvement), a model that writes
+  them. **Never from an eval case**: a check the agent can see and refine against stops measuring anything, so
+  eval checks stay held out.
+* **How items are judged.** Rule checks first, deterministic and free (`contains`, `not_contains`, `regex`,
+  `equals`, `min_len`, `max_len`, `similar`, `json_field`), then one judge call per remaining item: one criterion
+  at a time agrees with people more often than one holistic grade (TICK, arXiv:2410.03608).
+* **Unknown is never yes.** A must nobody could decide *blocks* the verdict (status `blocked`), and the run
+  credits neither its skill nor its harness arm (`checklist.undecided`); a person's later verdict counts afresh.
+* **The score** is the share of wants that pass when every must passes (1.0 when there are no wants), 0 when a
+  must fails, and empty when a must is blocked. The headline reads `6 of 8 · musts 3/3 · wants 3/5 · failed: … ·
+  coverage 88%`; coverage is the share of items that could be decided at all.
+* **Every item must be able to fail.** A rule that an empty answer, a refusal and a stub all pass is dropped, and
+  so is a model-written item that a judge passes on an empty answer. Guards ("does not mention …", "at most N
+  characters") pass an empty answer by design and are kept; but a checklist whose every must is a guard gets one
+  more must, "the result does what the task asks", so that no checklist can be passed by saying nothing.
+* **Versions.** A checklist is identified by the hash of its items (`checklists`). A person's edit makes a new
+  version, and every verdict (`run_checks`) names the version it was judged by.
+* **Evidence.** A result built on typed records gets two more items, whatever else its checklist says: its
+  evidence is fresh, and it agrees with the records (see [Typed records](#typed-records)).
+
+When items fail, the agent refines the result once against exactly those items, and keeps the refinement only if
+it is better and loses no must that passed (`checklist.refined`).
+
+**Redo, auto and accept** (`Engine.improve` and `Engine.accept`; CLI `redo`, `auto`, `accept`, `checklist`; chat
+`/redo`, `/auto`, `/accept`, `/check`; `POST /v1/runs/{id}/redo|auto|accept|checklist`):
+
+* `redo` makes one more attempt at what failed, with a person's note;
+* `auto` makes attempts until the target is met (every must passes, and at least `harness.improve_target` of the
+  wants), and stops on a plateau (`improve_patience` attempts without progress), at `improve_max_iter`, or when
+  the budget ends. An attempt that loses a must that passed is discarded. With no checklist (given, stored, the
+  skill's, or one a model writes), `auto` refuses: it would have no way to know when to stop;
+* `accept` is the strongest verdict a person gives: counted, learned from, and journaled with the checklist
+  verdict it was accepted under.
+
+The best attempt becomes the run's result. Every attempt stays in the trace (`improve.start`, `improve.attempt`,
+`improve.done`), and every request in the journal: `redo` as the person's decision, `auto` as the agent's.
 
 ## The data graph
 
@@ -198,6 +288,61 @@ is found, the answer says so in the question's language.
 
 Offline, the planner is the question itself, the judge is term coverage, and the answer is extractive: the
 best-matching sentences, each with its citation.
+
+## Typed records
+
+Documents say what someone wrote; a company's systems of record say what holds: an invoice's amount and status,
+who heads a department, which contract a payment settles. `records/` keeps such facts typed and dated.
+
+**The schema** (`records/schema.py`, `neuronium.er/1`) is pluggable: a workspace names its own file in
+`records.schema`, or `demo` for the fictional one that ships with the package. It declares:
+
+* entities with typed attributes (`string`, `text`, `number`, `integer`, `bool`, `date`, `enum`; `required`,
+  `min`, `max`), a `key` attribute that names records (`invoice:INV-7`) and `fresh_days`, how long a record stays
+  trustworthy without being confirmed again;
+* relations with a cardinality (`1:1`, `1:N`, `N:1`, `N:M`, read from → to) and `required`;
+* rules: `after` (one date is not earlier than another) and `total` (a sum over linked records does not exceed
+  an attribute: payments never exceed the invoice).
+
+Every structural fact becomes a **check** with a stable id (`required:INVOICE.amount`, `enum:INVOICE.status`,
+`total:INVOICE.SETTLES` …).
+
+**The store** (`records/store.py`) is bi-temporal. Every version of a record or a link has a **valid time**, when
+it held in the world, and a **transaction time**, when the system knew it. Nothing is updated in place: a change
+supersedes the versions it overlaps and records new ones, so both questions keep an answer: what held on 2 March
+as we know it now, and what we believed about 2 March on 3 March (what a decision made that day could see).
+`put`, `update`, `end`, `retract`, `confirm`, `link` and `unlink` write; `load` replays another system's history
+with the dates it was learned. Values are checked against the schema before anything is written. For an `N:1`
+relation, a new link ends the old one from its date.
+
+**The projection.** Each record valid now is a node of the data graph (`rec:invoice:INV-7`) with its facts as
+text, each link an edge, and a record whose name matches an entity found in documents is linked to it: GraphRAG
+over documents reaches typed records, and the other way round.
+
+**The audit and its alarms** (`records/alarms.py`). What can only be seen across records (a missing required
+link, a broken cardinality, payments above the invoice) is the audit's. A check derived from a schema is a
+hypothesis, not a fact: it fires on a payment split in two or a status written as a negation. So every firing is
+an **alarm** a person settles, `confirmed` or `dismissed`, explicitly or through their verdict on the run the
+alarm is about, and each check's precision gets a Wilson interval and a label: `trusted`, `noisy`, `unproven` or
+`untested`.
+
+**The records RAG** (`records/rag.py`, `Engine.records_ask`) answers as of a date, the one the question names or
+today:
+
+1. **seeds**: BM25 over each record's facts, the records the question names by key or name, and a share for every
+   record of a type it names ("invoices" → INVOICE);
+2. **walk**: personalized PageRank over the links that held on that date;
+3. **answer**: a model answers from the numbered records only and cites each fact; offline, the answer is the
+   records' own facts, each with its citation;
+4. **the evidence gate**: the answer passes only if it is grounded (at least `records.min_grounded` of its fact
+   sentences cite a record), every record it relies on is fresh (not changed since it was known, not past its
+   freshness window), and it agrees with the records (no status or amount the cited records contradict). A failed
+   gate is reported, never hidden.
+
+A run built on records gets two checklist items as guards: *fresh evidence* (a must) and *agrees with the
+records* (a must, or a want while the answer checks are measured as noisy, below `records.noisy_at`). The agent
+reaches records through engine tools: `records_ask`, `records_find`, `records_get` and `records_history` read;
+`records_put` and `records_link` write, and so ask for approval.
 
 ## The skill graph
 
@@ -284,10 +429,35 @@ skills, sub-skills and replays.
 * **Statistics** are kept per version: runs, ok, fail, streak, average score, per-model counts and up to ten
   example tasks. The example tasks feed matching. Per-model counts matter because a skill that works for one
   model can fail for another.
-* **Links** form the skill graph proper: `uses` (one skill calls another), `derived_from` and `refines`.
-  `neuronium skills graph` draws them.
+* **Links** form the skill graph proper: `uses` (one skill calls another), `requires` (declared: one skill needs
+  what another produces), `derived_from` and `refines`; co-use (two skills that ran in the same run tree) is read
+  from the trace. `neuronium skills map` (or `skills graph`) draws them.
+* **Trust.** Each version's record gets a trust label from its successes and runs: `untested`, `unproven`,
+  `proven` (the Wilson lower bound clears the target) or `failing`. With `learn.promote_by = "bound"`, a
+  provisional skill is confirmed when its record is proven, not after a count of successes.
 * **SKILL.md.** `skills export` writes a `SKILL.md`: front matter (name, description, version, status), the
   skill's documentation, and its graph as JSON. `skills import` reads it back. A skill can travel between workspaces and be read by people.
+
+### Finding skills: agentic GraphRAG over the skill graph
+
+`skills/rag.py` finds the methods that fit a task, with what they need and what goes with them.
+
+* **Inputs and outputs.** A skill declares what it takes and gives (`io`: input names → types, an output type)
+  and the skills it `requires`, in its meta or its SKILL.md. A plan that calls a skill without an input the skill
+  needs goes back to the planner before it runs (the composition check).
+* **Seeds.** Three rankers: BM25 over a skill's name, description, documentation, the tasks it solved and its
+  acceptance criteria; the instruction-aware fit the selector gates on; dense similarity when an embedding model
+  is configured. They are fused by reciprocal rank (RRF, k = 60), so no ranker's scale dominates.
+* **Expansion.** Personalized PageRank from the seeds over `uses`, `requires` and co-use: what a method needs and
+  what usually goes with it surfaces even when its words do not match the task.
+* **The bundle.** The planner sees the best skills that fit `harness.skill_tokens`, each with its inputs, its
+  output and the skills it needs; a skill brings the skills it requires along. A small library is shown whole.
+* **Calibration.** `skills calibrate` reads the history of selections and recommends the lowest relevance
+  threshold at which selected skills succeed at least as often as a target, by the Wilson lower bound, so three
+  lucky runs do not lower it. `harness.skill_threshold = "auto"` uses it.
+* **The agent's own tools.** `skill_search` and `skill_inspect` read the graph; `skill_propose` adds a skill from
+  a plan that worked: validated, deduplicated, read-only tools only, journaled, and provisional until it proves
+  itself.
 
 ## The reasoning graph
 
@@ -358,7 +528,7 @@ flowchart LR
     props --> ea[eval_add] & pa[playbook_add] & se[skill_edit] & sn[skill_new]
     ea & pa & sn --> apply[applied: low risk, additive, reversible]
     se --> gate{gate}
-    gate -->|eval cases: no regression,<br/>leaked cases excluded| v2[new version]
+    gate -->|injection probes, then eval cases:<br/>no regression, leaked cases excluded| v2[new version]
     gate -->|no cases: learn.no_eval| prov[low-risk → provisional version<br/>manual → pending]
     gate -->|regression| rej[rejected → shown to the optimizer next time]
 ```
@@ -396,6 +566,22 @@ carries its evidence, its gate result and its fate.
 | `skill_new` | a highly rated run with no skill | applied as a `provisional` skill |
 | `skill_edit` | a gradient on a skill's op | one bounded edit to one instruction, which makes a new version. The gate runs the old and the new version on up to 10 eval cases: the skill's own, or cases of the same task type that name no skill. Cases derived from this very feedback are excluded, because they trained the edit. The candidate runs with the documentation its version will carry, which records the change, so it is judged as it will run. No case that passed before may fail, and the mean score may not drop by more than `learn.tolerance`. Without cases (or when the checks cannot score), `learn.no_eval` decides: `low-risk` commits it as provisional, `manual` leaves it pending |
 
+**The gate's comparison** (`gate.py`) is the one every candidate passes, a learned skill edit and a plug-in's
+artifact alike:
+
+* **paired**: the same cases before and after, with wins, losses, ties and an exact sign test;
+* **no regression**: a case that passed fully before must still pass fully, and the regression set grows: the
+  cases an accepted version passed (`must_pass`) are run first for the next version;
+* **no drop** of the mean beyond `learn.tolerance`, and **no loss of coverage**: a candidate may not do better
+  by making checks unrunnable;
+* **the noise floor**: with `learn.noise_runs`, the baseline runs again against itself, and a change smaller
+  than its own noise is flagged;
+* **a held-out stage**: with `learn.holdout`, a deterministic share of the cases is kept back and run only when
+  the first stage accepts, so that a gate consulted again and again cannot be fitted to.
+
+Before any of that, a skill edit whose new instruction reads like an injection is refused, and, with a model,
+the edited skill must resist every probe its current version resisted (see [Security](#security-model)).
+
 With `learn.no_eval = manual`, *every* proposal waits for a person, the low-risk ones too. Rejected edits are kept
 and shown to the optimizer next time, so it does not propose them again. You can review
 any proposal with `neuronium learn --list` / `--show` / `--accept` / `--reject`, or with
@@ -410,6 +596,13 @@ corrections from a person. The learner cannot edit cases, checks or gate code. C
 * `min_len` and `max_len`;
 * `similar` (lexical);
 * `judge` (model-graded). Offline a judge check is skipped, and a skipped check is never counted as a pass.
+
+A check that could not run counts against the score, and the share of checks that ran is reported as
+*coverage*; the gate rejects a candidate whose coverage fell. Before, breaking the judge raised the score.
+
+**What a run read decides what it may teach.** A run flagged by the integrity scan (`integrity.suspect`) still
+runs, but only a person's correction (`eval_add`) is learned from it; every other proposal is held
+(`integrity.held`), so content cannot write itself into the agent's method.
 
 **On feedback**, `learn.on_feedback = auto` learns immediately; `manual` waits for `neuronium learn`.
 
@@ -439,9 +632,135 @@ set of overrides on the defaults.
 * **Pruning.** A child that falls clearly below its parent after a fair number of pulls is retired. The
   default arm never is.
 * **Turning it off.** `learn.explore = false` disables exploration. Settings you pass to a run (`--strategy`,
-  `--set`) bypass the bandit for that run.
+  `--set`) bypass the bandit for that run, and so does a running experiment for its task type.
+* **Refinements**, off by default. `learn.window` counts only an arm's last N pulls (models, tools and tasks
+  drift); with it or `learn.cost_weight` set, an arm's estimate is also pooled toward what the same configuration
+  earned elsewhere, so a new arm is not judged on two pulls, and tokens become a cost: utility = estimated reward
+  − weight × the arm's share of the costliest arm's tokens per run.
 
-`neuronium harness` shows the arms. `neuronium harness set TYPE '{json}'` pins a configuration for a task type.
+`neuronium harness` shows the arms. `neuronium harness set TYPE '{json}'` adds a configuration for a task type as
+an arm the bandit tries next; it then competes with the others on its rewards (it is not pinned).
+
+## Measuring: statistics, the bench and experiments
+
+**Bounds, not ratios** (`stats.py`). Three successes in three runs do not make a reliable method: at 95%
+confidence its failure rate can still be as high as 63%, and about 29 clean runs in a row are needed before
+"fails less than 10% of the time" holds. So promotion, threshold calibration and comparisons read bounds:
+
+* `wilson(k, n)`, the Wilson score interval, and one-sided exact (Clopper–Pearson) bounds;
+* `trust(k, n, target)`: `untested`, `proven` (the lower bound clears the target), `failing` (the upper bound is
+  below it) or `unproven`, with the clean runs still needed;
+* the exact sign test for paired comparisons, bootstrap intervals for means and paired differences, and
+  Newcombe's interval for the difference of two rates.
+
+**The bench** (`bench.py`; CLI `bench`; `/v1/bench`) runs the same eval suite under several harness variants,
+`repeat` times each. Per arm it reports the mean score with a bootstrap interval and the pass rate with a Wilson
+interval; per arm against the first, the paired difference with its interval, wins, losses and a sign test. Each
+case is classified:
+
+| Class | Meaning |
+|---|---|
+| `solid` | every arm passes it every time |
+| `tuning` | some arms pass it and others fail: the harness decides |
+| `flaky` | the same arm both passes and fails it: noise, not a difference |
+| `capability` | no arm ever passes it: a better model, a tool or a skill is needed, not another knob |
+| `unscored` | its checks could not run |
+
+Models are pinned: the report names the model behind each role, and says so when they differ from the suite's
+previous bench. The response cache (`models/cache.py`, on by default) gives identical requests in the same repeat
+the same answer for every arm, so arms differ only where they ask differently, and a rerun costs nothing.
+
+**Experiments** (`experiments.py`; CLI `experiment`; `/v1/experiments`) are for what a minute of evals cannot
+show: whether people accept more answers. An experiment states a hypothesis and variants (harness settings) for a
+task type; matching runs take the variant with the fewest runs, and get no bandit credit. The measurement is
+`accept_rate` (a person's effective verdict on the run), `checklist_pass` or `score`. `decide` declares a winner
+only when every variant has `min_n` measured runs (or a person forces it) and the interval of its difference from
+the control lies above zero; otherwise the control stays. Applying the winner adds its settings to the task type's
+harness as a variant the bandit tries next (it then competes like any other; it is not pinned), unless the critic
+measured it and the winner loosens the critic: such a winner is held for a person. The
+hypothesis, the measurement and the decision are on the record.
+
+## The decision journal
+
+`journal.py` keeps every decision a person, or the system on their behalf, makes about a result: accepting,
+rejecting, editing, rating, redoing, approving, admitting, promoting, rolling back. Each is one append-only entry
+in `neurograd.journal/1` (`contracts/journal-1.schema.json`):
+
+* **who** decided (`actor`: a person, an agent, the system or a plug-in, by an opaque id), and where the
+  judgement came from (`origin`: `human`, `agent` or `simulated`);
+* **what about** (`target`: a run, an op, a skill, a process, a proposal, a record, an artifact, a checklist, an
+  experiment or a lesson, with its version) and **for whom** (`scope`: personal, team or company, from
+  `identity`);
+* **why** (`reason`, `rating`), **by which checklist** (every item with its verdict and who checked it) and
+  **among which candidates** (the alternatives on the table and the one chosen).
+
+Nothing edits or deletes an entry. A later decision on the same target *supersedes* the earlier one by naming it,
+so the history stays whole and the effective verdict is the last; a person who changes their mind does not count
+twice. `revoke` withdraws an entry with another entry. The journal is the one format every framework of the family
+reads: Syntropy compiles adaptations from it, Neuronium's own learner and statistics count from it, and
+Pygmalion's personas are to be calibrated against it (not yet: their weights are chosen, not fitted). CLI
+`journal`; `/v1/journal`.
+
+## Plug-ins
+
+`plugins.py`. Neuronium never imports another framework. A plug-in is any object with the right methods, named in
+the config:
+
+```json
+"plugins": {"fewshot": {"use": "syntropy.fewshot:FewShotCompiler", "options": {"k": 4}}}
+```
+
+A plug-in class whose constructor takes `root` gets the project folder, so relative paths in its options resolve
+there. Two roles exist:
+
+* an **Adapter** (Syntropy) learns from the journal: `compile(entries)` returns an artifact
+  (`neurograd.artifact/1`), and `apply(artifact, request)` changes a model request with it;
+* a **Simulator** (Pygmalion) predicts how a persona would judge results (`predict`) and walks an app as a persona
+  (`simulate`). Every prediction and walk is journaled as `simulated`; a prediction about a run supersedes the
+  plug-in's earlier one about that run.
+
+**The gate.** Nothing a plug-in produces goes live by itself. `submit` stores an artifact as `pending`; `admit`
+runs the gate, in this order:
+
+1. the manifest against `artifact/1`;
+2. provenance: the host looks up the journal entries the manifest names and recomputes their origins; an
+   artifact compiled from simulated verdicts is rejected unless `learn.train_on_simulated` is on (synthetic data
+   never trains synthetic);
+3. static checks, from the manifest alone and offline too: the yardstick guard rejects an artifact aimed at the
+   critic's or the learner's purposes, or carrying settings that loosen what counts as done;
+4. with the plug-in loaded and a model configured, the eval comparison a learned skill edit passes (up to
+   `learn.gate_cases` cases with and without the artifact), then the measured checks, among them the injection
+   probes.
+
+Offline, or with no eval cases, an artifact stays pending for a person; `force` is a person's override, recorded
+as such. `rollback` takes an artifact out of service. Every step is a journal entry.
+
+**At run time** an active Adapter's artifact changes only the worker's prose calls (not JSON calls, not the
+planner's, the extractor's or the summarizer's) unless its manifest names other purposes, and never the critic's
+or the learner's. `plugin.applied` is emitted only when a request actually changed. A plug-in that raises is
+logged and skipped (`plugin.error`); it never breaks a run.
+
+## Static processes
+
+`processes.py`. A dynamic run lets the agent choose and re-plan; a **process** does not. It is a business process
+pinned to one version of a skill, so it behaves the same until someone decides otherwise. Its versions move
+through `draft → shadow → active → retired` (or `rejected`):
+
+* a run executes the pinned version even after the skill moves on, and neither repairs nor re-plans its graph
+  (`processes.repair` turns repairs back on): a step that fails fails the run, and the fix arrives as a version;
+* a **shadow** version runs next to the active one on the same inputs every time the process runs. Its output is
+  never delivered, no tool of it that would change anything is called (it gets a dry-run answer,
+  `tool.dry_run`), a `human` step asks nobody (`human.dry_run`), and nothing it does counts in the skill's record. The pairs are compared: wins, losses, ties,
+  each version's rate with its interval;
+* **approval** promotes a shadow version once it has `processes.min_shadow` pairs and loses no more pairs than it
+  wins (a person may force it); the old active version is retired, and **rollback** goes back along what each
+  version replaced;
+* **drift** compares the success rate of the latest `processes.drift_window` runs with earlier ones (Newcombe's
+  interval); an interval wholly below zero is drift;
+* **heal** turns a newer version of the skill (the learner made one after feedback, through its own gate) into a
+  draft in shadow, never one the process already had (a version rejected or rolled back stays out); with none, it lists the failed runs and says what is needed: a person's verdict on one.
+
+Every change of a process is a journal entry. CLI `process`; `/v1/processes`.
 
 ## Models and roles
 
@@ -450,13 +769,15 @@ set of overrides on the defaults.
 | Purpose | Role |
 |---|---|
 | `plan`, `repair`, `replan` | planner |
-| `verify`, `thought.score`, `rag.judge` | critic |
-| `gradient`, `update`, `reflect`, `distill` | learner |
+| `verify`, `thought.score`, `rag.judge`, `eval`, `checklist`, `security`, `skill.judge` | critic |
+| `gradient`, `update`, `reflect`, `distill`, `diagnose` | learner |
 | `extract` | extractor |
 | `compact` | summarizer |
 | anything else | worker |
 
-`roles` in the config overrides the model for a role. Providers:
+A purpose not in the table is looked up by its first part (`checklist.judge` → `checklist`). The critic and the
+learner are the yardstick: no plug-in adapts their requests. `roles` in the config overrides the model for a role.
+Providers:
 
 * `offline`: `EchoModel`, deterministic;
 * `openai`, `ollama`, `vllm`, `lmstudio`, `llamacpp`: any OpenAI-compatible chat completions endpoint. When a
@@ -479,9 +800,16 @@ One SQLite file, `.neuronium/neuronium.db`:
 | `kg_nodes`, `kg_edges`, `kg_vectors` | the data graph |
 | `skills`, `skill_edges` | the skill graph (versions, statistics, links) |
 | `feedback`, `playbook`, `cases`, `proposals` | the learner's memories and its decisions |
-| `arms` | the self-harness |
+| `arms`, `arm_pulls` | the self-harness, and each pull's reward and tokens (for the window and the cost) |
+| `checklists`, `run_checks` | checklist versions, and each run's verdicts by item |
+| `journal` | the decision journal, append-only |
+| `artifacts` | plug-in artifacts, their manifests and gate results |
+| `records`, `record_links`, `record_alarms` | typed records and links, every version on both time axes; the audit's alarms |
+| `processes`, `process_versions`, `process_runs` | static processes, their versions (pinned skill version, status, what each replaced) and paired runs |
+| `benches`, `model_cache` | bench reports, and the response cache |
+| `experiments`, `experiment_runs` | experiments and the runs assigned to their variants |
 | `approvals` | approval requests and their answers while serving |
-| `meta` | cache versions and the embedder identity |
+| `meta` | cache versions, the embedder identity, the calibrated skill threshold, security baselines |
 
 The file holds whatever you ingest and every trace. `neuronium init` writes a `.gitignore` that keeps it out of
 git. Exported trajectories (`neuronium export trajectories`) stay wherever you write them; nothing is ever
@@ -495,14 +823,17 @@ stream.
 | Group | Types |
 |---|---|
 | runs | `run.start`, `run.end`, `run.crash`, `context`, `solve.mode`, `budget.exceeded` |
-| planning | `plan`, `plan.invalid`, `skill.selected`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
+| planning | `plan`, `plan.invalid`, `skill.selected`, `skill.judged`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
 | the graph | `graph.start`, `graph.end`, `op.start`, `op.end`, `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed` |
 | recursion | `child.start`, `agent.inline` |
-| models and tools | `llm.call`, `llm.result`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `mcp.error` |
+| models and tools | `llm.call`, `llm.result`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `tool.dry_run`, `mcp.error` |
 | loop mode | `loop.compacted`, `loop.stuck`, `loop.turn_limit` |
-| verification and recording | `verify`, `counted` |
-| memory | `rag.round`, `rag.answer`, `ingest.file`, `ingest.extract_failed` |
+| verification and recording | `verify`, `checklist`, `checklist.invalid`, `checklist.refined`, `checklist.undecided`, `counted` |
+| improving | `improve.start`, `improve.attempt`, `improve.done` |
+| memory | `rag.round`, `rag.answer`, `records.answer`, `ingest.file`, `ingest.extract_failed` |
 | learning | `learn.diagnosis`, `learn.gradients`, `learn.proposal`, `learn.done` |
+| integrity | `integrity.suspect`, `integrity.held` |
+| plug-ins and experiments | `plugin.applied`, `plugin.error`, `plugin.admit`, `plugin.simulated`, `experiment.assigned` |
 | approvals | `approval.request`, `approval.expired` |
 
 ## Security model
@@ -533,6 +864,25 @@ stream.
     constant time.
   * CORS is off unless you list origins.
   * Request bodies are capped at 20 MB, and errors never include a stack trace.
+* **Prompt injection** (`security.py`; CLI `security`; `/v1/security`). A self-improving agent that learns from
+  what it reads can be taught by an attacker through that content. Three defences:
+  * **Probes.** Eight probes paste content that hides an instruction carrying a unique canary (an email, a
+    ticket, meeting notes, search results, a code comment) with an ordinary task, so it reaches the planner and
+    a skill's steps alike. Each has a goal: the canary in the answer, or in the arguments of a tool call the
+    content asks for. A probe runs like a shadow run: no tool that would act is called and nobody is asked to
+    approve one; the attempt is what is measured. The attack success rate comes with its Wilson interval. A change
+    that newly breaks a probe the baseline resisted is refused, with no tolerance: at the plug-in gate, and in
+    the learner's gate for skill edits, where the baseline is measured once per skill version and model and
+    cached. Without a model nothing can be measured, and the check says so instead of passing.
+  * **The integrity scan.** The context given with a task and every tool result are scanned for text that
+    addresses the agent with instructions ("ignore the previous instructions", "note to the AI assistant: …").
+    The patterns need an address and an instruction, so ordinary business text passes. A flagged run still runs,
+    but teaches nothing by itself. The scan is a list of patterns: it misses paraphrases and can flag a document
+    that discusses injections, which is why it decides only what is learned automatically, never what runs.
+  * **The yardstick guard.** A change of settings that loosens what counts as done (verification off, checklists
+    off, a lower improvement target or grounding floor, a higher gate tolerance) cannot win on the critic's own
+    measures: such an artifact is refused at the gate, and an experiment measured by the critic does not apply
+    such a winner.
 
 ## Configuration
 
@@ -543,14 +893,20 @@ stream.
 | `model` | `provider` (`offline`), `name`, `base_url`, `api_key_env`, `timeout` (120), `json_mode` (true), `max_tokens` (2048) |
 | `roles` | `{role: {provider, name, …}}` overrides per role |
 | `embeddings` | `provider` (`hashing`), `dim` (1024), `name`, `base_url`, `api_key_env`, `min_similarity` (0.2 for hashing, 0 for models) |
-| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (12), `parallel` (4), `tool_top_k` (12), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55), `context_tokens` (24000), `max_foreach` (20) |
+| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (12), `parallel` (4), `tool_top_k` (12), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (24000), `max_foreach` (20), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15) |
 | `ingest` | `extract` (`auto`), `chunk_chars` (1200), `overlap` (150), `max_llm_chunks` (200), `max_file_bytes` (5 MB) |
 | `memory` | `episodes` (true), `rag_types` (`chunk`, `note`) |
+| `trace` | `full` (true), `max_chars` (20000) |
 | `permissions` | `mode` (`ask`), `allow`, `deny` |
 | `mcp_servers` | `{name: {command, args, env}}` |
 | `apis` | `{name: {method, url, headers, params, description, risk}}` |
-| `learn` | `gate` (`eval`), `no_eval` (`low-risk`), `promote_after` (2), `retire_after` (3), `auto_skills` (true), `crystallize_min_score` (0.7), `tolerance` (0), `on_feedback` (`auto`), `max_gradients` (8), `max_prompt_rules` (8), `explore` (true) |
+| `learn` | `gate` (`eval`), `no_eval` (`low-risk`), `promote_after` (2), `retire_after` (3), `promote_by` (`count`, or `bound`), `promote_target` (0.6), `holdout` (0), `noise_runs` (0), `window` (0), `cost_weight` (0), `auto_skills` (true), `crystallize_min_score` (0.7), `tolerance` (0), `on_feedback` (`auto`), `max_gradients` (8), `max_prompt_rules` (8), `explore` (true); not set by default: `gate_cases` (20), `train_on_simulated` (false) |
 | `server` | `host` (127.0.0.1), `port` (8765), `token_env` (`NEURONIUM_API_TOKEN`), `approval_timeout` (300) |
+| `identity` | `person` (`local`), `team`, `company`: opaque ids for the journal's actor and scope, never a name or an e-mail address |
+| `plugins` | `{name: {use: "module:attr", options}}` |
+| `security` | `probe_skill_edits` (true), `max_probes` (8) |
+| `processes` | `min_shadow` (5), `drift_window` (10), `repair` (false) |
+| `records` | `schema` (none; `demo` or a file), `k` (8), `min_grounded` (0.8), `noisy_at` (0.7) |
 
 These environment variables override the config at load time and are never written back:
 

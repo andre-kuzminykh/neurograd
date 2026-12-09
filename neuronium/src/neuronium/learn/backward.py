@@ -67,7 +67,8 @@ def backward(engine: "Engine", run_id: str, signal: dict[str, Any], ctx: "Ctx", 
     budget = int(engine.workspace.config["learn"].get("max_gradients", 8))
 
     diagnosis = _diagnose(graph, states, task, run, fb, signal, ctx, offline)
-    ctx.emit("learn.diagnosis", run=run_id, step=diagnosis.get("step"), depth=depth)
+    ctx.emit("learn.diagnosis", run=run_id, step=diagnosis.get("step"), source=diagnosis.get("source"),
+             argument=clip(str(diagnosis.get("argument") or diagnosis.get("evidence") or ""), 300), depth=depth)
 
     order = [i for i in reversed(graph.topo()) if i in _ancestors(graph, graph.output) | {diagnosis.get("step")}]
     downstream: dict[str, str] = {graph.output: fb}
