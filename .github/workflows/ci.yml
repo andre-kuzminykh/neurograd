@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: tests (Python ${{ matrix.python }})
+  neuronium:
+    name: neuronium (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -28,19 +28,40 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install
-        run: python -m pip install -e '.[dev]'
+        run: python -m pip install -e './neuronium[dev]'
       - name: Tests (offline, deterministic)
+        working-directory: neuronium
         run: python -m pytest -q
       - name: CLI smoke
         run: |
           cd "$RUNNER_TEMP"
-          neurograd init .
-          neurograd -q run "Say hello"
-          neurograd doctor
-          ngd --version
+          neuronium init .
+          neuronium -q run "Say hello"
+          neuronium doctor
+          nrn --version
 
-  package:
-    name: build the package
+  plugins:
+    name: ${{ matrix.framework }} alone (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        framework: [syntropy, pygmalion]
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install this framework only
+        run: python -m pip install -e './${{ matrix.framework }}[dev]'
+      - name: Tests
+        working-directory: ${{ matrix.framework }}
+        run: python -m pytest -q
+
+  integration:
+    name: the family together
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -48,8 +69,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Build sdist and wheel
+      - name: Install all three
+        run: python -m pip install -e './neuronium[dev]' -e ./syntropy -e ./pygmalion
+      - name: Contracts and plugins
+        run: python -m pytest -q integration
+
+  package:
+    name: build the packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build each framework on its own
         run: |
           python -m pip install build
-          python -m build
-          ls -l dist
+          for f in neuronium syntropy pygmalion; do python -m build "$f" --outdir "dist/$f"; done
+          ls -lR dist

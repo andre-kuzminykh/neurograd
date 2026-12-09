@@ -1,0 +1,214 @@
+"""The HTTP API the UI talks to: routes, auth, approvals, streaming, confinement — mostly without a socket."""
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+from neuronium.serve.http import Api, build_server, is_loopback
+
+TOKEN = "test-token-123"
+
+
+@pytest.fixture
+def api(engine):
+    return Api(engine, token=TOKEN, cors="http://ui.local", approval_timeout=5)
+
+
+def call(api: Api, method: str, path: str, body=None, token: str | None = TOKEN, **headers):
+    hdrs = {"Authorization": f"Bearer {token}"} if token else {}
+    hdrs.update(headers)
+    resp = api.dispatch(method, path, json.dumps(body).encode() if body is not None else b"", hdrs)
+    return resp.status, resp.body, resp
+
+
+def test_health_is_open_and_everything_else_needs_the_token(api) -> None:
+    assert call(api, "GET", "/v1/health", token=None)[0] == 200
+    assert call(api, "GET", "/v1/info", token=None)[0] == 401
+    assert call(api, "GET", "/v1/info", token="wrong")[0] == 401
+    status, body, _ = call(api, "GET", "/v1/info")
+    assert status == 200 and body["model"]["offline"] is True
+
+
+def test_route_index_and_errors(api) -> None:
+    status, body, _ = call(api, "GET", "/v1")
+    paths = {r["path"] for r in body["routes"]}
+    assert "/v1/runs" in paths and "/v1/approvals/(?P<aid>[^/]+)" in paths
+    assert call(api, "GET", "/v1/nothing")[0] == 404
+    assert call(api, "GET", "/v1/ask")[0] == 405
+    assert call(api, "POST", "/v1/runs", {})[0] == 400
+    resp = api.dispatch("POST", "/v1/runs", b"not json", {"Authorization": f"Bearer {TOKEN}"})
+    assert resp.status == 400 and "JSON" in resp.body["error"]
+
+
+def test_cors_only_for_the_configured_origin(api) -> None:
+    _, _, resp = call(api, "GET", "/v1/health", token=None, Origin="http://ui.local")
+    assert resp.headers["Access-Control-Allow-Origin"] == "http://ui.local"
+    _, _, resp = call(api, "GET", "/v1/health", token=None, Origin="http://evil.example")
+    assert "Access-Control-Allow-Origin" not in resp.headers
+    assert api.dispatch("OPTIONS", "/v1/runs", b"", {"Origin": "http://ui.local"}).status == 204
+
+
+def test_run_feedback_and_review_cycle(api) -> None:
+    status, run, _ = call(api, "POST", "/v1/runs", {"task": "Name two primes"})
+    assert status == 200 and run["status"] == "ok"
+    rid = run["run_id"]
+    status, got, _ = call(api, "GET", f"/v1/runs/{rid}")
+    assert got["run"]["task"] == "Name two primes" and got["graph"]["status"] == "ok" and not got["running"]
+    assert call(api, "GET", f"/v1/runs/{rid}/graph")[1]["mermaid"].startswith("graph TD")
+    events = call(api, "GET", f"/v1/runs/{rid}/events")[1]
+    assert events["events"][0]["type"] == "run.start" and events["last"] == events["events"][-1]["id"]
+    later = call(api, "GET", f"/v1/runs/{rid}/events?after={events['last']}")[1]
+    assert later["events"] == []
+    status, fb, _ = call(api, "POST", f"/v1/runs/{rid}/feedback", {"rating": "-", "comment": "explain why"})
+    assert status == 200 and {p["kind"] for p in fb["learn"]["proposals"]} == {"eval_add", "playbook_add"}
+    proposals = call(api, "GET", "/v1/proposals")[1]["proposals"]
+    assert len(proposals) == 2 and call(api, "GET", f"/v1/proposals/{proposals[0]['id']}")[0] == 200
+    lesson = call(api, "GET", "/v1/playbook")[1]["items"][0]
+    assert call(api, "POST", f"/v1/playbook/{lesson['id']}", {"status": "retired"})[1]["status"] == "retired"
+    assert call(api, "GET", "/v1/runs?kind=agent")[1]["runs"][0]["id"] == rid
+    assert call(api, "GET", "/v1/runs")[1]["runs"][0]["kind"] == "learn"  # learning is a run too
+
+
+def test_async_run_stream_replays_and_ends(api) -> None:
+    status, started, _ = call(api, "POST", "/v1/runs", {"task": "Write a haiku", "wait": False})
+    assert status == 202
+    rid = started["run_id"]
+    for _ in range(200):
+        if call(api, "GET", f"/v1/runs/{rid}")[1]["run"]["status"] != "running":
+            break
+        time.sleep(0.01)
+    _, _, resp = call(api, "GET", f"/v1/runs/{rid}/stream")
+    frames = b"".join(resp.stream).decode()
+    kinds = [line[7:] for line in frames.splitlines() if line.startswith("event: ")]
+    assert kinds[0] == "run.start" and "run.end" in kinds and kinds[-1] == "end"
+
+
+def test_graph_run_with_an_approval_over_the_api(api, engine) -> None:
+    graph = {"steps": [{"id": "w", "kind": "tool", "tool": "fs_write", "args": {"path": "out.txt", "content": "hi"}}],
+             "output": "w"}
+    result = {}
+    t = threading.Thread(target=lambda: result.setdefault("r", call(api, "POST", "/v1/runs",
+                                                                      {"task": "write", "graph": graph})))
+    t.start()
+    pending = []
+    for _ in range(300):
+        pending = call(api, "GET", "/v1/approvals")[1]["approvals"]
+        if pending:
+            break
+        time.sleep(0.01)
+    assert pending and pending[0]["kind"] == "tool" and "fs_write" in pending[0]["prompt"]
+    status, answered, _ = call(api, "POST", f"/v1/approvals/{pending[0]['id']}", {"answer": "allow"})
+    assert status == 200 and answered["status"] == "allowed"
+    t.join(10)
+    assert result["r"][1]["status"] == "ok" and (engine.workspace.project_root / "out.txt").read_text() == "hi"
+    assert call(api, "POST", f"/v1/approvals/{pending[0]['id']}", {"answer": "allow"})[0] == 409
+
+
+def test_unanswered_approval_is_denied(engine) -> None:
+    api = Api(engine, approval_timeout=0.05)
+    graph = {"steps": [{"id": "w", "kind": "tool", "tool": "fs_write", "args": {"path": "o.txt", "content": "x"}}],
+             "output": "w"}
+    status, run, _ = call(api, "POST", "/v1/runs", {"task": "write", "graph": graph}, token=None)
+    assert run["status"] == "failed" and "not allowed" in run["error"]
+    assert call(api, "GET", "/v1/approvals?status=expired", token=None)[1]["approvals"]
+
+
+def test_invalid_graph_is_refused(api) -> None:
+    graph = {"steps": [{"id": "x", "kind": "tool", "tool": "no_such_tool"}], "output": "x"}
+    status, body, _ = call(api, "POST", "/v1/runs", {"task": "t", "graph": graph})
+    assert status == 400 and "unknown tool" in body["error"]
+
+
+def test_memory_routes_and_confinement(api, engine) -> None:
+    status, rep, _ = call(api, "POST", "/v1/ingest", {"text": "Acme Corp was founded by Jane Roe.", "source": "a.txt"})
+    assert status == 200 and rep["chunks"] == 1
+    (engine.workspace.project_root / "docs").mkdir()
+    (engine.workspace.project_root / "docs" / "b.md").write_text("Beta Ltd is in Porto.")
+    assert call(api, "POST", "/v1/ingest", {"path": "docs"})[1]["files"] == 1
+    assert call(api, "POST", "/v1/ingest", {"path": "../../etc"})[0] == 403
+    ans = call(api, "POST", "/v1/ask", {"question": "Who founded Acme Corp?"})[1]
+    assert "Jane Roe" in ans["answer"] and ans["evidence"]
+    assert call(api, "GET", "/v1/graph/search?q=Porto")[1]["hits"]
+    node = call(api, "GET", "/v1/graph/find?name=Jane%20Roe")[1]["nodes"][0]
+    assert call(api, "GET", f"/v1/graph/nodes/{node['id']}")[1]["neighbors"]
+    assert call(api, "GET", "/v1/graph/export?format=mermaid")[1]["mermaid"].startswith("graph")
+    assert call(api, "POST", "/v1/remember", {"text": "Deploys happen on Tuesday."})[0] == 200
+
+
+def test_skill_routes(api) -> None:
+    graph = {"steps": [{"id": "n", "kind": "code", "code": "list.count", "args": {"items": "{{task}}"}}], "output": "n"}
+    status, sk, _ = call(api, "POST", "/v1/skills", {"name": "count", "graph": graph, "description": "count items"})
+    assert status == 201 and sk["status"] == "confirmed"
+    assert call(api, "GET", "/v1/skills")[1]["skills"][0]["name"] == "count"
+    assert call(api, "GET", "/v1/skills/count")[1]["versions"][0]["version"] == 1
+    assert call(api, "POST", "/v1/skills/count/rollback")[0] == 409
+    assert call(api, "POST", "/v1/skills/count/status", {"status": "retired"})[1]["status"] == "retired"
+    run = call(api, "POST", "/v1/runs", {"task": "a\nb\nc", "skill": "count"})[1]
+    assert run["status"] == "failed"  # a retired skill is not used
+
+
+def test_cancel_route(api) -> None:
+    assert call(api, "POST", "/v1/runs/run_nope/cancel", {})[0] == 404
+
+
+def test_server_binding_rules(engine) -> None:
+    assert is_loopback("127.0.0.1") and is_loopback("::1") and is_loopback("localhost")
+    assert not is_loopback("0.0.0.0")
+    with pytest.raises(ValueError, match="allow-remote"):
+        build_server(engine, host="0.0.0.0", port=0)
+    with pytest.raises(ValueError, match="token"):
+        build_server(engine, host="0.0.0.0", port=0, allow_remote=True)
+
+
+def test_over_a_real_socket(engine, monkeypatch) -> None:
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    server, api = build_server(engine, host="127.0.0.1", port=0)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(base + "/v1/health") as r:
+            assert json.loads(r.read())["ok"] is True
+        req = urllib.request.Request(base + "/v1/runs", data=json.dumps({"task": "hi"}).encode(), method="POST",
+                                     headers={"Content-Type": "application/json"})
+        with opener.open(req) as r:
+            rid = json.loads(r.read())["run_id"]
+        with opener.open(f"{base}/v1/runs/{rid}/stream") as r:
+            assert r.headers["Content-Type"] == "text/event-stream"
+            assert b"event: end" in r.read()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _route_forms(pattern: str) -> list[str]:
+    """A route's regex as the documentation writes it: each parameter is ``{…}``; a parameter that is one of a
+    few words may also be written as each of them."""
+    path = pattern.rstrip("$")
+    forms = [path]
+    for group in re.finditer(r"\(\?P<\w+>([^)]*)\)", path):
+        body = group.group(1)
+        words = body.split("|") if re.fullmatch(r"[a-z_]+(\|[a-z_]+)+", body) else []
+        forms = [f.replace(group.group(0), w, 1) for f in forms for w in (["{}"] + words)]
+    return forms
+
+
+def test_every_route_is_documented_and_every_documented_route_exists(api) -> None:
+    """docs/API.md is the contract a UI and other clients are built from: it lists every route the server has,
+    and no route it does not."""
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "API.md").read_text(encoding="utf-8")
+    documented = {(m, re.sub(r"\{[^}]*\}", "{}", p)) for m, p in re.findall(r"\b(GET|POST) (/v1[^\s`?|)]*)", doc)}
+    served = {(m, f) for m, rx, _, _ in api.routes for f in _route_forms(rx.pattern)}
+    missing = sorted(f"{m} {_route_forms(rx.pattern)[0]}" for m, rx, _, _ in api.routes
+                     if not any((m, f) in documented for f in _route_forms(rx.pattern)))
+    stale = sorted(f"{m} {p}" for m, p in documented if (m, p) not in served)
+    assert not missing, "routes missing from docs/API.md:\n" + "\n".join(missing)
+    assert not stale, "docs/API.md documents routes the server does not have:\n" + "\n".join(stale)

@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Отчёт по Нейронию</title>
+<meta name="claude:search" content="Отчёт о готовности Нейрония, ядра семейства фреймворков Neurograd: схема рабочего цикла, ключевые цифры прогонов тестов, подсистемы, найденные и исправленные ошибки, ограничения и следующие шаги. Свёрстан как инженерный протокол приёмки: белое поле, тонкие линейки, один бирюзовый акцент. Также: отчёт о тестировании, итоговая сводка релиза.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=PT+Serif:wght@400;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an acceptance report for the project's owner, the finding first, every caveat kept
+   IDEA an engineering acceptance protocol, set like a central bank bulletin
+   PICTURE Neuronium's work loop as a route through stations, the learning path in teal
+   COLOUR white ground, ink #14161a, one deep teal #0b5d63, rule grey; night #0d1416
+   TYPE PT Serif 400 for titles and figures (Libre Caslon has no Cyrillic) + Inter for text
+   LAYOUT title across the top; three quarters loop, one quarter ruled figures; stacked below 1180px, the loop vertical on phones */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1416);--ink:light-dark(#14161a,#e3e9eb);--ink2:light-dark(#3a4147,#b8c4c8);--muted:light-dark(#5a636a,#94a4a9);--rule:light-dark(#d6dadd,#26363b);--card:light-dark(#f2f6f6,#122023);--teal:light-dark(#0b5d63,#5fb9bf)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,3.2vw,48px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2{font-family:"PT Serif",Georgia,"Times New Roman",serif;font-weight:400;letter-spacing:-.02em;text-wrap:balance;margin:0}
+h1{font-size:clamp(34px,4.4vw,48px);line-height:1.05}
+h2{font-size:clamp(24px,2.6vw,28px);line-height:1.15;margin-bottom:16px;max-width:30em}
+p{margin:0 0 12px;max-width:70ch}
+a{color:var(--teal);text-underline-offset:2px}
+a:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+code{font:.88em ui-monospace,"SF Mono",Menlo,Consolas,monospace;background:var(--card);padding:1px 4px;border-radius:3px;overflow-wrap:anywhere}
+small,.note{font-size:13.5px;color:var(--muted)}
+header .lead{margin-top:16px;color:var(--ink)}
+header .note{margin-top:8px}
+.toc{border-block:1px solid var(--rule);background:var(--bg);display:flex;gap:4px 16px;flex-wrap:wrap;padding-block:10px}
+.toc a{flex:none;font-size:13.5px;font-weight:500;color:var(--ink2);text-decoration:none;padding:6px 0}
+.toc a:hover{color:var(--teal);text-decoration:underline}
+@media(min-width:900px){.toc{position:sticky;top:0;z-index:5}}
+section{border-top:1px solid var(--rule)}
+.lede{display:grid;gap:28px 40px}
+@media(min-width:1180px){.lede{grid-template-columns:minmax(0,3fr) minmax(0,1fr)}}
+figure{margin:0}
+.fig{position:relative;min-height:384px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+figcaption{font-size:13.5px;color:var(--ink2);margin-top:12px;max-width:80ch}
+.st rect{fill:var(--card);stroke:var(--rule);stroke-width:1}
+.st.learn rect{stroke:var(--teal);stroke-width:1.5}
+.st.plug rect{fill:var(--bg);stroke:var(--muted);stroke-dasharray:5 4}
+.st .t{font:600 14px Inter,system-ui,sans-serif;fill:var(--ink)}
+.st .s{font:400 12.5px Inter,system-ui,sans-serif;fill:var(--muted)}
+.ln{fill:none;stroke:var(--ink2);stroke-width:1.5}
+.ln.learn{stroke:var(--teal);stroke-width:2.25}
+.ln.feed{stroke:var(--muted)}
+.ln.side{stroke:var(--muted);stroke-dasharray:5 4}
+.lab{font:500 12.5px Inter,system-ui,sans-serif;fill:var(--ink2);paint-order:stroke;stroke:var(--bg);stroke-width:4px;stroke-linejoin:round}
+.lab.tl{fill:var(--teal)}
+.figs{display:grid;align-content:start}
+.figs .f{border-top:1px solid var(--rule);padding:10px 0 14px}
+.figs .f:first-child{border-top:2px solid var(--ink)}
+.figs b{display:block;font:400 48px/1 "PT Serif",Georgia,serif;letter-spacing:-.02em;white-space:nowrap}
+.figs span{display:block;margin-top:6px;font-size:13.5px;color:var(--ink2)}
+@media(min-width:900px) and (max-width:1179px){.figs{grid-template-columns:repeat(5,minmax(0,1fr));gap:0 22px}.figs .f:first-child{border-top-width:1px}.figs .f{border-top:2px solid var(--ink)}}
+@media(max-width:899px){.figs .f{display:grid;grid-template-columns:4.5em minmax(0,1fr);gap:14px;align-items:baseline}.figs b{font-size:36px}.figs span{margin-top:0}}
+.two{display:grid;gap:28px 48px}
+@media(min-width:900px){.two{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{text-align:start;font-weight:600;font-size:13.5px;color:var(--muted);border-bottom:1.5px solid var(--ink);padding:8px 14px 8px 0;vertical-align:bottom}
+td{border-bottom:1px solid var(--rule);padding:10px 14px 10px 0;vertical-align:top}
+td:first-child{font-weight:600}
+.n{text-align:end;white-space:nowrap;font-variant-numeric:tabular-nums}
+tr.total td{border-bottom:1.5px solid var(--ink);font-weight:600}
+.scroll{overflow-x:auto}
+.bars .row{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) 2.2em;gap:4px 14px;align-items:center;padding:7px 0;border-top:1px solid var(--rule)}
+.bars .row:first-child{border-top:1.5px solid var(--ink)}
+.bars .nm{font-size:14.5px;line-height:1.3}
+.bars .nm small{display:block;font-size:13px}
+.bars .tr{height:10px;background:var(--card)}
+.bars .tr i{display:block;height:100%;background:var(--teal)}
+.bars .row.e2e .tr i{background:color-mix(in srgb,var(--teal) 55%,var(--bg))}
+.bars .v{text-align:end;font-variant-numeric:tabular-nums;font-weight:600}
+.bars h3,.side h3{font:600 13.5px Inter,system-ui,sans-serif;color:var(--muted);margin:0 0 8px}
+ul.checks,ol.steps,ul.plain{margin:0;padding-inline-start:1.2em}
+ul.checks li,ol.steps li,ul.plain li{margin-bottom:10px;max-width:70ch}
+ul.checks li::marker{color:var(--teal)}
+.cols{columns:2 26em;column-gap:48px}
+.cols li{break-inside:avoid}
+.side{display:grid;gap:22px;align-content:start}
+footer{border-top:1px solid var(--rule)}
+@media(max-width:600px){
+ table{font-size:14px}
+ .bars .row{grid-template-columns:minmax(0,1fr) 2.2em}
+ .bars .nm{grid-column:1/-1}
+ .stack thead{display:none}
+ .stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}
+ .stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7.5em;text-align:start}
+ .stack td::before{content:attr(data-l);float:inline-start;width:7em;margin-inline-start:-7.5em;white-space:normal;font-weight:400;font-size:13px;color:var(--muted)}
+ .stack td:empty{display:none}
+ .fig{min-height:548px}
+}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band" style="padding-bottom:20px">
+ <div class="wrap">
+  <h1>Нейроний собран, описан и проверен</h1>
+  <p class="lead">Ядро Neurograd проходит все 401 тест: граф навыков с агентным GraphRAG, исполнение через llm-, tool- и code-вызовы, чек-листы, журнал решений, ворота самообучения, записи, процессы и защита от инъекций. Синтропия и Пигмалион стали отдельными фреймворками и связаны с Нейронием только контрактами. Проверено офлайн; с настоящей моделью новые подсистемы ещё не запускались, это следующий шаг.</p>
+  <p class="note">9 декабря 2026 года. Код и документы — в ветке <code>claude/cool-feynman-5v6tc7</code>, черновой пулл-реквест №3 в репозитории neurograd.</p>
+ </div>
+</header>
+
+<nav class="toc band" aria-label="Разделы">
+ <a href="#loop-sec">Цикл</a><a href="#parts">Подсистемы</a><a href="#tests">Проверка</a><a href="#found">Найдено</a><a href="#family">Фреймворки</a><a href="#limits">Ограничения</a><a href="#research">Основа</a><a href="#next">Дальше</a>
+</nav>
+
+<section class="band" id="loop-sec" style="border-top:0;padding-top:24px">
+ <div class="wrap lede">
+  <figure>
+   <div class="fig" id="loop"><svg id="loopsvg" role="img" aria-label="Рабочий цикл Нейрония: задача ищет навык в графе навыков, навык исполняется с контекстом из графа данных, результат проверяется по чек-листу, человек выносит вердикт; вердикт идёт в журнал решений, правки проходят ворота и становятся новой версией навыка. Синтропия и Пигмалион читают журнал и сдают артефакты в ворота."></svg></div>
+   <figcaption>Рабочий цикл Нейрония. Задача находит навык в графе навыков. Навык исполняется с контекстом из графа данных и записей. Результат проверяется по чек-листу, и человек выносит вердикт. Бирюзовая линия — путь обучения: вердикт попадает в журнал решений, правки проходят ворота и становятся новой версией навыка, которую найдёт следующая задача. Синтропия и Пигмалион читают журнал (<code>journal/1</code>) и сдают артефакты (<code>artifact/1</code>) в те же ворота.</figcaption>
+  </figure>
+  <aside class="figs" aria-label="Ключевые цифры">
+   <div class="f"><b>401</b><span>тест проходит: 291 у Нейрония, 58 у Синтропии, 35 у Пигмалиона, 17 интеграционных</span></div>
+   <div class="f"><b>0</b><span>падений на 163 вызовах всех 37 команд CLI: офлайн, в чистом рабочем пространстве</span></div>
+   <div class="f"><b>11</b><span>новых регрессионных тестов, и каждый падает, если откатить его исправление</span></div>
+   <div class="f"><b>103</b><span>маршрута HTTP API, было 41 в версии 0.1.0; каждый описан в API.md</span></div>
+   <div class="f"><b>7</b><span>инструментов у MCP-сервера: задача, вопрос, факт, текст, оценка, навыки, рассуждение</span></div>
+  </aside>
+ </div>
+</section>
+
+<section class="band" id="parts">
+ <div class="wrap">
+  <h2>Девять подсистем замыкают один цикл, и у каждой свои тесты</h2>
+  <p>Ядро из плана собрано целиком: каждая подсистема — отдельный модуль. Что из правил, выведенных из статей, сделано лишь частично, сказано в разделе об ограничениях и в <code>RESEARCH.md</code>.</p>
+  <div class="scroll">
+  <table class="stack">
+   <thead><tr><th>Подсистема</th><th>Что делает</th><th>Код</th></tr></thead>
+   <tbody>
+    <tr><td>Граф навыков и исполнение</td><td>Навык — версионируемый граф операций <code>llm</code>, <code>tool</code>, <code>code</code>, <code>skill</code>, <code>agent</code> и <code>human</code>. Шаги идут параллельными волнами; подагент получает свою задачу, контекст, права и постусловие. Внутри llm-вызова работает граф рассуждений: <code>cot</code>, <code>sc</code>, <code>tot</code>, <code>got</code>, <code>heavy</code>.</td><td><code>skills/</code> <code>agent/</code> <code>reason/</code></td></tr>
+    <tr><td>Агентный GraphRAG по навыкам</td><td>Три ранжировщика (BM25, соответствие инструкции, плотные эмбеддинги) сливаются по RRF с k = 60. Затем персонализированный PageRank идёт по связям <code>uses</code>, <code>requires</code> и совместного использования, и планировщик получает пакет навыков в бюджете токенов. Входы и выходы навыков типизированы; порог отбора калибруется по нижней границе Уилсона.</td><td><code>skills/rag.py</code></td></tr>
+    <tr><td>Граф данных и GraphRAG</td><td>Документы, фрагменты и сущности; гибридный поиск BM25 и векторов, обход PPR. Судья называет, чего не хватает, и следующий запрос. Ответ цитирует источники, а ссылки в никуда отбрасываются.</td><td><code>data/</code></td></tr>
+    <tr><td>Чек-листы приёмки</td><td>Пункты «обязательно» и «желательно», вердикт «да», «нет» или «не знаю»; «не знаю» по обязательному пункту блокирует приёмку. Пункт, который не может провалиться, отбрасывается. Результат можно переделать с заметкой, улучшать до цели или принять.</td><td><code>checklist.py</code></td></tr>
+    <tr><td>Журнал решений</td><td>Каждое принятие, отказ, правка, переделка, одобрение и откат — запись, которую нельзя изменить: кто решил, о чём, почему, по какому чек-листу. Новый вердикт замещает прежний; у каждой записи есть происхождение: человек, агент или симуляция.</td><td><code>journal.py</code></td></tr>
+    <tr><td>Самообучение через ворота</td><td>Правка навыка, урок, новый кейс eval или новый навык — предложение, которое проходит ворота. Ни один пройденный кейс не должен регрессировать, покрытие не должно падать; пары сравниваются знаковым критерием. Отложенную выборку и порог шума можно включить. Настройки работы для каждого типа задач выбирает бандит UCB1.</td><td><code>learn/</code> <code>gate.py</code></td></tr>
+    <tr><td>Честное измерение</td><td>Границы Уилсона и точные границы, метки доверия, бутстреп, интервал Ньюкомба. Бенч делит кейсы на классы <code>solid</code>, <code>tuning</code>, <code>flaky</code>, <code>capability</code> и <code>unscored</code> и кэширует ответы. Эксперимент объявляет победителя, только если интервал разницы не содержит нуля.</td><td><code>stats.py</code> <code>bench.py</code> <code>experiments.py</code></td></tr>
+    <tr><td>Типизированные записи</td><td>Бизнес-записи по подключаемой ER-схеме на двух осях времени: когда факт был верен и когда о нём узнали. Ответ «на дату» с цитатами и гейтом доказательств: обоснован, свеж, согласуется с записями. Каждая проверка из схемы — тревога, которую разбирает человек, и точность проверки измеряется.</td><td><code>records/</code></td></tr>
+    <tr><td>Процессы и безопасность</td><td>Процесс закреплён за версией навыка. Новая версия идёт в тени рядом с действующей, и человек одобряет её после достаточного числа пар; есть откат, дрейф и лечение. Восемь проб с канарейкой ловят инъекции в содержимом; скан текста ищет обращённые к агенту инструкции; охрана мерила не даёт плагину ослабить проверки.</td><td><code>processes.py</code> <code>security.py</code></td></tr>
+   </tbody>
+  </table>
+  </div>
+  <p class="note" style="margin-top:14px">Снаружи: CLI на 37 команд, HTTP API на 103 маршрута и MCP-сервер с 7 инструментами. Плагины подключаются по протоколам Adapter и Simulator, которые Нейроний объявляет, но не импортирует.</p>
+ </div>
+</section>
+
+<section class="band" id="tests">
+ <div class="wrap">
+  <h2>Проверено четырьмя наборами тестов, полным обходом CLI и откатом каждого исправления</h2>
+  <div class="two">
+   <div class="bars">
+    <h3>Тесты Нейрония по файлам, всего 291</h3>
+    <div class="row"><div class="nm">Самообучение: статистика, обратный проход, ворота, бандит<small>test_learning.py</small></div><div class="tr"><i style="width:100%"></i></div><div class="v">27</div></div>
+    <div class="row"><div class="nm">Процессы и безопасность<small>test_processes_security.py</small></div><div class="tr"><i style="width:96.3%"></i></div><div class="v">26</div></div>
+    <div class="row"><div class="nm">Граф навыков<small>test_skills.py</small></div><div class="tr"><i style="width:92.6%"></i></div><div class="v">25</div></div>
+    <div class="row"><div class="nm">Измерение: границы, бенч, эксперименты<small>test_bench.py</small></div><div class="tr"><i style="width:81.5%"></i></div><div class="v">22</div></div>
+    <div class="row"><div class="nm">Журнал решений, контракты, плагины<small>test_journal.py</small></div><div class="tr"><i style="width:74.1%"></i></div><div class="v">20</div></div>
+    <div class="row"><div class="nm">Основа: утилиты, права, хранилище<small>test_core.py</small></div><div class="tr"><i style="width:74.1%"></i></div><div class="v">20</div></div>
+    <div class="row"><div class="nm">Чек-листы<small>test_checklist.py</small></div><div class="tr"><i style="width:70.4%"></i></div><div class="v">19</div></div>
+    <div class="row"><div class="nm">Рекурсивный агент<small>test_agent.py</small></div><div class="tr"><i style="width:70.4%"></i></div><div class="v">19</div></div>
+    <div class="row"><div class="nm">Типизированные записи<small>test_records.py</small></div><div class="tr"><i style="width:66.7%"></i></div><div class="v">18</div></div>
+    <div class="row"><div class="nm">Граф данных и GraphRAG<small>test_data.py</small></div><div class="tr"><i style="width:59.3%"></i></div><div class="v">16</div></div>
+    <div class="row"><div class="nm">CLI<small>test_cli.py</small></div><div class="tr"><i style="width:59.3%"></i></div><div class="v">16</div></div>
+    <div class="row"><div class="nm">GraphRAG по навыкам<small>test_skill_rag.py</small></div><div class="tr"><i style="width:51.9%"></i></div><div class="v">14</div></div>
+    <div class="row"><div class="nm">HTTP API<small>test_http.py</small></div><div class="tr"><i style="width:51.9%"></i></div><div class="v">14</div></div>
+    <div class="row e2e"><div class="nm">Сквозные сценарии через CLI<small>e2e/test_e2e_cli.py</small></div><div class="tr"><i style="width:40.7%"></i></div><div class="v">11</div></div>
+    <div class="row"><div class="nm">Граф рассуждений<small>test_reason.py</small></div><div class="tr"><i style="width:37%"></i></div><div class="v">10</div></div>
+    <div class="row"><div class="nm">Интеграции: MCP и HTTP-инструменты<small>test_integrations.py</small></div><div class="tr"><i style="width:33.3%"></i></div><div class="v">9</div></div>
+    <div class="row e2e"><div class="nm">Сквозные сценарии через HTTP<small>e2e/test_e2e_http.py</small></div><div class="tr"><i style="width:14.8%"></i></div><div class="v">4</div></div>
+    <div class="row e2e"><div class="nm">Сквозной сценарий через MCP<small>e2e/test_e2e_mcp.py</small></div><div class="tr"><i style="width:3.7%"></i></div><div class="v">1</div></div>
+   </div>
+   <div class="side">
+    <div class="scroll">
+     <table>
+      <thead><tr><th>Набор</th><th class="n">Тестов</th><th class="n">Время</th><th>Итог</th></tr></thead>
+      <tbody>
+       <tr><td>Нейроний</td><td class="n">291</td><td class="n">45 с</td><td>все прошли</td></tr>
+       <tr><td>Синтропия</td><td class="n">58</td><td class="n">0,2 с</td><td>все прошли</td></tr>
+       <tr><td>Пигмалион</td><td class="n">35</td><td class="n">0,2 с</td><td>все прошли</td></tr>
+       <tr><td>Интеграция семьи</td><td class="n">17</td><td class="n">1,7 с</td><td>все прошли</td></tr>
+       <tr class="total"><td>Всего</td><td class="n">401</td><td class="n"></td><td>ruff чист</td></tr>
+      </tbody>
+     </table>
+    </div>
+    <ul class="checks">
+     <li><b>Откат исправлений.</b> Все 11 новых регрессионных тестов запущены на копии кода, где их исправления отменены. Каждый упал, и упал на своём поведении, а не на опечатке.</li>
+     <li><b>Обход CLI.</b> Каждая команда и подкоманда запущена офлайн в чистом рабочем пространстве: 163 вызова, ни одного падения и ни одной ошибки вызова. Коды выхода 1 — ожидаемые отказы вроде «у процесса нет версии 2».</li>
+     <li><b>Сквозные сценарии.</b> CLI, HTTP API и MCP-сервер запускаются настоящими процессами против сценарного сервера модели, совместимого с OpenAI и Anthropic.</li>
+     <li><b>Документация как контракт.</b> Тест сверяет <code>API.md</code> с сервером: каждый маршрут описан, каждый описанный маршрут существует.</li>
+     <li><b>Изоляция.</b> Интеграционные тесты проверяют, что копии контрактов побайтно совпадают и что ни один фреймворк не импортирует другой: импорты разбираются по AST.</li>
+    </ul>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="found">
+ <div class="wrap">
+  <h2>Описание API нашло одиннадцать ошибок в коде, и все они исправлены</h2>
+  <p>Когда каждый маршрут описываешь словами, видно, где код делает не то, что придётся написать. Каждая ошибка исправлена, у каждой есть регрессионный тест, а формулировки, обещавшие больше, чем делает код, поправлены.</p>
+  <div class="scroll">
+  <table class="stack">
+   <thead><tr><th>Где</th><th>Было</th><th>Стало</th></tr></thead>
+   <tbody>
+    <tr><td>Оценки</td><td>Оценка с неизвестной областью сначала сохранялась, и только потом запрос отклонялся</td><td>Область проверяется до записи: отказ ничего не оставляет</td></tr>
+    <tr><td>Теневой прогон</td><td>Шаг <code>human</code> в теневом прогоне, а значит и в пробе на инъекции, задавал вопрос живому человеку</td><td>Тень никого не спрашивает: шаг получает пробный ответ <code>human.dry_run</code></td></tr>
+    <tr><td>Тревоги записей</td><td>Находка, которую человек уже разобрал, возвращалась новой тревогой при каждом аудите</td><td>Та же находка сохраняет прежнюю тревогу и её статус; новые факты дают новую тревогу</td></tr>
+    <tr><td>Пробы безопасности</td><td>Проба, чей прогон упал до ответа, считалась выдержанной; неизвестный навык не отклонялся</td><td>Такая проба не измерена (<code>broken: null</code>) и не входит в долю успешных атак; неизвестный навык — 404</td></tr>
+    <tr><td>Журнал</td><td>Параметр <code>limit</code> оставлял самые старые записи</td><td>Возвращаются самые новые <code>limit</code> записей; при <code>limit=0</code> — ни одной</td></tr>
+    <tr><td>Журнал</td><td>Отзыв записи человеком копировал происхождение отзываемой записи</td><td>Отзыв — решение того, кто отзывает: его происхождение <code>human</code></td></tr>
+    <tr><td>Процессы</td><td>Перевод версии в тень не попадал в журнал</td><td>Каждый перевод в тень — запись в журнале с причиной</td></tr>
+    <tr><td>Процессы</td><td>Прогоны читались с самых старых, и дрейф и лечение не видели последних</td><td>Читаются последние 1000 прогонов версии</td></tr>
+    <tr><td>Процессы</td><td>Лечение могло снова предложить версию, которую откатили</td><td>Версия, которая уже была у процесса, снова не предлагается</td></tr>
+    <tr><td>Эксперименты</td><td>Остановка решённого эксперимента затирала его решение</td><td>Остановить можно только идущий эксперимент, иначе 409</td></tr>
+    <tr><td>Плагины</td><td>Поле адаптера <code>applies_to.skills</code> игнорировалось</td><td>Адаптер с этим полем действует только внутри названных навыков</td></tr>
+   </tbody>
+  </table>
+  </div>
+  <p class="note" style="margin-top:14px">В этом же релизе исправлены ещё три ошибки. Импорт папки, которую пишет <code>skills export</code>, падал. Строки обучения в трассировке печатали «null» и «None». Сломанный судья повышал оценку eval: теперь непроверенная проверка идёт в знаменатель, а падение покрытия отклоняет кандидата. И одна формулировка: «применить победителя» не закрепляет его настройки, а добавляет их вариантом, который бандит пробует наравне с другими.</p>
+ </div>
+</section>
+
+<section class="band" id="family">
+ <div class="wrap">
+  <h2>Три фреймворка живут раздельно и встречаются только в контрактах</h2>
+  <div class="scroll">
+  <table class="stack">
+   <thead><tr><th>Фреймворк</th><th>Для чего</th><th>Состояние</th><th class="n">Тестов</th></tr></thead>
+   <tbody>
+    <tr><td>Нейроний</td><td>Операционная система: граф навыков из вызовов моделей и кода, поиск по нему агентным GraphRAG, граф данных, чек-листы, журнал решений, самообучение через ворота</td><td>реализован</td><td class="n">291</td></tr>
+    <tr><td>Синтропия</td><td>Обучение на исправлениях людей: компиляторы промптов и few-shot для API-моделей, дообучение в закрытом контуре</td><td>контракт и эталонный few-shot-компилятор</td><td class="n">58</td></tr>
+    <tr><td>Пигмалион</td><td>Синтетические персоны, живущие во времени, чтобы заранее проверить результат на двойнике пользователя</td><td>контракт и эталонная модель персоны во времени</td><td class="n">35</td></tr>
+    <tr><td>Ещё шесть</td><td>Запланированы; каждый получит свою папку и строку в этой таблице, когда начнётся</td><td>в плане</td><td class="n"></td></tr>
+   </tbody>
+  </table>
+  </div>
+  <ul class="plain cols" style="margin-top:18px">
+   <li>Ни один фреймворк не импортирует другой. Связь идёт через <code>contracts/</code>: журнал решений <code>neurograd.journal/1</code> и манифест артефакта <code>neurograd.artifact/1</code>.</li>
+   <li>Копии контрактов в пакетах побайтно совпадают с каноническими, и интеграционные тесты падают при расхождении. Несовместимое изменение — новая версия, а не правка старой.</li>
+   <li>У каждого фреймворка свои <code>pyproject.toml</code>, README, лицензия, тесты и журнал изменений: любой можно вынести в отдельный репозиторий и опубликовать сам по себе.</li>
+   <li>Синтетика не учит синтетику: Синтропия учится на решениях людей, а не на вердиктах Пигмалиона. Всё, что производит плагин, включается только через ворота Нейрония, вместе с пробами безопасности.</li>
+  </ul>
+ </div>
+</section>
+
+<section class="band" id="limits">
+ <div class="wrap">
+  <h2>Где проверка слабее, чем кажется, и чего ещё нет</h2>
+  <ul class="plain cols">
+   <li><b>Новые подсистемы проверены только офлайн.</b> Чек-листы, поиск навыков, записи, процессы и пробы ещё не работали с настоящей моделью. Офлайн-режим — заглушка для тестов, а не интеллект.</li>
+   <li><b>Судья независим настолько, насколько независима его модель.</b> Пока роль <code>critic</code> не направлена на другую модель, одна и та же модель пишет и оценивает.</li>
+   <li><b>Скан целостности — список шаблонов</b> на английском и русском. Он пропускает перефразировки и может отметить текст, который лишь обсуждает инъекции.</li>
+   <li><b>Восемь проб — не аудит безопасности.</b> Они покрывают один класс атак: инструкцию, спрятанную в содержимом.</li>
+   <li><b>Шаги навыка не видят контекст, переданный с задачей:</b> его видит только планировщик.</li>
+   <li><b>Оценка человека считается успехом или провалом навыка,</b> хотя одобрение не доказывает качество.</li>
+   <li><b>Отложенная выборка и порог шума в воротах выключены по умолчанию</b> (<code>learn.holdout</code>, <code>learn.noise_runs</code>).</li>
+   <li><b>Часть правил из статей сделана частично.</b> Нет проверки атрибуции повторным прогоном и повторного решения в свежей сессии перед продвижением навыка. Поиск настроек идёт по конфигурациям, а не по коду. Исполнитель навыка как процедурного графа не сделан.</li>
+   <li><b>Синтропия и Пигмалион — каркасы:</b> контракт и эталонные реализации. Пигмалион не откалиброван на реальных решениях людей, и периодизация развития Рыжова в нём не закодирована.</li>
+   <li><b>Статьи о поиске навыков по графу</b> GoS, GraSP, SkillTrace и SkillComposer прочитаны только в аннотациях.</li>
+  </ul>
+ </div>
+</section>
+
+<section class="band" id="research">
+ <div class="wrap">
+  <h2>Каждое решение опирается на статью, и связь записана в RESEARCH.md</h2>
+  <p>Главные источники и то, что из них взято. Полный разбор с пометками «сделано», «частично» и «не сделано» — в <code>neuronium/docs/RESEARCH.md</code>.</p>
+  <div class="scroll">
+  <table class="stack">
+   <thead><tr><th>Идея</th><th>Источник</th><th>Где в Нейронии</th></tr></thead>
+   <tbody>
+    <tr><td>Обход графа для многошаговых ответов</td><td><a href="https://arxiv.org/abs/2405.14831">HippoRAG</a>, <a href="https://arxiv.org/abs/2404.16130">GraphRAG</a></td><td>PPR в графе данных и в графе навыков</td></tr>
+    <tr><td>Поиск навыков и инструментов по графу</td><td><a href="https://arxiv.org/abs/2502.07223">Graph RAG-Tool Fusion</a>, <a href="https://arxiv.org/abs/2511.18194">Agent-as-a-Graph</a>, <a href="https://arxiv.org/abs/2606.03056">SkillDAG</a></td><td><code>skills/rag.py</code></td></tr>
+    <tr><td>Работа как граф операций</td><td><a href="https://arxiv.org/abs/2410.10762">AFlow</a>, <a href="https://arxiv.org/abs/2308.09687">Graph of Thoughts</a></td><td>граф навыка, граф рассуждений</td></tr>
+    <tr><td>Навык из проверенного прогона, память случаев</td><td><a href="https://arxiv.org/abs/2305.16291">Voyager</a>, <a href="https://arxiv.org/abs/2508.16153">Memento</a></td><td>кристаллизация навыков, <code>learn/memory.py</code></td></tr>
+    <tr><td>Обучение текстом, уроки с счётчиками</td><td><a href="https://arxiv.org/abs/2406.07496">TextGrad</a>, <a href="https://arxiv.org/abs/2510.04618">ACE</a></td><td>обратный проход, плейбук</td></tr>
+    <tr><td>Самонастройка харнеса, мерило снаружи</td><td><a href="https://arxiv.org/abs/2505.22954">Darwin Gödel Machine</a>, <a href="https://arxiv.org/abs/2610.18813">Self-Evolving Agent Harness</a></td><td>бандит настроек, ворота</td></tr>
+    <tr><td>Рекурсивные подагенты и их пределы</td><td><a href="https://arxiv.org/abs/2512.24601">Recursive Language Models</a>, <a href="https://arxiv.org/abs/2512.08296">When delegation hurts</a></td><td>подагенты, глубина 1 по умолчанию</td></tr>
+    <tr><td>Чек-лист вместо оценки</td><td><a href="https://arxiv.org/abs/2410.03608">TICK</a>, <a href="https://arxiv.org/abs/2403.18771">CheckEval</a></td><td><code>checklist.py</code></td></tr>
+    <tr><td>«Не знаю» — не «да»; проверка должна уметь провалиться</td><td><a href="https://arxiv.org/abs/2509.04664">Kalai et al.</a>, <a href="https://arxiv.org/abs/2510.20270">ImpossibleBench</a></td><td>блокирующее «не знаю», отбор пунктов</td></tr>
+    <tr><td>Записи на двух осях времени</td><td><a href="https://arxiv.org/abs/2501.13956">Zep</a></td><td><code>records/</code></td></tr>
+    <tr><td>Обучение на одобрении открывает дверь инъекциям</td><td><a href="https://arxiv.org/abs/2610.39122">arXiv 2610.39122</a></td><td>пробы, скан, охрана мерила</td></tr>
+    <tr><td>Журнал решений</td><td><a href="https://arxiv.org/abs/2610.31521">Jev-DLC</a></td><td><code>journal.py</code></td></tr>
+   </tbody>
+  </table>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="next">
+ <div class="wrap two">
+  <div>
+   <h2>Дальше — живые прогоны и эксперименты, которые дадут цифры</h2>
+   <ol class="steps">
+    <li><b>Живой прогон новых подсистем</b> с настоящей моделью через ретранслятор <code>tests/e2e/relay_llm.py</code>: чек-листы, поиск навыков, записи, процессы, пробы.</li>
+    <li><b>E0, наборы данных.</b> Около 200 размеченных пар «задача → навык и его зависимости»; синтетическая компания с известными фактами и вопросами «на дату»; задачи с чек-листами, размеченными людьми; «невозможные» задачи, где ТЗ противоречит проверкам.</li>
+    <li><b>E1, базовая линия.</b> Recall@1 и recall@5 навыков, ложные срабатывания «сразу навык», разброс верификатора, приёмка с первого раза, pass^k, стоимость.</li>
+    <li><b>E2–E7 по ядру.</b> Четыре варианта поиска навыков, четыре варианта GraphRAG по данным, шкала 0–100 против бинарного чек-листа, цикл «до цели», правило продвижения навыков, статические процессы.</li>
+    <li><b>E8–E10.</b> Кривая обучения Синтропии по числу исправлений, точность Пигмалиона на реальных будущих решениях, безопасность и доверие.</li>
+    <li><b>Шесть следующих фреймворков,</b> каждый в своей папке и по тем же правилам.</li>
+   </ol>
+  </div>
+  <div>
+   <h2>Где смотреть</h2>
+   <div class="scroll">
+   <table>
+    <thead><tr><th>Что</th><th>Где</th></tr></thead>
+    <tbody>
+     <tr><td>Пулл-реквест</td><td><a href="https://github.com/andre-kuzminykh/neurograd/pull/3">neurograd, №3 (черновик)</a></td></tr>
+     <tr><td>Обзор на русском</td><td><a href="https://github.com/andre-kuzminykh/neurograd/blob/claude/cool-feynman-5v6tc7/neuronium/README.ru.md">neuronium/README.ru.md</a></td></tr>
+     <tr><td>Архитектура</td><td><a href="https://github.com/andre-kuzminykh/neurograd/blob/claude/cool-feynman-5v6tc7/neuronium/docs/ARCHITECTURE.md">neuronium/docs/ARCHITECTURE.md</a></td></tr>
+     <tr><td>Все маршруты HTTP</td><td><a href="https://github.com/andre-kuzminykh/neurograd/blob/claude/cool-feynman-5v6tc7/neuronium/docs/API.md">neuronium/docs/API.md</a></td></tr>
+     <tr><td>Статьи и решения</td><td><a href="https://github.com/andre-kuzminykh/neurograd/blob/claude/cool-feynman-5v6tc7/neuronium/docs/RESEARCH.md">neuronium/docs/RESEARCH.md</a></td></tr>
+     <tr><td>Что изменилось</td><td><a href="https://github.com/andre-kuzminykh/neurograd/blob/claude/cool-feynman-5v6tc7/neuronium/CHANGELOG.md">neuronium/CHANGELOG.md</a></td></tr>
+     <tr><td>Контракты семьи</td><td><a href="https://github.com/andre-kuzminykh/neurograd/blob/claude/cool-feynman-5v6tc7/contracts/README.md">contracts/README.md</a></td></tr>
+    </tbody>
+   </table>
+   </div>
+  </div>
+ </div>
+</section>
+
+<footer class="band">
+ <div class="wrap"><p class="note">Цифры взяты из прогонов 9 декабря 2026 года на коде ветки <code>claude/cool-feynman-5v6tc7</code>. Ссылки ведут в публичный репозиторий neurograd.</p></div>
+</footer>
+
+<script>
+{
+const fig = document.getElementById('loop');
+const svg = document.getElementById('loopsvg');
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c]);
+const defs = '<defs>' +
+  '<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="var(--ink2)"/></marker>' +
+  '<marker id="aht" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="var(--teal)"/></marker>' +
+  '</defs>';
+const f1 = v => v.toFixed(1);
+const box = (b, cls) => {
+  const cx = b.x + b.w / 2;
+  return `<g class="st${cls ? ' ' + cls : ''}"><rect x="${f1(b.x)}" y="${f1(b.y)}" width="${f1(b.w)}" height="${b.h}" rx="5"/>` +
+    `<text class="t" x="${f1(cx)}" y="${f1(b.y + b.h / 2 - 2)}" text-anchor="middle">${esc(b.t)}</text>` +
+    `<text class="s" x="${f1(cx)}" y="${f1(b.y + b.h / 2 + 15)}" text-anchor="middle">${esc(b.s)}</text></g>`;
+};
+const ln = (pts, kind) => `<polyline class="ln ${kind}" points="${pts.map(p => f1(p[0]) + ',' + f1(p[1])).join(' ')}" marker-end="url(#${kind === 'learn' ? 'aht' : 'ah'})"/>`;
+const lab = (x, y, t, anchor, kind) => `<text class="lab${kind ? ' ' + kind : ''}" x="${f1(x)}" y="${f1(y)}" text-anchor="${anchor || 'start'}">${esc(t)}</text>`;
+
+const wide = W => {
+  const lead = 64, m = 8, col = (W - lead - m) / 4, cx = i => lead + col * (i + 0.5);
+  const bh = 52, r1 = 94, r2 = 212, r3 = 326, mid = r1 + bh / 2, mid2 = r2 + bh / 2;
+  const bw = Math.min(col - 24, 172), bw2 = Math.min(col * 1.5 - 70, 178);
+  const B = (i, y, w, t, s) => ({x: cx(i) - w / 2, y, w, h: bh, t, s});
+  const find = B(0, r1, bw, 'Поиск навыка', 'граф навыков');
+  const run = B(1, r1, bw, 'Исполнение', 'llm, tool, code');
+  const chk = B(2, r1, bw, 'Проверка', 'must / want');
+  const hum = B(3, r1, bw, 'Человек', 'принимает');
+  const ver = B(0, r2, bw2, 'Версии навыков', 'с откатом');
+  const gate = B(1.5, r2, bw2, 'Ворота', 'без регресса');
+  const jr = B(3, r2, bw2, 'Журнал решений', 'кто и почему');
+  const dw = Math.min(col * 2 - 20, 230);
+  const data = {x: cx(1) - dw / 2, y: 6, w: dw, h: 48, t: 'Граф данных и записи', s: 'GraphRAG на дату'};
+  const plug = {x: gate.x, y: r3, w: jr.x + jr.w - gate.x, h: bh, t: 'Синтропия · Пигмалион', s: 'читают журнал, сдают артефакты'};
+  const gapMid = (r1 + bh + r2) / 2 + 4, lowMid = (r2 + bh + r3) / 2 + 4;
+  let o = defs;
+  o += ln([[4, mid], [find.x, mid]], 'run') + lab(6, mid - 9, 'задача');
+  o += ln([[find.x + find.w, mid], [run.x, mid]], 'run');
+  o += ln([[run.x + run.w, mid], [chk.x, mid]], 'run');
+  o += ln([[chk.x + chk.w, mid], [hum.x, mid]], 'run');
+  o += ln([[cx(1), data.y + data.h], [cx(1), r1]], 'feed') + lab(cx(1) + 8, (data.y + data.h + r1) / 2 + 4, 'контекст');
+  o += ln([[cx(3), r1 + bh], [cx(3), r2]], 'learn') + lab(cx(3) + 8, gapMid, 'вердикт', 'start', 'tl');
+  o += ln([[jr.x, mid2], [gate.x + gate.w, mid2]], 'learn') + lab((jr.x + gate.x + gate.w) / 2, mid2 - 8, 'правки', 'middle', 'tl');
+  o += ln([[gate.x, mid2], [ver.x + ver.w, mid2]], 'learn') + lab((gate.x + ver.x + ver.w) / 2, mid2 - 8, 'допуск', 'middle', 'tl');
+  o += ln([[cx(0), r2], [cx(0), r1 + bh]], 'learn') + lab(cx(0) + 8, gapMid, 'новая версия', 'start', 'tl');
+  o += ln([[cx(3), r2 + bh], [cx(3), r3]], 'side') + lab(cx(3) + 8, lowMid, 'journal/1');
+  o += ln([[cx(1.5), r3], [cx(1.5), r2 + bh]], 'side') + lab(cx(1.5) - 8, lowMid, 'artifact/1', 'end');
+  o += [find, run, chk, hum, data].map(b => box(b)).join('') + [ver, gate, jr].map(b => box(b, 'learn')).join('') + box(plug, 'plug');
+  return o;
+};
+
+const narrow = W => {
+  const x0 = 12, x1 = W - 60, cxm = (x0 + x1) / 2, top = 34, rh = 50, gap = 26;
+  const rows = [['Поиск навыка', 'граф навыков'], ['Исполнение', 'контекст из графа данных'], ['Проверка', 'чек-лист must / want'],
+    ['Человек', 'принимает или правит'], ['Журнал решений', 'кто и почему'], ['Ворота', 'и артефакты плагинов'], ['Версии навыков', 'с откатом']];
+  const say = [null, null, null, 'вердикт', 'правки', 'допуск'];
+  const y = i => top + i * (rh + gap);
+  let o = defs + ln([[cxm, 4], [cxm, top]], 'run') + lab(cxm + 8, 22, 'задача');
+  for (let i = 0; i < rows.length - 1; i++) {
+    o += ln([[cxm, y(i) + rh], [cxm, y(i + 1)]], i >= 3 ? 'learn' : 'run');
+    if (say[i]) o += lab(cxm + 8, y(i) + rh + gap / 2 + 4, say[i], 'start', 'tl');
+  }
+  const xr = W - 22, a = y(6) + rh / 2, b = y(0) + rh / 2;
+  o += ln([[x1, a], [xr, a], [xr, b], [x1, b]], 'learn') + lab(W - 4, 22, 'новая версия', 'end', 'tl');
+  o += rows.map((r, i) => box({x: x0, y: y(i), w: x1 - x0, h: rh, t: r[0], s: r[1]}, i >= 4 ? 'learn' : '')).join('');
+  return o;
+};
+
+const draw = () => {
+  const W = Math.round(fig.clientWidth);
+  if (!W) return;
+  const thin = W < 620, H = thin ? 548 : 384;
+  if (Math.round(fig.getBoundingClientRect().height) !== H) fig.style.height = H + 'px';
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.innerHTML = thin ? narrow(W) : wide(W);
+};
+const ro = new ResizeObserver(draw);
+ro.observe(fig);
+draw();
+}
+</script>
+</body>
+</html>

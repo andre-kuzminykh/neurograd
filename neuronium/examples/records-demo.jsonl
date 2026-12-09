@@ -1,0 +1,37 @@
+{"op": "put", "type": "COMPANY", "attrs": {"name": "Lumen Works", "industry": "analytics software", "country": "DE"}, "valid_from": "2025-01-01", "recorded": "2025-01-02", "source": "registry"}
+{"op": "put", "type": "DEPARTMENT", "attrs": {"name": "Sales", "budget": 120000, "currency": "EUR"}, "valid_from": "2025-01-01", "recorded": "2025-01-02", "source": "finance"}
+{"op": "put", "type": "DEPARTMENT", "attrs": {"name": "Engineering", "budget": 300000, "currency": "EUR"}, "valid_from": "2025-01-01", "recorded": "2025-01-02", "source": "finance"}
+{"op": "link", "rel": "PART_OF", "src": "department:Sales", "dst": "company:Lumen Works", "valid_from": "2025-01-01", "recorded": "2025-01-02"}
+{"op": "link", "rel": "PART_OF", "src": "department:Engineering", "dst": "company:Lumen Works", "valid_from": "2025-01-01", "recorded": "2025-01-02"}
+{"op": "put", "type": "PRODUCT", "attrs": {"sku": "LW-ANALYTICS", "name": "Analytics seat", "price": 90, "currency": "EUR"}, "valid_from": "2025-01-01", "recorded": "2025-01-02", "source": "pricing"}
+{"op": "put", "type": "EMPLOYEE", "attrs": {"name": "sasha", "role": "head of sales", "grade": "lead", "hired": "2025-01-15"}, "valid_from": "2025-01-15", "recorded": "2025-01-15", "source": "hr"}
+{"op": "link", "rel": "WORKS_IN", "src": "employee:sasha", "dst": "department:Sales", "valid_from": "2025-01-15", "recorded": "2025-01-15"}
+{"op": "link", "rel": "HEADS", "src": "employee:sasha", "dst": "department:Sales", "valid_from": "2025-01-15", "recorded": "2025-01-15"}
+{"op": "put", "type": "EMPLOYEE", "attrs": {"name": "rowan", "role": "account manager", "grade": "middle", "hired": "2025-02-01"}, "valid_from": "2025-02-01", "recorded": "2025-02-01", "source": "hr"}
+{"op": "link", "rel": "WORKS_IN", "src": "employee:rowan", "dst": "department:Sales", "valid_from": "2025-02-01", "recorded": "2025-02-01"}
+{"op": "put", "type": "CUSTOMER", "attrs": {"name": "Acme Logistics", "segment": "mid", "country": "NL"}, "valid_from": "2025-06-01", "recorded": "2025-06-01", "source": "crm"}
+{"op": "put", "type": "CUSTOMER", "attrs": {"name": "Borealis Foods", "segment": "enterprise", "country": "SE"}, "valid_from": "2025-09-01", "recorded": "2025-09-01", "source": "crm"}
+{"op": "update", "id": "product:LW-ANALYTICS", "changes": {"price": 99}, "valid_from": "2026-01-01", "recorded": "2025-12-15", "source": "pricing"}
+{"op": "put", "type": "CONTRACT", "attrs": {"number": "C-2026-01", "amount": 24000, "currency": "EUR", "signed": "2026-01-10", "ends": "2026-12-31"}, "valid_from": "2026-01-10", "recorded": "2026-01-10", "source": "crm"}
+{"op": "link", "rel": "SIGNED_WITH", "src": "contract:C-2026-01", "dst": "customer:Acme Logistics", "valid_from": "2026-01-10", "recorded": "2026-01-10"}
+{"op": "link", "rel": "COVERS", "src": "contract:C-2026-01", "dst": "product:LW-ANALYTICS", "valid_from": "2026-01-10", "recorded": "2026-01-10"}
+{"op": "put", "type": "INVOICE", "attrs": {"number": "INV-7", "amount": 6000, "currency": "EUR", "issued": "2026-02-01", "due": "2026-03-03", "status": "sent"}, "valid_from": "2026-02-01", "recorded": "2026-02-01", "source": "billing"}
+{"op": "link", "rel": "BILLS", "src": "invoice:INV-7", "dst": "contract:C-2026-01", "valid_from": "2026-02-01", "recorded": "2026-02-01"}
+{"op": "put", "type": "PROJECT", "attrs": {"code": "P-ACME-1", "name": "Acme fleet dashboard", "status": "active", "started": "2026-02-01", "ends": "2026-06-30"}, "valid_from": "2026-02-01", "recorded": "2026-02-01", "source": "pmo"}
+{"op": "link", "rel": "FOR_CUSTOMER", "src": "project:P-ACME-1", "dst": "customer:Acme Logistics", "valid_from": "2026-02-01", "recorded": "2026-02-01"}
+{"op": "link", "rel": "OWNS", "src": "employee:rowan", "dst": "project:P-ACME-1", "valid_from": "2026-02-01", "recorded": "2026-02-01"}
+{"op": "link", "rel": "WORKS_IN", "src": "employee:rowan", "dst": "department:Engineering", "valid_from": "2026-03-01", "recorded": "2026-02-20", "note": "moved to Engineering"}
+{"op": "put", "type": "INVOICE", "attrs": {"number": "INV-8", "amount": 6500, "currency": "EUR", "issued": "2026-03-01", "due": "2026-03-31", "status": "sent"}, "valid_from": "2026-03-01", "recorded": "2026-03-01", "source": "billing", "note": "typed in by hand"}
+{"op": "link", "rel": "BILLS", "src": "invoice:INV-8", "dst": "contract:C-2026-01", "valid_from": "2026-03-01", "recorded": "2026-03-01"}
+{"op": "update", "id": "invoice:INV-7", "changes": {"status": "overdue"}, "valid_from": "2026-03-04", "recorded": "2026-03-04", "source": "billing"}
+{"op": "update", "id": "invoice:INV-8", "changes": {"amount": 6000}, "valid_from": "2026-03-01", "recorded": "2026-03-06", "source": "billing", "note": "corrected: 6500 was a typing error"}
+{"op": "put", "type": "DECISION", "attrs": {"ref": "D-12", "summary": "Pause new work for Acme until INV-7 is settled", "decided": "2026-03-10", "outcome": "accepted"}, "valid_from": "2026-03-10", "recorded": "2026-03-10", "source": "journal"}
+{"op": "link", "rel": "DECIDED_BY", "src": "decision:D-12", "dst": "employee:sasha", "valid_from": "2026-03-10", "recorded": "2026-03-10"}
+{"op": "link", "rel": "ABOUT", "src": "decision:D-12", "dst": "project:P-ACME-1", "valid_from": "2026-03-10", "recorded": "2026-03-10"}
+{"op": "put", "type": "PAYMENT", "attrs": {"number": "PAY-3", "amount": 3000, "paid": "2026-03-20"}, "valid_from": "2026-03-20", "recorded": "2026-03-21", "source": "bank"}
+{"op": "link", "rel": "SETTLES", "src": "payment:PAY-3", "dst": "invoice:INV-7", "valid_from": "2026-03-20", "recorded": "2026-03-21"}
+{"op": "put", "type": "PAYMENT", "attrs": {"number": "PAY-4", "amount": 6000, "paid": "2026-03-25"}, "valid_from": "2026-03-25", "recorded": "2026-03-26", "source": "bank"}
+{"op": "link", "rel": "SETTLES", "src": "payment:PAY-4", "dst": "invoice:INV-8", "valid_from": "2026-03-25", "recorded": "2026-03-26"}
+{"op": "update", "id": "invoice:INV-8", "changes": {"status": "paid"}, "valid_from": "2026-03-25", "recorded": "2026-03-26", "source": "billing"}
+{"op": "put", "type": "PAYMENT", "attrs": {"number": "PAY-5", "amount": 3500, "paid": "2026-04-02"}, "valid_from": "2026-04-02", "recorded": "2026-04-03", "source": "bank"}
+{"op": "link", "rel": "SETTLES", "src": "payment:PAY-5", "dst": "invoice:INV-7", "valid_from": "2026-04-02", "recorded": "2026-04-03", "note": "matched by the bank import"}

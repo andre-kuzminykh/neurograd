@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/andre-kuzminykh/neurograd/contracts/artifact-1.schema.json",
+  "title": "neurograd.artifact/1 — what a plug-in asks the host to put into service",
+  "description": "A plug-in (an Adapter such as Syntropy, a Simulator such as Pygmalion) never changes the host directly. It hands over an artifact with this manifest; the host's gate measures it, admits or rejects it, and can roll it back.",
+  "type": "object",
+  "required": ["format", "id", "kind", "producer", "created", "payload"],
+  "properties": {
+    "format": {"const": "neurograd.artifact/1"},
+    "id": {"type": "string", "minLength": 3},
+    "kind": {"enum": ["fewshot-pack", "prompt-pack", "router", "lora", "model", "persona-ranker"]},
+    "producer": {
+      "type": "object",
+      "required": ["framework", "component"],
+      "properties": {
+        "framework": {"type": "string"},
+        "version": {"type": "string"},
+        "component": {"type": "string"}
+      }
+    },
+    "created": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}"},
+    "journal": {
+      "type": "object",
+      "description": "The slice of the decision journal the artifact was compiled from.",
+      "properties": {
+        "entries": {"type": "integer", "minimum": 0},
+        "first": {"type": ["string", "null"]},
+        "last": {"type": ["string", "null"]},
+        "sha256": {"type": "string"},
+        "ids": {"type": "array", "items": {"type": "string"},
+                "description": "The ids of the entries read, in order: the host recomputes their origins from them."},
+        "origins": {"type": "array", "items": {"enum": ["human", "agent", "simulated"]}}
+      }
+    },
+    "scope": {
+      "type": "object",
+      "required": ["level"],
+      "properties": {
+        "level": {"enum": ["personal", "team", "company"]},
+        "id": {"type": "string"}
+      }
+    },
+    "applies_to": {
+      "type": "object",
+      "properties": {
+        "purposes": {"type": "array", "items": {"type": "string"}},
+        "task_types": {"type": "array", "items": {"type": "string"}},
+        "skills": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "payload": {"type": "object"},
+    "metrics": {"type": "object", "description": "The producer's own measurements. The gate does not trust them; it measures again."}
+  }
+}

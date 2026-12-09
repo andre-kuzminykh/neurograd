@@ -1,0 +1,207 @@
+"""Where a workspace lives and how it is configured.
+
+A workspace is a ``.neuronium/`` folder: ``config.json``, the SQLite memory, eval suites and
+exported skills. Like git, the nearest one above the current folder wins; without one the global
+``~/.neuronium`` is used, so ``neuronium run`` works anywhere.
+
+The engine was called Neurograd before it became Neuronium, the first framework of the Neurograd family. A
+``.neurograd/`` folder (and its ``neurograd.db``) is still found, and every ``NEUROGRAD_*`` variable is read when
+its ``NEURONIUM_*`` name is unset, so existing workspaces and shells keep working.
+
+Secrets never live in the config: it names the *environment variable* that holds a key
+(``api_key_env``), and MCP / API settings refer to variables as ``${NAME}``.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+from pathlib import Path
+from typing import Any, Mapping
+
+DIRNAME = ".neuronium"
+LEGACY_DIRNAME = ".neurograd"  # the engine's name before Neuronium
+LEGACY_PREFIX = ("NEURONIUM_", "NEUROGRAD_")
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "model": {"provider": "offline", "name": "", "base_url": "", "api_key_env": "",
+              "timeout": 120, "json_mode": True, "max_tokens": 2048},
+    "roles": {},
+    "embeddings": {"provider": "hashing", "dim": 1024, "name": "", "base_url": "", "api_key_env": "",
+                   "min_similarity": None},
+    "harness": {
+        "engine": "auto", "strategy": "cot", "k": 3, "verify": True, "max_depth": 1, "max_ops": 12,
+        "max_total_ops": 60, "max_llm_calls": 80, "max_seconds": 900, "max_replans": 1,
+        "max_edits": 3, "max_turns": 12, "parallel": 4, "tool_top_k": 12, "use_memory": True,
+        "use_cases": True, "use_playbook": True, "skill_threshold": 0.55, "context_tokens": 24000,
+        "max_foreach": 20, "refine": True,
+        # acceptance checklists: "given" uses the caller's and the skill's; "auto" also has a model write one
+        "checklist": "given", "improve_target": 1.0, "improve_max_iter": 3, "improve_patience": 1,
+        # the skill graph: tokens of skills shown to the planner; a model judges the uncertain band if enabled
+        "skill_tokens": 1200, "skill_judge": False, "skill_judge_band": 0.15,
+    },
+    "ingest": {"extract": "auto", "chunk_chars": 1200, "overlap": 150, "max_llm_chunks": 200,
+               "max_file_bytes": 5_000_000},
+    "memory": {"episodes": True, "rag_types": ["chunk", "note"]},
+    "trace": {"full": True, "max_chars": 20000},
+    "permissions": {"mode": "ask", "allow": [], "deny": []},
+    "mcp_servers": {},
+    "apis": {},
+    "learn": {"gate": "eval", "no_eval": "low-risk", "promote_after": 2, "retire_after": 3,
+              "promote_by": "count", "promote_target": 0.6, "holdout": 0.0, "noise_runs": 0, "window": 0,
+              "cost_weight": 0.0,
+              "auto_skills": True, "max_prompt_rules": 8, "tolerance": 0.0, "on_feedback": "auto",
+              "crystallize_min_score": 0.7, "max_gradients": 8, "explore": True},
+    "server": {"host": "127.0.0.1", "port": 8765, "token_env": "NEURONIUM_API_TOKEN",
+               "approval_timeout": 300},
+    # who decides in this workspace: opaque ids only (never a name or an e-mail address)
+    "identity": {"person": "local", "team": "", "company": ""},
+    # plug-ins from other frameworks of the family: {name: {"use": "module:attr", "options": {...}}}
+    "plugins": {},
+    # the security suite: injection probes in the gates (a model is needed to measure them)
+    "security": {"probe_skill_edits": True, "max_probes": 8},
+    # static processes: shadow pairs needed before approval, the window that drift compares, repairs at run time
+    "processes": {"min_shadow": 5, "drift_window": 10, "repair": False},
+    # typed business records: an ER schema file ("demo" for the bundled one), the evidence gate's grounding
+    # floor, and the precision below which an answer check is advice instead of a verdict
+    "records": {"schema": "", "k": 8, "min_grounded": 0.8, "noisy_at": 0.7},
+}
+
+# Environment variables that override the config at load time (never written back).
+ENV_OVERRIDES = {
+    "NEURONIUM_PROVIDER": ("model", "provider"),
+    "NEURONIUM_MODEL": ("model", "name"),
+    "NEURONIUM_BASE_URL": ("model", "base_url"),
+    "NEURONIUM_API_KEY_ENV": ("model", "api_key_env"),
+    "NEURONIUM_EMBED_PROVIDER": ("embeddings", "provider"),
+    "NEURONIUM_EMBED_MODEL": ("embeddings", "name"),
+    "NEURONIUM_EMBED_BASE_URL": ("embeddings", "base_url"),
+    "NEURONIUM_PERMISSIONS": ("permissions", "mode"),
+}
+
+
+def deep_merge(base: dict[str, Any], over: Mapping[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(base)
+    for key, value in over.items():
+        if isinstance(value, Mapping) and isinstance(out.get(key), dict):
+            out[key] = deep_merge(out[key], value)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+class Workspace:
+    def __init__(self, home: Path, project_root: Path, config: dict[str, Any] | None = None,
+                 *, env: Mapping[str, str] | None = None) -> None:
+        self.home = Path(home)
+        self.project_root = Path(project_root)
+        self.env = dict(os.environ if env is None else env)
+        file_cfg = {}
+        cfg_path = self.home / "config.json"
+        if config is None and cfg_path.exists():
+            try:
+                file_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError) as exc:
+                raise ValueError(f"cannot read {cfg_path}: {exc}") from exc
+        self.file_config = config if config is not None else file_cfg
+        self.config = deep_merge(DEFAULT_CONFIG, self.file_config)
+        for var, (section, key) in ENV_OVERRIDES.items():
+            value = env_value(self.env, var).strip()
+            if value:
+                self.config[section][key] = value
+
+    # -- locations -------------------------------------------------------------------------------
+    @property
+    def db_path(self) -> Path:
+        legacy = self.home / "neurograd.db"
+        current = self.home / "neuronium.db"
+        return legacy if legacy.exists() and not current.exists() else current
+
+    @property
+    def evals_dir(self) -> Path:
+        return self.home / "evals"
+
+    @property
+    def skills_dir(self) -> Path:
+        return self.home / "skills"
+
+    # -- discovery ---------------------------------------------------------------------------------
+    @classmethod
+    def find(cls, start: str | Path | None = None, explicit: str | Path | None = None,
+             env: Mapping[str, str] | None = None) -> "Workspace":
+        environ = dict(os.environ if env is None else env)
+        names = (DIRNAME, LEGACY_DIRNAME)
+        if explicit:
+            home = Path(explicit).expanduser().resolve()
+            if home.name not in names:
+                inner = next((home / n for n in names if (home / n).is_dir()), None)
+                home = inner or home
+            return cls(home, home.parent if home.name in names else home, env=environ)
+        if env_value(environ, "NEURONIUM_HOME"):
+            home = Path(env_value(environ, "NEURONIUM_HOME")).expanduser().resolve()
+            return cls(home, Path(start or os.getcwd()).resolve(), env=environ)
+        here = Path(start or os.getcwd()).resolve()
+        for folder in [here, *here.parents]:
+            for name in names:
+                if (folder / name).is_dir():
+                    return cls(folder / name, folder, env=environ)
+        legacy = Path.home() / LEGACY_DIRNAME
+        home = legacy if legacy.is_dir() and not (Path.home() / DIRNAME).is_dir() else Path.home() / DIRNAME
+        return cls(home, here, env=environ)
+
+    @classmethod
+    def init(cls, path: str | Path = ".", env: Mapping[str, str] | None = None) -> "Workspace":
+        root = Path(path).expanduser().resolve()
+        home = root / DIRNAME
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "evals").mkdir(exist_ok=True)
+        (home / "skills").mkdir(exist_ok=True)
+        cfg = home / "config.json"
+        if not cfg.exists():
+            starter = {"model": {"provider": "offline"}, "permissions": {"mode": "ask"},
+                       "mcp_servers": {}, "apis": {}}
+            cfg.write_text(json.dumps(starter, indent=2) + "\n", encoding="utf-8")
+        ignore = home / ".gitignore"
+        if not ignore.exists():
+            ignore.write_text("# the memory database holds what you paste — keep it out of git\n"
+                              "neuronium.db*\n", encoding="utf-8")
+        return cls(home, root, env=env)
+
+    # -- config editing ------------------------------------------------------------------------------
+    def get(self, dotted: str, default: Any = None) -> Any:
+        node: Any = self.config
+        for part in dotted.split("."):
+            if not isinstance(node, dict) or part not in node:
+                return default
+            node = node[part]
+        return node
+
+    def set(self, dotted: str, value: Any) -> None:
+        """Set a key in the saved config (and the live one)."""
+        parts = dotted.split(".")
+        for target in (self.file_config, self.config):
+            node = target
+            for part in parts[:-1]:
+                node = node.setdefault(part, {})
+            node[parts[-1]] = value
+        self.home.mkdir(parents=True, exist_ok=True)
+        (self.home / "config.json").write_text(json.dumps(self.file_config, indent=2, ensure_ascii=False) + "\n",
+                                               encoding="utf-8")
+
+    def secret(self, var_name: str) -> str:
+        """A secret by the name of the variable that holds it ('' when unset)."""
+        return env_value(self.env, var_name) if var_name else ""
+
+    def expand(self, value: str) -> str:
+        """Replace ``${NAME}`` with environment values (for MCP env and API headers)."""
+        import re
+
+        return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: self.env.get(m.group(1), ""), value)
+
+
+def env_value(env: Mapping[str, str], name: str) -> str:
+    """``env[name]``; for a ``NEURONIUM_*`` name that is unset, its legacy ``NEUROGRAD_*`` twin."""
+    value = env.get(name, "")
+    if not value and name.startswith(LEGACY_PREFIX[0]):
+        value = env.get(LEGACY_PREFIX[1] + name[len(LEGACY_PREFIX[0]):], "")
+    return value

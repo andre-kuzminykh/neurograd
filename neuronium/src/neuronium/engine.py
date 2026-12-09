@@ -1,0 +1,932 @@
+"""The engine: one object that owns the two graphs, the agent, the learner, the tools and the trace.
+
+    from neuronium import Engine
+    engine = Engine()                                  # the nearest .neuronium/ workspace (or ~/.neuronium)
+    result = engine.run("Compare our two pricing pages and draft a summary")
+    engine.feedback(result.run_id, "-", comment="Cite the exact prices")   # learning happens here
+    engine.ask("Who founded Acme?")                    # agentic GraphRAG over what you ingested
+    engine.ingest("docs/")                             # files → documents, chunks, entities
+
+The CLI (``neuronium``), the HTTP API (``neuronium serve``) and the MCP server (``neuronium mcp serve``) are
+thin layers over this class; a commercial UI talks to the HTTP API.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+import time
+import traceback
+from pathlib import Path
+from typing import Any, Callable, Iterator, Mapping
+
+from . import prompts
+from ._version import __version__
+from .agent.recursive import Agent, Result
+from .bench import Bench
+from .checklist import Checker, Checklist, better, issues_of, journal_form, meets, regressed, render
+from .data import DataGraph, GraphRAG, Ingestor, Search
+from .data.graph import TEXT_TYPES
+from .events import Budget, BudgetExceeded, Events, Listener, Runs
+from .experiments import Experiments
+from .journal import Journal
+from .learn.evals import Evals
+from .learn.harness import Harness
+from .learn.learner import Learner
+from .learn.memory import Cases, Feedback, Playbook
+from .models.base import Model
+from .models.embed import build_embedder
+from .models.router import Router
+from .plugins import Plugins
+from .processes import Processes
+from .security import Security, scan
+from .reason.thoughts import Reasoner
+from .records import Alarms, Records, RecordsRAG, Schema
+from .runctx import Ctx
+from .skills.ir import SkillGraph
+from .skills.library import SkillLibrary
+from .skills.rag import SkillRAG
+from .skills.ops import CodeOps
+from .store import Store
+from .tools.base import Tool, ToolCtx, ToolError, ToolRegistry, schema
+from .tools.builtin import builtin_tools
+from .tools.http_api import api_tools
+from .tools.mcp import McpClient, mcp_loader
+from .tools.policy import Policy
+from .util import as_text, clip
+from .workspace import DIRNAME, Workspace
+
+Approver = Callable[[dict[str, Any]], Any]
+
+
+class Engine:
+    def __init__(self, root: str | Path | None = None, *, home: str | Path | None = None,
+                 config: dict[str, Any] | None = None, model: Model | None = None,
+                 models: Mapping[str, Model] | None = None, approve: Approver | None = None,
+                 listeners: tuple[Listener, ...] = (), env: Mapping[str, str] | None = None,
+                 db: str | None = None, workspace: Workspace | None = None) -> None:
+        if workspace is None:
+            if config is not None:
+                base = Path(root or ".").expanduser().resolve()
+                workspace = Workspace(Path(home) if home else base / DIRNAME, base, config=config, env=env)
+            else:
+                workspace = Workspace.find(root, home, env=env)
+        self.workspace = workspace
+        cfg = workspace.config
+        self.store = Store(db if db is not None else workspace.db_path)
+        self.events = Events(self.store)
+        self.runs = Runs(self.store, self.events)
+        for listener in listeners:
+            self.events.subscribe(listener)
+        self.router = Router(cfg, workspace.secret, override=model, roles=models)
+        self.embedder = build_embedder(cfg["embeddings"], workspace.secret)
+        # the data graph
+        self.graph = DataGraph(self.store, self.embedder)
+        floor = cfg["embeddings"].get("min_similarity")
+        self.search = Search(self.graph, self.embedder, min_similarity=None if floor in (None, "") else float(floor))
+        self.rag = GraphRAG(self.graph, self.search,
+                            tuple((cfg.get("memory") or {}).get("rag_types") or ("chunk", "note")))
+        self.ingestor = Ingestor(self.graph, cfg.get("ingest"))
+        # typed business records over an ER schema, projected into the data graph
+        rec = cfg.get("records") or {}
+        self.records = Records(self.store, graph=self.graph)
+        try:
+            self.records.schema = self._load_schema(rec.get("schema"))
+        except ValueError as exc:  # a broken schema leaves the records off, not the engine
+            self.records.error = str(exc)
+        self.alarms = Alarms(self.store, noisy_at=float(rec.get("noisy_at", 0.7)))
+        self.records_rag = RecordsRAG(self)
+        # the skill graph and what runs it
+        learn = cfg["learn"]
+        semantic = None if getattr(self.embedder, "offline", False) else self.embedder
+        self.skills = SkillLibrary(self.store, promote_after=int(learn.get("promote_after", 2)),
+                                   promote_by=str(learn.get("promote_by", "count")),
+                                   promote_target=float(learn.get("promote_target", 0.6)),
+                                   retire_after=int(learn.get("retire_after", 3)), embedder=semantic)
+        self.skill_rag = SkillRAG(self)  # agentic GraphRAG over the skill graph
+        self.ops = CodeOps()
+        self.reasoner = Reasoner()
+        self.agent = Agent(self)
+        # learning
+        self.playbook = Playbook(self.store)
+        self.cases = Cases(self.store)
+        self.feedbacks = Feedback(self.store)
+        self.harness = Harness(self.store, explore=bool(learn.get("explore", True)),
+                               window=int(learn.get("window", 0) or 0),
+                               cost_weight=float(learn.get("cost_weight", 0.0) or 0.0))
+        self.evals = Evals(self)
+        self.checker = Checker(self)
+        self.learner = Learner(self)
+        # the decision journal (every person's verdict, approval and rollback) and the family's plug-ins
+        ident = cfg.get("identity") or {}
+        self.journal = Journal(self.store, actor={"kind": "person", "id": str(ident.get("person") or "local")},
+                               scope={"level": "personal", "id": str(ident.get("person") or "local")})
+        self.bench = Bench(self)  # harness variants over a suite, with intervals and a response cache
+        self.experiments = Experiments(self)  # slow metrics: a hypothesis, variants, people's verdicts, a decision
+        # tools
+        perms = cfg["permissions"]
+        self.tools = ToolRegistry(Policy(perms.get("mode", "ask"), perms.get("allow", []), perms.get("deny", [])),
+                                  root=workspace.project_root)
+        for tool in builtin_tools() + self._engine_tools() + api_tools(cfg.get("apis") or {}, workspace.expand):
+            self.tools.add(tool)
+        self.mcp_clients: dict[str, McpClient] = {}
+        self.mcp_errors: dict[str, str] = {}
+        if cfg.get("mcp_servers"):
+            self.tools.add_loader(mcp_loader(cfg["mcp_servers"], workspace.expand, str(workspace.project_root),
+                                             on_error=self._mcp_error, clients=self.mcp_clients))
+        self.approver = approve
+        self.plugins = Plugins(self)
+        self.security = Security(self)  # injection probes, the integrity scan, the yardstick guard
+        self.processes = Processes(self)  # static processes: pinned versions, shadow runs, approval, healing
+        self.plugins.static_checks["yardstick"] = self.security.yardstick_check
+        self.plugins.checks["security"] = self.security.plugin_check
+        self.live: dict[str, Budget] = {}  # root run id → its budget, while it runs (for cancel)
+        self._memory_version = -1
+        self._memory_size = 0
+
+    # == runs ====================================================================================================
+    def open_run(self, task: str, *, kind: str = "agent", parent: Ctx | None = None, depth: int | None = None,
+                 task_type: str | None = None, skill: str | None = None, harness: dict[str, Any] | None = None,
+                 arm: str | None = None, record: bool | None = None, run_id: str | None = None,
+                 budget: Budget | None = None) -> Ctx:
+        if parent is not None:
+            depth = parent.depth if depth is None else depth
+            task_type = task_type or (self.runs.get(parent.run_id) or {}).get("task_type") or "general"
+            budget = parent.budget
+            record = parent.record if record is None else record
+            harness = dict(parent.harness) if harness is None else harness
+        else:
+            depth = depth or 0
+            harness = harness or {}
+            h = {**self.workspace.config["harness"], **harness}
+            budget = budget or Budget(max_llm_calls=int(h.get("max_llm_calls", 80)),
+                                      max_ops=int(h.get("max_total_ops", 60)), max_seconds=float(h.get("max_seconds", 900)))
+            record = True if record is None else record
+        rid = self.runs.start(task, kind=kind, parent_id=parent.run_id if parent else None, depth=depth,
+                              task_type=task_type or "general", skill=skill, arm=arm, run_id=run_id,
+                              harness={k: v for k, v in (harness or {}).items() if not k.startswith("_")})
+        ctx = Ctx(self, rid, depth, budget, harness or {}, record=bool(record))
+        if parent is not None:
+            parent.emit("child.start", child=rid, kind=kind, task=clip(task, 200))
+        else:
+            self.live[rid] = budget
+        return ctx
+
+    def close_run(self, ctx: Ctx, status: str, *, output: Any = None, error: str | None = None,
+                  score: float | None = None) -> None:
+        self.live.pop(ctx.run_id, None)
+        self.runs.end(ctx.run_id, status, output=output, error=error, score=score)
+
+    def cancel(self, run_ref: str, reason: str = "cancelled by a person") -> bool:
+        """Stop a running tree at its next model call or operation; False when it is not running here."""
+        run = self.runs.resolve(run_ref)
+        budget = self.live.get(run["root_id"] or run["id"]) if run else None
+        if budget is None:
+            return False
+        budget.cancel(reason)
+        return True
+
+    def run(self, task: str, *, skill: str | None = None, inputs: dict[str, Any] | None = None,
+            graph: SkillGraph | None = None, harness: dict[str, Any] | None = None, mode: str | None = None,
+            record: bool = True, kind: str = "agent", run_id: str | None = None,
+            context: str | None = None, checklist: Any = None) -> Result:
+        """Solve a task: select a skill or plan a graph, run it, verify it, remember and learn.
+
+        ``context`` is text the caller gives with the task (a conversation so far, a ticket); ``harness``
+        overrides knobs for this run, which then explores no harness variant. ``checklist`` is what "done"
+        means for this result: items as text ("must: …", "want: …") or objects ({text, must, check})."""
+        task = (task or "").strip()
+        if not task:
+            raise ValueError("an empty task")
+        task_type = self.harness.classify(task)
+        arm, arm_config, trial = None, {}, None
+        overrides = {k: v for k, v in (harness or {}).items() if not k.startswith("_")}
+        if record and not overrides and kind == "agent" and graph is None and not skill:
+            trial = self.experiments.assign(task_type)  # a running experiment, not the bandit, sets its runs
+            if trial is not None:
+                arm_config = trial[2]
+            else:
+                arm, arm_config = self.harness.choose(task_type)
+        merged = {**self.workspace.config["harness"], **arm_config, **(harness or {})}
+        if context:
+            merged.update({"_context": clip(context, 12000), "_context_title": "Context given with the task"})
+        if checklist:
+            merged["_checklist"] = Checklist.coerce(checklist, source="person").to_dict()["items"]
+        ctx = self.open_run(task, kind=kind, task_type=task_type, harness=merged, arm=arm, record=record, run_id=run_id)
+        if trial is not None:
+            self.experiments.record(trial[0], ctx.run_id, trial[1])
+            ctx.emit("experiment.assigned", experiment=trial[0], arm=trial[1])
+        if context:
+            found = scan(context)
+            if found:  # content that addresses the agent: the run goes on, nothing is learned from it by itself
+                ctx.emit("integrity.suspect", source="context", findings=found[:3])
+        try:
+            if graph is not None:
+                result = self.agent.run_graph(task, graph, ctx, inputs=inputs)
+            else:
+                result = self.agent.solve(task, ctx, inputs=inputs, skill=skill, mode=mode)
+        except BudgetExceeded as exc:
+            ctx.emit("budget.exceeded", error=str(exc), **ctx.budget.snapshot())
+            result = Result(ctx.run_id, "cancelled" if ctx.budget.cancelled else "failed", task_type=task_type,
+                            error=str(exc))
+        except Exception as exc:  # a crash is recorded with its traceback and reported, never swallowed silently
+            ctx.emit("run.crash", error=f"{type(exc).__name__}: {exc}", traceback=traceback.format_exc()[-4000:])
+            result = Result(ctx.run_id, "failed", task_type=task_type, error=f"{type(exc).__name__}: {exc}")
+        self.close_run(ctx, result.status, output=result.output, error=result.error or None, score=result.score)
+        return result
+
+    # == the data graph ============================================================================================
+    def ingest(self, target: str | Path | None = None, *, text: str | None = None, source: str | None = None,
+               title: str | None = None) -> dict[str, Any]:
+        cfg = self.workspace.config.get("ingest") or {}
+        label = source or (str(target) if target is not None else "text")
+        ctx = self.open_run(f"ingest {label}", kind="ingest",
+                            budget=Budget(max_llm_calls=int(cfg.get("max_llm_chunks", 200)) * 2 + 10, max_ops=10_000,
+                                          max_seconds=3600))
+        try:
+            if text is not None:
+                report = self.ingestor.ingest_text(text, source=source or "text", title=title, ctx=ctx)
+            else:
+                path = Path(target or ".")
+                if not path.is_absolute():
+                    path = (Path.cwd() / path).resolve()
+                report = self.ingestor.ingest_path(path, ctx, base=self.workspace.project_root.resolve())
+        except Exception as exc:
+            self.close_run(ctx, "failed", error=f"{type(exc).__name__}: {exc}")
+            raise
+        self.close_run(ctx, "ok", output=report)
+        report["run_id"] = ctx.run_id
+        return report
+
+    def ask(self, question: str, *, k: int = 8, rounds: int | None = None) -> dict[str, Any]:
+        """Answer from memory with agentic GraphRAG; every fact cites its evidence."""
+        ctx = self.open_run(question, kind="ask")
+        try:
+            res = self.rag.ask(question, ctx, k=k, max_rounds=rounds)
+        except BudgetExceeded as exc:
+            self.close_run(ctx, "failed", error=str(exc))
+            return {"answer": "", "error": str(exc), "run_id": ctx.run_id, "evidence": []}
+        self.close_run(ctx, "ok", output=res["answer"])
+        res["run_id"] = ctx.run_id
+        return res
+
+    def remember(self, text: str, *, source: str = "user", ctx: Ctx | None = None, title: str | None = None) -> str:
+        return self.ingestor.add_note(text, source=source, ctx=ctx, title=title)
+
+    def remember_episode(self, task: str, result: Result) -> None:
+        score = f", score {result.score:.2f}" if result.score is not None else ""
+        answer = re.sub(r"\[\d{1,3}\]", "", clip(result.text(), 800))  # citations point into another context
+        text = f"Task: {task}\nOutcome: {result.status}{score}\nResult: {answer}"
+        try:
+            self.ingestor.add_note(text, source=f"run:{result.run_id}", type="episode", title=clip(task, 60),
+                                   attrs={"run_id": result.run_id, "score": result.score})
+        except Exception:  # memory is best effort; the run already succeeded or failed on its own
+            pass
+
+    def has_memory(self) -> bool:
+        version = self.graph.version()
+        if version != self._memory_version:
+            marks = ",".join("?" for _ in TEXT_TYPES)
+            row = self.store.one(f"SELECT COUNT(*) AS n FROM kg_nodes WHERE type IN ({marks})", list(TEXT_TYPES))
+            self._memory_size = int((row or {}).get("n") or 0)
+            self._memory_version = version
+        return self._memory_size > 0
+
+    def memory_snippets(self, task: str, k: int = 4) -> str:
+        if not self.has_memory():
+            return ""
+        hits = self.search.hybrid(task, k=k, types=TEXT_TYPES)
+        if getattr(self.embedder, "offline", False):
+            hits = [h for h in hits if "bm25" in h["via"]]
+        return "\n".join(f"- [{h.get('source') or h['type']}] {clip(' '.join(h['text'].split()), 300)}" for h in hits)
+
+    # == reasoning, feedback, learning =================================================================================
+    def think(self, problem: str, *, strategy: str = "got", k: int = 3) -> dict[str, Any]:
+        """Run one reasoning graph (no tools, no plan) and keep the thoughts."""
+        ctx = self.open_run(problem, kind="think")
+        try:
+            answer, graph = self.reasoner.solve(problem, ctx, strategy, k, system=prompts.BASE)
+        except BudgetExceeded as exc:
+            self.close_run(ctx, "failed", error=str(exc))
+            raise
+        self.close_run(ctx, "ok", output=answer)
+        return {"answer": answer, "strategy": graph["strategy"], "graph": graph, "run_id": ctx.run_id}
+
+    def feedback(self, run_ref: str, rating: Any = None, *, comment: str = "", correction: str = "",
+                 node: str | None = None, source: str = "user", learn: bool | None = None,
+                 scope: str | None = None, checklist: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Rate a run (``+``/``-``, -1…1 or 1…5), say why, give the right answer; learning follows.
+
+        The verdict is also a decision-journal entry (accept, reject, edit or rate), which supersedes the same
+        person's earlier verdict on the run. ``scope`` (personal, team, company) says whom the lesson is for."""
+        run = self.runs.resolve(run_ref)
+        if run is None:
+            raise KeyError(f"no run {run_ref!r}")
+        self.scope_of(scope)  # a bad scope is refused before anything is stored, not after the rating
+        fb = self.feedbacks.add(run["id"], rating=rating, comment=comment, correction=correction, node=node,
+                                source=source)
+        entry = self.journal_verdict(run, fb, scope=scope, checklist=checklist)
+        if entry["origin"] == "human" and entry["action"] in ("accept", "reject", "edit"):
+            self.alarms.settle_run(run["id"], accepted=entry["action"] == "accept")
+        auto = str(self.workspace.config["learn"].get("on_feedback", "auto")) == "auto"
+        report = self.learner.learn(run["id"]) if (learn if learn is not None else auto) else None
+        return {"feedback": fb, "journal": entry["id"], "learn": report}
+
+    # == typed records ============================================================================================
+    def _load_schema(self, value: Any) -> Schema | None:
+        """The ER schema a config value names: "" (none), "demo", a file (from the project or the workspace)."""
+        if value in (None, ""):
+            return None
+        if isinstance(value, dict):
+            return Schema.load(value)
+        text = str(value).strip()
+        if text.lower() == "demo":
+            return Schema.load("demo")
+        path = Path(text).expanduser()
+        if not path.is_absolute():
+            path = next((base / path for base in (self.workspace.project_root, self.workspace.home)
+                         if (base / path).exists()), self.workspace.project_root / path)
+        return Schema.load(path)
+
+    def set_schema(self, source: Any, *, reason: str = "") -> Schema:
+        """Type the records by a schema ("demo", a file, or a schema object); saved in the config and journaled.
+        Records already stored are kept: an attribute the new schema lacks shows up in the audit."""
+        schema = self._load_schema(source)
+        if schema is None:
+            raise ValueError("give a schema: \"demo\" or a schema file")
+        self.workspace.set("records.schema", source if isinstance(source, str) else schema.to_dict())
+        self.records.schema, self.records.error = schema, ""
+        self.records.project_all()
+        self.journal.write("decide", "record", "schema", version=schema.version,
+                           reason=reason or f"the records are typed by {schema.id}")
+        return schema
+
+    def has_records(self) -> bool:
+        return self.records.schema is not None and \
+            self.store.one("SELECT 1 FROM records WHERE superseded IS NULL LIMIT 1") is not None
+
+    def records_ask(self, question: str, *, at: Any = None, known: Any = None, k: int | None = None) -> dict[str, Any]:
+        """Answer from the typed records as they held on ``at`` (as known at ``known``), in a run of its own: a
+        person's verdict on that run settles the alarms its answer raised."""
+        self.records.need_schema()
+        ctx = self.open_run(question, kind="records")
+        try:
+            res = self.records_rag.ask(question, ctx, at=at, known=known, k=k)
+        except BudgetExceeded as exc:
+            self.close_run(ctx, "failed", error=str(exc))
+            return {"answer": "", "error": str(exc), "run_id": ctx.run_id, "evidence": [], "gate": {"passed": False}}
+        self.close_run(ctx, "ok", output=res["answer"])
+        res["run_id"] = ctx.run_id
+        return res
+
+    def records_audit(self, *, at: Any = None, known: Any = None) -> list[dict[str, Any]]:
+        """What the schema says is wrong with the records, each problem as an alarm a person can settle."""
+        problems = self.records.audit(at=at, known=known)
+        for p in problems:  # a finding a person already settled keeps its alarm (and says how it was settled)
+            alarm = self.alarms.raise_alarm(p["check"], kind="audit", record=p["record"], detail=p["detail"])
+            p["alarm"], p["alarm_status"] = alarm["id"], alarm["status"]
+        return problems
+
+    # == acceptance: check, redo, improve to a target, accept ============================================================
+    def check_run(self, run_ref: str, checklist: Any = None, *, verdicts: dict[str, str] | None = None,
+                  generate: bool = False) -> dict[str, Any]:
+        """Judge a run's current result by a checklist: the one given (a person's edit makes a new version), else
+        the one it was judged by, else the skill's, else — with ``generate`` — one a model writes. ``verdicts``
+        are a person's own calls on items (``{"i2": "yes"}``), which replace the checker's."""
+        run, ctx = self._improve_ctx(run_ref)
+        cl = self._checklist_for(run, ctx, checklist, generate=generate)
+        if cl is None:
+            raise ValueError("no checklist: give items, or set one on the skill, or let a model write one")
+        summary = self.checker.evaluate(cl, run["task"], run.get("output") or "", ctx)
+        if verdicts:
+            summary = self._override(summary, verdicts)
+            for it in cl.items:  # a person's call on "agrees with the records" settles that check's alarms
+                if (it.check or {}).get("type") == "records" and str(verdicts.get(it.id, "")).lower() in ("yes", "no"):
+                    self.alarms.settle_run(run["id"], accepted=str(verdicts[it.id]).lower() == "yes")
+        last = self.checker.of_run(run["id"])
+        self.checker.save(run["id"], cl, summary, iteration=(last or {}).get("iteration", 0))
+        self.runs.set(run["id"], score=summary["score"])
+        return {"run_id": run["id"], "checklist": cl.to_dict(), "summary": summary, "line": render(summary)}
+
+    def improve(self, run_ref: str, *, mode: str = "redo", target: float | None = None, max_iter: int | None = None,
+                note: str = "", checklist: Any = None, patience: int | None = None) -> dict[str, Any]:
+        """Make a result better against its checklist, keeping every attempt.
+
+        ``redo``: one more attempt at what failed, with a person's ``note``. ``auto``: attempts until the target
+        is met — every must passes and at least ``target`` of the wants (default ``harness.improve_target``) —
+        stopping on a plateau (``patience`` attempts without progress), on a regression (an attempt that loses a
+        must that passed is discarded), on ``max_iter``, or when the budget ends. The best attempt becomes the
+        run's result; the request and the attempts go to the decision journal (``redo`` by the person, ``auto``
+        as the agent's own choice). Without a checklist ``auto`` has no way to know when to stop and refuses;
+        ``redo`` then just makes one new attempt from the note."""
+        if mode not in ("redo", "auto"):
+            raise ValueError(f"mode is redo or auto, not {mode!r}")
+        run, ctx = self._improve_ctx(run_ref)
+        task, current, asked = run["task"], run.get("output") or "", note
+        if not str(current).strip() and run.get("status") != "ok":
+            raise ValueError(f"run {run['id']} has no result to improve; run the task again")
+        cl = self._checklist_for(run, ctx, checklist, generate=True)
+        if cl is None and mode == "auto":
+            raise ValueError("auto needs a checklist to know when to stop: give items, set them on the skill, "
+                             "or configure a model that can write one")
+        h = {**self.workspace.config["harness"], **(run.get("harness") or {})}
+        target = float(h.get("improve_target", 1.0) if target is None else target)
+        max_iter = int(max_iter if max_iter is not None else (1 if mode == "redo" else h.get("improve_max_iter", 3)))
+        patience = int(patience if patience is not None else h.get("improve_patience", 1))
+        ctx.emit("improve.start", mode=mode, target=target, max_iter=max_iter, note=clip(note, 300),
+                 checklist=cl.id if cl else None)
+        last = self.checker.of_run(run["id"])
+        if cl is not None:
+            same = last and last["checklist"].get("id") == cl.id
+            summary = last["summary"] if same else self.checker.evaluate(cl, task, current, ctx)
+        else:
+            summary = None
+        start = summary
+        iteration = (last or {}).get("iteration", 0)
+        attempts = [{"id": f"a{iteration}", "output": clip(as_text(current), 4000),
+                     "score": summary["score"] if summary else None, "line": render(summary) if summary else "",
+                     "chosen": True}]
+        best_i, stop, flat = 0, "", 0
+        for n in range(max_iter):
+            if summary is not None and mode == "auto" and meets(summary, target):
+                stop = "reached"
+                break
+            if ctx.budget.cancelled or ctx.budget.max_llm_calls and ctx.budget.llm_calls >= ctx.budget.max_llm_calls:
+                stop = "budget"
+                break
+            issues = (issues_of(summary) if summary else []) + ([f"A PERSON SAYS: {note}"] if note else [])
+            if not issues:
+                stop = "nothing to fix"
+                break
+            if ctx.offline("refine"):
+                stop = "offline"
+                break
+            try:
+                text = ctx.text("refine", self.agent.system(ctx),
+                                prompts.refine(task, as_text(current), "\n".join(f"- {i}" for i in issues)))
+            except BudgetExceeded:
+                stop = "budget"
+                break
+            iteration += 1
+            new = self.checker.evaluate(cl, task, text, ctx) if cl is not None else None
+            lost = regressed(new, summary) if new is not None and summary is not None else []
+            adopt = new is None or (not lost and better(new, summary))
+            attempts.append({"id": f"a{iteration}", "output": clip(text, 4000),
+                             "score": new["score"] if new else None, "line": render(new) if new else "",
+                             "chosen": False, **({"lost": lost} if lost else {})})
+            ctx.emit("improve.attempt", n=n + 1, adopted=adopt, line=render(new, texts=False) if new else "",
+                     regressed=lost)
+            if cl is not None and new is not None:
+                self.checker.save(run["id"], cl, new if adopt else summary, iteration=iteration)
+            if lost:
+                stop = "regression"
+                break
+            if adopt:
+                current, summary, best_i, flat = text, new, len(attempts) - 1, 0
+            else:
+                flat += 1
+                if mode == "auto" and flat >= patience:
+                    stop = "plateau"
+                    break
+            note = ""  # a person's note is for the first attempt; later ones work from the checklist
+        if not stop:
+            if mode == "redo" and len(attempts) > 1 and best_i == 0:
+                stop = "not better"
+            elif summary is not None and meets(summary, target):
+                stop = "reached"
+            else:
+                stop = "done" if mode == "redo" else "max_iter"
+        for i, a in enumerate(attempts):
+            a["chosen"] = i == best_i
+        changed = best_i != 0
+        if changed:
+            self.runs.set(run["id"], output=as_text(current), score=summary["score"] if summary else None)
+        auto = mode == "auto"
+        entry = self.journal.write(
+            mode, "run", run["id"], run_id=run["id"], task=run.get("task"), task_type=run.get("task_type"),
+            actor={"kind": "agent", "id": "improve"} if auto else None, origin="agent" if auto else None,
+            output=as_text(current), reason=(asked or None) if not auto else None,
+            checklist=journal_form(cl.to_dict(), summary) if cl is not None and summary is not None else None,
+            candidates=[{k: v for k, v in a.items() if k in ("id", "output", "score", "chosen")} for a in attempts],
+            data={"target": target, "stop": stop, "attempts": len(attempts) - 1,
+                  **({"asked_by": self.journal.actor["id"]} if auto else {})})
+        ctx.emit("improve.done", mode=mode, stop=stop, changed=changed,
+                 line=render(summary, texts=False) if summary else "")
+        return {"run_id": run["id"], "mode": mode, "stop": stop, "changed": changed,
+                "output": as_text(current), "summary": summary, "start": start,
+                "line": render(summary) if summary else "", "attempts": attempts, "journal": entry["id"],
+                "checklist": cl.to_dict() if cl is not None else None}
+
+    def accept(self, run_ref: str, *, reason: str = "", scope: str | None = None) -> dict[str, Any]:
+        """A person accepts the run's current result: the strongest verdict there is (counted, learned from,
+        journaled with the checklist verdict it was accepted under)."""
+        run = self.runs.resolve(run_ref)
+        if run is None:
+            raise KeyError(f"no run {run_ref!r}")
+        last = self.checker.of_run(run["id"])
+        form = journal_form(last["checklist"], last["summary"]) if last else None
+        return self.feedback(run["id"], 1.0, comment=reason or "accepted", scope=scope, checklist=form)
+
+    def _improve_ctx(self, run_ref: str) -> tuple[dict[str, Any], Ctx]:
+        """A context that works on a finished run: its events join the run's trace, its usage the run's own."""
+        found = self.runs.resolve(run_ref)
+        run = self.runs.get(found["id"]) if found else None  # get() decodes the stored harness
+        if run is None:
+            raise KeyError(f"no run {run_ref!r}")
+        h = {**self.workspace.config["harness"], **(run.get("harness") or {})}
+        budget = Budget(max_llm_calls=int(h.get("max_llm_calls", 80)), max_ops=int(h.get("max_total_ops", 60)),
+                        max_seconds=float(h.get("max_seconds", 900)))
+        return run, Ctx(self, run["id"], int(run.get("depth") or 0), budget, h, record=False)
+
+    def _checklist_for(self, run: dict[str, Any], ctx: Ctx, given: Any, *, generate: bool) -> Checklist | None:
+        if given:
+            items = Checklist.coerce(given, source="person").items + self.checker.evidence(run["id"])
+            return self.checker.prepare(items, run["task"], ctx, key=f"task:{_key(run['task'])}")
+        last = self.checker.of_run(run["id"])
+        if last and last["checklist"].get("items"):
+            cl = Checklist.coerce(last["checklist"])
+            cl.version = int(last["checklist"].get("version") or 1)
+            cl.key = str(last["checklist"].get("key") or "")
+            return cl
+        skill = self.skills.get(run["skill"]) if run.get("skill") else None
+        return self.checker.gather(run["task"], ctx, skill=skill, generate=generate)
+
+    @staticmethod
+    def _override(summary: dict[str, Any], verdicts: dict[str, str]) -> dict[str, Any]:
+        from .checklist import summarize
+        items = []
+        for v in summary["items"]:
+            call = str(verdicts.get(v["id"], "")).lower()
+            if call in ("yes", "no", "unknown"):
+                v = {**v, "verdict": call, "by": "person", "note": "a person's call"}
+            items.append(v)
+        return summarize(items)
+
+    def journal_verdict(self, run: dict[str, Any], fb: dict[str, Any], *, scope: str | None = None,
+                        checklist: dict[str, Any] | None = None) -> dict[str, Any]:
+        reward = float(fb["rating"] if fb["rating"] is not None else 0.5)
+        action = "edit" if fb.get("correction") else ("accept" if reward >= 0.75 else "reject" if reward <= 0.25
+                                                       else "rate")
+        origin = "agent" if fb.get("source") in ("agent", "system", "check") else "human"
+        who = self.journal.actor if origin == "human" else {"kind": "agent", "id": str(fb.get("source"))}
+        return self.journal.verdict(action, run["id"], actor=who, origin=origin, scope=self.scope_of(scope),
+                                    task=run.get("task"), task_type=run.get("task_type"), output=run.get("output"),
+                                    correction=fb.get("correction") or None, reason=fb.get("comment") or None,
+                                    rating=reward, checklist=checklist,
+                                    data={"node": fb.get("node")} if fb.get("node") else None)
+
+    def scope_of(self, level: str | None) -> dict[str, Any]:
+        """The journal scope for a level: personal (this person), team or company (from ``identity``)."""
+        ident = self.workspace.config.get("identity") or {}
+        level = (level or "personal").lower()
+        if level not in ("personal", "team", "company"):
+            raise ValueError(f"scope is personal, team or company, not {level!r}")
+        key = {"personal": "person"}.get(level, level)
+        return {"level": level, "id": str(ident.get(key) or ("local" if level == "personal" else level))}
+
+    # == decisions a person makes about learned things ==================================================================
+    def set_skill_status(self, name: str, status: str, version: int | None = None, *, reason: str = "") -> Any:
+        """Promote, confirm or retire a skill by hand; the decision is journaled."""
+        sk = self.skills.set_status(name, status, version)
+        if sk is not None:
+            self.journal.write("promote" if status == "confirmed" else "demote" if status == "retired" else "decide",
+                               "skill", sk.name, version=sk.version, reason=reason or f"set to {status} by a person")
+        return sk
+
+    def rollback_skill(self, name: str, *, reason: str = "") -> Any:
+        sk = self.skills.rollback(name)
+        if sk is not None:
+            self.journal.write("rollback", "skill", sk.name, version=sk.version,
+                               reason=reason or "rolled back by a person")
+        return sk
+
+    def set_lesson_status(self, lesson_id: str, status: str, *, reason: str = "") -> bool:
+        ok = self.playbook.set_status(lesson_id, status)
+        if ok:
+            self.journal.write("demote" if status == "retired" else "promote", "lesson", lesson_id,
+                               reason=reason or f"set to {status} by a person")
+        return ok
+
+    def learn(self, run_ref: str | None = None) -> dict[str, Any]:
+        return self.learner.learn(run_ref)
+
+    def agent_crystallize_run(self, run_id: str, ctx: Ctx | None = None) -> str | None:
+        return self.agent.crystallize_run(run_id, ctx)
+
+    # == people in the loop ============================================================================================
+    def ask_human(self, question: str, ctx: Ctx) -> str | None:
+        if ctx.harness.get("_shadow"):  # a shadow run (and an injection probe) never asks a person
+            ctx.emit("human.dry_run", question=clip(question, 2000))
+            return f"(shadow run: no person was asked: {clip(question, 300)})"
+        if self.approver is None:
+            return None
+        answer = self.approver({"kind": "question", "prompt": question, "run_id": ctx.run_id, "node": ctx.node})
+        if answer is None or answer is False:
+            return None
+        return as_text(answer)
+
+    # == introspection =================================================================================================
+    def model_name(self) -> str:
+        try:
+            return self.router.for_role("worker").name
+        except ValueError:
+            return str(self.workspace.config["model"].get("name") or "")
+
+    def info(self) -> dict[str, Any]:
+        counts = {t: (self.store.one(f"SELECT COUNT(*) AS n FROM {t}") or {}).get("n", 0)
+                  for t in ("runs", "skills", "playbook", "cases", "feedback", "proposals")}
+        return {"version": __version__, "workspace": str(self.workspace.home),
+                "project": str(self.workspace.project_root), "model": self.router.describe(),
+                "permissions": self.tools.policy.mode, "graph": self.graph.stats(), "counts": counts}
+
+    def trajectories(self, *, min_score: float = 0.8, limit: int = 1000) -> Iterator[dict[str, Any]]:
+        """Verified or positively rated runs with every model call they made: training data, kept local."""
+        rows = self.store.query(
+            "SELECT * FROM runs WHERE parent_id IS NULL AND kind='agent' AND status='ok' ORDER BY started DESC LIMIT ?",
+            [limit])
+        for run in rows:
+            ratings = [f["rating"] for f in self.feedbacks.of_run(run["id"]) if f["rating"] is not None]
+            score = ratings[-1] if ratings else run.get("score")
+            if score is None or float(score) < min_score:
+                continue
+            calls: list[dict[str, Any]] = []
+            for sub in self.store.query("SELECT id FROM runs WHERE root_id=? ORDER BY started, rowid", [run["id"]]):
+                pending: dict[str, Any] | None = None
+                for ev in self.events.of_run(sub["id"], ("llm.call", "llm.result")):
+                    if ev["type"] == "llm.call":
+                        pending = {"run": sub["id"], "node": ev.get("node"), "purpose": ev["data"].get("purpose"),
+                                   "messages": ev["data"].get("messages") or [{"role": "user",
+                                                                               "content": ev["data"].get("prompt")}]}
+                    elif pending is not None:
+                        pending["response"] = ev["data"].get("text")
+                        pending["tool_calls"] = ev["data"].get("tool_calls") or []
+                        calls.append(pending)
+                        pending = None
+            yield {"id": run["id"], "task": run["task"], "task_type": run["task_type"], "score": score,
+                   "output": run["output"], "graph": self.runs.graph(run["id"]), "calls": calls}
+
+    def doctor(self, *, check_mcp: bool = False, call: bool = True) -> list[tuple[str, bool, str]]:
+        """Check the setup. With ``call``, every configured model (each distinct role) and the embedder answer one
+        tiny request: a wrong address, key or model name shows up here, not in the middle of a task."""
+        cfg = self.workspace.config
+        out: list[tuple[str, bool, str]] = [("python", sys.version_info >= (3, 10), sys.version.split()[0]),
+                                            ("workspace", self.workspace.home.exists(), str(self.workspace.home))]
+        model = cfg["model"]
+        provider = model.get("provider") or "offline"
+        if provider in ("offline", "echo"):
+            out.append(("model", True, "offline (deterministic; set model.provider and model.name for a real model)"))
+        else:
+            named = bool(model.get("name"))
+            out.append(("model", named, f"{provider} {model.get('name') or '(no model.name set)'}"))
+            var = model.get("api_key_env") or ""
+            if var:
+                out.append(("api key", bool(self.workspace.secret(var)), f"${var} {'set' if self.workspace.secret(var) else 'not set'}"))
+        if call and provider not in ("offline", "echo"):
+            out.extend(self._ping_models())
+        out.append(("embeddings", True, f"{cfg['embeddings'].get('provider')} ({'lexical' if getattr(self.embedder, 'offline', False) else 'semantic'})"))
+        if call and not getattr(self.embedder, "offline", False):
+            out.append(self._ping_embedder())
+        out.append(("permissions", True, self.tools.policy.mode))
+        if check_mcp and cfg.get("mcp_servers"):
+            self.tools.names()
+            for name in cfg["mcp_servers"]:
+                if name in self.mcp_clients:
+                    out.append((f"mcp:{name}", True, f"{len(self.tools.list(f'mcp:{name}'))} tools"))
+                else:
+                    out.append((f"mcp:{name}", False, self.mcp_errors.get(name, "not started")))
+        return out
+
+    def _ping_models(self) -> list[tuple[str, bool, str]]:
+        from .models.base import Message, ModelRequest
+
+        out: list[tuple[str, bool, str]] = []
+        roles = ["worker", *sorted((self.workspace.config.get("roles") or {}).keys())]
+        seen: dict[tuple[str, str], str] = {}
+        for role in roles:
+            label = "call" if role == "worker" else f"call:{role}"
+            try:
+                model = self.router.for_role(role)
+                key = (type(model).__name__, f"{getattr(model, 'base_url', '')}|{model.name}")
+                if key in seen:
+                    continue
+                seen[key] = role
+                started = time.monotonic()
+                resp = model.complete(ModelRequest([Message("user", prompts.PING)], max_tokens=16,
+                                                   purpose="doctor", role=role))
+                ms = (time.monotonic() - started) * 1000
+                out.append((label, True, f"{model.name} answered in {ms:.0f} ms: {clip(resp.text, 40)!r}"))
+            except Exception as exc:  # the point of the check is to report any failure in words
+                out.append((label, False, clip(f"{type(exc).__name__}: {exc}", 300)))
+        return out
+
+    def _ping_embedder(self) -> tuple[str, bool, str]:
+        try:
+            started = time.monotonic()
+            vecs = self.embedder.embed(["connectivity check"])
+            ms = (time.monotonic() - started) * 1000
+            dim = len(vecs[0]) if vecs else 0
+            return ("embed call", dim > 0, f"{len(vecs)} vector(s) of {dim} dims in {ms:.0f} ms")
+        except Exception as exc:
+            return ("embed call", False, clip(f"{type(exc).__name__}: {exc}", 300))
+
+    def _mcp_error(self, name: str, error: str) -> None:
+        self.mcp_errors[name] = error
+        self.events.emit(None, "mcp.error", server=name, error=error)
+
+    def close(self) -> None:
+        for client in list(self.mcp_clients.values()):
+            client.close()
+        self.store.close()
+
+    def __enter__(self) -> "Engine":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    # == the engine's own tools ==========================================================================================
+    def _engine_tools(self) -> list[Tool]:
+        def memory_search(args: dict[str, Any], t: ToolCtx) -> str:
+            hits = self.search.hybrid(str(args["query"]), k=int(args.get("k") or 6), types=TEXT_TYPES)
+            if not hits:
+                return "nothing found in memory"
+            return "\n\n".join(f"[{i + 1}] ({h.get('source') or h['type']}) {clip(h['text'], 700)}"
+                               for i, h in enumerate(hits))
+
+        def memory_ask(args: dict[str, Any], t: ToolCtx) -> str:
+            question = str(args["question"])
+            res = self.rag.ask(question, t.ctx) if t.ctx is not None else self.ask(question)
+            sources = "\n".join(f"[{e['n']}] {e.get('source') or e['type']}: {clip(e['text'], 200)}"
+                                for e in res.get("evidence") or [])
+            return f"{res['answer']}\n\nSources:\n{sources}" if sources else res["answer"]
+
+        def memory_entity(args: dict[str, Any], t: ToolCtx) -> str:
+            nodes = self.graph.find(str(args["name"]), limit=3)
+            if not nodes:
+                raise ToolError(f"no entity like {args['name']!r} in memory")
+            lines = []
+            for n in nodes:
+                lines.append(f"{n['name']} ({n['type']}): {clip(n.get('text') or '', 300)}")
+                for nb in self.graph.neighbors(n["id"], limit=12):
+                    arrow = "→" if nb["dir"] == "out" else "←"
+                    lines.append(f"  {arrow} {nb['edge']} {nb['node']['name']} ({nb['node']['type']})")
+            return "\n".join(lines)
+
+        def remember(args: dict[str, Any], t: ToolCtx) -> str:
+            nid = self.remember(str(args["text"]), source="agent", ctx=t.ctx, title=args.get("title"))
+            return f"remembered as {nid}"
+
+        def records_ask(args: dict[str, Any], t: ToolCtx) -> str:
+            res = self.records_rag.ask(str(args["question"]), t.ctx, at=args.get("as_of"), known=args.get("known"))
+            lines = [res["answer"], "", f"As of {res['as_of'][:10]}. Records:"]
+            lines += [f"[{x['n']}] {x['line']}" + (f" — {x['stale'] or x['changed']}" if x["stale"] or x["changed"]
+                                                    else "") for x in res["evidence"]]
+            if not res["gate"]["passed"]:
+                lines.append("Evidence gate: " + "; ".join(res["gate"]["reasons"]))
+            return "\n".join(lines)
+
+        def records_find(args: dict[str, Any], t: ToolCtx) -> str:
+            rows = self.records.find(args.get("type") or None, where=args.get("where") or None,
+                                     at=args.get("as_of"), limit=int(args.get("limit") or 30))
+            if not rows:
+                return "no records match"
+            return "\n".join(f"{r['id']}: {self.records.line(r)}" for r in rows)
+
+        def records_get(args: dict[str, Any], t: ToolCtx) -> str:
+            r = self.records.get(str(args["id"]), at=args.get("as_of"), known=args.get("known"))
+            if r is None:
+                raise ToolError(f"no record {args['id']!r} holds at that time")
+            lines = [f"{r['id']}: {self.records.line(r)}"]
+            for ln in self.records.links(r["id"], at=args.get("as_of"), known=args.get("known")):
+                lines.append(f"  {ln['src']} -{ln['rel']}-> {ln['dst']} (from {ln['valid_from'][:10]})")
+            return "\n".join(lines)
+
+        def records_history(args: dict[str, Any], t: ToolCtx) -> str:
+            rows = self.records.history(str(args["id"]))
+            return "\n".join(f"{'  ' if r['superseded'] else '* '}{self.records.line(r)}"
+                             + (f" superseded {r['superseded'][:10]}" if r["superseded"] else "") for r in rows)
+
+        def records_put(args: dict[str, Any], t: ToolCtx) -> str:
+            r = self.records.put(str(args["type"]), dict(args.get("attrs") or {}), valid_from=args.get("valid_from"),
+                                 source=str(args.get("source") or "agent"),
+                                 run_id=t.ctx.run_id if t.ctx is not None else None, actor="agent")
+            return f"recorded {r['id']}: {self.records.line(r)}"
+
+        def records_link(args: dict[str, Any], t: ToolCtx) -> str:
+            ln = self.records.link(str(args["relation"]), str(args["src"]), str(args["dst"]),
+                                   valid_from=args.get("valid_from"), source="agent",
+                                   run_id=t.ctx.run_id if t.ctx is not None else None, actor="agent")
+            return f"linked {ln.get('src')} -{ln.get('rel')}-> {ln.get('dst')}"
+
+        def skill_search(args: dict[str, Any], t: ToolCtx) -> str:
+            hits = self.skill_rag.search(str(args["query"]), k=int(args.get("k") or 5), model=self.model_name())
+            if not hits:
+                return "no learned skill fits; plan the work from tools"
+            return "\n".join(f"{self.skill_rag.line(h)}  [{', '.join(h.why)}]" for h in hits)
+
+        def skill_inspect(args: dict[str, Any], t: ToolCtx) -> str:
+            info = self.skill_rag.inspect(str(args["name"]))
+            if info is None:
+                raise ToolError(f"no skill named {args['name']!r}; search with skill_search")
+            rec, links = info["record"], info["links"]
+            lines = [f"{info['name']} v{info['version']} ({info['status']}): {info['description']}",
+                     f"inputs: {json.dumps(info['io']['inputs'], ensure_ascii=False)} · output: {info['io']['output']}",
+                     f"record: {rec['ok']} of {rec['runs']} runs ok (success rate {rec['lower']:.2f}…{rec['upper']:.2f}"
+                     " at 95%)"]
+            for key, label in (("needs", "needs"), ("used_by", "used by"), ("runs_with", "runs with")):
+                if links[key]:
+                    lines.append(f"{label}: {', '.join(links[key])}")
+            if info["acceptance"]:
+                lines.append("acceptance: " + "; ".join(
+                    f"{'must' if a.get('must', True) else 'want'}: {a.get('text')}" for a in info["acceptance"]))
+            if info["examples"]:
+                lines.append("tasks it solved: " + " | ".join(clip(x, 120) for x in info["examples"]))
+            lines += ["", info["graph"]]
+            if info["doc"]:
+                lines += ["", info["doc"]]
+            return "\n".join(lines)
+
+        def skill_propose(args: dict[str, Any], t: ToolCtx) -> str:
+            from .agent.recursive import reads_input
+
+            raw = args.get("graph")
+            if isinstance(raw, str):
+                try:
+                    raw = json.loads(raw)
+                except json.JSONDecodeError as exc:
+                    raise ToolError(f"the graph is not JSON: {exc}") from exc
+            if not isinstance(raw, dict):
+                raise ToolError("give the graph as a plan: {\"steps\": [...], \"output\": \"s1\"}")
+            graph = SkillGraph.from_plan(raw) if "steps" in raw else SkillGraph.from_dict(raw)
+            problems = graph.validate(tools=self.tools.names(), skills=self.skills.names(), code=self.ops.names())
+            problems += self.skill_rag.composition(graph)
+            if problems:
+                raise ToolError("the graph is not valid: " + "; ".join(problems[:6]))
+            risky = sorted({op.tool for op in graph.ops if op.kind == "tool"
+                            and (self.tools.get(op.tool) is None or self.tools.get(op.tool).risk not in ("read", "internal"))})
+            if risky:
+                raise ToolError(f"a proposed skill may only use read-only tools, not {', '.join(risky)}; "
+                                "a person adds such skills with `neuronium skills add`")
+            if not reads_input(graph):
+                raise ToolError("the graph never reads {{task}} or an input: it would do the same thing for any task")
+            description = str(args.get("description") or "").strip()
+            if not description:
+                raise ToolError("say what the skill does in a description")
+            same = [s for s, _, rel in self.skills.match(description, k=3) if rel >= 0.8]
+            if same:
+                return (f"not added: {same[0].name} already does this ({same[0].description}); "
+                        f"use it, or say how this one differs")
+            sk = self.skills.add(self.skills.unique_name(str(args.get("name") or description)), graph,
+                                 description=description, doc=str(args.get("doc") or ""), status="provisional",
+                                 source=f"proposed:{t.ctx.run_id if t.ctx is not None else 'agent'}")
+            self.journal.write("decide", "skill", sk.name, version=sk.version, actor={"kind": "agent", "id": "agent"},
+                               origin="agent", run_id=t.ctx.run_id if t.ctx is not None else None,
+                               reason="proposed by the agent; provisional until it succeeds in later runs")
+            return f"added {sk.name} v{sk.version} (provisional until it succeeds in later runs)"
+
+        return [
+            Tool("memory_search", "Search the knowledge graph (ingested documents, notes, past episodes): hybrid "
+                 "keyword + vector search; returns numbered passages.",
+                 schema({"query": "string", "k": "integer"}, ["query"]), memory_search, "read", source="engine"),
+            Tool("memory_ask", "Answer a question from the knowledge graph with agentic GraphRAG (multi-hop, with "
+                 "citations to the passages used).", schema({"question": "string"}, ["question"]), memory_ask, "read",
+                 source="engine"),
+            Tool("memory_entity", "Look up an entity in the knowledge graph and list what it is connected to.",
+                 schema({"name": "string"}, ["name"]), memory_entity, "read", source="engine"),
+            Tool("remember", "Store a fact in the knowledge graph for later tasks (linked to the entities it "
+                 "mentions).", schema({"text": "string", "title": "string"}, ["text"]), remember, "internal",
+                 source="engine"),
+            Tool("records_ask", "Answer a question from the company's typed records as they held on a date "
+                 "(as_of, default today), citing each record; says when evidence may be out of date.",
+                 schema({"question": "string", "as_of": "string", "known": "string"}, ["question"]), records_ask,
+                 "read", source="engine"),
+            Tool("records_find", "List typed records of a type (e.g. INVOICE) whose attributes equal `where`, as "
+                 "they held on a date.", schema({"type": "string", "where": "object", "as_of": "string",
+                                                "limit": "integer"}), records_find, "read", source="engine"),
+            Tool("records_get", "One typed record (e.g. invoice:INV-7) as it held on a date, as known on a date, "
+                 "with its links.", schema({"id": "string", "as_of": "string", "known": "string"}, ["id"]),
+                 records_get, "read", source="engine"),
+            Tool("records_history", "Every version of a typed record: what held when, and when it was learned.",
+                 schema({"id": "string"}, ["id"]), records_history, "read", source="engine"),
+            Tool("records_put", "Record a typed business record (checked against the schema) from a date.",
+                 schema({"type": "string", "attrs": "object", "valid_from": "string", "source": "string"},
+                        ["type", "attrs"]), records_put, "write", source="engine"),
+            Tool("records_link", "Link two typed records by a relation of the schema from a date.",
+                 schema({"relation": "string", "src": "string", "dst": "string", "valid_from": "string"},
+                        ["relation", "src", "dst"]), records_link, "write", source="engine"),
+            Tool("skill_search", "Search the library of learned skills (methods that worked before) for a task: "
+                 "returns the best fits, what each takes and gives, and the skills each needs.",
+                 schema({"query": "string", "k": "integer"}, ["query"]), skill_search, "read", source="engine"),
+            Tool("skill_inspect", "Inspect one learned skill: its inputs and output, its record, what it needs and "
+                 "runs with, its acceptance criteria and its steps.", schema({"name": "string"}, ["name"]),
+                 skill_inspect, "read", source="engine"),
+            Tool("skill_propose", "Propose a reusable skill from a plan that worked ({\"steps\": [...], \"output\": "
+                 "\"…\"}): validated, refused if a skill already does it, provisional until it proves itself.",
+                 schema({"name": "string", "description": "string", "graph": "object", "doc": "string"},
+                        ["description", "graph"]), skill_propose, "internal", source="engine"),
+        ]
+
+
+def _key(task: str) -> str:
+    from .util import short_hash
+    return short_hash(task, 10)

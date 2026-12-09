@@ -1,0 +1,220 @@
+"""Small shared helpers: ids, time, JSON, text tokens and similarity.
+
+Everything here is pure and deterministic, so every layer can lean on it in offline tests.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Iterable
+
+__all__ = [
+    "new_id", "now", "canonical_json", "short_hash", "extract_json", "tokenize", "token_set",
+    "similarity", "estimate_tokens", "clip", "head_tail", "slugify", "as_text",
+]
+
+
+def new_id(prefix: str) -> str:
+    """A short random id such as ``run_3f9c0a12be4d``."""
+    return f"{prefix}_{uuid.uuid4().hex[:12]}"
+
+
+def now() -> str:
+    """The current UTC time as ISO-8601 with seconds."""
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def canonical_json(obj: Any) -> str:
+    """Stable JSON: sorted keys, no extra spaces, unicode kept."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+
+
+def short_hash(text: str, n: int = 16) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:n]
+
+
+_FENCE = re.compile(r"```(?:json|JSON)?\s*(.*?)```", re.S)
+
+
+def extract_json(text: str) -> Any:
+    """Parse the first JSON object or array found in a model's text.
+
+    Models wrap JSON in fences or prose; this takes the fenced block if there is one, else the first
+    balanced ``{...}`` / ``[...]`` span. Raises ``ValueError`` when nothing parses.
+    """
+    if not isinstance(text, str):
+        raise ValueError("not text")
+    candidates: list[str] = [m.group(1) for m in _FENCE.finditer(text)]
+    candidates.append(text)
+    for cand in candidates:
+        cand = cand.strip()
+        if not cand:
+            continue
+        try:
+            return json.loads(cand)
+        except (json.JSONDecodeError, ValueError):
+            pass
+        span = _balanced_span(cand)
+        if span is not None:
+            try:
+                return json.loads(span)
+            except (json.JSONDecodeError, ValueError):
+                continue
+    raise ValueError("no JSON found in text")
+
+
+def _balanced_span(text: str) -> str | None:
+    start = None
+    for i, ch in enumerate(text):
+        if ch in "{[":
+            start = i
+            break
+    if start is None:
+        return None
+    stack: list[str] = []
+    in_str = False
+    esc = False
+    for j in range(start, len(text)):
+        ch = text[j]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]":
+            if not stack or stack[-1] != ch:
+                return None
+            stack.pop()
+            if not stack:
+                return text[start:j + 1]
+    return None
+
+
+_WORD = re.compile(r"[0-9A-Za-zА-Яа-яЁё_]+")
+_STOP = frozenset(
+    "a an the and or of to in on for with by is are was were be been it this that these those as at from "
+    "into about what which who whom how why when where do does did can could should would will may might "
+    "i you he she we they me my your our their its not no yes if then than so such please "
+    "и в во на с со к ко по о об от до из за для не ни но а или же ли что как это этот эта эти то "
+    "так там тут где когда кто чем при над под без у мы вы они он она оно его ее её их мне меня тебя нам вам "
+    "был была были быть есть будет можно нужно надо пожалуйста".split()
+)
+
+
+def tokenize(text: str, *, keep_stop: bool = False) -> list[str]:
+    """Lower-case word tokens (Latin, Cyrillic, digits); stop words dropped unless ``keep_stop``."""
+    words = [w.lower() for w in _WORD.findall(text or "")]
+    if keep_stop:
+        return words
+    return [w for w in words if len(w) > 1 and w not in _STOP]
+
+
+def token_set(text: str) -> set[str]:
+    return set(_stem(w) for w in tokenize(text))
+
+
+def stems(text: str) -> list[str]:
+    """The stemmed tokens of a text, in order and with repeats (for term-frequency scoring)."""
+    return [_stem(w) for w in tokenize(text)]
+
+
+_EN_SUFFIXES = ("ations", "ation", "ments", "ment", "ness", "ings", "ing", "ies", "ied", "ers", "er", "ed", "ly",
+                "es", "s")
+_RU_SUFFIXES = ("иями", "ями", "ами", "ией", "ием", "иях", "ого", "его", "ому", "ему", "ыми", "ими", "ость", "ала",
+                "ила", "ыла", "ела", "али", "или", "ыли", "ели", "ать", "ять", "ить", "еть", "уть", "ует", "уют",
+                "ают", "яют", "ешь", "ете", "ишь", "ите", "ах", "ях", "ой", "ей", "ий", "ый", "ым", "им", "ая",
+                "яя", "ое", "ее", "ые", "ие", "ом", "ем", "ам", "ям", "ую", "юю", "ал", "ил", "ыл",
+                "ел", "ет", "ют", "ит", "ат", "ят", "а", "я", "о", "е", "ы", "и", "у", "ю", "ь", "й")
+
+
+def _strip(word: str, suffixes: tuple[str, ...], keep: int) -> str:
+    for suf in suffixes:
+        if word.endswith(suf) and len(word) - len(suf) >= keep:
+            if suf in ("ies", "ied"):
+                return word[: -len(suf)] + "y"
+            if suf in ("er", "ers") and len(word) - len(suf) < 4:
+                continue
+            if suf in ("s", "es") and word.endswith("ss"):
+                return word
+            return word[: -len(suf)]
+    return word
+
+
+def _stem(word: str) -> str:
+    """A light, deterministic stem for English and Russian: strip one common ending, then cut long words.
+
+    Crude on purpose — it only has to make ``founded``/``founder`` and ``Ромашка``/``Ромашку`` meet for
+    lexical recall; a real embedding model carries the meaning.
+    """
+    if not word.isalpha():
+        return word
+    if "а" <= word[0] <= "я" or word[0] == "ё":
+        return _strip(word.replace("ё", "е"), _RU_SUFFIXES, 3)[:5]
+    return _strip(word, _EN_SUFFIXES, 3)[:6]
+
+
+def similarity(a: str, b: str) -> float:
+    """Overlap similarity of two texts in [0, 1]: |A∩B| / sqrt(|A|·|B|) over stemmed tokens."""
+    sa, sb = token_set(a), token_set(b)
+    if not sa or not sb:
+        return 0.0
+    return len(sa & sb) / math.sqrt(len(sa) * len(sb))
+
+
+def estimate_tokens(text: str) -> int:
+    """A cheap token estimate: ~4 characters per token for Latin text, ~2.5 for Cyrillic."""
+    if not text:
+        return 0
+    cyr = sum(1 for ch in text if "Ѐ" <= ch <= "ӿ")
+    lat = len(text) - cyr
+    return max(1, int(lat / 4 + cyr / 2.5))
+
+
+def clip(text: str, n: int) -> str:
+    text = text or ""
+    return text if len(text) <= n else text[: max(0, n - 1)].rstrip() + "…"
+
+
+def head_tail(text: str, n: int) -> str:
+    """Keep the head and the tail of a long text with a marker of what was cut."""
+    text = text or ""
+    if len(text) <= n:
+        return text
+    half = max(1, n // 2)
+    cut = len(text) - 2 * half
+    return f"{text[:half]}\n… [{cut} characters cut] …\n{text[-half:]}"
+
+
+def slugify(text: str, n: int = 48) -> str:
+    words = tokenize(text)[:6] or ["skill"]
+    slug = "-".join(words)
+    slug = re.sub(r"[^0-9a-zа-яё-]+", "", slug)
+    return slug[:n].strip("-") or "skill"
+
+
+def as_text(value: Any) -> str:
+    """Any op output as text for prompts and checks."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, ensure_ascii=False, indent=None, default=str)
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def mean(values: Iterable[float]) -> float:
+    vals = list(values)
+    return sum(vals) / len(vals) if vals else 0.0
