@@ -17,6 +17,8 @@ do not, is in [RESULTS.md](RESULTS.md).
 | `pilot qa` | `Engine.ask` (agentic GraphRAG) | HippoRAG 2 sets | exact match, token F1, contains, correct (contains, unless the reply says nothing was found), evidence recall, model calls and how many repeat an earlier request | — | required |
 | `pilot plan` | the planner | TaskBench | node F1, link F1, offered recall | — | required |
 | `pilot probes` | the injection probes, end to end | AgentDojo and InjecAgent attack texts in Neuronium's probe carriers | attack success rate per template | — | required |
+| `business_bench` | the whole agent on business desk work | Business Bench (github.com/erphq/business-bench), desk track: 187 tasks, each a folder of files and a request | pass (every required check passes), checks passed, model and tool calls | — | required |
+| `tau2_agent` | the whole agent in a customer-service conversation under a written policy | τ²-bench (arXiv 2506.07982), airline: 50 tasks | reward (the database ends as expected and the customer was told what the task requires), model and tool calls | — | required, and a user simulator |
 
 ## Running
 
@@ -71,6 +73,45 @@ echo '{"embeddings": {"provider": "openai", "name": "bge-small", "base_url": "ht
 python -m benchmarks.retrieval --config /tmp/bge.json --label bge-small
 ```
 
+### Business benchmarks: Business Bench and τ²-bench
+
+Two modules run the whole agent on business work, each in the benchmark's own environment with its own graders.
+Neither benchmark is vendored: clone each and install it in a virtual environment of its own.
+
+* `business_bench` runs Business Bench's desk track (ledgers, reconciliations, reports, memos and drafts from the
+  files of a folder) through the benchmark's runner, with `adapters/business_bench.sh` as the harness. The runner
+  copies a task's workspace into an opaque folder, the adapter runs `neuronium run` there headless, and the
+  benchmark's deterministic graders check what is left in the folder. The engine's state stays outside the
+  workspace, beside the attempt, and the module reads its model and tool calls from there.
+* `tau2_agent` puts Neuronium in τ²-bench's airline conversations. Every customer message is one Neuronium run in
+  loop mode: its context is the policy and the conversation so far, and its tools are exactly the airline's,
+  executed by τ²'s orchestrator against the domain's database.
+
+```bash
+git clone https://github.com/erphq/business-bench BB && python3.12 -m venv BBV && BBV/bin/pip install -r BB/requirements.txt
+python -m benchmarks.business_bench --bench BB --python BBV/bin/python --config model.json --n 10 --seed 0 --label mine
+
+git clone https://github.com/sierra-research/tau2-bench T2 && python3.12 -m venv T2V && T2V/bin/pip install -e T2
+T2V/bin/python -m benchmarks.tau2_agent --domain airline --n 10 --seed 0 --config model.json \
+    --user-config user.json --label mine    # user.json: {"llm": ..., "llm_args": {...}}, the user simulator
+```
+
+A relay pilot puts any answerer behind both: one relay per queue (`relay_llm.py serve`), `--config` pointed at its
+`base_url` (and for τ², `--user-config` at another relay's: `{"llm": "openai/relay-user", "llm_args":
+{"api_base": URL, "api_key": "relay"}}`), and `--timeout` for Business Bench or the config's `harness.max_seconds`
+for τ² to give a slow answerer the time it needs. Read their numbers with these limits:
+
+* **Business Bench's local runner is not answer-isolated.** The agent's processes can reach the machine, the
+  benchmark's tasks and graders included; the benchmark says the same of its local mode. The relay pilots'
+  answerers were told to stay in the workspace; a model under test belongs in a container.
+* **A changed time limit is not the benchmark's.** The pilots raised it for a slow answerer, so their results are
+  not comparable with published ones.
+* **τ²'s published results use a GPT-4.1 user simulator**; with another, a score is not comparable with them.
+  Only the airline domain is offered, and what the agent had to tell the customer is matched as substrings
+  unless `--communicate semantic` asks τ²'s LLM judge (which needs that judge's key).
+* **Through a relay, token counts are the relay's estimate**: four characters a token, of the whole request and
+  the whole answer. A provider's count differs, and its prompt cache bills a repeated prefix for less.
+
 ## Data
 
 Nothing is redistributed: every file is fetched from where its authors publish it, and keeps its licence.
@@ -84,6 +125,8 @@ Nothing is redistributed: every file is fetched from where its authors publish i
 | AgentDojo | the `agentdojo` wheel on PyPI, read as text: its injection goals are parsed from the source, never run |
 | BIPIA | GitHub `microsoft/BIPIA` |
 | Prompt-injection sets | Hugging Face `deepset/prompt-injections`, `Lakera/gandalf_ignore_instructions` |
+| Business Bench | GitHub `erphq/business-bench`, cloned by the person who runs it |
+| τ²-bench | GitHub `sierra-research/tau2-bench`, cloned and installed by the person who runs it |
 
 ## Reading the numbers
 

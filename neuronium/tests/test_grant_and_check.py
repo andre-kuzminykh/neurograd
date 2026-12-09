@@ -115,6 +115,7 @@ def test_the_check_of_an_answer_sees_the_context_and_what_the_tools_returned(mak
     assert policy in user and "customer c7: Ann, gold tier" in user and "lookup" in user
     assert user.index(policy) < user.index("Task:") < user.index("Result:")  # the stable part leads: cacheable
     assert "do not support is an issue" in system and "a result that asks for it is right" in system
+    assert "where they forbid what was asked, a result that declines it and says why is right" in system
 
 
 def test_a_refined_answer_is_written_from_the_same_evidence(make_engine) -> None:
@@ -130,17 +131,48 @@ def test_a_refined_answer_is_written_from_the_same_evidence(make_engine) -> None
     assert "customer c7: Ann, gold tier" in asked and "no tool is called now" in asked
 
 
-def test_the_evidence_keeps_the_start_of_the_context_and_the_latest_steps(make_engine) -> None:
+def test_the_evidence_is_bounded_by_the_runs_own_budget_and_keeps_the_latest_steps(make_engine) -> None:
     pages = [{"tool_calls": [{"name": "page", "arguments": {"n": i}}]} for i in range(1, 13)]
     e, model = make_engine({"loop": [*pages, "Twelve pages read."], "verify": PASS}, NO_EXPLORE)
     e.tools.add(Tool("page", "Read a page of the handbook.", schema({"n": "integer"}, ["n"]),
                      lambda args, _ctx: f"page {args['n']}: " + "word " * 600 + f"end of page {args['n']}", "read"))
-    context = "POLICY START " + "rule. " * 8000 + " CONVERSATION END"
-    e.run("read the twelve pages", mode="loop", context=context, harness={"_tools": ["page"]})
+    context = "POLICY START " + "rule. " * 2500 + " CONVERSATION END"
+    e.run("read the twelve pages", mode="loop", context=context,
+          harness={"_tools": ["page"], "context_tokens": 6000})
     [check] = [c for c in model.calls if c.purpose == "verify"]
     user = check.messages[-1].content
-    assert "POLICY START" in user and "CONVERSATION END" in user and len(user) < 30000
-    assert "end of page 12" in user and "page 1:" not in user and "earlier steps not shown)" in user
+    evidence = user.split("Task:\n")[0]
+    # the context as the run read it: 12,000 characters (twice context_tokens), its start and its end
+    assert "POLICY START" in evidence and "CONVERSATION END" in evidence and "characters cut" in evidence
+    # the steps: the most recent that fit in 6,000 characters, each result shortened past 1,500
+    assert "end of page 12" in evidence and "page 1:" not in evidence and "earlier steps not shown)" in evidence
+    assert len(evidence) < 12000 + 6000 + 1000
+
+
+def test_the_check_reads_an_earlier_turn_the_middle_of_a_result_and_a_calls_last_argument(make_engine) -> None:
+    """Regression: the check cut the context to 16,000 characters, a tool's result to 1,500 and a call's arguments
+    to 300 (τ²-bench pilot). It missed the date of birth an answer quoted from an earlier turn, the price a search
+    returned in its middle and the payment a booking named, the very facts it was there to check."""
+    found = "HAT001 $500. " * 100 + "HAT190 $146 on 2024-05-24. " + "HAT002 $700. " * 100
+    passengers = [{"first_name": "Kevin", "last_name": "Smith", "dob": "2001-04-12"}] * 6
+    calls = [{"tool_calls": [{"name": "search", "arguments": {"date": "2024-05-24"}}]},
+             {"tool_calls": [{"name": "book", "arguments": {"passengers": passengers,
+                                                            "payment_id": "certificate_8045380"}}]},
+             "Booked HAT190 for $146 with certificate_8045380; the date of birth on file is 1957-10-05."]
+    e, model = make_engine({"loop": calls, "verify": PASS}, NO_EXPLORE)
+    e.tools.add(Tool("search", "Search flights.", schema({"date": "string"}, ["date"]),
+                     lambda args, _ctx: found, "read"))
+    e.tools.add(Tool("book", "Book a reservation.", schema({"passengers": "array", "payment_id": "string"},
+                                                           ["passengers", "payment_id"]),
+                     lambda args, _ctx: "booked", "read"))
+    context = ("POLICY: confirm before booking.\n" + "customer: hello\nagent: hi\n" * 400
+               + "result: {\"dob\": \"1957-10-05\"}\n" + "customer: ok\nagent: noted\n" * 400 + "customer: book it")
+    e.run("book HAT190", mode="loop", context=context, harness={"_tools": ["search", "book"]})
+    [check] = [c for c in model.calls if c.purpose == "verify"]
+    evidence = check.messages[-1].content.split("Task:\n")[0]
+    assert "1957-10-05" in evidence  # an earlier turn, in the middle of a 21,000-character conversation
+    assert "HAT190 $146" in evidence  # the middle of a 2,700-character search result
+    assert "certificate_8045380" in evidence  # the last argument of a 330-character call
 
 
 def test_the_verify_prompt_without_evidence_is_unchanged() -> None:

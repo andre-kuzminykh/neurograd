@@ -174,7 +174,8 @@ def verify(task: str, output: str, checks: str = "", evidence: str = "") -> tupl
         "\n\nYou are the VERIFIER. Judge strictly whether the result fully accomplishes the task. Where the context "
         "given with the task and the steps the run took are shown, judge the result by them: a fact, figure or action "
         "the result states that they do not support is an issue; where the context's rules require asking the "
-        "person first (a confirmation, a missing detail), a result that asks for it is right, not incomplete. Return "
+        "person first (a confirmation, a missing detail), a result that asks for it is right, not incomplete, and "
+        "where they forbid what was asked, a result that declines it and says why is right. Return "
         "ONLY JSON: {\"pass\": true|false, \"score\": 0.0-1.0, \"issues\": [\"concrete problem\", ...]}."
     )
     lead = f"{evidence.strip()}\n\n" if evidence.strip() else ""

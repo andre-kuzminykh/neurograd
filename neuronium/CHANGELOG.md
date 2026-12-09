@@ -326,16 +326,21 @@ Found while running business benchmarks (Business Bench and τ²-bench):
 * **The check of an answer saw only the task and the answer**: no policy, no conversation, no tool results. It
   could not tell a figure a tool returned from an invented one, and it could fail a right answer that asks the
   customer to confirm first, which a refinement then rewrote without the facts. The verifier and the refinement
-  now read what the answer rests on: the context given with the task (16,000 characters, its start and its most
-  recent end) and each step the run took with what it returned (8,000 characters, the most recent steps). A stated
-  fact or action the evidence does not support is an issue, and asking for a confirmation the context's rules
-  require is not. A check now costs the tokens of that evidence too.
+  now read what the answer rests on: the context given with the task, as the run read it, and each step the run
+  took with its arguments and what it returned (the most recent steps, within the run's `context_tokens`). A stated
+  fact or action the evidence does not support is an issue; asking for a confirmation the context's rules require
+  is not, and neither is declining what they forbid. A check now costs the tokens of that evidence too. (A first
+  version cut the context to 16,000 characters, a result to 1,500 and a call's arguments to 300; the τ²-bench pilot
+  showed checks missing the very facts they were there for: a date of birth from an earlier turn, a price in the
+  middle of a search, the payment a booking named.)
 * **The loop's prompt told the model to call several read-only tools at once**, which contradicted a policy saying
   one call at a time; it now yields to the instructions given. The `python` tool said it ran in an "isolated"
   interpreter, which left unclear whether the files it writes persist; it says they do.
 * `tests/e2e/relay_llm.py`: `answer --call` waited for ever on a shell's open stdin; with calls, the text is read
   only when stdin has something within a second. Tools are shown with their whole parameter schema (fields,
-  allowed values, what is required), as a model is sent them, not only their top-level names and types.
+  allowed values, what is required), as a model is sent them, not only their top-level names and types. The usage
+  the fake model and the relay report counts the whole request and answer (about four characters a token), not
+  only the system prompt and the last message, which made a long tool loop look as cheap as its first turn.
 
 ### Added
 

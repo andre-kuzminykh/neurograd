@@ -145,11 +145,13 @@ sequenceDiagram
 ```
 
 * **The check.** The verifier (and the refinement after it) reads what the answer rests on. That is the context
-  given with the task (`EVIDENCE_CONTEXT`, 16,000 characters, its start and most recent end) and each step the run
-  took with what it returned (`EVIDENCE_STEPS`, 8,000 characters, the most recent steps, each result clipped to
-  1,500). Templates are not shown. A fact, figure or action the evidence does not support is an issue. A
-  confirmation the context's rules require before acting is not. The evidence leads the request, so across the
-  turns of a conversation its stable start is a cacheable prefix.
+  given with the task, as the run read it (bounded as the run's own is: twice `context_tokens` characters, its
+  start and most recent end), and each step the run took with its arguments and what it returned: the most recent
+  steps within `context_tokens` characters, each result shortened past a quarter of that (at least 1,500
+  characters, `EVIDENCE_STEP`), each call's arguments past 2,000 (`EVIDENCE_ARGS`). Templates are not shown. A fact,
+  figure or action the evidence does not support is an issue. A confirmation the context's rules require before
+  acting is not, and neither is declining what they forbid, saying why. The evidence leads the request, so across
+  the turns of a conversation its stable start is a cacheable prefix.
 * **Status.** A run ends `ok`, `failed` or `cancelled`. A run that used up its budget ends `failed`, and the
   error names the budget that was exhausted. `ok` says the run finished, not that its result is good: a finished
   run whose check scored it below 0.5 (`PASS_SCORE`) is not `passed`. Case memory and processes count it as a

@@ -1,0 +1,27 @@
+{
+ "pilot": "tau2-airline-relay",
+ "environment": {
+  "neuronium": "0.2.0",
+  "commit": "fec249f",
+  "python": "3.12.3",
+  "machine": "Linux x86_64",
+  "cpus": 4,
+  "date": "2026-12-09",
+  "passed_env": []
+ },
+ "split": "base",
+ "seed": 0,
+ "user_simulator": "openai/relay-user",
+ "communicate": "substring",
+ "tasks": 5,
+ "scored": 5,
+ "passed": 5,
+ "pass_rate": 1.0,
+ "model_calls": 85,
+ "input_tokens": 491708,
+ "output_tokens": 6355,
+ "tool_calls": 39,
+ "terminations": {
+  "user_stop": 5
+ }
+}

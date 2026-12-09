@@ -190,11 +190,16 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("business_bench: --work must be outside the benchmark's clone")
     work.mkdir(parents=True, exist_ok=True)
     env = runner_env(Path(a.config) if a.config else None, a.engine, work)
+    # the settings the config changes and the code an attempt ran, kept with each attempt (the model's address is
+    # not one of them): a pilot run in waves may span a fix
+    harness = (json.loads(Path(a.config).read_text(encoding="utf-8")).get("harness") or {}) if a.config else {}
+    commit = environment()["commit"]
     out.parent.mkdir(parents=True, exist_ok=True)
     for task in choose(bench, a.n, a.seed, a.tasks):
         if task in done:
             continue
-        r = {**attempt(bench, a.python, task, a.label, env, a.timeout), "engine": a.engine, "timeout": a.timeout}
+        r = {**attempt(bench, a.python, task, a.label, env, a.timeout), "engine": a.engine, "timeout": a.timeout,
+             "harness": harness, "commit": commit}
         with out.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(r, ensure_ascii=False) + "\n")
         print(f"{task}: {'PASS' if r.get('passed') else 'FAIL'} {r.get('checks_passed')}/{r.get('checks')} checks, "

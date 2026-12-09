@@ -261,12 +261,14 @@ def main(argv: list[str] | None = None) -> int:
         if out.exists() else set()
     sims = PILOT / name
     sims.mkdir(parents=True, exist_ok=True)
+    commit = environment()["commit"]  # the code each conversation ran, kept with it: a pilot may span a fix
     for tid in choose(list(tasks), a.n, a.seed, a.tasks):
         if tid in done:
             continue
         with tempfile.TemporaryDirectory(prefix="tau2-neuronium-") as home:
             row, sim = run_task(a.domain, tasks[tid], config, user, Path(home), max_steps=a.max_steps,
                                 max_errors=a.max_errors, seed=a.seed, communicate=a.communicate)
+        row["commit"] = commit
         (sims / f"{tid}.json").write_text(sim.model_dump_json(indent=1), encoding="utf-8")
         with out.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")

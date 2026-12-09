@@ -715,25 +715,30 @@ class Agent:
         return None, [], output, None
 
     def evidence(self, outcome: Outcome, ctx: "Ctx") -> str:
-        """What a run's answer rests on, for its check: the context given with the task (its start and its most
-        recent end, when long) and each step the run took with what it returned (the most recent, when many).
+        """What a run's answer rests on, for its check: the context given with the task, as the run read it, and
+        each step the run took with its arguments and what it returned: the most recent steps, as many as fit in
+        the run's context budget (``context_tokens`` characters), each result shortened past a quarter of it.
         Regression: the verifier saw only the task and the answer, so it could not tell a figure a tool returned
-        from an invented one, and it failed answers that rightly asked the person to confirm first."""
+        from an invented one, and it failed answers that rightly asked the person to confirm first.
+        Regression: the check then cut the context to 16,000 characters, a result to 1,500 and a call's arguments
+        to 300, so it missed the date of birth an answer quoted from an earlier turn, the price a search returned
+        in its middle and the payment a booking named (τ²-bench pilot)."""
+        budget = int(ctx.h("context_tokens", 24000))
         parts = []
         given = str(ctx.harness.get("_context") or "").strip()
-        if given:
-            parts.append("## Context given with the task\n" + head_tail(given, EVIDENCE_CONTEXT))
+        if given:  # bounded as the run's own context is (engine.run): the check reads what the run read
+            parts.append("## Context given with the task\n" + head_tail(given, budget * 2))
         lines = []
         for op in outcome.graph.ops:
             st = outcome.states.get(op.id)
             if op.id == outcome.graph.output or st is None or st.status not in ("done", "failed"):
                 continue  # the answer itself is shown as the result
             got = as_text(st.output) if st.status == "done" else f"FAILED: {st.error}"
-            lines.append(f"- {step_line(op)} → {head_tail(got.strip(), EVIDENCE_STEP)}")
+            lines.append(f"- {step_line(op)} → {head_tail(got.strip(), max(EVIDENCE_STEP, budget // 4))}")
         kept: list[str] = []
         used = 0
         for line in reversed(lines):
-            if kept and used + len(line) > EVIDENCE_STEPS:
+            if kept and used + len(line) > budget:
                 break
             kept.append(line)
             used += len(line) + 1
@@ -890,7 +895,8 @@ def escalates(text: str) -> bool:
 
 # what a check of an answer reads of what the answer rests on, in characters: the context given with the task, the
 # run's steps with their results (the most recent kept), and one step's result
-EVIDENCE_CONTEXT, EVIDENCE_STEPS, EVIDENCE_STEP = 16000, 8000, 1500
+# the least a step's result and the most a step's arguments get in the evidence of a check, in characters
+EVIDENCE_STEP, EVIDENCE_ARGS = 1500, 2000
 
 # private settings a sub-run keeps: a gate's trial covers the whole tree, and so does a caller's grant of tools
 INHERITED = ("_artifacts", "_tools")
@@ -904,7 +910,7 @@ def step_line(op: Op) -> str:
     named = f" ({op.name})" if op.name and op.name != op.tool else ""
     args = op.args if op.kind in ("tool", "code") else op.inputs if op.kind == "skill" else None
     shown = canonical_json(args) if args else ""
-    return f"{op.id} {what}{named}" + (f" {clip(shown, 300)}" if shown and not REF.search(shown) else "")
+    return f"{op.id} {what}{named}" + (f" {clip(shown, EVIDENCE_ARGS)}" if shown and not REF.search(shown) else "")
 
 
 def inherited(harness: dict[str, Any]) -> dict[str, Any]:
