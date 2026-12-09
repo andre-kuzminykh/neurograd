@@ -37,6 +37,8 @@ MARKERS: list[tuple[str, str, str]] = [
     ("plan", "system", "You are the PLANNER"),
     ("repair", "system", "You are the REPAIRER"),
     ("verify", "system", "You are the VERIFIER"),
+    ("checklist", "system", "You are the CHECKLIST WRITER"),
+    ("checklist.judge", "system", "You are the CHECKER"),
     ("diagnose", "system", "You are the DEBUGGER"),
     ("gradient", "system", "TEXTUAL GRADIENT"),
     ("update", "system", "You are the OPTIMIZER"),
@@ -61,7 +63,8 @@ MARKERS: list[tuple[str, str, str]] = [
 
 # purposes whose prompt demands a JSON answer: over the OpenAI API they must arrive in JSON mode
 JSON_PURPOSES = {"plan", "replan", "repair", "verify", "diagnose", "gradient", "update", "judge", "reflect",
-                 "distill", "extract", "rag.plan", "rag.judge", "thought.expand", "thought.score"}
+                 "distill", "extract", "rag.plan", "rag.judge", "thought.expand", "thought.score", "checklist",
+                 "checklist.judge"}
 
 RULE = "Start the summary with 'Summary:'."  # the rule the optimizer learns from feedback
 SLOW = "slowly"  # a prompt with this word is answered after a pause (for cancellation)
@@ -241,8 +244,21 @@ class Brain:
             return json.dumps({"action": "give_up", "why": "the failed step cannot be done another way"}), []
         if p == "verify":
             return json.dumps({"pass": True, "score": 0.9, "issues": []}), []
-        if p == "refine":
-            return section(u, "Current result:\n", "\n\nIssues:"), []
+        if p == "refine":  # adds what a failed item quotes ("mentions 'X'"), keeps the rest
+            current = section(u, "Current result:\n", "\n\nIssues:")
+            wanted = re.findall(r"'([^']+)'", section(u, "Issues:\n", "\n\nReturn only"))
+            missing = [w for w in wanted if w.lower() not in current.lower()]
+            return (" ".join(missing) + " " + current).strip() if missing else current, []
+        if p == "checklist":
+            return json.dumps({"items": [
+                {"text": "The result answers the task", "must": True, "check": None},
+                {"text": "The result is one paragraph at most", "must": False,
+                 "check": {"type": "max_len", "value": 2000}}]}), []
+        if p == "checklist.judge":  # yes when the result has every phrase the criterion quotes; an empty result fails
+            result = section(u, "Result:\n", "\n\nCriterion:")
+            quoted = re.findall(r"'([^']+)'", section(u, "Criterion:\n"))
+            ok = bool(result.strip()) and all(q.lower() in result.lower() for q in quoted)
+            return json.dumps({"verdict": "yes" if ok else "no", "reason": "checked the quoted phrases"}), []
         if p == "distill":
             task = section(u, "Task:\n", "\n\nExecuted graph:")
             if "summar" in task.lower():

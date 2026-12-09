@@ -190,8 +190,9 @@ class SkillLibrary:
         version = int((row or {}).get("v") or 0) + 1
         stats = {"runs": 0, "ok": 0, "fail": 0, "streak_fail": 0, "by_model": {}, **(meta or {})}
         prev = self.get(name) if version > 1 else None
-        if prev is not None and "examples" not in stats and prev.stats.get("examples"):
-            stats["examples"] = list(prev.stats["examples"])
+        for carried in ("examples", "acceptance"):  # the job is the same: what it solved, what "done" means
+            if prev is not None and carried not in stats and prev.stats.get(carried):
+                stats[carried] = list(prev.stats[carried])
         with self.store.transaction() as db:
             db.db.execute("UPDATE skills SET current=0 WHERE name=?", [name])
             db.db.execute("INSERT INTO skills (name, version, description, status, graph, doc, stats, source, created, "
@@ -255,6 +256,20 @@ class SkillLibrary:
         if change == "retired" and skill.current:
             self._restore_previous(name, version)
         return change
+
+    def set_acceptance(self, name: str, items: list[Any]) -> Skill | None:
+        """Set what "done" means for a skill's job: its acceptance checklist (items as text or objects, "must:"
+        and "want:" prefixes allowed). It belongs to the job, so later versions keep it."""
+        skill = self.get(name)
+        if skill is None:
+            return None
+        from ..checklist import Item  # items are stored in one shape: {text, must, check}
+
+        st = dict(skill.stats)
+        st["acceptance"] = [{k: v for k, v in Item.coerce(x, n).to_dict().items() if k in ("text", "must", "check")}
+                            for n, x in enumerate(items, 1)]
+        self.store.update("skills", {"name": skill.name, "version": skill.version}, {"stats": st})
+        return self.get(skill.name, skill.version)
 
     def set_status(self, name: str, status: str, version: int | None = None) -> Skill | None:
         if status not in STATUS_WEIGHT:
@@ -323,8 +338,19 @@ class SkillLibrary:
         front = (f"---\nname: {skill.name}\ndescription: {skill.description}\nversion: {skill.version}\n"
                  f"status: {skill.status}\n---\n\n")
         body = (skill.doc.strip() or f"# {skill.name}\n\n{skill.description}") + "\n\n"
+        accept = ""
+        if skill.stats.get("acceptance"):
+            lines = []
+            for it in skill.stats["acceptance"]:
+                if isinstance(it, dict):
+                    text = str(it.get("text") or "")
+                    lines.append(f"- [{'must' if it.get('must', True) else 'want'}] {text}"
+                                 + (f" `{json.dumps(it['check'], ensure_ascii=False)}`" if it.get("check") else ""))
+                else:
+                    lines.append(f"- {it}")
+            accept = ACCEPT_HEAD + "\n\n" + "\n".join(lines) + "\n\n"
         graph = f"```{GRAPH_FENCE}\n{json.dumps(skill.graph, ensure_ascii=False, indent=1)}\n```\n"
-        path.write_text(front + body + graph, encoding="utf-8")
+        path.write_text(front + body + accept + graph, encoding="utf-8")
         return path
 
     def import_md(self, path: str | Path, *, status: str = "provisional") -> Skill:
@@ -348,7 +374,32 @@ class SkillLibrary:
             body = (body[:gm.start()] + body[gm.end():]).strip()
         else:  # an instruction skill: the doc guides one reasoning step over the task
             graph = SkillGraph.single("{{task}}")
+        acceptance, body = _acceptance(body)
         name = slugify(meta.get("name") or p.parent.name or p.stem)
         description = meta.get("description") or clip(body.strip().splitlines()[0] if body.strip() else name, 200)
         return self.add(name, graph, description=description, doc=body.strip(), status=status,
-                        source=f"import:{p.name}")
+                        source=f"import:{p.name}", meta={"acceptance": acceptance} if acceptance else None)
+
+
+ACCEPT_HEAD = "## Acceptance"
+
+
+def _acceptance(body: str) -> tuple[list[dict[str, Any]], str]:
+    """The "## Acceptance" list of a SKILL.md (``- [must] text`` / ``- [want] text``, an optional rule in
+    backticks) and the body without it."""
+    m = re.search(rf"^{re.escape(ACCEPT_HEAD)}\s*\n(.*?)(?=^#|^```|\Z)", body, re.S | re.M)
+    if not m:
+        return [], body
+    items: list[dict[str, Any]] = []
+    for line in m.group(1).splitlines():
+        lm = re.match(r"^\s*[-*]\s*(?:\[(must|want)\]\s*)?(.*?)\s*(?:`(\{.*\})`)?\s*$", line)
+        if not lm or not lm.group(2):
+            continue
+        check = None
+        if lm.group(3):
+            try:
+                check = json.loads(lm.group(3))
+            except json.JSONDecodeError:
+                check = None
+        items.append({"text": lm.group(2), "must": lm.group(1) != "want", "check": check})
+    return items, (body[:m.start()] + body[m.end():]).strip()

@@ -35,6 +35,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_edits": 3, "max_turns": 12, "parallel": 4, "tool_top_k": 12, "use_memory": True,
         "use_cases": True, "use_playbook": True, "skill_threshold": 0.55, "context_tokens": 24000,
         "max_foreach": 20, "refine": True,
+        # acceptance checklists: "given" uses the caller's and the skill's; "auto" also has a model write one
+        "checklist": "given", "improve_target": 1.0, "improve_max_iter": 3, "improve_patience": 1,
     },
     "ingest": {"extract": "auto", "chunk_chars": 1200, "overlap": 150, "max_llm_chunks": 200,
                "max_file_bytes": 5_000_000},

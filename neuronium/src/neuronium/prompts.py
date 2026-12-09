@@ -118,6 +118,30 @@ def verify(task: str, output: str, checks: str = "") -> tuple[str, str]:
     return system, user
 
 
+def checklist_make(task: str, context: str = "") -> tuple[str, str]:
+    """TICK-style: the task becomes a checklist of binary criteria (arXiv:2410.03608)."""
+    system = BASE + (
+        "\n\nYou are the CHECKLIST WRITER. Turn the task into acceptance criteria that a result can be checked "
+        "against one at a time. Each criterion is ONE yes/no question about the result: atomic (one property), "
+        "concrete (it names what to look for) and able to fail (a wrong or empty answer fails it). Mark it "
+        "\"must\": true when the result is useless without it, false when it only makes the result better. Write "
+        "3 to 7 criteria. Where a rule can check a criterion, add it as \"check\": {\"type\": \"contains\"|"
+        "\"not_contains\"|\"regex\"|\"min_len\"|\"max_len\"|\"json_field\", \"value\": ...}. Return ONLY JSON: "
+        "{\"items\": [{\"text\": \"...\", \"must\": true|false, \"check\": {...} | null}]}."
+    )
+    return system, f"Task:\n{task}\n" + _block("Context", context)
+
+
+def checklist_judge(task: str, output: str, criterion: str) -> tuple[str, str]:
+    """One criterion per call: a separate judgement per item, not one holistic grade (CheckEval, arXiv:2403.18771)."""
+    system = BASE + (
+        "\n\nYou are the CHECKER. Decide ONE criterion about the result and nothing else. Answer \"yes\" if the "
+        "result meets it, \"no\" if it does not, \"unknown\" only if the result does not contain enough to decide. "
+        "Return ONLY JSON: {\"verdict\": \"yes\"|\"no\"|\"unknown\", \"reason\": \"one sentence quoting the result\"}."
+    )
+    return system, f"Task:\n{task}\n\nResult:\n{output}\n\nCriterion:\n{criterion}"
+
+
 def refine(task: str, output: str, issues: str) -> str:
     return (f"Improve the result so that it fully accomplishes the task and fixes every issue.\n\nTask:\n{task}\n\n"
             f"Current result:\n{output}\n\nIssues:\n{issues}\n\nReturn only the improved result.")

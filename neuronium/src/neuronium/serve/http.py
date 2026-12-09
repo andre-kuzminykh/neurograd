@@ -153,6 +153,14 @@ class Api:
         r("POST", "/v1/runs/(?P<rid>[^/]+)/feedback", self.run_feedback,
           "rate a run: {rating, comment?, correction?, node?, learn?}")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/cancel", self.run_cancel, "stop a running tree")
+        r("GET", "/v1/runs/(?P<rid>[^/]+)/checklist", self.run_checklist, "the run's checklist and item verdicts")
+        r("POST", "/v1/runs/(?P<rid>[^/]+)/checklist", self.run_check,
+          "judge the result by items: {items?, verdicts?: {item: yes|no}, generate?}")
+        r("POST", "/v1/runs/(?P<rid>[^/]+)/redo", self.run_redo,
+          "one more attempt at what failed: {note?, items?, max_iter?}")
+        r("POST", "/v1/runs/(?P<rid>[^/]+)/auto", self.run_auto,
+          "improve until the checklist reaches the target: {target?, max_iter?, items?}")
+        r("POST", "/v1/runs/(?P<rid>[^/]+)/accept", self.run_accept, "a person accepts the result: {reason?, scope?}")
         r("POST", "/v1/ask", self.ask, "answer from memory with agentic GraphRAG: {question, k?, rounds?}")
         r("POST", "/v1/think", self.think, "one reasoning graph: {problem, strategy?, k?}")
         r("POST", "/v1/ingest", self.ingest, "add to the data graph: {text, source?, title?} or {path}")
@@ -298,7 +306,8 @@ class Api:
         e = self.engine
         task = str(self._need(body, "task"))
         kwargs = {"skill": body.get("skill"), "inputs": body.get("inputs") or None, "mode": body.get("mode"),
-                  "harness": body.get("harness") or None, "context": body.get("context")}
+                  "harness": body.get("harness") or None, "context": body.get("context"),
+                  "checklist": body.get("checklist") or None}
         if body.get("graph"):
             from ..skills.ir import SkillGraph
 
@@ -423,6 +432,45 @@ class Api:
                                         correction=str(body.get("correction") or ""), node=body.get("node"),
                                         source=str(body.get("source") or "api"), learn=body.get("learn"),
                                         scope=body.get("scope"))
+        except ValueError as exc:
+            raise HttpError(400, str(exc)) from exc
+
+    def run_checklist(self, rid: str, **_: Any) -> Any:
+        run = self._run(rid)
+        got = self.engine.checker.of_run(run["id"])
+        if got is None:
+            raise HttpError(404, f"run {run['id']} has no checklist")
+        return {"run_id": run["id"], **got}
+
+    def run_check(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
+        run = self._run(rid)
+        try:
+            return self.engine.check_run(run["id"], body.get("items") or None, verdicts=body.get("verdicts") or None,
+                                         generate=bool(body.get("generate")))
+        except ValueError as exc:
+            raise HttpError(400, str(exc)) from exc
+
+    def run_redo(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
+        return self._improve(rid, body, "redo")
+
+    def run_auto(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
+        return self._improve(rid, body, "auto")
+
+    def _improve(self, rid: str, body: dict[str, Any], mode: str) -> Any:
+        run = self._run(rid)
+        try:
+            target = body.get("target")
+            return self.engine.improve(run["id"], mode=mode, note=str(body.get("note") or ""),
+                                       target=None if target is None else float(target),
+                                       max_iter=None if body.get("max_iter") is None else int(body["max_iter"]),
+                                       checklist=body.get("items") or None)
+        except (ValueError, TypeError) as exc:
+            raise HttpError(400, str(exc)) from exc
+
+    def run_accept(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
+        run = self._run(rid)
+        try:
+            return self.engine.accept(run["id"], reason=str(body.get("reason") or ""), scope=body.get("scope"))
         except ValueError as exc:
             raise HttpError(400, str(exc)) from exc
 

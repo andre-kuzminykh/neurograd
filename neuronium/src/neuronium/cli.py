@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from ._version import __version__
+from .checklist import render as render_check
 from .util import clip
 
 # == presentation =============================================================================================
@@ -392,6 +393,44 @@ def _summary_line(app: App, result: Any, started: float) -> str:
     return f"{head} {s.dim(' · '.join(parts))}"
 
 
+def _checklist_args(a: argparse.Namespace) -> list[str] | None:
+    """--must / --want flags as checklist items (None when there are none)."""
+    items = [f"must: {m}" for m in getattr(a, "must", None) or []] + \
+            [f"want: {w}" for w in getattr(a, "want", None) or []]
+    return items or None
+
+
+def _checklist_line(app: App, verdict: dict[str, Any]) -> str:
+    """'checklist: 6 of 8 · musts 3/3 · wants 3/5 · …' coloured by its status."""
+    s = app.style
+    status = verdict.get("status")
+    paint = s.green if status == "passed" else s.red if status == "failed" else s.yellow
+    parts = [f"{verdict['passed']} of {verdict['of']}", f"musts {verdict['musts']['passed']}/{verdict['musts']['of']}"]
+    if verdict["wants"]["of"]:
+        parts.append(f"wants {verdict['wants']['passed']}/{verdict['wants']['of']}")
+    if verdict.get("failed"):
+        parts.append("failed: " + ", ".join(verdict["failed"]))
+    if verdict.get("unknown"):
+        parts.append("undecided: " + ", ".join(verdict["unknown"]))
+    if verdict.get("coverage") is not None and verdict["coverage"] < 1:
+        parts.append(f"coverage {verdict['coverage'] * 100:.0f}%")
+    return "  " + paint(f"checklist {status}") + s.dim(" · " + " · ".join(parts))
+
+
+def _print_check(app: App, summary: dict[str, Any] | None, line: str = "") -> None:
+    """Each item with its verdict, then the headline."""
+    if not summary:
+        _err(app.style.dim("  no checklist"))
+        return
+    s, g = app.style, app.style.g
+    marks = {"yes": s.green(g("ok")), "no": s.red(g("fail")), "unknown": s.yellow("?")}
+    for v in summary["items"]:
+        kind = "must" if v["must"] else "want"
+        note = s.dim(f"  ({clip(v['note'], 80)})") if v.get("note") else ""
+        _out(f"  {marks[v['verdict']]} {v['id']:<4} {kind}  {v['text']}" + s.dim(f"  [{v.get('by') or 'judge'}]") + note)
+    _err(f"  {line or summary.get('status')}")
+
+
 def _harness_overrides(a: argparse.Namespace) -> dict[str, Any] | None:
     h: dict[str, Any] = {}
     if getattr(a, "strategy", None):
@@ -412,7 +451,8 @@ def cmd_run(app: App) -> int:
     app.offline_hint()
     started = time.time()
     result = e.run(task, skill=a.skill, inputs=_pairs(a.input), harness=_harness_overrides(a), mode=a.engine,
-                   context=Path(a.context).read_text(encoding="utf-8") if a.context else None)
+                   context=Path(a.context).read_text(encoding="utf-8") if a.context else None,
+                   checklist=_checklist_args(a))
     if a.json:
         _json({**result.to_dict(), "usage": _tree_usage(e, result.run_id)})
     else:
@@ -422,10 +462,17 @@ def cmd_run(app: App) -> int:
             _err(_summary_line(app, result, started))
             if result.error:
                 _err(app.style.red(f"  {result.error}"))
+            if result.checklist:
+                _err(_checklist_line(app, result.checklist))
             if result.created_skill:
                 _err(app.style.magenta(f"  {app.style.g('star')} learned skill {result.created_skill} "
                                        f"(provisional until it succeeds again)"))
-            if result.ok:
+            perfect = bool(result.checklist) and result.checklist["status"] == "passed" and \
+                (result.checklist["score"] or 0) >= 1
+            if result.ok and result.checklist and not perfect:
+                _err(app.style.dim("  `neuronium redo -m \"what to change\"` · `neuronium auto` (until the target) "
+                                   "· `neuronium accept`"))
+            elif result.ok:
                 _err(app.style.dim("  rate it: `neuronium good` or `neuronium bad -m \"what was wrong\" "
                                    "[--fix \"the right answer\"]`"))
     if a.rate and sys.stdin.isatty() and not a.json:
@@ -475,6 +522,7 @@ def cmd_chat(app: App) -> int:
                 break
             if cmd == "help":
                 _err("/good [comment]  /bad [what was wrong]  /fix <the right answer>  /learn  /skills  /runs\n"
+                     "/redo [what to change]  /auto [target]  /accept  /check (the last answer's checklist)\n"
                      "/ask <question> (answer from memory)  /think <problem>  /remember <fact>  /clear  /exit")
             elif cmd in ("good", "bad", "fix"):
                 if not last:
@@ -485,6 +533,32 @@ def cmd_chat(app: App) -> int:
                 else:
                     report = e.feedback(last, "+" if cmd == "good" else "-", comment=rest)
                 _print_learn(app, report.get("learn"))
+            elif cmd in ("redo", "auto", "accept", "check"):
+                if not last:
+                    _err("no answer yet")
+                    continue
+                try:
+                    if cmd == "accept":
+                        report = e.accept(last, reason=rest)
+                        _err(f"accepted (journal {report['journal']})")
+                        _print_learn(app, report.get("learn"))
+                    elif cmd == "check":
+                        got = e.checker.of_run(last)
+                        _print_check(app, got["summary"] if got else None,
+                                     render_check(got["summary"]) if got else "")
+                    else:
+                        target = None
+                        if cmd == "auto" and rest:
+                            target = float(rest.rstrip("%")) / (100 if rest.endswith("%") or float(rest.rstrip("%")) > 1
+                                                                else 1)
+                        report = e.improve(last, mode=cmd, note=rest if cmd == "redo" else "", target=target)
+                        _out(report["output"])
+                        _err(s.dim(f"{cmd}: {report['stop']} · {len(report['attempts']) - 1} attempt(s)"
+                                   + (f" · {report['line']}" if report.get("line") else "")))
+                        if history and report["changed"]:
+                            history[-1] = (history[-1][0], report["output"])
+                except (KeyError, ValueError) as exc:
+                    _err(s.red(str(exc).strip("'\"")))
             elif cmd == "learn":
                 _print_learn(app, e.learn())
             elif cmd == "skills":
@@ -510,6 +584,8 @@ def cmd_chat(app: App) -> int:
         result = e.run(line, context=context or None, mode=a.engine)
         _out(result.text() if result.output is not None else (result.error or ""))
         _err(_summary_line(app, result, started))
+        if result.checklist:
+            _err(_checklist_line(app, result.checklist))
         last = result.run_id
         history.append((line, result.text()))
     return 0
@@ -802,6 +878,95 @@ def _feedback(app: App, run: str, rating: Any) -> int:
     if report.get("learn") is None:
         _err(app.style.dim("  stored; learn from it with `neuronium learn`"))
     _print_learn(app, report.get("learn"))
+    return 0
+
+
+def cmd_redo(app: App) -> int:
+    return _improve(app, "redo")
+
+
+def cmd_auto(app: App) -> int:
+    return _improve(app, "auto")
+
+
+def _improve(app: App, mode: str) -> int:
+    a = app.args
+    e = app.open(trace=getattr(a, "verbose", 0) > 0)
+    app.offline_hint()
+    try:
+        report = e.improve(a.run, mode=mode, note=a.message or "", target=a.target, max_iter=a.max_iter,
+                           checklist=_checklist_args(a))
+    except (KeyError, ValueError) as exc:
+        _err(app.style.red(str(exc).strip("'\"")))
+        return 1
+    if a.json:
+        _json(report)
+        return 0
+    _out(report["output"])
+    s = app.style
+    start = report.get("start")
+    how = {"reached": s.green("target reached"), "regression": s.red("stopped: an attempt lost a must that passed"),
+           "plateau": s.yellow("stopped: no further progress"), "budget": s.yellow("stopped: the budget ran out"),
+           "offline": s.yellow("no model to redo it with"), "nothing to fix": s.dim("nothing to fix"),
+           "max_iter": s.yellow("stopped after the last attempt"), "done": s.dim("one attempt made"),
+           "not better": s.yellow("the new attempt was no better: the result is kept")}
+    _err(f"{mode} {report['run_id']}: {how.get(report['stop'], report['stop'])} · "
+         f"{len(report['attempts']) - 1} attempt(s) · {'result changed' if report['changed'] else 'result kept'}")
+    if start and report.get("summary"):
+        _err(s.dim(f"  before: {render_check(start)}"))
+        _err(f"  after:  {report['line']}")
+    _err(s.dim(f"  journal {report['journal']} · `neuronium accept {report['run_id']}` when it is right"))
+    return 0
+
+
+def cmd_accept(app: App) -> int:
+    a = app.args
+    e = app.open()
+    try:
+        report = e.accept(a.run, reason=a.message or "", scope=a.scope)
+    except KeyError as exc:
+        _err(app.style.red(str(exc).strip("'\"")))
+        return 1
+    _out(f"accepted {report['feedback']['run_id']} (journal {report['journal']})")
+    _print_learn(app, report.get("learn"))
+    return 0
+
+
+def cmd_checklist(app: App) -> int:
+    a = app.args
+    e = app.open()
+    run = e.runs.resolve(a.run)
+    if run is None:
+        _err(app.style.red(f"no run {a.run!r}"))
+        return 1
+    items = _checklist_args(a)
+    verdicts = {}
+    for pair in a.mark or []:
+        item, _, call = pair.partition("=")
+        verdicts[item.strip()] = call.strip().lower()
+    if items or verdicts or a.generate:
+        try:
+            report = e.check_run(run["id"], items, verdicts=verdicts or None, generate=a.generate)
+        except ValueError as exc:
+            _err(app.style.red(str(exc)))
+            return 1
+        if a.json:
+            _json(report)
+            return 0
+        _print_check(app, report["summary"], report["line"])
+        return 0
+    last = e.checker.of_run(run["id"])
+    if a.json:
+        _json(last or {})
+        return 0
+    if not last:
+        _err("no checklist for this run; give items with --must/--want or let a model write one with --generate")
+        return 1
+    cl = last["checklist"]
+    _err(app.style.dim(f"checklist {cl.get('id')} v{cl.get('version')} ({cl.get('key')}) · attempt {last['iteration']}"))
+    _print_check(app, last["summary"], render_check(last["summary"]))
+    for d in cl.get("dropped") or []:
+        _err(app.style.dim(f"  dropped: {d['text']} — {d['why']}"))
     return 0
 
 
@@ -1273,6 +1438,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("init", cmd_init, "create a .neuronium/ workspace in a folder")
     sp.add_argument("path", nargs="?", default=".")
 
+    def check_flags(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--must", action="append", metavar="TEXT", help="a criterion the result must meet")
+        sp.add_argument("--want", action="append", metavar="TEXT", help="a criterion that makes the result better")
+
     def run_flags(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--engine", choices=["auto", "plan", "loop"], help="plan a graph, or work in a tool loop")
         sp.add_argument("--strategy", choices=["direct", "cot", "sc", "tot", "got", "heavy"],
@@ -1288,6 +1457,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--context", metavar="FILE", help="a file with context for the task")
     sp.add_argument("--no-verify", action="store_true", help="skip the verifier")
     sp.add_argument("--rate", action="store_true", help="ask for a rating at the end")
+    check_flags(sp)
     run_flags(sp)
 
     sp = add("chat", cmd_chat, "an interactive session: tasks, feedback and learning in one place")
@@ -1362,6 +1532,24 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("bad", cmd_bad, "the last (or a given) run was bad — say why with -m, give the answer with --fix")
     sp.add_argument("run", nargs="?", default="last")
     fb_flags(sp)
+
+    for name, func, text in (("redo", cmd_redo, "one more attempt at the last (or a given) result: -m what to change"),
+                             ("auto", cmd_auto, "improve the result until its checklist reaches the target")):
+        sp = add(name, func, text)
+        sp.add_argument("run", nargs="?", default="last")
+        sp.add_argument("-m", "--message", help="what to change")
+        sp.add_argument("--target", type=float, help="the share of wants to reach once every must passes (0…1)")
+        sp.add_argument("--max-iter", type=int, dest="max_iter", help="attempts at most")
+        check_flags(sp)
+    sp = add("accept", cmd_accept, "accept the last (or a given) result as right")
+    sp.add_argument("run", nargs="?", default="last")
+    sp.add_argument("-m", "--message", help="why")
+    sp.add_argument("--scope", choices=["personal", "team", "company"])
+    sp = add("checklist", cmd_checklist, "a run's checklist and verdicts; --must/--want to judge it by new items")
+    sp.add_argument("run", nargs="?", default="last")
+    check_flags(sp)
+    sp.add_argument("--mark", action="append", metavar="ITEM=yes|no", help="your own verdict on an item")
+    sp.add_argument("--generate", action="store_true", help="let a model write the checklist")
 
     sp = add("learn", cmd_learn, "learn from pending feedback; review what the learner proposed")
     sp.add_argument("run", nargs="?")

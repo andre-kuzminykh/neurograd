@@ -62,6 +62,9 @@ CREATE TABLE IF NOT EXISTS journal (
     entry TEXT);
 CREATE INDEX IF NOT EXISTS journal_run ON journal(run_id);
 CREATE INDEX IF NOT EXISTS journal_target ON journal(target_kind, target_id);
+CREATE TABLE IF NOT EXISTS checklists (id TEXT PRIMARY KEY, key TEXT, version INTEGER, items TEXT, created TEXT);
+CREATE TABLE IF NOT EXISTS run_checks (run_id TEXT, checklist TEXT, summary TEXT, iteration INTEGER, ts TEXT);
+CREATE INDEX IF NOT EXISTS run_checks_run ON run_checks(run_id);
 CREATE TABLE IF NOT EXISTS artifacts (
     id TEXT PRIMARY KEY, kind TEXT, plugin TEXT, manifest TEXT, status TEXT, gate TEXT, created TEXT,
     decided TEXT);

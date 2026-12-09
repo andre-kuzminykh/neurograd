@@ -22,6 +22,7 @@ from typing import Any, Callable, Iterator, Mapping
 from . import prompts
 from ._version import __version__
 from .agent.recursive import Agent, Result
+from .checklist import Checker, Checklist, better, issues_of, journal_form, meets, regressed, render
 from .data import DataGraph, GraphRAG, Ingestor, Search
 from .data.graph import TEXT_TYPES
 from .events import Budget, BudgetExceeded, Events, Listener, Runs
@@ -93,6 +94,7 @@ class Engine:
         self.feedbacks = Feedback(self.store)
         self.harness = Harness(self.store, explore=bool(learn.get("explore", True)))
         self.evals = Evals(self)
+        self.checker = Checker(self)
         self.learner = Learner(self)
         # the decision journal (every person's verdict, approval and rollback) and the family's plug-ins
         ident = cfg.get("identity") or {}
@@ -160,11 +162,12 @@ class Engine:
     def run(self, task: str, *, skill: str | None = None, inputs: dict[str, Any] | None = None,
             graph: SkillGraph | None = None, harness: dict[str, Any] | None = None, mode: str | None = None,
             record: bool = True, kind: str = "agent", run_id: str | None = None,
-            context: str | None = None) -> Result:
+            context: str | None = None, checklist: Any = None) -> Result:
         """Solve a task: select a skill or plan a graph, run it, verify it, remember and learn.
 
         ``context`` is text the caller gives with the task (a conversation so far, a ticket); ``harness``
-        overrides knobs for this run, which then explores no harness variant."""
+        overrides knobs for this run, which then explores no harness variant. ``checklist`` is what "done"
+        means for this result: items as text ("must: …", "want: …") or objects ({text, must, check})."""
         task = (task or "").strip()
         if not task:
             raise ValueError("an empty task")
@@ -176,6 +179,8 @@ class Engine:
         merged = {**self.workspace.config["harness"], **arm_config, **(harness or {})}
         if context:
             merged.update({"_context": clip(context, 12000), "_context_title": "Context given with the task"})
+        if checklist:
+            merged["_checklist"] = Checklist.coerce(checklist, source="person").to_dict()["items"]
         ctx = self.open_run(task, kind=kind, task_type=task_type, harness=merged, arm=arm, record=record, run_id=run_id)
         try:
             if graph is not None:
@@ -285,6 +290,178 @@ class Engine:
         auto = str(self.workspace.config["learn"].get("on_feedback", "auto")) == "auto"
         report = self.learner.learn(run["id"]) if (learn if learn is not None else auto) else None
         return {"feedback": fb, "journal": entry["id"], "learn": report}
+
+    # == acceptance: check, redo, improve to a target, accept ============================================================
+    def check_run(self, run_ref: str, checklist: Any = None, *, verdicts: dict[str, str] | None = None,
+                  generate: bool = False) -> dict[str, Any]:
+        """Judge a run's current result by a checklist: the one given (a person's edit makes a new version), else
+        the one it was judged by, else the skill's, else — with ``generate`` — one a model writes. ``verdicts``
+        are a person's own calls on items (``{"i2": "yes"}``), which replace the checker's."""
+        run, ctx = self._improve_ctx(run_ref)
+        cl = self._checklist_for(run, ctx, checklist, generate=generate)
+        if cl is None:
+            raise ValueError("no checklist: give items, or set one on the skill, or let a model write one")
+        summary = self.checker.evaluate(cl, run["task"], run.get("output") or "", ctx)
+        if verdicts:
+            summary = self._override(summary, verdicts)
+        last = self.checker.of_run(run["id"])
+        self.checker.save(run["id"], cl, summary, iteration=(last or {}).get("iteration", 0))
+        self.runs.set(run["id"], score=summary["score"])
+        return {"run_id": run["id"], "checklist": cl.to_dict(), "summary": summary, "line": render(summary)}
+
+    def improve(self, run_ref: str, *, mode: str = "redo", target: float | None = None, max_iter: int | None = None,
+                note: str = "", checklist: Any = None, patience: int | None = None) -> dict[str, Any]:
+        """Make a result better against its checklist, keeping every attempt.
+
+        ``redo``: one more attempt at what failed, with a person's ``note``. ``auto``: attempts until the target
+        is met — every must passes and at least ``target`` of the wants (default ``harness.improve_target``) —
+        stopping on a plateau (``patience`` attempts without progress), on a regression (an attempt that loses a
+        must that passed is discarded), on ``max_iter``, or when the budget ends. The best attempt becomes the
+        run's result; the request and the attempts go to the decision journal (``redo`` by the person, ``auto``
+        as the agent's own choice). Without a checklist ``auto`` has no way to know when to stop and refuses;
+        ``redo`` then just makes one new attempt from the note."""
+        if mode not in ("redo", "auto"):
+            raise ValueError(f"mode is redo or auto, not {mode!r}")
+        run, ctx = self._improve_ctx(run_ref)
+        task, current, asked = run["task"], run.get("output") or "", note
+        if not str(current).strip() and run.get("status") != "ok":
+            raise ValueError(f"run {run['id']} has no result to improve; run the task again")
+        cl = self._checklist_for(run, ctx, checklist, generate=True)
+        if cl is None and mode == "auto":
+            raise ValueError("auto needs a checklist to know when to stop: give items, set them on the skill, "
+                             "or configure a model that can write one")
+        h = {**self.workspace.config["harness"], **(run.get("harness") or {})}
+        target = float(h.get("improve_target", 1.0) if target is None else target)
+        max_iter = int(max_iter if max_iter is not None else (1 if mode == "redo" else h.get("improve_max_iter", 3)))
+        patience = int(patience if patience is not None else h.get("improve_patience", 1))
+        ctx.emit("improve.start", mode=mode, target=target, max_iter=max_iter, note=clip(note, 300),
+                 checklist=cl.id if cl else None)
+        last = self.checker.of_run(run["id"])
+        if cl is not None:
+            same = last and last["checklist"].get("id") == cl.id
+            summary = last["summary"] if same else self.checker.evaluate(cl, task, current, ctx)
+        else:
+            summary = None
+        start = summary
+        iteration = (last or {}).get("iteration", 0)
+        attempts = [{"id": f"a{iteration}", "output": clip(as_text(current), 4000),
+                     "score": summary["score"] if summary else None, "line": render(summary) if summary else "",
+                     "chosen": True}]
+        best_i, stop, flat = 0, "", 0
+        for n in range(max_iter):
+            if summary is not None and mode == "auto" and meets(summary, target):
+                stop = "reached"
+                break
+            if ctx.budget.cancelled or ctx.budget.max_llm_calls and ctx.budget.llm_calls >= ctx.budget.max_llm_calls:
+                stop = "budget"
+                break
+            issues = (issues_of(summary) if summary else []) + ([f"A PERSON SAYS: {note}"] if note else [])
+            if not issues:
+                stop = "nothing to fix"
+                break
+            if ctx.offline("refine"):
+                stop = "offline"
+                break
+            try:
+                text = ctx.text("refine", self.agent.system(ctx),
+                                prompts.refine(task, as_text(current), "\n".join(f"- {i}" for i in issues)))
+            except BudgetExceeded:
+                stop = "budget"
+                break
+            iteration += 1
+            new = self.checker.evaluate(cl, task, text, ctx) if cl is not None else None
+            lost = regressed(new, summary) if new is not None and summary is not None else []
+            adopt = new is None or (not lost and better(new, summary))
+            attempts.append({"id": f"a{iteration}", "output": clip(text, 4000),
+                             "score": new["score"] if new else None, "line": render(new) if new else "",
+                             "chosen": False, **({"lost": lost} if lost else {})})
+            ctx.emit("improve.attempt", n=n + 1, adopted=adopt, line=render(new, texts=False) if new else "",
+                     regressed=lost)
+            if cl is not None and new is not None:
+                self.checker.save(run["id"], cl, new if adopt else summary, iteration=iteration)
+            if lost:
+                stop = "regression"
+                break
+            if adopt:
+                current, summary, best_i, flat = text, new, len(attempts) - 1, 0
+            else:
+                flat += 1
+                if mode == "auto" and flat >= patience:
+                    stop = "plateau"
+                    break
+            note = ""  # a person's note is for the first attempt; later ones work from the checklist
+        if not stop:
+            if mode == "redo" and len(attempts) > 1 and best_i == 0:
+                stop = "not better"
+            elif summary is not None and meets(summary, target):
+                stop = "reached"
+            else:
+                stop = "done" if mode == "redo" else "max_iter"
+        for i, a in enumerate(attempts):
+            a["chosen"] = i == best_i
+        changed = best_i != 0
+        if changed:
+            self.runs.set(run["id"], output=as_text(current), score=summary["score"] if summary else None)
+        auto = mode == "auto"
+        entry = self.journal.write(
+            mode, "run", run["id"], run_id=run["id"], task=run.get("task"), task_type=run.get("task_type"),
+            actor={"kind": "agent", "id": "improve"} if auto else None, origin="agent" if auto else None,
+            output=as_text(current), reason=(asked or None) if not auto else None,
+            checklist=journal_form(cl.to_dict(), summary) if cl is not None and summary is not None else None,
+            candidates=[{k: v for k, v in a.items() if k in ("id", "output", "score", "chosen")} for a in attempts],
+            data={"target": target, "stop": stop, "attempts": len(attempts) - 1,
+                  **({"asked_by": self.journal.actor["id"]} if auto else {})})
+        ctx.emit("improve.done", mode=mode, stop=stop, changed=changed,
+                 line=render(summary, texts=False) if summary else "")
+        return {"run_id": run["id"], "mode": mode, "stop": stop, "changed": changed,
+                "output": as_text(current), "summary": summary, "start": start,
+                "line": render(summary) if summary else "", "attempts": attempts, "journal": entry["id"],
+                "checklist": cl.to_dict() if cl is not None else None}
+
+    def accept(self, run_ref: str, *, reason: str = "", scope: str | None = None) -> dict[str, Any]:
+        """A person accepts the run's current result: the strongest verdict there is (counted, learned from,
+        journaled with the checklist verdict it was accepted under)."""
+        run = self.runs.resolve(run_ref)
+        if run is None:
+            raise KeyError(f"no run {run_ref!r}")
+        last = self.checker.of_run(run["id"])
+        form = journal_form(last["checklist"], last["summary"]) if last else None
+        return self.feedback(run["id"], 1.0, comment=reason or "accepted", scope=scope, checklist=form)
+
+    def _improve_ctx(self, run_ref: str) -> tuple[dict[str, Any], Ctx]:
+        """A context that works on a finished run: its events join the run's trace, its usage the run's own."""
+        found = self.runs.resolve(run_ref)
+        run = self.runs.get(found["id"]) if found else None  # get() decodes the stored harness
+        if run is None:
+            raise KeyError(f"no run {run_ref!r}")
+        h = {**self.workspace.config["harness"], **(run.get("harness") or {})}
+        budget = Budget(max_llm_calls=int(h.get("max_llm_calls", 80)), max_ops=int(h.get("max_total_ops", 60)),
+                        max_seconds=float(h.get("max_seconds", 900)))
+        return run, Ctx(self, run["id"], int(run.get("depth") or 0), budget, h, record=False)
+
+    def _checklist_for(self, run: dict[str, Any], ctx: Ctx, given: Any, *, generate: bool) -> Checklist | None:
+        if given:
+            items = Checklist.coerce(given, source="person").items
+            return self.checker.prepare(items, run["task"], ctx, key=f"task:{_key(run['task'])}")
+        last = self.checker.of_run(run["id"])
+        if last and last["checklist"].get("items"):
+            cl = Checklist.coerce(last["checklist"])
+            cl.version = int(last["checklist"].get("version") or 1)
+            cl.key = str(last["checklist"].get("key") or "")
+            return cl
+        skill = self.skills.get(run["skill"]) if run.get("skill") else None
+        return self.checker.gather(run["task"], ctx, skill=skill, generate=generate)
+
+    @staticmethod
+    def _override(summary: dict[str, Any], verdicts: dict[str, str]) -> dict[str, Any]:
+        from .checklist import summarize
+        items = []
+        for v in summary["items"]:
+            call = str(verdicts.get(v["id"], "")).lower()
+            if call in ("yes", "no", "unknown"):
+                v = {**v, "verdict": call, "by": "person", "note": "a person's call"}
+            items.append(v)
+        return summarize(items)
 
     def journal_verdict(self, run: dict[str, Any], fb: dict[str, Any], *, scope: str | None = None,
                         checklist: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -510,3 +687,8 @@ class Engine:
                  "mentions).", schema({"text": "string", "title": "string"}, ["text"]), remember, "internal",
                  source="engine"),
         ]
+
+
+def _key(task: str) -> str:
+    from .util import short_hash
+    return short_hash(task, 10)

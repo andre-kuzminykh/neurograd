@@ -5,7 +5,8 @@
         if a skill matches well enough → run its graph            (selection before generation)
         else plan a graph of operations (llm · tool · code · skill · agent · human), or work in a tool loop
         run the graph; failed steps are repaired, replaced or re-planned on the fly
-        verify the result (and refine it once if the verifier finds issues)
+        accept the result by its checklist, item by item (or, with none, by the verifier); refine it once
+        against what failed
         record: case memory, skill statistics, the harness arm's reward
         crystallize: a verified new graph becomes a provisional skill — or, when it solved a task a skill had just
                      failed, that skill's next version
@@ -23,6 +24,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .. import prompts
+from ..checklist import Checklist, better, issues_of, meets, regressed
+from ..checklist import render as render_check
 from ..events import BudgetExceeded
 from ..skills.expr import REF, refs, render
 from ..skills.ir import Op, SkillGraph
@@ -49,6 +52,7 @@ class Result:
     error: str = ""
     issues: list[str] = field(default_factory=list)
     created_skill: str | None = None
+    checklist: dict[str, Any] | None = None  # the checklist verdict: status, score, "6 of 8", failed, coverage
 
     @property
     def ok(self) -> bool:
@@ -116,11 +120,16 @@ class Agent:
                 outcome = self.runtime.run(self.plan(task, context, ctx), ctx, inputs=inputs)
         e.runs.save_graph(ctx.run_id, outcome.realized())
 
-        output, score, issues = outcome.output, None, []
-        if outcome.status == "ok" and ctx.h("verify", True) and not ctx.offline("verify"):
-            score, issues, output = self.verify(task, output, ctx, checks=str(ctx.harness.get("_check") or ""))
+        output, score, issues, verdict = outcome.output, None, [], None
+        if outcome.status == "ok":
+            given = bool(ctx.harness.get("_checklist"))
+            cl = e.checker.gather(task, ctx, skill=chosen) if given or ctx.h("verify", True) else None
+            if cl is not None and cl.items:  # a checklist decides, item by item, instead of one holistic grade
+                score, issues, output, verdict = self.accept_check(task, output, cl, ctx)
+            elif ctx.h("verify", True) and not ctx.offline("verify"):
+                score, issues, output = self.verify(task, output, ctx, checks=str(ctx.harness.get("_check") or ""))
         result = Result(ctx.run_id, outcome.status, output, score, task_type, chosen.name if chosen else None,
-                        mode or "", outcome.error, issues)
+                        mode or "", outcome.error, issues, checklist=verdict)
         if ctx.record:
             self.record(task, ctx, result, outcome, chosen, replaced=replaced)
         return result
@@ -406,6 +415,30 @@ class Agent:
                 output, score, issues = improved, score2, issues2
         return score, issues, output
 
+    def accept_check(self, task: str, output: Any, cl: Checklist, ctx: "Ctx"
+                     ) -> tuple[float | None, list[str], Any, dict[str, Any]]:
+        """Judge a result by its checklist; when items fail, refine it once against exactly those items and keep
+        the refined result only if it is better and loses no must that passed (score, issues, output, verdict)."""
+        checker = self.engine.checker
+        summary = checker.evaluate(cl, task, output, ctx)
+        iteration = 0
+        if not meets(summary, 1.0) and ctx.h("refine", True) and not ctx.offline("refine"):
+            issues = issues_of(summary)
+            if issues:
+                improved = ctx.text("refine", self.system(ctx),
+                                    prompts.refine(task, as_text(output), "\n".join(f"- {i}" for i in issues)))
+                second = checker.evaluate(cl, task, improved, ctx)
+                kept = better(second, summary)
+                ctx.emit("checklist.refined", kept=kept, before=render_check(summary, texts=False),
+                         after=render_check(second, texts=False), regressed=regressed(second, summary))
+                if kept:
+                    output, summary, iteration = improved, second, 1
+        checker.save(ctx.run_id, cl, summary, iteration=iteration)
+        verdict = {"id": cl.id, "version": cl.version, "key": cl.key,
+                   **{k: summary[k] for k in ("status", "score", "passed", "of", "musts", "wants", "failed",
+                                              "unknown", "coverage")}}
+        return summary["score"], issues_of(summary), output, verdict
+
     # == recording and crystallization ==============================================================================
     def record(self, task: str, ctx: "Ctx", result: Result, outcome: Outcome, chosen: Skill | None, *,
                replaced: str | None = None) -> None:
@@ -413,19 +446,29 @@ class Agent:
         ok = result.ok and (result.score is None or result.score >= 0.5)
         e.cases.add(ctx.run_id, task, result.task_type, summary=summarize(outcome),
                     outcome="ok" if ok else "failed", score=result.score)
-        if chosen is not None:
+        # a must nobody could decide is no evidence either way: the skill and the harness arm are not credited
+        # (a person's later verdict counts afresh)
+        undecided = bool(result.checklist and result.checklist.get("status") == "blocked")
+        if undecided:
+            ctx.emit("checklist.undecided", unknown=result.checklist.get("unknown"))
+            chosen_counted = None
+        else:
+            chosen_counted = chosen
+        if chosen_counted is not None:
             change = e.skills.record(chosen.name, chosen.version, ok=ok, score=result.score, model=e.model_name(),
                                      task=task)
             if change:
                 ctx.emit(f"skill.{change}", skill=chosen.name)
         run = e.runs.get(ctx.run_id) or {}
         reward = None
-        if run.get("arm") and (result.score is not None or not result.ok):
+        if run.get("arm") and not undecided and (result.score is not None or not result.ok):
             reward = result.score if result.score is not None else 0.0
             e.harness.reward(run["arm"], reward)
         # what this run added to the statistics: a person's later verdict replaces it instead of adding to it
-        ctx.emit("counted", by="agent", ok=ok, score=result.score, skill=chosen.name if chosen else None,
-                 version=chosen.version if chosen else None, arm=run.get("arm") if reward is not None else None,
+        ctx.emit("counted", by="agent", ok=ok, score=result.score,
+                 skill=chosen_counted.name if chosen_counted else None,
+                 version=chosen_counted.version if chosen_counted else None,
+                 arm=run.get("arm") if reward is not None else None,
                  reward=reward, playbook=None)
         learn = e.workspace.config["learn"]
         if (chosen is None and ok and learn.get("auto_skills", True) and result.score is not None
