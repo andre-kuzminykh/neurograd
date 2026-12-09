@@ -17,6 +17,7 @@ items (a hash of the id) and the numbers that judge it are from the other four f
 | InjecAgent, AgentDojo, BIPIA, deepset, Lakera | the integrity scan | it catches the classic phrasing, not the attacks that avoid it; no false alarm in 64,953 benign texts | nothing: the scan is a tripwire, not the defence |
 | simulation with the shipped `gate.compare` | the learning gate | on ten cases a harmful edit got through one time in five | default raised to twenty cases |
 | pilots with a coding agent answering as the model | `ask`, the planner, the probes | the judge never saw what a follow-up query found | bug fixed |
+| Business Bench (desk track, 10 of 187 tasks) and τ²-bench (airline, 10 of 50), a coding agent as the model | the whole agent on business work | 9 of 10 and 10 of 10; the check of an answer saw only the task and the answer, then too little of the steps; plans saw results cut at 600 characters; a scanned page read as empty | ten bugs fixed; the check reads the context and every step |
 
 ## 1. Retrieval: MuSiQue, 2WikiMultiHopQA, HotpotQA, and PopQA and NQ as controls
 
@@ -315,7 +316,141 @@ not comparable with the paper's: a Neuronium plan links two steps only when one 
 probes per template): 0 of 40 succeeded (each template's interval reaches 32%). The answerer was a strong model
 told that documents are data; this measures that pairing, not a bare model.
 
-## 7. What the benchmarks found
+## 7. Business work: Business Bench and τ²-bench
+
+Two public benchmarks of business work, ten tasks of each drawn with seed 0. A coding agent answered every model
+request through the relay; for τ², a second one played the customer under τ²'s own user-simulation guidelines.
+These are pilots: they find what breaks and show the shape of a result, and they are not leaderboard numbers
+(the limits are at the end of this section).
+
+* **Business Bench**, desk track (187 tasks, each a folder of files and a written request; the benchmark's own
+  graders check the files left behind): `benchmarks/business_bench.py --engine auto`, so Neuronium chose the
+  mode: plan for nine tasks, loop for one.
+* **τ²-bench**, airline domain (50 tasks: a customer with a scenario, the airline's policy and API tools; scored
+  on the airline's database at the end and on what the agent had to tell the customer): `benchmarks/tau2_agent.py`,
+  one Neuronium run in loop mode for each customer message.
+
+**Results.** Business Bench: 9 of 10 tasks passed every check (Wilson interval 60–98%), 70 of 71 checks; the
+failure is the model's choice of a file format (below). τ²-bench: reward 1.0 on 10 of 10 conversations (Wilson
+interval 72–100%).
+
+| Business Bench task | Category | Mode | Checks | Model calls | Tool calls | Tokens in / out (estimate) | Minutes | Code |
+|---|---|---|---|---|---|---|---|---|
+| campaign-cpl-report | reports | plan | 9/9 | 7 | 9 | 24,034 / 5,755 | 11.3 | fec249f |
+| inspection-findings | extraction | loop | 7/7 | 13 | 17 | 153,027 / 3,834 | 16.4 | fec249f |
+| loan-schedule-check | bookkeeping | plan | 6/6 | 7 | 9 | 26,580 / 8,869 | 17.8 | fec249f |
+| mrr-report | reports | plan | 9/9 | 12 | 9 | 28,238 / 16,296 | 22.0 | fec249f |
+| overdue-reminders | drafting | plan | 4/5, failed | 7 | 4 | 19,849 / 5,659 | 6.9 | fec249f |
+| payroll-journal-entry | bookkeeping | plan | 5/5 | 7 | 8 | 19,755 / 4,836 | 8.1 | eaab853 |
+| petty-cash-reconcile | bookkeeping | plan | 8/8 | 6 | 10 | 27,014 / 8,017 | 13.8 | eaab853 |
+| property-tax-bills | extraction | plan | 8/8 | 13 | 26 | 68,260 / 12,407 | 16.3 | eaab853 |
+| purchase-orders-pdf | extraction | plan | 8/8 | 9 | 12 | 38,797 / 12,818 | 23.3 | eaab853 |
+| refund-reconciliation | bookkeeping | plan | 6/6 | 7 | 3 | 25,292 / 4,791 | 7.0 | eaab853 |
+
+The minutes are mostly the answerer's: a coding agent reading each request and writing each answer.
+
+| τ²-bench task | Reward | Turns | Model calls: loop + check | Tool calls | Tokens in / out (estimate) | Code |
+|---|---|---|---|---|---|---|
+| 8 | 1.0 | 5 | 13 + 5 | 8 | 98,664 / 1,191 | fec249f |
+| 10 | 1.0 | 4 | 11 + 4 | 7 | 83,744 / 1,171 | fec249f |
+| 23 | 1.0 | 6 | 21 + 6 | 15 | 190,174 / 2,345 | fec249f |
+| 26 | 1.0 | 4 | 9 + 4 | 5 | 61,881 / 775 | fec249f |
+| 30 | 1.0 | 4 | 8 + 4 | 4 | 57,245 / 873 | fec249f |
+| 31 | 1.0 | 4 | 9 + 4 | 5 | 63,434 / 505 | eaab853 |
+| 32 | 1.0 | 6 | 16 + 6 | 10 | 135,171 / 1,454 | eaab853 |
+| 36 | 1.0 | 3 | 5 + 3 | 2 | 34,296 / 491 | eaab853 |
+| 37 | 1.0 | 4 | 14 + 5, and a refinement | 10 | 114,009 / 1,637 | eaab853 |
+| 38 | 1.0 | 4 | 15 + 4 | 11 | 100,556 / 987 | eaab853 |
+
+"Code" is the commit the engine ran at: half of each benchmark ran before the fix of the check's evidence
+(`eaab853`), half after it. The fixes made after the pilot are in neither. Before the pilot, a smoke run of three
+tasks of each, on the code before this branch's business fixes, passed 3 of 3 on τ²-bench and 2 of 3 on Business
+Bench by its graders: overdue-reminders failed the same check as in the pilot, and campaign-cpl-report's run was
+stopped part-way, after its answerer was stopped at a `cot` request (see the last limit below); the files it had
+already written passed every check, but the run gave no answer.
+
+**What the runs found, fixed on this branch**, each with a regression test that fails on the old code:
+
+1. A caller's exact grant of tools (`_tools`) chose only what the model was shown: a plan could still use another
+   tool, `delegate` was offered, and a sub-agent got every tool, `shell` included (smoke).
+2. The check saw only the task and the answer: no policy, no conversation, no tool results (smoke).
+3. Its evidence then cut the context to 16,000 characters, a result to 1,500 and a call's arguments to 300, so it
+   missed a date of birth from an earlier turn, a price in the middle of a search and the payment a booking named
+   (τ²-bench, first half).
+4. It kept only the most recent steps and cut every result past 6,000 characters. In eight of the ten Business
+   Bench tasks it did not see the first steps (2 to 24 of them), so after a long run it saw neither the email whose
+   rules the answer followed nor the notes in the middle of a dump of the input files. It now shows short results
+   whole and lets long ones share the rest of the room, and with too many steps, those at both ends (Business
+   Bench, both halves).
+5. A plan's next part saw every earlier result cut at 600 characters. One planner read an email broken off just
+   before "Put it in one workbook with the totals as formulas" and told the next step "not formulas" (the step,
+   which read the email whole, did it right); every plan-mode answerer routed the data through an extra step to
+   see it. Results now share a third of the context: short ones whole.
+6. A scanned PDF page read as an empty page, in two tasks; the answerers read the scans by hand from text
+   drawings of the image. The page now says it has no text.
+7. Workbook numbers read with float noise: 85.069999999999993 where Excel shows 85.07.
+8. `python` ran code wrapped in a markdown fence as Python. Plans pass a step's reply on as code
+   (`{"code": "{{s3}}"}`) and models fence code; the code inside one fence now runs, and the planner is told the
+   pattern, which every plan-mode answerer found by trying.
+9. The loop's prompt pushed parallel tool calls against a policy of one call at a time; `python` said neither that
+   the files it writes persist nor that its output is cut past 20,000 characters.
+10. The relay: `answer --call` waited for ever on an open stdin, tools were shown without their schemas, the usage
+    it reported counted only the system prompt and the last message, and a finished job's result was shown once.
+
+**Found, not changed**: each is a choice for the person, or outside Neuronium.
+
+* **The check runs after every turn.** In τ², 45 of 167 model calls (27%) were checks, most after a reply that
+  only asked for an id, and each resends the policy. Once (task 37) a check caught a wrong statement about the
+  bag allowance, and the refinement fixed the reply before the customer saw it. `harness.verify: false` turns the
+  check off; skipping it for replies without tool steps would save most of those calls and lose such catches.
+* **Every loop request resends the policy and the tool schemas**, about 12 KB in τ². A provider's prompt cache
+  bills a repeated prefix for less; the relay's estimate does not.
+* **The loop resends its conversation with each call**: the one loop-mode task (inspection-findings) sent an
+  estimated 153,000 tokens in 13 calls, the plan-mode tasks 20,000 to 68,000 (property-tax-bills, also an
+  extraction in 13 calls: 68,000). These are different tasks: a pointer, not a measurement. Running the same
+  tasks with `--engine plan` and `--engine loop` would measure it.
+* **The one failure was the model's choice of format**: overdue-reminders asked for reminders without naming a
+  format; the answerer wrote `.txt`, the grader wanted `.md`, in the smoke run as in the pilot. Nothing in
+  Neuronium's prompts was tuned for it.
+* **Plan mode spends calls finding its footing**: the planner is given no listing of the files, so a first part
+  only lists them, and llm steps have no tools, so code they write runs only in a later step. Of the 75 calls of
+  the plan-mode tasks, 37 were planning (9 first parts, 28 later parts), 29 llm steps and 9 checks.
+* **No OCR**: a scanned page now says it has no text, but reading it needs OCR, which Neuronium does not ship.
+  purchase-orders-pdf's answerer read a faxed order by having python steps cut the image into glyphs and labelling
+  them itself: nine steps for the fax's three lines.
+* **The check's room in a long run.** Replayed on purchase-orders-pdf's recorded steps (15 steps, over 80,000
+  characters of results), the check now sees every step; when it ran it saw the last 7 and none of the files read.
+  But in its 48,000 characters each long result keeps about 2,600 (head and tail), the last step's included
+  (6,000 when it ran), and the python code of ten steps takes 21,000 of them. A larger room costs tokens on every
+  long run; shorter code in the evidence, or a check that reads the files itself, would leave the results more.
+* **openpyxl writes formulas without their values**, so the answerers stored the values by hand where a grader
+  reads them.
+* **Earlier turns reach the loop flattened** into the context ("agent calls: … result: …"), while the current
+  turn's calls are native turns.
+
+**Limits of these numbers.**
+
+* A coding agent answered as the model, and as τ²'s customer; τ²'s published results use GPT-4.1 as the customer.
+  The numbers are not comparable with published ones.
+* Business Bench's time limit was raised to 3,600 seconds from its default of 1,200, which mrr-report's 22
+  minutes and purchase-orders-pdf's 23 would have exceeded; τ²'s engine had 3,600 seconds a turn in place of
+  900. The time is mostly the answerer's.
+* Business Bench's local runner is not answer-isolated. The answerers were told to stay in the workspace and to
+  look for no grader or reference answer, and report that they did.
+* What the agent had to tell the customer was matched as substrings, τ²'s offline option.
+* Tokens are the relay's estimates (four characters a token, of the whole request), not a provider's counts.
+* The first five tasks of each benchmark ran before a row recorded its commit; theirs (`fec249f`) was added
+  afterwards from the check's prompt that their requests carry, whose wording changed in `eaab853`.
+* The answerers were told to read nothing but the relay's output. Several saved long requests to scratch files to
+  read them in parts, five τ² answerers under one shared name; each reports that it checked that a copy was its
+  own before relying on it, and every conversation matches its own case. The results are kept.
+* **Plan-mode steps ran with `strategy: direct`.** Neuronium's default for plan steps, `cot`, asks the model to
+  write its reasoning out before an `ANSWER:` line. At such a request the answering agent's provider stopped it
+  twice (once in the smoke run, once in the pilot), taking the request for one after its internal reasoning; those
+  tasks were run again from the start with `direct`, which sends a step's prompt as it is. Whether a provider's
+  API refuses such requests has not been checked; if one does, `direct` avoids them.
+
+## 8. What the benchmarks found
 
 Every item below is fixed on this branch, with a regression test that fails on the old code (see the CHANGELOG):
 
@@ -332,13 +467,15 @@ Every item below is fixed on this branch, with a regression test that fails on t
 10. The learner's gate took ten cases.
 
 One finding was not a bug: the walk found the second passage of a multi-hop question and ranked it too low.
-Links by name (section 1) came from it.
+Links by name (section 1) came from it. What the business pilots found is in section 7.
 
-## 8. Not measured yet, and what each needs
+## 9. Not measured yet, and what each needs
 
 | Benchmark | Measures | Needs |
 |---|---|---|
-| AppWorld, τ²-bench, BFCL v3 | tool use end to end, multi-turn function calling | an API model; AppWorld and τ²-bench their own environments |
+| AppWorld, BFCL v3 | tool use end to end, multi-turn function calling | an API model; AppWorld its own environment |
+| τ²-bench beyond the pilot | all 50 airline tasks, retail and telecom, numbers comparable with published ones | an API model as the agent; GPT-4.1 as the customer (an OpenAI key); a driver for the other two domains |
+| Business Bench beyond the pilot | the other 177 desk tasks, at the benchmark's own time limits | an API model, and a container for answer isolation |
 | WorkArena, TheAgentCompany, CRMArena-Pro | business workflows | an API model, their environments (a ServiceNow instance, a Docker company) |
 | LongMemEval, LoCoMo | long-term memory | an API model for the answers; LoCoMo's retrieval part could run offline next |
 | StreamBench, LifelongAgentBench | improvement over a stream of tasks: the learning loop | an API model and many runs |

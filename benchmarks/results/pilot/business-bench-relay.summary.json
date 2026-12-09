@@ -1,0 +1,41 @@
+{
+ "pilot": "business-bench-relay",
+ "environment": {
+  "neuronium": "0.2.0",
+  "commit": "4724eb1",
+  "python": "3.13.18",
+  "machine": "Linux x86_64",
+  "cpus": 4,
+  "date": "2026-12-09",
+  "passed_env": []
+ },
+ "timeout": 3600,
+ "tasks": 10,
+ "graded": 10,
+ "passed": 9,
+ "pass_rate": 0.9,
+ "checks_passed": 70,
+ "checks": 71,
+ "by_category": {
+  "bookkeeping": "4/4",
+  "drafting": "0/1",
+  "extraction": "3/3",
+  "reports": "2/2"
+ },
+ "model_calls": 88,
+ "input_tokens": 430846,
+ "output_tokens": 83282,
+ "tool_calls": 107,
+ "timed_out": 0,
+ "engines": {
+  "auto": 10
+ },
+ "modes": {
+  "plan": 9,
+  "loop": 1
+ },
+ "commits": {
+  "fec249f": 5,
+  "eaab853": 5
+ }
+}
