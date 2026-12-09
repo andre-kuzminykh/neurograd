@@ -1,8 +1,10 @@
-"""Long work: plans made in parts, answers cut off at the output limit, results too big for the next step."""
+"""Long work: plans made in parts, answers cut off at the output limit, results too big for the next step, a tool
+loop that runs until its budget, a long context given with the task."""
 from __future__ import annotations
 
 from neuronium import prompts
 from neuronium.models.base import ModelResponse
+from neuronium.tools.base import Tool, schema
 
 from scripts import NO_EXPLORE, first_line  # noqa: E402
 
@@ -170,3 +172,138 @@ def test_the_tool_loop_continues_a_final_answer_cut_off_at_the_limit(make_engine
     r = e.run("look it up", mode="loop")
     assert r.ok and r.text() == "The answer starts and ends."
     assert _calls(model, "loop")[1].messages[-1].content == prompts.CONTINUE
+
+
+# == the tool loop: no turn cap of its own, the budget stops it with room to answer ==========================
+
+ANSWER_NOW = "Give the best final answer now"
+
+
+def _reads(answer: str, call=lambda n: {"name": "fs_read", "arguments": {"path": f"f{n}.txt"}}):
+    """A tool loop that makes ``call(n)`` on its n-th turn until it is asked to answer, and then answers."""
+    turns = iter(range(1, 10_000))
+    return lambda req: answer if ANSWER_NOW in req.messages[-1].content else {"tool_calls": [call(next(turns))]}
+
+
+def _stop(e, run_id: str) -> dict:
+    """Why and after how many turns the run's tool loop stopped."""
+    [ev] = e.events.of_run(run_id, ("loop.turn_limit",))
+    return {k: ev["data"][k] for k in ("turns", "reason")}
+
+
+def test_the_tool_loop_goes_past_twelve_turns_until_the_work_is_done(make_engine) -> None:
+    """Regression: the tool loop stopped at twelve turns whatever budget was left — a task that needed fifteen
+    reads was answered at the turn limit with three files unread."""
+    reads = [{"tool_calls": [{"name": "fs_read", "arguments": {"path": f"f{i}.txt"}}]} for i in range(1, 16)]
+    e, model = make_engine({"loop": [*reads, "All fifteen parts read."], **DONE}, NO_EXPLORE)
+    for i in range(1, 16):
+        (e.workspace.project_root / f"f{i}.txt").write_text(f"part {i}")
+    r = e.run("Read the fifteen parts", mode="loop")
+    assert r.ok and r.text() == "All fifteen parts read." and not r.notes
+    assert len(_calls(model, "loop")) == 16 and not e.events.of_run(r.run_id, ("loop.turn_limit",))
+    assert [o["kind"] for o in e.runs.graph(r.run_id)["graph"]["ops"]].count("tool") == 15
+
+
+def test_a_tool_loop_that_spends_the_tool_budget_answers_from_what_it_has(make_engine) -> None:
+    """Regression: a loop that reached the run's operation budget raised in the middle of a call, and the run
+    failed with no answer after all that work. The loop stops before the turn it has no room for and answers,
+    saying what is unfinished; the note says why it stopped."""
+    e, model = make_engine({"loop": _reads("Parts 1-4 read; the rest is unfinished."), **DONE}, NO_EXPLORE)
+    r = e.run("Read every part", mode="loop", harness={"max_total_ops": 4})
+    assert r.ok and r.text() == "Parts 1-4 read; the rest is unfinished."
+    assert _stop(e, r.run_id) == {"turns": 4, "reason": "ops"}
+    assert r.notes == ["the tool loop stopped after 4 turns: the tool-call budget was spent; its answer says what "
+                       "is unfinished"]
+    last = _calls(model, "loop")[-1]
+    assert last.messages[-1].content.startswith("The run's budget of tool calls is spent.") and not last.tools
+
+
+def test_a_tool_call_the_budget_has_no_room_for_is_refused_in_words(make_engine) -> None:
+    """Calls made in one turn past the operation budget are refused one by one, as results the model reads; the
+    run is not failed by them."""
+    both = {"tool_calls": [{"name": "fs_read", "arguments": {"path": "a.txt"}},
+                           {"name": "fs_read", "arguments": {"path": "b.txt"}}]}
+    e, model = make_engine({"loop": [both, "Read a; b was not read."], **DONE}, NO_EXPLORE)
+    (e.workspace.project_root / "a.txt").write_text("alpha")
+    (e.workspace.project_root / "b.txt").write_text("beta")
+    r = e.run("Read a and b", mode="loop", harness={"max_total_ops": 1})
+    assert r.ok and r.text() == "Read a; b was not read." and _stop(e, r.run_id)["reason"] == "ops"
+    results = [m.content for m in _calls(model, "loop")[-1].messages if m.role == "tool"]
+    assert sorted(results) == ["ERROR: the run's budget of tool calls is spent; this call was not made", "alpha"]
+
+
+def test_a_tool_loop_that_only_repeats_one_call_is_stopped_and_answers(make_engine) -> None:
+    """With no turn cap a loop repeating one call would spend the whole budget: once a call repeats a third time
+    it is nudged, and on its third such turn it is asked for its answer."""
+    same = _reads("The notes say hello.", lambda n: {"name": "fs_read", "arguments": {"path": "notes.txt"}})
+    e, model = make_engine({"loop": same, **DONE}, NO_EXPLORE)
+    (e.workspace.project_root / "notes.txt").write_text("hello")
+    r = e.run("What do my notes say?", mode="loop")
+    assert r.ok and r.text() == "The notes say hello."
+    assert len(e.events.of_run(r.run_id, ("loop.stuck",))) == 3
+    assert _stop(e, r.run_id) == {"turns": 5, "reason": "stuck"}
+    assert r.notes == ["the tool loop stopped after 5 turns: it kept repeating the same call; its answer says what "
+                       "is unfinished"]
+
+
+def test_max_turns_still_caps_the_tool_loop_when_set(make_engine) -> None:
+    e, model = make_engine({"loop": _reads("Two parts read; the rest is unfinished."), **DONE}, NO_EXPLORE)
+    r = e.run("Read every part", mode="loop", harness={"max_turns": 2})
+    assert r.ok and r.text() == "Two parts read; the rest is unfinished."
+    assert _stop(e, r.run_id) == {"turns": 2, "reason": "turns"}
+    assert _calls(model, "loop")[-1].messages[-1].content.startswith("The turn limit is reached.")
+
+
+def test_the_tool_loop_keeps_model_calls_for_its_answer_and_the_check(make_engine) -> None:
+    """The loop stops while ``RESERVE_CALLS`` model calls are left, so the answer and the check after it are made
+    — not refused by the budget the loop spent."""
+    e, model = make_engine({"loop": _reads("What was read so far."), **DONE}, NO_EXPLORE)
+    r = e.run("Read every part", mode="loop", harness={"max_llm_calls": 8})
+    assert r.ok and r.text() == "What was read so far." and _stop(e, r.run_id)["reason"] == "llm_calls"
+    assert "verify" in model.purposes()
+
+
+# == the context given with a task: its start and its most recent end are kept ===============================
+
+def test_the_context_given_with_a_task_keeps_its_most_recent_end(make_engine) -> None:
+    """Regression: ``run(context=…)`` kept the first 12,000 characters of the context, so a conversation given with
+    the task lost its latest turns — the very ones the agent had to answer."""
+    talk = ("POLICY: refunds go to the original card.\n" + "".join(f"turn {i}: earlier talk\n" for i in range(1500))
+            + "LATEST: the customer asks to cancel order W123.")
+    e, model = make_engine({"loop": "Order W123 is cancelled.", **DONE}, NO_EXPLORE)
+    r = e.run("Answer the customer's latest message", mode="loop", context=talk)
+    assert r.ok and len(talk) > 30_000 and not r.notes
+    first = _calls(model, "loop")[0].messages[1].content
+    assert "POLICY: refunds" in first and first.endswith("LATEST: the customer asks to cancel order W123.\n")
+    assert "characters cut" not in first
+
+
+def test_a_context_over_its_budget_loses_its_middle_and_says_so(make_engine) -> None:
+    talk = "POLICY-START " + "x" * 10_000 + " LATEST-END"
+    e, model = make_engine({"loop": "Done.", **DONE}, NO_EXPLORE)
+    r = e.run("Answer the latest message", mode="loop", context=talk, harness={"context_tokens": 2000})
+    first = _calls(model, "loop")[0].messages[1].content
+    assert "POLICY-START" in first and "LATEST-END" in first and "characters cut" in first
+    assert r.notes == [f"the context given with the task had {len(talk)} characters; its middle was cut to fit "
+                       "4000 (the start and the most recent end kept)"]
+
+
+# == which tools the loop is shown ==========================================================================
+
+def test_a_small_tool_set_is_shown_whole_even_to_a_short_message(make_engine) -> None:
+    """Regression: the loop was shown the twelve tools whose words best matched the message; "yes, go ahead"
+    matches none, so a domain of fifteen tools lost three to the ranking — the one the next step needed among
+    them. A registry of up to ``tool_show_all`` tools is shown whole; a larger one keeps the ranked ``tool_top_k``."""
+    e, model = make_engine({"loop": "Done.", **DONE}, NO_EXPLORE)
+    for name in ("book_flight", "cancel_reservation", "update_baggage"):
+        e.tools.add(Tool(name, f"{name.replace('_', ' ')} for a customer", schema({"id": "string"}),
+                         lambda args, ctx: "ok"))
+
+    def shown() -> set[str]:
+        return {t.name for t in _calls(model, "loop")[-1].tools if t.name != "delegate" and "__" not in t.name}
+
+    e.run("yes, go ahead", mode="loop")
+    assert shown() == set(e.tools.names()) and len(shown()) == 24
+    e.run("yes, go ahead", mode="loop", harness={"tool_show_all": 0})
+    assert len(shown()) == 12
+

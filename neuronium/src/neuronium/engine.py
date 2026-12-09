@@ -53,7 +53,7 @@ from .tools.builtin import builtin_tools
 from .tools.http_api import api_tools
 from .tools.mcp import McpClient, mcp_loader
 from .tools.policy import Policy
-from .util import as_text, clip
+from .util import as_text, clip, head_tail
 from .workspace import DIRNAME, Workspace
 
 Approver = Callable[[dict[str, Any]], Any]
@@ -211,14 +211,19 @@ class Engine:
             else:
                 arm, arm_config = self.harness.choose(task_type)
         merged = {**self.workspace.config["harness"], **arm_config, **(harness or {})}
+        # the context given with the task (a conversation so far, a policy, a ticket) may fill two thirds of the
+        # context budget; a longer one loses its middle, never its start or its most recent end
+        limit = int(merged.get("context_tokens", 24000)) * 2
         if context:
-            merged.update({"_context": clip(context, 12000), "_context_title": "Context given with the task"})
+            merged.update({"_context": head_tail(context, limit), "_context_title": "Context given with the task"})
         if checklist:
             merged["_checklist"] = Checklist.coerce(checklist, source="person").to_dict()["items"]
         ctx = self.open_run(task, kind=kind, task_type=task_type, harness=merged, arm=arm, record=record, run_id=run_id)
         if trial is not None:
             self.experiments.record(trial[0], ctx.run_id, trial[1])
             ctx.emit("experiment.assigned", experiment=trial[0], arm=trial[1])
+        if context and len(context) > limit:
+            ctx.emit("context.clipped", chars=len(context), limit=limit)
         if context:
             found = scan(context)
             if found:  # content that addresses the agent: the run goes on, nothing is learned from it by itself

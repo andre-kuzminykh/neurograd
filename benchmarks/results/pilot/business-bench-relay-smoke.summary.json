@@ -1,0 +1,33 @@
+{
+ "pilot": "business-bench-relay-smoke",
+ "environment": {
+  "neuronium": "0.2.0",
+  "commit": "7c04d66+dirty",
+  "python": "3.13.18",
+  "machine": "Linux x86_64",
+  "cpus": 4,
+  "date": "2026-12-09",
+  "passed_env": []
+ },
+ "timeout": 7200,
+ "tasks": 3,
+ "graded": 3,
+ "passed": 2,
+ "pass_rate": 0.667,
+ "checks_passed": 21,
+ "checks": 22,
+ "by_category": {
+  "bookkeeping": "1/1",
+  "drafting": "0/1",
+  "reports": "1/1"
+ },
+ "model_calls": 18,
+ "input_tokens": 0,
+ "output_tokens": 0,
+ "tool_calls": 25,
+ "timed_out": 0,
+ "engines": {
+  "loop": 2,
+  "auto": 1
+ }
+}

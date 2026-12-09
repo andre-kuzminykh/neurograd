@@ -6,6 +6,10 @@ run in parallel, ``delegate`` spawns a sub-agent, matching skills appear as tool
 kept small: old tool outputs are elided by rule first, then the middle is summarized by a model only when
 it is still too long. The loop's trajectory is recorded as a realized graph, like a plan's, so learning and
 skill crystallization treat both modes the same way.
+
+The loop runs until the model answers or the run's budget (model calls, operations, time) is nearly spent; it
+then asks for the best answer from what it has, keeping ``RESERVE_CALLS`` model calls for that answer and the
+check after it. ``max_turns`` caps it further when set (0, the default: no cap of its own).
 """
 from __future__ import annotations
 
@@ -36,6 +40,14 @@ DELEGATE = ToolSpec(
 KEEP_RECENT_TOOL_RESULTS = 6
 ELIDE_ABOVE = 1500
 ELIDE_BATCH = 4  # old outputs are shortened four at a time: every rewrite of earlier text costs the prompt cache
+RESERVE_CALLS = 3  # model calls a loop keeps when it stops: its final answer and the check after it
+STOPPED = {"turns": "The turn limit is reached.", "llm_calls": "The run's budget of model calls is nearly spent.",
+           "ops": "The run's budget of tool calls is spent.", "seconds": "The run's time is nearly up.",
+           "stuck": "You keep repeating the same call."}
+WHY = {"turns": "its turn limit was reached", "llm_calls": "the model-call budget was nearly spent",
+       "ops": "the tool-call budget was spent", "seconds": "the time budget was nearly spent",
+       "stuck": "it kept repeating the same call"}
+STUCK_TURNS = 3  # turns that repeat a call a third time before the loop stops asking
 
 
 class ToolLoop:
@@ -46,14 +58,17 @@ class ToolLoop:
         e = self.agent.engine
         max_depth = int(ctx.h("max_depth", 1))
         tools = self.agent.tools_for(task, ctx)
+        allowed = self.agent.granted(ctx)  # a caller's exact grant: delegation only when named, no skills
+        delegate = ctx.depth < max_depth and (allowed is None or "delegate" in allowed)
         # the tools render first in a request: the stable ones lead, in name order, and what is chosen for this
         # task (delegation, matching skills) follows, so a provider's prompt cache keeps serving the prefix
         specs = [t.spec() for t in tools]
-        if ctx.depth < max_depth:
+        if delegate:
             specs.append(DELEGATE)
         skill_tools: dict[str, str] = {}
         skill_specs: list[ToolSpec] = []
-        for hit in e.skill_rag.search(task, k=4, exclude=ctx.skills, model=e.model_name()):
+        hits = e.skill_rag.search(task, k=4, exclude=ctx.skills, model=e.model_name()) if allowed is None else []
+        for hit in hits:
             sk = hit.skill  # the best seeds, and the skills the graph says they need or run with
             if hit.relevance >= 0.3 or hit.via == "graph":
                 name = f"skill__{sk.name}"[:64].replace("-", "_")
@@ -62,13 +77,15 @@ class ToolLoop:
                                             {"type": "object", "properties": {"task": {"type": "string"}},
                                              "required": ["task"]}))
         specs += sorted(skill_specs, key=lambda t: t.name)
-        messages = [Message("system", prompts.loop_system(ctx.depth, max_depth)),
+        messages = [Message("system", prompts.loop_system(ctx.depth, max_depth, delegate=delegate)),
                     Message("user", prompts.loop_task(task, context))]
         graph = SkillGraph([], [], "")
         states: dict[str, OpState] = {}
         seen: Counter[str] = Counter()
         prev: str | None = None
-        for _ in range(int(ctx.h("max_turns", 12))):
+        turns, cap, repeats = 0, int(ctx.h("max_turns", 0) or 0), 0
+        while not (why := self._stop_reason(ctx, turns, cap)):
+            turns += 1
             self._elide(messages, int(ctx.h("context_tokens", 24000)))
             self._compact(messages, ctx)
             resp = ctx.call("loop", messages=messages, tools=specs)
@@ -92,16 +109,36 @@ class ToolLoop:
                 stuck = stuck or seen[sig] >= 3
             if stuck:
                 ctx.emit("loop.stuck")
-                messages.append(Message("user", "You are repeating a call with the same arguments. Use the results "
-                                                "you already have, try a different approach, or give the final answer."))
-        ctx.emit("loop.turn_limit", turns=int(ctx.h("max_turns", 12)))
-        messages.append(Message("user", "The turn limit is reached. Give the best final answer now from what you "
-                                        "have, and say plainly what is unfinished."))
+                repeats += 1
+                if repeats >= STUCK_TURNS:  # no turn cap stops it now: a loop that only repeats itself answers
+                    why = "stuck"
+                    break
+                messages.append(Message("user", "You are repeating a call with the same arguments. Use the "
+                                                "results you already have, try a different approach, or give the "
+                                                "final answer."))
+        ctx.emit("loop.turn_limit", turns=turns, reason=why)
+        messages.append(Message("user", f"{STOPPED[why]} Give the best final answer now from what you have, and "
+                                        "say plainly what is unfinished."))
         resp = ctx.call("loop", messages=messages)
         return self._finish(graph, states, prev, ctx.continued("loop", messages, resp).strip(),
                             "answer at the turn limit")
 
     # -- helpers ---------------------------------------------------------------------------------------------
+    @staticmethod
+    def _stop_reason(ctx: "Ctx", turns: int, cap: int) -> str:
+        """Why the loop must stop before another turn ("" while it may go on): its own cap, or a budget with no
+        room left for a turn and the answer after it. Time keeps a tenth of the budget (at least 30 seconds)."""
+        if cap and turns >= cap:
+            return "turns"
+        left = ctx.budget.left()
+        if left["llm_calls"] <= RESERVE_CALLS:
+            return "llm_calls"
+        if left["ops"] <= 0:
+            return "ops"
+        if left["seconds"] < max(30.0, 0.1 * ctx.budget.max_seconds):
+            return "seconds"
+        return ""
+
     def _finish(self, graph: SkillGraph, states: dict[str, OpState], prev: str | None, text: str, name: str
                 ) -> Outcome:
         oid = f"t{len(graph.ops) + 1}"
@@ -122,7 +159,12 @@ class ToolLoop:
 
     def _call(self, call: ToolCall, ctx: "Ctx", skill_tools: dict[str, str]) -> tuple[str, bool]:
         e = self.agent.engine
-        ctx.budget.charge_op()
+        allowed = self.agent.granted(ctx)
+        if allowed is not None and call.name not in allowed:  # a name the model was not shown: not a way round
+            ctx.emit("tool.denied", tool=call.name, reason="not granted")
+            return f"ERROR: {call.name} is not one of the tools this run may use", False
+        if not ctx.budget.try_op():  # the run can still answer: the loop stops before its next turn
+            return "ERROR: the run's budget of tool calls is spent; this call was not made", False
         args = call.arguments if isinstance(call.arguments, dict) else {}
         try:
             if call.name == "delegate":

@@ -298,6 +298,45 @@ Found while making room for long work:
 * **A plan longer than `harness.max_ops` was sent back once and then dropped**: the task ran as one step. The
   planner is asked to plan it in parts.
 
+Found while running business benchmarks (Business Bench and τ²-bench):
+
+* **`fs_read` returned a workbook or a PDF as its bytes**: a 9 KB spreadsheet came back as 8,896 characters of zip
+  archive. It now returns the text of a workbook (each sheet as CSV, dates as dates, formulas as their last
+  calculated values), a Word document, a slide deck or a PDF (through pdfplumber or pypdf when one is installed;
+  without them it says so), and refuses any other binary file, naming what it is. A text file in a legacy encoding
+  is read as cp1252 instead of with replacement characters, and `fs_grep` skips binary files.
+* **The tool loop stopped after 12 turns, whatever budget was left**, so work that needed more steps was answered
+  half done. It now runs until the model answers or the run's budget is nearly spent, keeping three model calls
+  for the answer and its check; `harness.max_turns` caps it when set (0, the default, sets no cap of its own). A
+  loop that keeps repeating one call is stopped on its third such turn.
+* **A tool loop that reached the run's operation budget failed the run with no answer.** A call the budget has no
+  room for is refused in words, the loop answers from what it has, and `notes` says why it stopped.
+* **The context given with a task (`run(context=…)`) kept only its first 12,000 characters**, so a conversation
+  lost its latest turns, the ones to answer. It may now fill two thirds of `harness.context_tokens` (48,000
+  characters by default); a longer one loses its middle, and `notes` says so.
+* **The tool loop was shown only the twelve tools whose words best matched the message.** A short message ("yes, go
+  ahead") matches none, so the tool the next step needed could be left out. A registry of up to
+  `harness.tool_show_all` tools (24) is shown whole; a larger one is still ranked.
+* **A caller's exact grant of tools (`harness={"_tools": [...]}`) only chose what the model was shown.** A call
+  naming another registered tool ran, a plan could use one, `delegate` was offered, and a sub-agent it started was
+  offered every tool, `shell` included. The grant now holds for the whole run: a tool outside it is refused (in
+  the loop, in words the model reads; in a plan, at validation and when the step runs), `delegate` is offered only
+  when the grant names it, learned skills are not offered, and sub-agents and skill runs keep the grant (an agent
+  step's own tool list can narrow it, never widen it).
+* **The check of an answer saw only the task and the answer**: no policy, no conversation, no tool results. It
+  could not tell a figure a tool returned from an invented one, and it could fail a right answer that asks the
+  customer to confirm first, which a refinement then rewrote without the facts. The verifier and the refinement
+  now read what the answer rests on: the context given with the task (16,000 characters, its start and its most
+  recent end) and each step the run took with what it returned (8,000 characters, the most recent steps). A stated
+  fact or action the evidence does not support is an issue, and asking for a confirmation the context's rules
+  require is not. A check now costs the tokens of that evidence too.
+* **The loop's prompt told the model to call several read-only tools at once**, which contradicted a policy saying
+  one call at a time; it now yields to the instructions given. The `python` tool said it ran in an "isolated"
+  interpreter, which left unclear whether the files it writes persist; it says they do.
+* `tests/e2e/relay_llm.py`: `answer --call` waited for ever on a shell's open stdin; with calls, the text is read
+  only when stdin has something within a second. Tools are shown with their whole parameter schema (fields,
+  allowed values, what is required), as a model is sent them, not only their top-level names and types.
+
 ### Added
 
 * `tests/e2e/`: user journeys through the CLI, the HTTP API and the MCP server, run as subprocesses against a

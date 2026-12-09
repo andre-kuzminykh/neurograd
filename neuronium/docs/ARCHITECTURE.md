@@ -137,13 +137,19 @@ sequenceDiagram
     else loop mode
         A->>A: tool loop (delegate = sub-agent)
     end
-    A->>A: judge by the checklist (or, with none, verify) → refine once against what failed
+    A->>A: judge by the checklist (or, with none, verify, given the context and the steps) → refine once
     A->>L: record: case, skill stats, arm reward, a "counted" event
     A->>L: crystallize a verified new graph: a provisional skill, or the failed skill's next version
     E->>E: close the run, remember the episode in the data graph
     E-->>U: Result(run_id, status, output, score, skill, mode, issues, created_skill, checklist)
 ```
 
+* **The check.** The verifier (and the refinement after it) reads what the answer rests on. That is the context
+  given with the task (`EVIDENCE_CONTEXT`, 16,000 characters, its start and most recent end) and each step the run
+  took with what it returned (`EVIDENCE_STEPS`, 8,000 characters, the most recent steps, each result clipped to
+  1,500). Templates are not shown. A fact, figure or action the evidence does not support is an issue. A
+  confirmation the context's rules require before acting is not. The evidence leads the request, so across the
+  turns of a conversation its stable start is a cacheable prefix.
 * **Status.** A run ends `ok`, `failed` or `cancelled`. A run that used up its budget ends `failed`, and the
   error names the budget that was exhausted. `ok` says the run finished, not that its result is good: a finished
   run whose check scored it below 0.5 (`PASS_SCORE`) is not `passed`. Case memory and processes count it as a
@@ -566,7 +572,8 @@ An `agent` op is a sub-agent, and so is the `delegate` tool in loop mode. It get
   task is delegated, even when it shares every stem: "the founding year of X" under "the founder and the
   founding year of X";
 * `context`: curated text from the parent, shown under its own header;
-* `tools`: a grant that narrows the tool list;
+* `tools`: a grant that narrows the tool list. A child keeps its parent's grant, if the parent has one, and an
+  op's own list can only narrow it;
 * `role`: the model role to use;
 * `check`: a postcondition the child's result must satisfy. A failed check fails the op, so the parent can
   repair it;
@@ -597,7 +604,22 @@ benefits from depth 2 can learn it.
 * The transcript is kept small. Old tool outputs are elided by rule first, four at a time, or all at once when the
   transcript is over `harness.context_tokens`: each rewrite of earlier text costs the provider's prompt cache from
   that point on. Only if the transcript is still too long does a model summarize the middle (`loop.compacted`).
-* A call repeated three times with the same arguments is flagged as stuck (`loop.stuck`).
+* A call repeated three times with the same arguments is flagged as stuck (`loop.stuck`), and the model is told
+  so. On the third such turn the loop stops.
+* The loop has no turn cap of its own. It runs until the model answers or the run's budget is nearly spent: three
+  model calls are kept for the answer and its check, a tenth of the time (at least 30 seconds) for the answer. A
+  tool call the budget has no room for is refused in words. The loop then asks for the best answer from what it
+  has and what is unfinished (`loop.turn_limit` with the reason; the result's `notes` say it).
+  `harness.max_turns` caps it when set.
+* The tools offered are the whole registry when it has at most `harness.tool_show_all` tools (24), else the
+  `harness.tool_top_k` best matches for the task.
+* **A grant of tools is exact.** A caller's grant (`harness={"_tools": [...]}`) or a sub-agent's (an `agent` op's
+  `tools`) offers exactly those tools, plus the memory tools. `delegate` is offered only when the grant names it,
+  and no learned skill is offered. A call naming any other tool is refused in words the model reads
+  (`tool.denied`, `reason: not granted`). A plan is validated against the grant, and a step outside it fails when
+  it runs. Sub-agents and skill runs keep the grant.
+* The context given with the task may fill two thirds of `harness.context_tokens`; a longer one keeps its start and
+  its most recent end, and loses its middle (`context.clipped`).
 
 The loop's trajectory is saved as a realized graph, so verification, learning and crystallization treat both
 modes the same way.
@@ -1002,7 +1024,7 @@ stream.
 
 | Group | Types |
 |---|---|
-| runs | `run.start`, `run.end`, `run.crash`, `context`, `solve.mode`, `budget.exceeded` |
+| runs | `run.start`, `run.end`, `run.crash`, `context`, `context.clipped`, `solve.mode`, `budget.exceeded` |
 | the fast path | `fast.answered`, `fast.escalated` (`needs_plan`, `failed_check` or `empty`), `fast.skipped` (with the reason) |
 | planning | `plan`, `plan.invalid` (with `fallback` when the task then ran as one step, `part` for a later part), `plan.extended`, `plan.extend_failed`, `plan.unfinished`, `skill.selected`, `skill.skipped`, `skill.judged`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
 | the graph | `graph.start`, `graph.end`, `op.start`, `op.end`, `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed` |
@@ -1079,7 +1101,7 @@ stream.
 | `model` | `provider` (`offline`), `name`, `base_url`, `api_key_env`, `timeout` (120), `retries` (3), `json_mode` (true), `max_tokens` (2048), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
 | `roles` | `{role: {…}}`: any key of `model`, per role; a role on another provider inherits nothing (see [Models and roles](#models-and-roles)) |
 | `embeddings` | `provider` (`hashing`), `dim` (1024), `name`, `base_url`, `api_key_env`, `min_similarity` (0.2 for hashing, 0 for models) |
-| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (12), `parallel` (4), `tool_top_k` (12), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
+| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
 | `ingest` | `extract` (`auto`), `chunk_chars` (1200), `overlap` (150), `max_llm_chunks` (200), `max_file_bytes` (5 MB) |
 | `memory` | `episodes` (true), `rag_types` (`chunk`, `note`), `links` (true), `link_seeds` (5) |
 | `trace` | `full` (true), `max_chars` (20000) |

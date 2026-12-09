@@ -36,8 +36,8 @@ from ..skills.expr import REF, refs, render
 from ..skills.ir import Op, SkillGraph, needs_inputs
 from ..skills.library import Skill
 from ..skills.runtime import OpError, OpState, Outcome, Runtime, join_part
-from ..util import as_text, clip, head_tail, tokenize
-from .loop import ToolLoop
+from ..util import as_text, canonical_json, clip, head_tail, tokenize
+from .loop import WHY, ToolLoop
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..engine import Engine
@@ -173,7 +173,7 @@ class Agent:
 
         output, score, issues, verdict = outcome.output, None, [], None
         if outcome.status == "ok":
-            score, issues, output, verdict = self.accept(task, output, ctx, chosen)
+            score, issues, output, verdict = self.accept(task, output, ctx, chosen, self.evidence(outcome, ctx))
             if mode == "direct" and score is not None and score < PASS_SCORE:
                 # the one call was not good enough, even refined: the planner does the task after all
                 ctx.emit("fast.escalated", reason="failed_check", score=score)
@@ -183,7 +183,8 @@ class Agent:
                 e.runs.save_graph(ctx.run_id, outcome.realized())
                 output, score, issues, verdict = outcome.output, None, [], None
                 if outcome.status == "ok":
-                    score, issues, output, verdict = self.accept(task, output, ctx, chosen)
+                    score, issues, output, verdict = self.accept(task, output, ctx, chosen,
+                                                                 self.evidence(outcome, ctx))
         result = Result(ctx.run_id, outcome.status, output, score, task_type, chosen.name if chosen else None,
                         mode or "", outcome.error, issues, checklist=verdict, notes=self.notes(ctx))
         if ctx.record:
@@ -210,7 +211,8 @@ class Agent:
         Cut-off answers and shortened inputs count anywhere in the run's tree; plan notes count for this run."""
         e = self.engine
         run = e.runs.get(ctx.run_id) or {}
-        kinds = {"plan.invalid", "plan.extended", "plan.extend_failed", "output.truncated", "input.clipped"}
+        kinds = {"plan.invalid", "plan.extended", "plan.extend_failed", "output.truncated", "input.clipped",
+                 "loop.turn_limit", "context.clipped"}
         events = e.events.of_tree(ctx.run_id) if run.get("root_id") == ctx.run_id else e.events.of_run(ctx.run_id)
         events = [ev for ev in events if ev["type"] in kinds]
         out: list[str] = []
@@ -233,6 +235,14 @@ class Agent:
             elif ev["type"] == "output.truncated":
                 purpose = str(data.get("purpose") or "answer")
                 cut[purpose] = cut.get(purpose, 0) + 1
+            elif ev["type"] == "loop.turn_limit" and own:
+                n = int(data.get("turns") or 0)
+                out.append(f"the tool loop stopped after {n} turn{'s' if n != 1 else ''}: "
+                           f"{WHY.get(str(data.get('reason')), 'it reached a limit')}; its answer says what is "
+                           f"unfinished")
+            elif ev["type"] == "context.clipped" and own:
+                out.append(f"the context given with the task had {data.get('chars')} characters; its middle was cut "
+                           f"to fit {data.get('limit')} (the start and the most recent end kept)")
             elif ev["type"] == "input.clipped":
                 for ref, size in (data.get("refs") or {}).items():
                     clipped.append(f"{data.get('op') or ev.get('node') or 'a step'} read {{{{{ref}}}}} "
@@ -306,7 +316,7 @@ class Agent:
             return "off"
         if str(ctx.h("strategy", "cot")).lower() != "cot":
             return "strategy"
-        if ctx.harness.get("_tools"):
+        if ctx.harness.get("_tools") is not None:
             return "tools granted"
         if set(inputs) - {"task"}:
             return "inputs"
@@ -371,18 +381,39 @@ class Agent:
             parts.append("## Lessons learned (follow them where they apply)\n" + str(ctx.harness["_playbook"]))
         return "\n\n".join(parts)
 
+    def memory_tools(self) -> list[str]:
+        """The tools that read the engine's own memory and records, shown with any set of tools."""
+        e = self.engine
+        return (["memory_search", "memory_ask"] if e.has_memory() else []) + \
+            (["records_ask", "records_find", "records_get"] if e.has_records() else [])
+
+    def granted(self, ctx: "Ctx") -> set[str] | None:
+        """The tools a run may call when its caller granted an exact set (``_tools``): the set, and the memory
+        tools shown with it; None when nothing was granted. ``delegate`` is a tool here like any other: offered
+        under a grant only when named. A sub-agent's grant is never wider than its parent's (``run_child``)."""
+        grant = ctx.harness.get("_tools")
+        return None if grant is None else {str(n) for n in grant} | set(self.memory_tools())
+
+    def tool_names(self, ctx: "Ctx") -> list[str]:
+        """The tool names a plan of this run may use."""
+        allowed = self.granted(ctx)
+        return self.engine.tools.names() if allowed is None else sorted(allowed)
+
     def tools_for(self, task: str, ctx: "Ctx") -> list["Tool"]:
         """The tools a task may use, in name order: the same set gives the same bytes, so a prompt cache can
         serve them."""
         e = self.engine
-        memory = (["memory_search", "memory_ask"] if e.has_memory() else []) + \
-            (["records_ask", "records_find", "records_get"] if e.has_records() else [])
+        memory = self.memory_tools()
         grant = ctx.harness.get("_tools")
-        if grant:
+        if grant is not None:
             named = [t for t in (e.tools.get(str(n)) for n in grant) if t is not None]
             chosen = named + [t for t in (e.tools.get(n) for n in memory) if t is not None and t not in named]
         else:
-            chosen = e.tools.select(task, int(ctx.h("tool_top_k", 12)), include=memory)
+            # a set of up to tool_show_all tools is shown whole: a short message ("yes, go ahead") shares no word
+            # with the tool it needs, so ranking it could only drop that tool; larger sets keep the top tool_top_k
+            k = int(ctx.h("tool_top_k", 12))
+            total = len(e.tools.names())
+            chosen = e.tools.select(task, total if total <= int(ctx.h("tool_show_all", 24)) else k, include=memory)
         return sorted(chosen, key=lambda t: t.name)
 
     # == planning ===============================================================================================
@@ -414,7 +445,7 @@ class Agent:
                 continue
             previous = clip(prompts.as_json(data), 3000)
             graph = SkillGraph.from_plan(data)
-            problems = graph.validate(tools=e.tools.names(), skills=e.skills.names(), code=e.ops.names(),
+            problems = graph.validate(tools=self.tool_names(ctx), skills=e.skills.names(), code=e.ops.names(),
                                       can_delegate=ctx.depth < max_depth)
             if len(graph.ops) > max_ops:  # not an error of the task: a long task is planned in parts
                 problems.insert(0, prompts.plan_in_parts(f"{len(graph.ops)} steps in one answer; the limit is "
@@ -444,7 +475,7 @@ class Agent:
         user = prompts.plan_extend(task, tools=listed, context=str(ctx.harness.get("_plan_context") or ""),
                                    done=self.progress(graph, states, ctx), remaining=graph.remaining or "(not said)",
                                    next_id=next_step(graph), max_ops=max_ops, part=part)
-        known = dict(tools=e.tools.names(), skills=e.skills.names(), code=e.ops.names(),
+        known = dict(tools=self.tool_names(ctx), skills=e.skills.names(), code=e.ops.names(),
                      can_delegate=ctx.depth < max_depth)
         problems: list[str] = []
         previous = ""
@@ -511,6 +542,10 @@ class Agent:
                                          int(ctx.h("k", 3)), system=self.system(ctx))
             return answer
         if op.kind == "tool":
+            allowed = self.granted(ctx)
+            if allowed is not None and op.tool not in allowed:
+                ctx.emit("tool.denied", tool=op.tool, reason="not granted")
+                raise OpError(f"{op.tool} is not one of the tools this run may use")
             args = render(op.args, env)
             res = e.tools.call(op.tool, args if isinstance(args, dict) else {}, ctx=ctx, approver=e.approver)
             if not res.ok:
@@ -577,10 +612,11 @@ class Agent:
                   check: str = "", mode: str | None = None, skill_doc: str = "") -> Result:
         """Spawn a sub-agent one level deeper: its own run, context, tool grant and postcondition."""
         e = self.engine
-        harness = inherited(ctx.harness)
+        harness = inherited(ctx.harness)  # the parent's grant of tools, if it has one
         harness.update({"_context": context, "_check": check, "_skill_doc": skill_doc})
-        if isinstance(tools, list) and tools:
-            harness["_tools"] = [str(t) for t in tools]
+        if isinstance(tools, list) and tools:  # a step may narrow its parent's grant, never widen it
+            parent = harness.get("_tools")
+            harness["_tools"] = [str(t) for t in tools if parent is None or str(t) in {str(p) for p in parent}]
         if role:
             harness["_role"] = str(role)
         child = e.open_run(task, kind="agent", parent=ctx, depth=ctx.depth + 1, harness=harness)
@@ -639,7 +675,7 @@ class Agent:
         data = ctx.ask_json("repair", system, user)
         action = str(data.get("action") or "").lower()
         why = str(data.get("why") or "")
-        known = dict(tools=e.tools.names(), skills=e.skills.names(), code=e.ops.names(),
+        known = dict(tools=self.tool_names(ctx), skills=e.skills.names(), code=e.ops.names(),
                      can_delegate=ctx.depth < int(ctx.h("max_depth", 1)))
         if action == "retry":
             return {"action": "retry", "why": why}
@@ -663,22 +699,54 @@ class Agent:
         return None
 
     # == verification ===========================================================================================
-    def accept(self, task: str, output: Any, ctx: "Ctx", chosen: Skill | None
+    def accept(self, task: str, output: Any, ctx: "Ctx", chosen: Skill | None, evidence: str = ""
                ) -> tuple[float | None, list[str], Any, dict[str, Any] | None]:
         """Judge a finished result: by its checklist, item by item, or, with none, by the verifier; either one
-        refines it once against what failed (score, issues, output, checklist verdict)."""
+        refines it once against what failed (score, issues, output, checklist verdict). ``evidence``: what the
+        result rests on (``evidence``), which the verifier judges it by and a refinement is written from."""
         given = bool(ctx.harness.get("_checklist"))
         cl = self.engine.checker.gather(task, ctx, skill=chosen) if given or ctx.h("verify", True) else None
         if cl is not None and cl.items:  # a checklist decides, item by item, instead of one holistic grade
-            return self.accept_check(task, output, cl, ctx)
+            return self.accept_check(task, output, cl, ctx, evidence)
         if ctx.h("verify", True) and not ctx.offline("verify"):
-            score, issues, output = self.verify(task, output, ctx, checks=str(ctx.harness.get("_check") or ""))
+            score, issues, output = self.verify(task, output, ctx, checks=str(ctx.harness.get("_check") or ""),
+                                                evidence=evidence)
             return score, issues, output, None
         return None, [], output, None
 
-    def verify(self, task: str, output: Any, ctx: "Ctx", *, checks: str = "") -> tuple[float | None, list[str], Any]:
+    def evidence(self, outcome: Outcome, ctx: "Ctx") -> str:
+        """What a run's answer rests on, for its check: the context given with the task (its start and its most
+        recent end, when long) and each step the run took with what it returned (the most recent, when many).
+        Regression: the verifier saw only the task and the answer, so it could not tell a figure a tool returned
+        from an invented one, and it failed answers that rightly asked the person to confirm first."""
+        parts = []
+        given = str(ctx.harness.get("_context") or "").strip()
+        if given:
+            parts.append("## Context given with the task\n" + head_tail(given, EVIDENCE_CONTEXT))
+        lines = []
+        for op in outcome.graph.ops:
+            st = outcome.states.get(op.id)
+            if op.id == outcome.graph.output or st is None or st.status not in ("done", "failed"):
+                continue  # the answer itself is shown as the result
+            got = as_text(st.output) if st.status == "done" else f"FAILED: {st.error}"
+            lines.append(f"- {step_line(op)} → {head_tail(got.strip(), EVIDENCE_STEP)}")
+        kept: list[str] = []
+        used = 0
+        for line in reversed(lines):
+            if kept and used + len(line) > EVIDENCE_STEPS:
+                break
+            kept.append(line)
+            used += len(line) + 1
+        if lines:
+            skipped = len(lines) - len(kept)
+            parts.append("## Steps the run took, with what they returned (oldest first)\n"
+                         + (f"({skipped} earlier steps not shown)\n" if skipped else "") + "\n".join(kept[::-1]))
+        return "\n\n".join(parts)
+
+    def verify(self, task: str, output: Any, ctx: "Ctx", *, checks: str = "", evidence: str = ""
+               ) -> tuple[float | None, list[str], Any]:
         try:
-            v = ctx.ask_json("verify", *prompts.verify(task, clip(as_text(output), 12000), checks))
+            v = ctx.ask_json("verify", *prompts.verify(task, clip(as_text(output), 12000), checks, evidence))
         except ValueError:
             ctx.emit("verify", passed=None, error="the verifier did not answer in JSON")
             return None, [], output
@@ -686,9 +754,9 @@ class Agent:
         ctx.emit("verify", passed=passed, score=score, issues=issues[:4])
         if not passed and issues and ctx.h("refine", True):
             improved = ctx.text("refine", self.system(ctx),
-                                prompts.refine(task, as_text(output), "\n".join(f"- {i}" for i in issues)))
+                                prompts.refine(task, as_text(output), "\n".join(f"- {i}" for i in issues), evidence))
             try:
-                v2 = ctx.ask_json("verify", *prompts.verify(task, clip(improved, 12000), checks))
+                v2 = ctx.ask_json("verify", *prompts.verify(task, clip(improved, 12000), checks, evidence))
             except ValueError:
                 v2 = {}
             passed2, score2, issues2 = _verdict(v2)
@@ -697,7 +765,7 @@ class Agent:
                 output, score, issues = improved, score2, issues2
         return score, issues, output
 
-    def accept_check(self, task: str, output: Any, cl: Checklist, ctx: "Ctx"
+    def accept_check(self, task: str, output: Any, cl: Checklist, ctx: "Ctx", evidence: str = ""
                      ) -> tuple[float | None, list[str], Any, dict[str, Any]]:
         """Judge a result by its checklist; when items fail, refine it once against exactly those items and keep
         the refined result only if it is better and loses no must that passed (score, issues, output, verdict)."""
@@ -708,7 +776,8 @@ class Agent:
             issues = issues_of(summary)
             if issues:
                 improved = ctx.text("refine", self.system(ctx),
-                                    prompts.refine(task, as_text(output), "\n".join(f"- {i}" for i in issues)))
+                                    prompts.refine(task, as_text(output), "\n".join(f"- {i}" for i in issues),
+                                                   evidence))
                 second = checker.evaluate(cl, task, improved, ctx)
                 kept = better(second, summary)
                 ctx.emit("checklist.refined", kept=kept, before=render_check(summary, texts=False),
@@ -819,7 +888,23 @@ def escalates(text: str) -> bool:
     return prompts.NEEDS_PLAN in (text or "").upper() and not re.search(r"ANSWER\s*:", text or "", re.I)
 
 
-INHERITED = ("_artifacts",)  # private settings a sub-run keeps: a gate's trial covers the whole tree
+# what a check of an answer reads of what the answer rests on, in characters: the context given with the task, the
+# run's steps with their results (the most recent kept), and one step's result
+EVIDENCE_CONTEXT, EVIDENCE_STEPS, EVIDENCE_STEP = 16000, 8000, 1500
+
+# private settings a sub-run keeps: a gate's trial covers the whole tree, and so does a caller's grant of tools
+INHERITED = ("_artifacts", "_tools")
+
+
+def step_line(op: Op) -> str:
+    """A step as a check of the answer reads it: what ran, and its arguments when they hold no template (a
+    template is not what the step was given, and the step's result follows anyway)."""
+    what = {"tool": op.tool, "skill": f"skill {op.skill}", "code": f"code {op.code}", "agent": "sub-agent"}.get(
+        op.kind) or op.kind
+    named = f" ({op.name})" if op.name and op.name != op.tool else ""
+    args = op.args if op.kind in ("tool", "code") else op.inputs if op.kind == "skill" else None
+    shown = canonical_json(args) if args else ""
+    return f"{op.id} {what}{named}" + (f" {clip(shown, 300)}" if shown and not REF.search(shown) else "")
 
 
 def inherited(harness: dict[str, Any]) -> dict[str, Any]:

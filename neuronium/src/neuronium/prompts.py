@@ -166,12 +166,19 @@ def direct(task: str, context: str) -> tuple[str, str]:
 
 # --- verification and refinement -------------------------------------------------------------------------
 
-def verify(task: str, output: str, checks: str = "") -> tuple[str, str]:
+def verify(task: str, output: str, checks: str = "", evidence: str = "") -> tuple[str, str]:
+    """The check of a result, given what it rests on (``evidence``: the context given with the task and the steps
+    the run took, with what they returned). The evidence leads the request, so the part that stays the same from
+    one turn of a conversation to the next is a prefix a provider's prompt cache can serve."""
     system = BASE + (
-        "\n\nYou are the VERIFIER. Judge strictly whether the result fully accomplishes the task. Return ONLY "
-        "JSON: {\"pass\": true|false, \"score\": 0.0-1.0, \"issues\": [\"concrete problem\", ...]}."
+        "\n\nYou are the VERIFIER. Judge strictly whether the result fully accomplishes the task. Where the context "
+        "given with the task and the steps the run took are shown, judge the result by them: a fact, figure or action "
+        "the result states that they do not support is an issue; where the context's rules require asking the "
+        "person first (a confirmation, a missing detail), a result that asks for it is right, not incomplete. Return "
+        "ONLY JSON: {\"pass\": true|false, \"score\": 0.0-1.0, \"issues\": [\"concrete problem\", ...]}."
     )
-    user = f"Task:\n{task}\n\nResult:\n{output}\n" + _block("Acceptance checks", checks)
+    lead = f"{evidence.strip()}\n\n" if evidence.strip() else ""
+    user = lead + f"Task:\n{task}\n\nResult:\n{output}\n" + _block("Acceptance checks", checks)
     return system, user
 
 
@@ -211,9 +218,14 @@ def skill_fit(task: str, name: str, description: str, doc: str, examples: str) -
                     + _block("How it works", doc) + _block("Tasks it solved", examples))
 
 
-def refine(task: str, output: str, issues: str) -> str:
-    return (f"Improve the result so that it fully accomplishes the task and fixes every issue.\n\nTask:\n{task}\n\n"
-            f"Current result:\n{output}\n\nIssues:\n{issues}\n\nReturn only the improved result.")
+def refine(task: str, output: str, issues: str, evidence: str = "") -> str:
+    """A result rewritten against the issues its check found, from the same ``evidence`` the check saw."""
+    head = "Improve the result so that it fully accomplishes the task and fixes every issue."
+    if evidence.strip():
+        head += (" Change only the text: no tool is called now, so state no fact or action that the context and the "
+                 f"steps below do not show.\n\n{evidence.strip()}")
+    return (f"{head}\n\nTask:\n{task}\n\nCurrent result:\n{output}\n\nIssues:\n{issues}\n\n"
+            "Return only the improved result.")
 
 
 # --- the reasoning graph (thoughts inside one llm operation) ---------------------------------------------
@@ -370,13 +382,15 @@ def distill(task: str, graph: str, output: str) -> tuple[str, str]:
 
 # --- the tool loop -------------------------------------------------------------------------------------------
 
-def loop_system(depth: int, max_depth: int) -> str:
-    """The tool loop's system prompt: the same for every task at a depth, so it stays a cacheable prefix."""
-    deleg = ("You may call 'delegate' to hand a self-contained sub-task to a new sub-agent with its own context."
-             if depth < max_depth else "Delegation is not available at this depth.")
+def loop_system(depth: int, max_depth: int, delegate: bool | None = None) -> str:
+    """The tool loop's system prompt: the same for every task at a depth, so it stays a cacheable prefix.
+    ``delegate`` False: delegation is not offered (a caller's grant of tools did not name it)."""
+    delegate = depth < max_depth if delegate is None else delegate
+    deleg = ("You may call 'delegate' to hand a self-contained sub-task to a new sub-agent with its own context. "
+             if delegate else "Delegation is not available at this depth. " if depth >= max_depth else "")
     return (BASE + "\n\nYou work on the task by calling tools in a loop until it is done. Call several read-only "
-            f"tools at once when they are independent. {deleg} When the task is complete, reply with the final "
-            "answer and no tool calls.")
+            f"tools at once when they are independent, unless your instructions ask for one call at a time. {deleg}"
+            "When the task is complete, reply with the final answer and no tool calls.")
 
 
 def loop_task(task: str, context: str) -> str:

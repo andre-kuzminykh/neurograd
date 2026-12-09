@@ -181,6 +181,13 @@ class Printer:
             n = int(d.get("parts") or 1)
             left = f": still to do: {_one_line(d.get('remaining'), 100)}" if d.get("remaining") else ""
             self.write(s.red(f"{g('fail')} plan not finished after {n} part{'s' if n != 1 else ''}{left}"), level)
+        elif t == "loop.turn_limit":
+            from .agent.loop import WHY
+
+            n = int(d.get("turns") or 0)
+            self.write(s.yellow(f"{g('warn')} tool loop stopped after {n} turn{'s' if n != 1 else ''}: "
+                                f"{WHY.get(str(d.get('reason')), 'it reached a limit')} — answering from what it "
+                                f"has"), level)
         elif t == "output.retried":
             self.write(s.yellow(f"{g('repair')} {d.get('purpose')}: cut off at {d.get('max_tokens')} tokens, "
                                 f"asking again with {d.get('retry')}"), level)

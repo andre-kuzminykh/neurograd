@@ -18,6 +18,7 @@ from typing import Any
 
 from ..util import clip, head_tail
 from .base import Tool, ToolCtx, ToolError, schema
+from .documents import decode_text, is_binary, kind_of, read_document
 
 SKIP_DIRS = {".git", ".neuronium", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache",
              ".pytest_cache", "dist", "build"}
@@ -33,10 +34,19 @@ def confine(root: Path, path: str) -> Path:
 
 
 def fs_read(args: dict[str, Any], t: ToolCtx) -> str:
+    """A file as text: a text file in its encoding, or the text of a workbook, document, slide deck or PDF
+    (``documents``). Any other binary file is refused with what it is, rather than read as noise."""
     path = confine(t.root, args["path"])
     if not path.is_file():
         raise ToolError(f"no such file: {args['path']}")
-    text = path.read_text(encoding="utf-8", errors="replace")
+    text = read_document(path)
+    if text is None:
+        data = path.read_bytes()
+        if is_binary(data[:8192]):
+            raise ToolError(f"{args['path']} is {kind_of(data[:8])} ({len(data)} bytes), not text; fs_read reads "
+                            "text, workbooks (xlsx), documents (docx), slides (pptx) and PDFs: open this one with "
+                            "the python tool")
+        text = decode_text(data)
     lines = text.splitlines()
     start = max(1, int(args.get("offset") or 1))
     limit = int(args.get("limit") or 2000)
@@ -92,7 +102,10 @@ def fs_grep(args: dict[str, Any], t: ToolCtx) -> str:
         try:
             if f.stat().st_size > 2_000_000:
                 continue
-            for n, line in enumerate(f.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+            data = f.read_bytes()
+            if is_binary(data[:8192]):  # a workbook, a PDF or an image: its bytes would match as noise
+                continue
+            for n, line in enumerate(decode_text(data).splitlines(), 1):
                 if rx.search(line):
                     hits.append(f"{f.relative_to(t.root.resolve())}:{n}: {clip(line.strip(), 200)}")
                     if len(hits) >= int(args.get("limit") or 60):
@@ -178,7 +191,8 @@ def shell(args: dict[str, Any], t: ToolCtx) -> str:
 
 
 def python_run(args: dict[str, Any], t: ToolCtx) -> str:
-    """Run Python code in a separate, isolated interpreter in the project folder."""
+    """Run Python code in a new interpreter (``-I``: no environment, user site or current folder on its path), in
+    the project folder: files it writes stay there."""
     import sys
 
     timeout = min(600, int(args.get("timeout") or 60))
@@ -193,11 +207,12 @@ def python_run(args: dict[str, Any], t: ToolCtx) -> str:
 
 def builtin_tools() -> list[Tool]:
     return [
-        Tool("fs_read", "Read a text file of the project (optionally from a line offset).",
+        Tool("fs_read", "Read a file of the project as text, optionally from a line offset: a text file, or the "
+                        "text of a workbook (xlsx: each sheet as CSV), a document (docx), slides (pptx) or a PDF.",
              schema({"path": "string", "offset": "integer", "limit": "integer"}, ["path"]), fs_read, "read"),
         Tool("fs_list", "List files and folders of the project; pattern is a glob, recursive walks sub-folders.",
              schema({"path": "string", "pattern": "string", "recursive": "boolean"}), fs_list, "read"),
-        Tool("fs_grep", "Search the project's files for a regular expression; returns file:line matches.",
+        Tool("fs_grep", "Search the project's text files for a regular expression; returns file:line matches.",
              schema({"pattern": "string", "path": "string", "glob": "string", "limit": "integer"}, ["pattern"]),
              fs_grep, "read"),
         Tool("fs_write", "Write (or append to) a text file in the project.",
@@ -209,6 +224,7 @@ def builtin_tools() -> list[Tool]:
              schema({"url": "string", "max_chars": "integer"}, ["url"]), http_get, "network"),
         Tool("shell", "Run a shell command in the project folder and return its exit code and output.",
              schema({"command": "string", "timeout": "number"}, ["command"]), shell, "exec"),
-        Tool("python", "Run Python code in an isolated interpreter in the project folder; print what you need.",
+        Tool("python", "Run Python code in a new interpreter in the project folder and return what it prints; files "
+                       "it writes stay in the project.",
              schema({"code": "string", "timeout": "number"}, ["code"]), python_run, "exec"),
     ]

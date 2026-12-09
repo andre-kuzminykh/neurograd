@@ -32,13 +32,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "harness": {
         "engine": "auto", "strategy": "cot", "k": 3, "verify": True, "max_depth": 1, "max_ops": 12,
         "max_total_ops": 60, "max_llm_calls": 80, "max_seconds": 900, "max_replans": 1,
-        "max_edits": 3, "max_turns": 12, "parallel": 4, "tool_top_k": 12, "use_memory": True,
-        "use_cases": True, "use_playbook": True, "skill_threshold": 0.55, "context_tokens": 24000,
+        "max_edits": 3, "max_turns": 0, "parallel": 4, "tool_top_k": 12, "tool_show_all": 24,
+        "use_memory": True, "use_cases": True, "use_playbook": True, "skill_threshold": 0.55, "context_tokens": 24000,
         "max_foreach": 20, "refine": True,
         # a task longer than one plan is planned in parts of at most max_ops steps, max_windows parts at most
         # (the budget above still caps the whole run); an answer cut off at the output limit is continued
         # max_continues times (text) or asked once more with twice the limit, up to max_tokens_cap (JSON);
-        # a value one step reads whole is shortened to input_chars characters, head and tail kept (0: never)
+        # a value one step reads whole is shortened to input_chars characters, head and tail kept (0: never);
+        # the tool loop has no turn cap unless max_turns sets one: the budget above stops it, with room to answer
         "max_windows": 10, "max_continues": 2, "max_tokens_cap": 8192, "input_chars": 48000,
         # a task that needs no tools is answered in one call (the responder hands it to the planner otherwise)
         "fast_path": True,

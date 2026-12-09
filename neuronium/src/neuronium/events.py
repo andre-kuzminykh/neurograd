@@ -197,6 +197,22 @@ class Budget:
                 raise BudgetExceeded(f"operation budget of {self.max_ops} operations used up")
         self._check_time()
 
+    def try_op(self) -> bool:
+        """Charge one operation if there is room for it; False, charging nothing, when there is none. A caller
+        that can still answer without the operation (the tool loop) stops in words instead of failing the run.
+        Time and cancellation raise as for any operation."""
+        self._check_time()
+        with self._lock:
+            if self.ops >= self.max_ops:
+                return False
+            self.ops += 1
+            return True
+
+    def left(self) -> dict[str, float]:
+        """What the tree may still spend: model calls, operations and seconds."""
+        return {"llm_calls": self.max_llm_calls - self.llm_calls, "ops": self.max_ops - self.ops,
+                "seconds": self.max_seconds - (time.monotonic() - self.started)}
+
     def _check_time(self) -> None:
         if self.cancelled:
             raise BudgetExceeded(self.cancelled)

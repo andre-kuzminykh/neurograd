@@ -21,7 +21,8 @@ contracts and are never imported: [Syntropy](../syntropy/) learns from people's 
   a method arrives with what it needs.
 * **Dynamic and static.** For a new task the agent selects a skill or plans a graph, repairs and re-plans it as
   it runs, or works in a tool loop. A long task is planned in parts: each part is planned from what the parts
-  before it produced. A **static process** runs one pinned skill version without repairs; a new version runs in
+  before it produced. A tool loop runs until the work is done or the budget is nearly spent, and then answers
+  with what is unfinished. A **static process** runs one pinned skill version without repairs; a new version runs in
   shadow on the same inputs and goes live only with a person's approval.
 * **Done means a checklist.** Items are *must* or *want*, verdicts *yes*, *no* or *unknown*, judged one question
   at a time. Unknown is never yes. `redo` makes one more attempt with your note, `auto` improves until the target

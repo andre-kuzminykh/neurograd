@@ -88,12 +88,20 @@ def render(req: dict[str, Any], folder: Path | str = "Q") -> str:
         out += [head, t.get("text") or ""]
     if req["tools"]:
         out.append("--- tools you may call (answer with --call NAME 'JSON-ARGS', repeatable; text optional) ---")
-        for spec in req["tools"]:
+        for spec in req["tools"]:  # the whole schema, as a model is sent it: fields, allowed values, required
             params = (spec.get("parameters") or {}).get("properties") or {}
             args = ", ".join(f"{k}: {(v or {}).get('type', 'any')}" for k, v in params.items())
             out.append(f"- {spec['name']}({args}) — {spec.get('description', '')}")
+            if _nested(spec.get("parameters") or {}):
+                out.append("  parameters: " + json.dumps(spec["parameters"], ensure_ascii=False))
     out.append(f"=== answer: python tests/e2e/relay_llm.py answer {folder} {req['id']} <<'EOF' ... EOF ===")
     return "\n".join(out)
+
+
+def _nested(schema: dict[str, Any]) -> bool:
+    """Whether a parameter schema says more than its top-level names and types (descriptions, items, enums)."""
+    props = (schema.get("properties") or {}).values()
+    return any(set(v or {}) - {"type"} for v in props) or bool(schema.get("required"))
 
 
 def pending(folder: Path) -> list[dict[str, Any]]:
@@ -176,6 +184,20 @@ def cmd_next(a: argparse.Namespace) -> int:
         time.sleep(0.3)
 
 
+def piped_text(optional: bool) -> str:
+    """stdin's text. With tool calls the text is optional: it is read only when stdin has something to read
+    within a second (a here-document, a pipe, /dev/null), so an answer of calls alone, run from a shell whose
+    stdin stays open, does not wait for ever (it did, in the business benchmarks' pilots)."""
+    if not optional:
+        return sys.stdin.read()
+    if sys.stdin.isatty():
+        return ""
+    import select
+
+    ready, _, _ = select.select([sys.stdin], [], [], 1.0)
+    return sys.stdin.read() if ready else ""
+
+
 def cmd_answer(a: argparse.Namespace) -> int:
     folder = Path(a.folder)
     if not (folder / f"{a.id}.request.json").exists():
@@ -188,7 +210,7 @@ def cmd_answer(a: argparse.Namespace) -> int:
         except json.JSONDecodeError as exc:
             print(f"--call {name}: arguments are not JSON ({exc})", file=sys.stderr)
             return 2
-    text = "" if (calls and sys.stdin.isatty()) else sys.stdin.read()
+    text = piped_text(bool(calls))
     write(folder / f"{a.id}.answer.json", json.dumps({"text": text.strip("\n"), "tool_calls": calls,
                                                      "answered": time.time()}, ensure_ascii=False, indent=1))
     print(f"answered {a.id}")

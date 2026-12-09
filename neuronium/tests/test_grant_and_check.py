@@ -1,0 +1,148 @@
+"""Neuronium behind a service, as the business benchmarks run it (τ²-bench's customer service, Business Bench's desk
+work): a caller's exact grant of tools holds for every part of the run, and the check of an answer sees what the
+answer rests on — the context given with the task and what the run's steps returned."""
+from __future__ import annotations
+
+from neuronium import prompts
+from neuronium.skills.ir import SkillGraph
+from neuronium.tools.base import Tool, schema
+
+from scripts import NO_EXPLORE  # noqa: E402
+
+PASS = {"pass": True, "score": 0.9, "issues": []}
+
+
+def _loop_calls(model):
+    return [c for c in model.calls if c.purpose == "loop"]
+
+
+def _lookup(e, log: list[str]) -> None:
+    """A service's own tool, the one the caller grants."""
+    e.tools.add(Tool("lookup", "Look up a customer by id.", schema({"id": "string"}, ["id"]),
+                     lambda args, _ctx: log.append(args["id"]) or f"customer {args['id']}: Ann, gold tier",
+                     "read", source="service"))
+
+
+# --- the grant -------------------------------------------------------------------------------------------------
+
+
+def test_a_run_given_an_exact_set_of_tools_offers_only_those(make_engine) -> None:
+    """Regression (τ²-bench): a run granted the airline's tools was also offered ``delegate`` (and the prompt said
+    it could delegate), which the caller never granted."""
+    e, model = make_engine({"loop": "Hello Ann.", "verify": PASS}, NO_EXPLORE)
+    _lookup(e, [])
+    r = e.run("greet the customer", mode="loop", harness={"_tools": ["lookup"]})
+    assert r.ok
+    [call] = _loop_calls(model)
+    assert [t.name for t in call.tools] == ["lookup"]
+    assert "delegate" not in call.messages[0].content
+    e2, model2 = make_engine({"loop": "Hello.", "verify": PASS}, NO_EXPLORE)
+    _lookup(e2, [])
+    e2.run("greet the customer", mode="loop", harness={"_tools": ["lookup", "delegate"]})
+    assert [t.name for t in _loop_calls(model2)[0].tools] == ["lookup", "delegate"]  # granted by name: offered
+
+
+def test_a_tool_outside_the_grant_is_refused_even_when_the_model_names_it(make_engine) -> None:
+    """Regression: the grant only chose what the model was shown; a call naming another registered tool (here
+    ``fs_write``) ran."""
+    write = {"tool_calls": [{"name": "fs_write", "arguments": {"path": "x.txt", "content": "pwned"}}]}
+    e, model = make_engine({"loop": [write, "I could not write it."], "verify": PASS}, NO_EXPLORE)
+    e.approver = lambda request: True
+    _lookup(e, [])
+    r = e.run("note the customer's request", mode="loop", harness={"_tools": ["lookup"]})
+    assert r.ok and not (e.workspace.project_root / "x.txt").exists()
+    refused = _loop_calls(model)[1].messages[-1].content
+    assert refused == "ERROR: fs_write is not one of the tools this run may use"
+    [denied] = e.events.of_run(r.run_id, ("tool.denied",))
+    assert denied["data"]["tool"] == "fs_write" and denied["data"]["reason"] == "not granted"
+
+
+def test_a_plan_under_a_grant_may_use_only_the_granted_tools(make_engine) -> None:
+    """Regression: plans were checked against every registered tool, so a planned step could call one the caller
+    had not granted. The planner is told, and a step that still names one is refused when it runs."""
+    bad = {"steps": [{"id": "s1", "kind": "tool", "tool": "fs_list", "args": {"path": "."}}], "output": "s1"}
+    good = {"steps": [{"id": "s1", "kind": "tool", "tool": "lookup", "args": {"id": "c7"}}], "output": "s1"}
+    log: list[str] = []
+    e, model = make_engine({"plan": [bad, good], "verify": PASS}, NO_EXPLORE)
+    _lookup(e, log)
+    r = e.run("find customer c7", mode="plan", harness={"_tools": ["lookup"]})
+    assert r.ok and r.text() == "customer c7: Ann, gold tier" and log == ["c7"]
+    retry = [c for c in model.calls if c.purpose == "plan"][1].messages[-1].content
+    assert "unknown tool 'fs_list'" in retry
+    e2, _ = make_engine({"repair": "not json", "verify": PASS}, NO_EXPLORE)  # a graph given as it is: no planner
+    r2 = e2.run("list the files", graph=SkillGraph.from_plan(bad), harness={"_tools": ["lookup"]})
+    assert r2.status == "failed" and "fs_list is not one of the tools this run may use" in r2.error
+
+
+def test_a_sub_agent_keeps_its_parents_grant(make_engine) -> None:
+    """Regression: a sub-agent started by ``delegate`` (or by a plan's agent step) inherited none of its parent's
+    grant and was offered every registered tool, ``shell`` and ``fs_write`` included."""
+    delegate = {"tool_calls": [{"name": "delegate", "arguments": {"task": "look up c7"}}]}
+    e, model = make_engine({"loop": [delegate, "Done: c7 is Ann.", "Parent: c7 is Ann."], "verify": PASS},
+                           NO_EXPLORE)
+    _lookup(e, [])
+    r = e.run("find customer c7", mode="loop", harness={"_tools": ["lookup", "delegate"], "engine": "loop"})
+    assert r.ok and r.text() == "Parent: c7 is Ann."
+    parent, child = _loop_calls(model)[:2]
+    assert [t.name for t in parent.tools] == ["lookup", "delegate"]
+    assert [t.name for t in child.tools] == ["lookup"]  # the parent's grant, and no deeper delegation
+    plan = {"steps": [{"id": "a", "kind": "agent", "task": "look up c7", "tools": ["lookup", "shell"]}],
+            "output": "a"}
+    e2, model2 = make_engine({"plan": plan, "loop": "c7 is Ann.", "verify": PASS}, NO_EXPLORE)
+    _lookup(e2, [])
+    e2.run("find customer c7", mode="plan", harness={"_tools": ["lookup"], "engine": "loop"})  # the child: a loop
+    sub = [c for c in model2.calls if c.purpose in ("loop", "plan")][1:]
+    offered = {t.name for c in sub for t in (c.tools or [])}
+    assert "shell" not in offered  # a step can narrow its parent's grant, never widen it
+
+
+# --- the check -------------------------------------------------------------------------------------------------
+
+
+def test_the_check_of_an_answer_sees_the_context_and_what_the_tools_returned(make_engine) -> None:
+    """Regression (both benchmarks): the verifier was given only "Task:" and "Result:" — no policy, no
+    conversation, no tool results — so it could not tell a figure the tools returned from an invented one, and it
+    could fail a right answer that asks the customer to confirm first."""
+    look = {"tool_calls": [{"name": "lookup", "arguments": {"id": "c7"}}]}
+    e, model = make_engine({"loop": [look, "Ann, you are gold tier. Shall I upgrade the seat? Reply yes."],
+                            "verify": PASS}, NO_EXPLORE)
+    _lookup(e, [])
+    policy = "Ask the customer to confirm with an explicit yes before any change."
+    r = e.run("upgrade my seat, I am c7", mode="loop", context=policy, harness={"_tools": ["lookup"]})
+    assert r.ok
+    [check] = [c for c in model.calls if c.purpose == "verify"]
+    system, user = check.messages[0].content, check.messages[-1].content
+    assert policy in user and "customer c7: Ann, gold tier" in user and "lookup" in user
+    assert user.index(policy) < user.index("Task:") < user.index("Result:")  # the stable part leads: cacheable
+    assert "do not support is an issue" in system and "a result that asks for it is right" in system
+
+
+def test_a_refined_answer_is_written_from_the_same_evidence(make_engine) -> None:
+    look = {"tool_calls": [{"name": "lookup", "arguments": {"id": "c7"}}]}
+    verdicts = [{"pass": False, "score": 0.4, "issues": ["the tier is not stated"]}, PASS]
+    e, model = make_engine({"loop": [look, "Found you."], "verify": verdicts,
+                            "refine": "Ann, you are gold tier."}, NO_EXPLORE)
+    _lookup(e, [])
+    r = e.run("what tier am I, c7?", mode="loop", harness={"_tools": ["lookup"]})
+    assert r.ok and r.text() == "Ann, you are gold tier."
+    [refine] = [c for c in model.calls if c.purpose == "refine"]
+    asked = refine.messages[-1].content
+    assert "customer c7: Ann, gold tier" in asked and "no tool is called now" in asked
+
+
+def test_the_evidence_keeps_the_start_of_the_context_and_the_latest_steps(make_engine) -> None:
+    pages = [{"tool_calls": [{"name": "page", "arguments": {"n": i}}]} for i in range(1, 13)]
+    e, model = make_engine({"loop": [*pages, "Twelve pages read."], "verify": PASS}, NO_EXPLORE)
+    e.tools.add(Tool("page", "Read a page of the handbook.", schema({"n": "integer"}, ["n"]),
+                     lambda args, _ctx: f"page {args['n']}: " + "word " * 600 + f"end of page {args['n']}", "read"))
+    context = "POLICY START " + "rule. " * 8000 + " CONVERSATION END"
+    e.run("read the twelve pages", mode="loop", context=context, harness={"_tools": ["page"]})
+    [check] = [c for c in model.calls if c.purpose == "verify"]
+    user = check.messages[-1].content
+    assert "POLICY START" in user and "CONVERSATION END" in user and len(user) < 30000
+    assert "end of page 12" in user and "page 1:" not in user and "earlier steps not shown)" in user
+
+
+def test_the_verify_prompt_without_evidence_is_unchanged() -> None:
+    system, user = prompts.verify("say hi", "hi")
+    assert user == "Task:\nsay hi\n\nResult:\nhi\n"
