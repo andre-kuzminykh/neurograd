@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from .security import loosens
 from .stats import two_proportions, wilson
 from .store import loads
 from .util import new_id, now
@@ -131,7 +132,9 @@ class Experiments:
     def decide(self, eid: str, *, apply: bool = False, force: bool = False, reason: str = "") -> dict[str, Any]:
         """Decide when every variant has ``min_n`` measured runs (or ``force``): the variant whose difference from
         the control has an interval above zero wins; otherwise the control stays. ``apply`` pins the winner's
-        settings for the task type. The decision, with its numbers, goes to the journal."""
+        settings for the task type — unless the critic measured it and the winner loosens the critic (a lower
+        target, verification off, …): a yardstick that moves with what it measures proves nothing, so that
+        winner is held for a person. The decision, with its numbers, goes to the journal."""
         exp = self.get(eid)
         if exp is None:
             raise KeyError(f"no experiment {eid!r}")
@@ -159,10 +162,16 @@ class Experiments:
         self.engine.store.update("experiments", {"id": eid}, {"status": "decided", "decided": now(),
                                                               "decision": decision})
         entry = self.engine.journal.write("decide", "experiment", eid, reason=reason or verdict, data=decision)
-        applied = None
+        applied, held = None, None
         if apply and winner != control:
-            applied = self.engine.harness.set(exp["task_type"] or "general", exp["arms"][winner])
-        return {"id": eid, "decided": True, **decision, "journal": entry["id"], "applied": applied}
+            loose = loosens(exp["arms"][control], exp["arms"][winner]) if exp["metric"] != "accept_rate" else []
+            if loose:  # the critic measured it, and the winner loosens the critic: never by itself, forced or not
+                held = (f"not applied: {winner} loosens the yardstick its {exp['metric']} is measured by ("
+                        f"{'; '.join(loose)}); measure it by people's verdicts (accept_rate), or apply it by hand "
+                        f"(neuronium harness set)")
+            else:
+                applied = self.engine.harness.set(exp["task_type"] or "general", exp["arms"][winner])
+        return {"id": eid, "decided": True, **decision, "journal": entry["id"], "applied": applied, "held": held}
 
     def stop(self, eid: str, reason: str = "") -> None:
         exp = self.get(eid)

@@ -85,8 +85,9 @@ class Agent:
         chosen: Skill | None = None
         why: dict[str, Any] = {}
         if skill:
-            chosen = e.skills.get(skill)
-            if chosen is None or chosen.status == "retired":
+            pinned = ctx.harness.get("_skill_version")  # a process runs the version it is pinned to, whatever is current
+            chosen = e.skills.get(skill, int(pinned) if pinned else None)
+            if chosen is None or (chosen.status == "retired" and not pinned):
                 return Result(ctx.run_id, "failed", task_type=task_type, mode="skill",
                               error=f"no usable skill named {skill!r}")
             why = {"named": True}

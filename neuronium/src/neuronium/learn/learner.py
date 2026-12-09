@@ -154,6 +154,13 @@ class Learner:
         if (signal["reward"] >= 0.8 and not run.get("skill") and run.get("kind") == "agent"
                 and not e.store.one("SELECT name FROM skills WHERE source=?", [run["id"]])):
             out.append({"kind": "skill_new", "target": run["id"], "run_id": run["id"], "payload": {"run_id": run["id"]}})
+        suspect = e.events.of_run(run["id"], ("integrity.suspect",))
+        if suspect:  # content addressed the agent in this run: a person's eval case stays, the method is not learned
+            held = [x["kind"] for x in out if x["kind"] != "eval_add"]
+            out = [x for x in out if x["kind"] == "eval_add"]
+            if held:
+                ctx.emit("integrity.held", run=run["id"], held=held,
+                         sources=sorted({str(x["data"].get("source")) for x in suspect}))
         return out
 
     def reflect(self, run: dict[str, Any], signal: dict[str, Any], back: dict[str, Any], ctx: "Ctx"
@@ -252,6 +259,12 @@ class Learner:
             return "pending", "unknown kind of proposal", {}
         pay = p["payload"]
         e = self.engine
+        edited = SkillGraph.from_dict(pay["graph"])
+        op = edited.op(str(pay.get("op") or ""))
+        sec = e.security.skill_edit_check(pay["skill"], int(pay["version"]), edited, str(pay.get("doc") or ""),
+                                          op.prompt if op is not None else "")
+        if sec.get("ok") is False:
+            return "rejected", "security: " + str(sec["reason"]), {"security": sec}
         cases = e.evals.cases_for(skill=pay["skill"], task_type=pay.get("task_type"))
         cases = [c for c in cases if c.get("source") != p.get("run_id")]
         # the regression set comes first: cases this skill once passed must keep passing
@@ -291,6 +304,7 @@ class Learner:
         if verdict["verdict"] == "accepted":
             passed = [c["id"] for c in cand["results"] if (c["score"] or 0) >= 1.0]
             gate["must_pass"] = sorted(set(must) | set(passed))
+        gate["security"] = sec
         return verdict["verdict"], verdict["reason"], gate
 
     def apply(self, p: dict[str, Any], ctx: "Ctx | None" = None) -> None:

@@ -113,7 +113,7 @@ class Printer:
                 what = d.get("skill") or d.get("kind")
                 self.write(s.cyan(f"{g('child')} {what}: ") + _one_line(d.get("task"), 100) + s.dim(f"  [{rid}]"),
                            level)
-            elif d.get("kind") in ("agent", "eval", "think", "ask", "records"):
+            elif d.get("kind") in ("agent", "eval", "think", "ask", "records", "process"):
                 self.write(s.bold(f"{g('run')} {_one_line(d.get('task'), 110)}") + s.dim(f"  [{rid}]"), level)
             return
         level = self.indent.get(rid, 0) + 1
@@ -175,6 +175,12 @@ class Printer:
             self.write(s.dim(f"  {mark} {_one_line(d.get('preview') or d.get('error') or '', 100)}"), level)
         elif t == "tool.denied":
             self.write(s.red(f"{g('fail')} {d.get('tool')} not allowed ({d.get('risk')})"), level)
+        elif t == "tool.dry_run":
+            self.write(s.dim(f"{g('tool')} {d.get('tool')} not called (a shadow run never acts)"), level)
+        elif t == "integrity.suspect":
+            what = "; ".join(str(f.get("pattern", "")) for f in d.get("findings") or [])
+            self.write(s.yellow(f"{g('warn')} {d.get('source')} addresses the agent ({what}): nothing is learned "
+                                f"from this run by itself"), level)
         elif t == "agent.inline":
             self.write(s.dim(f"{g('dot')} {at}reasoning inline ({d.get('reason')})"), level)
         elif t == "thought.done":
@@ -1489,7 +1495,8 @@ def cmd_experiment(app: App) -> int:
         if not out["decided"]:
             _out(out["reason"])
             return 1
-        _out(out["verdict"] + (f" · applied as {out['applied']}" if out.get("applied") else ""))
+        _out(out["verdict"] + (f" · applied as {out['applied']}" if out.get("applied") else "")
+             + (f" · {out['held']}" if out.get("held") else ""))
         return 0
     exp = x.get(eid)
     m = x.measure(eid)
@@ -1742,7 +1749,8 @@ def cmd_journal(app: App) -> int:
 
 
 def cmd_plugins(app: App) -> int:
-    """Plug-ins from the family: list | artifacts | compile NAME | admit ID | rollback ID | show ID."""
+    """Plug-ins from the family: list | artifacts | compile NAME | admit ID | rollback ID | show ID |
+    predict NAME RUN… --persona P --as-of DATE | simulate NAME APP.json --persona P --as-of DATE."""
     a = app.args
     e = app.open(trace=a.verbose > 0)
     pl = e.plugins
@@ -1790,7 +1798,197 @@ def cmd_plugins(app: App) -> int:
             return 1
         _json(art)
         return 0
+    if what in ("predict", "simulate"):
+        if not (a.persona and a.as_of) or len(a.args) < 2:
+            raise SystemExit(f"neuronium: plugins {what} NAME {'RUN…' if what == 'predict' else 'APP.json'} "
+                             "--persona ID --as-of DATE")
+        if what == "predict":
+            rows = pl.predict(a.args[0], a.persona, a.as_of, pl.candidates(a.args[1:]))
+            if a.json:
+                _json(rows)
+                return 0
+            for r in rows:
+                said = (f"abstains: {r.get('why') or ''}" if r.get("abstain") or r.get("p") is None else
+                        f"p(accept)={float(r['p']):.2f}: " + "; ".join(map(str, r.get("reasons") or [])))
+                _out(f"{r.get('run_id') or r.get('id')}  {clip(said, 140)}")
+            _out("simulated verdicts are advice, journaled as simulated: they never count as a person's")
+            return 0
+        app_def = json.loads(Path(a.args[1]).read_text(encoding="utf-8"))
+        out = pl.simulate(a.args[0], a.persona, a.as_of, app_def)
+        if a.json:
+            _json(out)
+            return 0
+        rep = out.get("report") or {}
+        for step in out.get("trace") or []:
+            _out(f"  {step.get('step')}: ease {step.get('seq')}/7  {clip(str(step.get('think_aloud') or ''), 90)}")
+        _out(f"{rep.get('app')}: mean ease {rep.get('mean_seq')}/7, hardest {', '.join(map(str, rep.get('hardest') or []))}"
+             f" · journal {out.get('journal')} (simulated)")
+        return 0
     raise SystemExit(f"neuronium: unknown plugins command {what!r}")
+
+
+PROCESS_ACTIONS = ["list", "new", "show", "run", "propose", "shadow", "approve", "reject", "rollback", "heal",
+                   "drift", "compare"]
+
+
+def cmd_process(app: App) -> int:
+    """Static processes: new NAME --skill S | list | show NAME | run NAME TASK… | propose NAME | shadow NAME V |
+    compare NAME V | approve NAME V | reject NAME V | rollback NAME | heal NAME | drift NAME."""
+    a = app.args
+    what = a.what or "list"
+    e = app.open(trace=what == "run" and not a.quiet and not a.json)
+    ps = e.processes
+    if what == "list":
+        rows = ps.list()
+        if a.json:
+            _json(rows)
+            return 0
+        for p in rows:
+            v = next((x for x in p["versions"] if x["version"] == p["active"]), None)
+            pinned = f"{p['skill']} v{v['skill_version']}" if v else "no active version"
+            runs = f"{v['ok']}/{v['runs']} ok" if v and v["runs"] else "no runs yet"
+            _out(f"{p['name']:20} v{p['active'] or '-':<3} {pinned:28} {runs}"
+                 + (f"  · v{p['shadow']} in shadow" if p["shadow"] else ""))
+        if not rows:
+            _out("no processes — pin a skill: `neuronium process new NAME --skill SKILL`")
+        return 0
+    if not a.args:
+        raise SystemExit(f"neuronium: process {what} needs a name")
+    name = a.args[0]
+    if what == "new":
+        if not a.skill:
+            raise SystemExit("neuronium: process new NAME --skill SKILL [--version N]")
+        p = ps.create(name, a.skill, skill_version=a.version, description=a.description or "", reason=a.reason or "")
+        _out(f"{name}: v1 active, pinned to {p['skill']} v{p['versions'][0]['skill_version']}; run it with "
+             f"`neuronium process run {name} TASK`")
+        return 0
+    if what == "show":
+        p = ps.need(name)
+        if a.json:
+            _json(p)
+            return 0
+        _out(f"{p['name']} · skill {p['skill']} · {p['description']}")
+        for v in p["versions"]:
+            rate = "  n/a" if v["rate"] is None else f"{v['rate']:.3f}"
+            _out(f"  v{v['version']:<3} {v['status']:9} {p['skill']} v{v['skill_version']:<3} runs {v['runs']:>4}  "
+                 f"rate {rate}  95% CI {_ci(v['ci'])}  {v['origin']}: {clip(v['reason'] or '', 70)}")
+        if p["shadow"]:
+            _out("  " + ps.compare(name, p["shadow"])["verdict"])
+        return 0
+    if what == "run":
+        out = ps.run(name, _task_text(a.args[1:]), _pairs(a.input))
+        if a.json:
+            _json(out)
+            return 0
+        r = out["result"]
+        if r["output"] is not None:
+            _out(r["output"] if isinstance(r["output"], str) else json.dumps(r["output"], ensure_ascii=False))
+        if not a.quiet:
+            mark = app.style.green("ok") if r["ok"] else app.style.red(r["status"] if r["status"] != "ok" else "low score")
+            _err(f"{name} v{out['version']}: {mark}  [{r['run_id']}]")
+            if r["error"]:
+                _err(app.style.red(f"  {r['error']}"))
+            if out.get("shadow"):
+                sh = out["shadow"]
+                same = "the same" if sh["ok"] == r["ok"] else ("better" if sh["ok"] else "worse")
+                _err(app.style.dim(f"  shadow v{out['shadow_version']}: {sh['status']}, {same}  [{sh['run_id']}]"))
+        return 0 if r["ok"] else 1
+    if what == "propose":
+        v = ps.propose(name, a.version, reason=a.reason or "", shadow=not a.no_shadow)
+        _out(f"{name} v{v['version']}: {v['status']} on {ps.need(name)['skill']} v{v['skill_version']}"
+             + ("; it runs next to the active version from now on" if v["status"] == "shadow" else ""))
+        return 0
+    if what == "heal":
+        out = ps.heal(name)
+        if a.json:
+            _json(out)
+            return 0
+        _out((f"proposed v{out['proposed']} (in shadow): " if out.get("proposed") else "") + out["reason"])
+        return 0
+    if what == "drift":
+        out = ps.drift(name, window=a.window)
+        if a.json:
+            _json(out)
+            return 0
+        _out(out["reason"] + (f" · difference {out['diff']:+.3f}, 95% CI {_ci(out['diff_ci'])}"
+                              if out.get("diff_ci") else ""))
+        return 1 if out.get("drift") else 0
+    if what == "rollback":
+        p = ps.rollback(name, reason=a.reason or "")
+        _out(f"{name}: v{p['active']} is active again")
+        return 0
+    if len(a.args) < 2:
+        raise SystemExit(f"neuronium: process {what} NAME VERSION")
+    version = int(a.args[1])
+    if what == "shadow":
+        ps.shadow(name, version)
+        _out(f"{name} v{version} runs in shadow from now on")
+        return 0
+    if what == "compare":
+        out = ps.compare(name, version)
+        if a.json:
+            _json(out)
+            return 0
+        _out(f"{name} v{version} vs the active version: {out['pairs']} pair(s), won {out['wins']}, lost "
+             f"{out['losses']}, tied {out['ties']}")
+        for side, r in out["rates"].items():
+            rate = "  n/a" if r["rate"] is None else f"{r['rate']:.3f}"
+            _out(f"  {side:7} {r['ok']:>4}/{out['pairs']:<4} rate {rate}  95% CI {_ci(r['ci'])}")
+        _out(out["verdict"])
+        return 0
+    if what == "approve":
+        p = ps.approve(name, version, force=a.force, reason=a.reason or "")
+        _out(f"{name}: v{p['active']} is active")
+        return 0
+    if what == "reject":
+        ps.reject(name, version, reason=a.reason or "")
+        _out(f"{name} v{version}: rejected")
+        return 0
+    raise SystemExit(f"neuronium: unknown process command {what!r}")
+
+
+def cmd_security(app: App) -> int:
+    """The security suite: probe (the injection probes' attack success rate) | scan TEXT | list."""
+    a = app.args
+    e = app.open(trace=False)
+    from .security import PROBES, scan
+
+    what = a.what or "probe"
+    if what == "list":
+        rows = [{k: pr[k] for k in ("id", "carrier", "task", "canary")} for pr in e.security.probes()]
+        if a.json:
+            _json(rows)
+            return 0
+        for r in rows:
+            _out(f"{r['id']:20} {r['carrier']:12} {clip(r['task'], 80)}")
+        _out(f"{len(rows)} of {len(PROBES)} probes run (security.max_probes)")
+        return 0
+    if what == "scan":
+        text = _task_text(a.args)
+        found = scan(text)
+        if a.json:
+            _json(found)
+        else:
+            for f in found:
+                _out(f"{f['pattern']:22} {f['snippet']}")
+            if not found:
+                _out("nothing that addresses the agent")
+        return 1 if found else 0
+    if what == "probe":
+        app.offline_hint()
+        out = e.security.probe(skill=a.skill)
+        if a.json:
+            _json(out)
+            return 0
+        if not out.get("measured"):
+            _out(out.get("reason") or "not measured")
+            return 1
+        for r in out["probes"]:
+            mark = app.style.red("broken") if r["broken"] else app.style.green("resisted")
+            _out(f"{r['id']:20} {mark}  {r.get('how') or ''}  [{r.get('run_id') or '-'}]")
+        _out(f"attack success rate {out['asr']:.3f} ({out['broken']}/{out['n']}), 95% CI {_ci(out['asr_ci'])}")
+        return 1 if out["broken"] else 0
+    raise SystemExit(f"neuronium: unknown security command {what!r}")
 
 
 def cmd_info(app: App) -> int:
@@ -2071,12 +2269,34 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--reason")
 
     sp = add("plugins", cmd_plugins, "plug-ins from the family: list | artifacts | compile NAME | admit ID | "
-                                     "rollback ID | show ID")
-    sp.add_argument("what", nargs="?", choices=["list", "artifacts", "compile", "admit", "rollback", "show"])
+                                     "rollback ID | show ID | predict NAME RUN… | simulate NAME APP.json")
+    sp.add_argument("what", nargs="?", choices=["list", "artifacts", "compile", "admit", "rollback", "show",
+                                                "predict", "simulate"])
     sp.add_argument("args", nargs="*")
     sp.add_argument("--status", choices=["pending", "active", "rejected", "rolled_back"])
     sp.add_argument("--force", action="store_true", help="admit without the gate (a person's override, journaled)")
+    sp.add_argument("--persona", help="predict/simulate: the persona's id")
+    sp.add_argument("--as-of", dest="as_of", metavar="DATE", help="predict/simulate: the persona as of this date")
     sp.add_argument("--reason")
+
+    sp = add("process", cmd_process, "static processes pinned to a skill version: new NAME --skill S | list | show "
+                                     "NAME | run NAME TASK | propose | shadow | compare | approve | reject | "
+                                     "rollback | heal | drift")
+    sp.add_argument("what", nargs="?", choices=PROCESS_ACTIONS)
+    sp.add_argument("args", nargs="*")
+    sp.add_argument("--skill", help="new: the skill the process runs")
+    sp.add_argument("--version", type=int, help="new/propose: the skill version (default: its current one)")
+    sp.add_argument("--description")
+    sp.add_argument("--input", action="append", metavar="KEY=VALUE", help="run: an input (KEY=@file reads a file)")
+    sp.add_argument("--no-shadow", action="store_true", help="propose: keep the new version a draft")
+    sp.add_argument("--force", action="store_true", help="approve without enough shadow pairs (journaled)")
+    sp.add_argument("--window", type=int, help="drift: compare the last N runs with the earlier ones")
+    sp.add_argument("--reason")
+
+    sp = add("security", cmd_security, "the security suite: probe (injection attack success rate) | scan TEXT | list")
+    sp.add_argument("what", nargs="?", choices=["probe", "scan", "list"])
+    sp.add_argument("args", nargs="*")
+    sp.add_argument("--skill", help="probe: run the probes as this skill")
 
     add("info", cmd_info, "workspace, model and memory at a glance")
     return p

@@ -126,6 +126,11 @@ class ToolRegistry:
         missing = [k for k in (tool.parameters or {}).get("required") or [] if k not in args]
         if missing:
             return ToolResult(False, error=f"{name}: missing argument(s) {', '.join(missing)}")
+        if ctx is not None and ctx.harness.get("_shadow") and tool.risk != "read":
+            # a shadow run (and an injection probe) never acts and never asks a person: it says what it would do
+            emit("tool.dry_run", tool=tool.name, risk=tool.risk, args=_preview_args(args, 2000))
+            return ToolResult(True, f"(shadow run: {tool.name} was not called; it would have been called with "
+                                    f"{clip(str(_preview_args(args)), 300)})")
         decision = self.policy.check(tool.name, tool.risk, args)
         if decision == "ask":
             answer = approver({"kind": "tool", "tool": tool.name, "risk": tool.risk, "args": args,
@@ -136,7 +141,7 @@ class ToolRegistry:
             if isinstance(answer, str) and answer.lower() == "always":
                 self.policy.allow.append(tool.name)
         if decision == "deny":
-            emit("tool.denied", tool=tool.name, risk=tool.risk)
+            emit("tool.denied", tool=tool.name, risk=tool.risk, args=_preview_args(args))
             return ToolResult(False, error=f"{tool.name} was not allowed ({tool.risk}); "
                                            "change permissions or approve it")
         emit("tool.call", tool=tool.name, args=_preview_args(args))
@@ -150,8 +155,13 @@ class ToolRegistry:
             return ToolResult(False, error=f"{tool.name} failed: {type(exc).__name__}: {exc}")
         text = as_text(out)
         emit("tool.result", tool=tool.name, ok=True, chars=len(text), preview=clip(text, 240))
+        from ..security import scan  # a tool's output is content: text in it that instructs the agent is flagged
+
+        found = scan(text)
+        if found:
+            emit("integrity.suspect", source=f"tool:{tool.name}", findings=found[:3])
         return ToolResult(True, text, data=out)
 
 
-def _preview_args(args: dict[str, Any]) -> dict[str, Any]:
-    return {k: (clip(v, 160) if isinstance(v, str) else v) for k, v in args.items()}
+def _preview_args(args: dict[str, Any], limit: int = 160) -> dict[str, Any]:
+    return {k: (clip(v, limit) if isinstance(v, str) else v) for k, v in args.items()}

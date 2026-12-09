@@ -75,9 +75,9 @@ def test_the_digest_is_the_hosts_formula(entry) -> None:
     blob = "\n".join(json.dumps(e, sort_keys=True, ensure_ascii=False) for e in rows)
     assert journal.digest(rows) == {"entries": 2, "first": rows[0]["id"], "last": rows[1]["id"],
                                     "sha256": hashlib.sha256(blob.encode("utf-8")).hexdigest(),
-                                    "origins": ["human"]}
+                                    "ids": [rows[0]["id"], rows[1]["id"]], "origins": ["human"]}
     assert journal.digest([]) == {"entries": 0, "first": None, "last": None,
-                                  "sha256": hashlib.sha256(b"").hexdigest(), "origins": []}
+                                  "sha256": hashlib.sha256(b"").hexdigest(), "ids": [], "origins": []}
 
 
 def test_the_wanted_answer(entry) -> None:

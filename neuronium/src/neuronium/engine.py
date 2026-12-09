@@ -38,6 +38,8 @@ from .models.base import Model
 from .models.embed import build_embedder
 from .models.router import Router
 from .plugins import Plugins
+from .processes import Processes
+from .security import Security, scan
 from .reason.thoughts import Reasoner
 from .records import Alarms, Records, RecordsRAG, Schema
 from .runctx import Ctx
@@ -134,6 +136,10 @@ class Engine:
                                              on_error=self._mcp_error, clients=self.mcp_clients))
         self.approver = approve
         self.plugins = Plugins(self)
+        self.security = Security(self)  # injection probes, the integrity scan, the yardstick guard
+        self.processes = Processes(self)  # static processes: pinned versions, shadow runs, approval, healing
+        self.plugins.static_checks["yardstick"] = self.security.yardstick_check
+        self.plugins.checks["security"] = self.security.plugin_check
         self.live: dict[str, Budget] = {}  # root run id → its budget, while it runs (for cancel)
         self._memory_version = -1
         self._memory_size = 0
@@ -210,6 +216,10 @@ class Engine:
         if trial is not None:
             self.experiments.record(trial[0], ctx.run_id, trial[1])
             ctx.emit("experiment.assigned", experiment=trial[0], arm=trial[1])
+        if context:
+            found = scan(context)
+            if found:  # content that addresses the agent: the run goes on, nothing is learned from it by itself
+                ctx.emit("integrity.suspect", source="context", findings=found[:3])
         try:
             if graph is not None:
                 result = self.agent.run_graph(task, graph, ctx, inputs=inputs)

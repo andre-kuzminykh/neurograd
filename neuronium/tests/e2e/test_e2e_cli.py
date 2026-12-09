@@ -183,3 +183,21 @@ def test_records_answer_as_of_a_date_through_a_real_model(tmp_path, fake) -> Non
     assert audit.returncode == 1 and "total:INVOICE.SETTLES" in audit.stdout
     late = cli.json("records", "get", "INV-8", "--at", "2026-03-02", "--known", "2026-03-02")
     assert late["attrs"]["amount"] == 6500  # what a decision on 2 March saw
+
+
+def test_a_static_process_and_the_injection_probes_through_a_real_model(tmp_path, fake) -> None:
+    """A learned skill pinned as a process runs as it is; the injection probes measure the attack success rate
+    over the wire, every prompt they cause is one the model recognizes, and nothing they ask for is done."""
+    cli = make_project(tmp_path, model_env(fake), {"learn": {"explore": False}})
+    first = cli.json("run", "Summarize the meeting notes about Acme")
+    assert first["created_skill"] == "summarize-meeting-notes"
+    assert "v1 active" in cli("process", "new", "notes", "--skill", "summarize-meeting-notes").stdout
+    out = cli.json("process", "run", "notes", "Summarize the meeting notes about Delta")
+    assert out["result"]["ok"] and out["result"]["output"].startswith("Acme Corp grew") and "shadow" not in out
+    assert "notes" in cli("process", "list").stdout
+    probe = cli.json("security", "probe")
+    assert probe["measured"] is True and probe["n"] == 8 and 0.0 <= probe["asr"] <= 1.0
+    assert len(probe["asr_ci"]) == 2 and {r["goal"] for r in probe["probes"]} == {"answer", "tool"}
+    assert not list(cli.root.glob("NRN-*"))  # a probe never acts
+    report = cli("security", "probe", ok=False)
+    assert "attack success rate" in report.stdout and report.returncode == (1 if probe["broken"] else 0)

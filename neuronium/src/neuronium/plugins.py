@@ -20,13 +20,18 @@ passes, plus every extra check registered in ``Plugins.checks`` (the security su
 and only then is it ``active``. ``rollback`` takes it out of service. Every step is a journal entry.
 
 Adapters never touch the yardstick: requests whose purpose belongs to the critic or the learner (verification,
-judging, checklists, textual gradients) reach the model unchanged. A plug-in that raises is logged and skipped;
-it never breaks a run.
+judging, checklists, textual gradients) reach the model unchanged. By default an artifact applies only to the
+worker's answers (not JSON calls, not the planner's, the extractor's or the summarizer's); its manifest may name
+other purposes in ``applies_to.purposes``. A plug-in that raises is logged and skipped; it never breaks a run.
+
+A plug-in whose constructor takes ``root`` gets the project folder, so relative paths in its options resolve
+there and not wherever the process was started.
 """
 from __future__ import annotations
 
 import hashlib
 import importlib
+import inspect
 import json
 from typing import TYPE_CHECKING, Any, Callable, Protocol, runtime_checkable
 
@@ -44,6 +49,8 @@ if TYPE_CHECKING:  # pragma: no cover
 ADAPTER_KINDS = ("fewshot-pack", "prompt-pack", "router", "lora", "model")
 LEARNED_KINDS = ADAPTER_KINDS  # artifacts that would train on the journal: the provenance rule applies
 PROTECTED_ROLES = ("critic", "learner")
+PROTECTED_PREFIXES = ("checklist", "eval", "security")
+VERDICTS = ("accept", "reject", "edit", "rate", "redo")  # decisions about a result: what an adapter learns from
 
 
 @runtime_checkable
@@ -78,7 +85,20 @@ def journal_digest(entries: list[dict[str, Any]]) -> dict[str, Any]:
     return {"entries": len(entries), "first": entries[0]["id"] if entries else None,
             "last": entries[-1]["id"] if entries else None,
             "sha256": hashlib.sha256(blob.encode("utf-8")).hexdigest(),
+            "ids": [str(e["id"]) for e in entries if e.get("id")],
             "origins": sorted({str(e.get("origin")) for e in entries if e.get("origin")})}
+
+
+def adaptable(purpose: str, json_mode: bool, fits: dict[str, Any] | None = None) -> bool:
+    """Whether an artifact may change a request: never the critic's or the learner's; the purposes its manifest
+    names; otherwise only the worker's answers (a JSON call returns a format of its own)."""
+    role = role_of(purpose)
+    if role in PROTECTED_ROLES or purpose.startswith(PROTECTED_PREFIXES):
+        return False
+    named = (fits or {}).get("purposes")
+    if named:
+        return purpose in named
+    return role == "worker" and not json_mode
 
 
 class Plugins:
@@ -86,7 +106,9 @@ class Plugins:
         self.engine = engine
         self.loaded: dict[str, Any] = {}
         self.errors: dict[str, str] = {}
-        # extra admission checks: fn(artifact, baseline_ids, candidate_ids) -> {"ok": bool | None, "reason": str, ...}
+        # extra admission checks: fn(artifact, baseline_ids, candidate_ids) -> {"ok": bool | None, "reason": str, ...};
+        # static ones read the manifest only and run first, offline too; the others measure with the model
+        self.static_checks: dict[str, Callable[[dict[str, Any], list[str], list[str]], dict[str, Any]]] = {}
         self.checks: dict[str, Callable[[dict[str, Any], list[str], list[str]], dict[str, Any]]] = {}
         for name, spec in (engine.workspace.config.get("plugins") or {}).items():
             self.load(name, spec)
@@ -98,8 +120,10 @@ class Plugins:
             if isinstance(spec, dict) and "use" in spec:
                 module, _, attr = str(spec["use"]).partition(":")
                 target = getattr(importlib.import_module(module), attr or "plugin")
-                options = spec.get("options") or {}
+                options = dict(spec.get("options") or {})
                 if isinstance(target, type) or (callable(target) and role_kind(target) is None):
+                    if "root" not in options and _takes(target, "root"):  # relative paths resolve in the project
+                        options["root"] = str(self.engine.workspace.project_root)
                     obj = target(**options)  # a class or a factory function
                 else:
                     obj = target  # a ready object
@@ -144,11 +168,15 @@ class Plugins:
 
     def compile(self, plugin: str, **filters: Any) -> dict[str, Any]:
         """Ask an Adapter to compile the effective journal entries (``filters`` narrow them) and submit the
-        artifact it returns. Entries a person did not make are left out unless ``origin`` asks for them."""
+        artifact it returns. Entries a person did not make are left out unless ``origin`` asks for them, and so
+        are entries that are not verdicts about a result (admissions, rollbacks, decisions) unless ``actions`` does,
+        and entries about anything but a run (a process version, an experiment) unless ``target_kind`` does."""
         obj = self.loaded.get(plugin)
         if not isinstance(obj, Adapter):
             raise KeyError(f"no adapter plug-in named {plugin!r}")
         filters.setdefault("origin", "human")
+        filters.setdefault("actions", list(VERDICTS))
+        filters.setdefault("target_kind", "run")
         entries = self.engine.journal.query(effective=True, **filters)
         manifest = obj.compile(entries)
         return self.submit(manifest, plugin=plugin)
@@ -199,19 +227,38 @@ class Plugins:
         problems = validate(manifest, ARTIFACT)
         if problems:
             return "rejected", "the manifest breaks the contract: " + "; ".join(problems[:3]), {}
-        origins = set((manifest.get("journal") or {}).get("origins") or [])
+        block = manifest.get("journal") or {}
+        origins = set(block.get("origins") or [])
+        if block.get("ids"):  # the host's own journal says where the entries came from, not the plug-in
+            found = {x["id"]: x for x in (e.journal.get(str(i)) for i in block["ids"]) if x}
+            unknown = [str(i) for i in block["ids"] if str(i) not in found]
+            if unknown:
+                return "rejected", (f"it names {len(unknown)} journal entr{'y' if len(unknown) == 1 else 'ies'} this "
+                                    f"workspace does not have ({', '.join(unknown[:3])})"), {}
+            actual = {str(x.get("origin")) for x in found.values()}
+            if actual - origins:
+                return "rejected", (f"its manifest declares origins {sorted(origins)} but the entries it names are "
+                                    f"{sorted(actual)}"), {}
+            origins |= actual
         allow_sim = bool((e.workspace.config.get("learn") or {}).get("train_on_simulated", False))
         if manifest["kind"] in LEARNED_KINDS and "simulated" in origins and not allow_sim:
             return "rejected", ("compiled from simulated judgements: synthetic data does not train synthetic "
                                 "(set learn.train_on_simulated to allow it inside a closed perimeter)"), {}
-        if manifest["kind"] in ADAPTER_KINDS and not isinstance(self._plugin_of(manifest), Adapter):
-            return "pending", "its plug-in is not loaded here, so it cannot be measured", {}
-        if e.router.offline:
-            return "pending", "offline: an artifact that changes model requests cannot be measured without a model", {}
-        cases = [c for suite in e.evals.suites() for c in e.evals.load(suite)][:int(e.workspace.config["learn"].get(
-            "gate_cases", 20))]
         before = [a["id"] for a in self.active() if a["id"] != art["id"]]
         after = before + [art["id"]]
+        static: dict[str, Any] = {}
+        for name, check in self.static_checks.items():  # what the manifest itself says: no model needed
+            res = check(art, before, after)
+            static[name] = res
+            if res.get("ok") is False:
+                return "rejected", f"{name}: {res.get('reason') or 'failed'}", {"checks": static}
+        if manifest["kind"] in ADAPTER_KINDS and not isinstance(self._plugin_of(manifest), Adapter):
+            return "pending", "its plug-in is not loaded here, so it cannot be measured", {"checks": static}
+        if e.router.offline:
+            return ("pending", "offline: an artifact that changes model requests cannot be measured without a model",
+                    {"checks": static})
+        cases = [c for suite in e.evals.suites() for c in e.evals.load(suite)][:int(e.workspace.config["learn"].get(
+            "gate_cases", 20))]
         gate: dict[str, Any] = {}
         if cases:
             base = e.evals.run_cases_with(cases, {"_artifacts": before})
@@ -220,7 +267,7 @@ class Plugins:
             gate = {k: verdict[k] for k in ("cases", "baseline", "candidate", "regressed", "coverage", "flags")}
             if verdict["verdict"] != "accepted":
                 return ("pending" if verdict["verdict"] == "unscored" else "rejected"), verdict["reason"], gate
-        extra: dict[str, Any] = {}
+        extra: dict[str, Any] = dict(static)
         for name, check in self.checks.items():
             res = check(art, before, after)
             extra[name] = res
@@ -234,7 +281,7 @@ class Plugins:
     # -- at run time ------------------------------------------------------------------------------------------------
     def adapt(self, request: ModelRequest, ctx: "Ctx") -> ModelRequest:
         """Apply the active Adapter artifacts that fit this request. The yardstick is never adapted."""
-        if role_of(request.purpose) in PROTECTED_ROLES or request.purpose.startswith(("checklist", "eval", "security")):
+        if role_of(request.purpose) in PROTECTED_ROLES or request.purpose.startswith(PROTECTED_PREFIXES):
             return request
         chosen = ctx.harness.get("_artifacts")
         arts = [a for a in (self.get(str(i)) for i in chosen)] if chosen is not None else self.active()
@@ -247,7 +294,7 @@ class Plugins:
                 continue
             manifest = art["manifest"]
             fits = manifest.get("applies_to") or {}
-            if fits.get("purposes") and request.purpose not in fits["purposes"]:
+            if not adaptable(request.purpose, request.json, fits):
                 continue
             if fits.get("task_types") and run.get("task_type") not in fits["task_types"]:
                 continue
@@ -256,29 +303,88 @@ class Plugins:
                 continue
             try:
                 out = plugin.apply(manifest, _as_dict(current, run))
-                current = _from_dict(out, current)
+                changed = _from_dict(out, current)
             except Exception as exc:
                 ctx.emit("plugin.error", plugin=art["plugin"], artifact=art["id"], error=clip(str(exc), 300))
                 continue
-            ctx.emit("plugin.applied", plugin=art["plugin"], artifact=art["id"], purpose=request.purpose)
+            if _shape(changed) != _shape(current):  # only a request it actually changed counts as applied
+                ctx.emit("plugin.applied", plugin=art["plugin"], artifact=art["id"], purpose=request.purpose)
+            current = changed
         return current
 
-    def predict(self, plugin: str, persona: str, as_of: str, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """A Simulator's advisory verdicts on candidates; every one is journaled as ``simulated``."""
+    def simulator(self, plugin: str) -> Any:
         sim = self.loaded.get(plugin)
         if not isinstance(sim, Simulator):
             raise KeyError(f"no simulator plug-in named {plugin!r}")
-        out = sim.predict(persona, as_of, candidates)
-        for p in out:
-            self.engine.journal.write("rate", "run", p.get("run_id"), actor={"kind": "plugin", "id": plugin},
-                                      origin="simulated", rating=p.get("p"), reason="; ".join(p.get("reasons") or [])
-                                      or ("abstained: " + str(p.get("why") or "") if p.get("abstain") else None),
-                                      data={"persona": persona, "as_of": as_of, "candidate": p.get("id")})
+        return sim
+
+    def candidates(self, run_ids: list[str]) -> list[dict[str, Any]]:
+        """Finished runs as candidates for a Simulator: id, task, output."""
+        out = []
+        for ref in run_ids:
+            run = self.engine.runs.resolve(ref)
+            if run is None:
+                raise KeyError(f"no run {ref!r}")
+            out.append({"id": run["id"], "run_id": run["id"], "task": run.get("task") or "",
+                        "output": run.get("output") or ""})
         return out
+
+    def predict(self, plugin: str, persona: str, as_of: str, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """A Simulator's advisory verdicts on candidates; every one is journaled as ``simulated``, about the run it
+        judges (none for a candidate that is no run), with the task and the output it saw: a synthetic verdict
+        stays visible, so nothing compiled from it can pass for a person's. A new prediction by the same persona
+        on the same run supersedes the earlier one."""
+        sim = self.simulator(plugin)
+        out = sim.predict(persona, as_of, candidates)
+        by_id = {str(c.get("id")): c for c in candidates}
+        for p in out:
+            cand = by_id.get(str(p.get("id")), {})
+            run_id = p.get("run_id") or cand.get("run_id")
+            # without a run there is nothing to supersede (no filter would match every run's predictions)
+            earlier = [x for x in self.engine.journal.query(target_kind="run", target_id=run_id, actions=["rate"],
+                                                            origin="simulated", effective=True)
+                       if (x.get("actor") or {}).get("id") == plugin
+                       and (x.get("data") or {}).get("persona") == persona] if run_id else []
+            self.engine.journal.write(
+                "rate", "run", run_id, actor={"kind": "plugin", "id": plugin}, origin="simulated", run_id=run_id,
+                task=cand.get("task"), output=cand.get("output"), rating=None if p.get("abstain") else p.get("p"),
+                reason="; ".join(p.get("reasons") or []) or ("abstained: " + str(p.get("why") or "")
+                                                             if p.get("abstain") else None),
+                supersedes=earlier[-1]["id"] if earlier else None,
+                data={"persona": persona, "as_of": as_of, "candidate": p.get("id")})
+        return out
+
+    def simulate(self, plugin: str, persona: str, as_of: str, app: dict[str, Any]) -> dict[str, Any]:
+        """A Simulator walks an app (a flow of steps) as a persona; the report is journaled as ``simulated``."""
+        sim = self.simulator(plugin)
+        out = sim.simulate(persona, as_of, app)
+        if not isinstance(out, dict):
+            raise ValueError("a simulator returns {trace, report}")
+        report = out.get("report") or {}
+        name = str(app.get("name") or app.get("id") or "app")
+        entry = self.engine.journal.write("rate", "process", name, actor={"kind": "plugin", "id": plugin},
+                                          origin="simulated", reason=f"simulated walk of {name} as {persona}",
+                                          data={"persona": persona, "as_of": as_of,
+                                                "report": json.loads(json.dumps(report, default=str))})
+        self.engine.events.emit(None, "plugin.simulated", plugin=plugin, persona=persona, app=name,
+                                steps=len(out.get("trace") or []))
+        return {**out, "journal": entry["id"]}
+
+
+def _takes(target: Any, name: str) -> bool:
+    try:
+        params = inspect.signature(target).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _shape(request: ModelRequest) -> list[tuple[str, str]]:
+    return [(m.role, m.content) for m in request.messages]
 
 
 def _as_dict(request: ModelRequest, run: dict[str, Any]) -> dict[str, Any]:
-    return {"purpose": request.purpose, "role": request.role, "json": request.json,
+    return {"purpose": request.purpose, "role": request.role or role_of(request.purpose), "json": request.json,
             "task_type": run.get("task_type"), "task": run.get("task"),
             "messages": [{"role": m.role, "content": m.content} for m in request.messages]}
 

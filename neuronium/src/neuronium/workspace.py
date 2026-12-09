@@ -58,6 +58,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "identity": {"person": "local", "team": "", "company": ""},
     # plug-ins from other frameworks of the family: {name: {"use": "module:attr", "options": {...}}}
     "plugins": {},
+    # the security suite: injection probes in the gates (a model is needed to measure them)
+    "security": {"probe_skill_edits": True, "max_probes": 8},
+    # static processes: shadow pairs needed before approval, the window that drift compares, repairs at run time
+    "processes": {"min_shadow": 5, "drift_window": 10, "repair": False},
     # typed business records: an ER schema file ("demo" for the bundled one), the evidence gate's grounding
     # floor, and the precision below which an answer check is advice instead of a verdict
     "records": {"schema": "", "k": 8, "min_grounded": 0.8, "noisy_at": 0.7},

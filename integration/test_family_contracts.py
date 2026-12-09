@@ -33,14 +33,14 @@ def test_every_contract_copy_is_byte_identical() -> None:
 
 @pytest.mark.parametrize("framework", FRAMEWORKS)
 def test_licence_and_notice_travel_with_each_framework(framework: str) -> None:
-    """The licence is the same file everywhere. Syntropy's and Pygmalion's NOTICE are copies of the root's;
-    Neuronium's names Neuronium on its first line instead of the family, and must match the root's otherwise."""
+    """The licence is the same file everywhere. Each NOTICE names its own framework, shares the family's
+    copyright and licence lines, and states its own dependencies (only Neuronium has an optional extra)."""
     assert (ROOT / framework / "LICENSE").read_bytes() == (ROOT / "LICENSE").read_bytes()
-    notice, root = (ROOT / framework / "NOTICE").read_bytes(), (ROOT / "NOTICE").read_bytes()
-    if framework in ("syntropy", "pygmalion"):
-        assert notice == root, f"{framework}/NOTICE is not a copy of the root NOTICE"
-    else:
-        assert notice.splitlines()[1:] == root.splitlines()[1:], f"{framework}/NOTICE differs beyond its name"
+    notice = (ROOT / framework / "NOTICE").read_text(encoding="utf-8").splitlines()
+    root = (ROOT / "NOTICE").read_text(encoding="utf-8").splitlines()
+    assert notice[0] == framework.capitalize(), f"{framework}/NOTICE does not name {framework}"
+    assert notice[1:4] == root[1:4], f"{framework}/NOTICE differs from the family's copyright and licence lines"
+    assert ("pypdf" in "\n".join(notice)) == (framework == "neuronium"), "only Neuronium has the pdf extra"
 
 
 def imported_roots(path: Path) -> set[str]:

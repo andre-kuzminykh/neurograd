@@ -120,4 +120,5 @@ def digest(entries: list[dict[str, Any]]) -> dict[str, Any]:
     return {"entries": len(entries), "first": entries[0]["id"] if entries else None,
             "last": entries[-1]["id"] if entries else None,
             "sha256": hashlib.sha256(blob.encode("utf-8")).hexdigest(),
+            "ids": [str(e["id"]) for e in entries if e.get("id")],
             "origins": sorted({str(e.get("origin")) for e in entries if e.get("origin")})}

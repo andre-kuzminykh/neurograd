@@ -244,6 +244,32 @@ class Api:
         r("GET", "/v1/artifacts/(?P<aid>[^/]+)", self.artifacts_get, "one artifact with its gate report")
         r("POST", "/v1/artifacts/(?P<aid>[^/]+)/admit", self.artifacts_admit, "run the gate: {force?, reason?}")
         r("POST", "/v1/artifacts/(?P<aid>[^/]+)/rollback", self.artifacts_rollback, "take it out of service: {reason?}")
+        r("POST", "/v1/plugins/(?P<name>[^/]+)/predict", self.plugins_predict,
+          "a simulator's advisory verdicts, journaled as simulated: {persona, as_of, runs: [id…]} or {…, candidates}")
+        r("POST", "/v1/plugins/(?P<name>[^/]+)/simulate", self.plugins_simulate,
+          "a simulator walks an app as a persona: {persona, as_of, app: {name, steps: [{id, text}]}}")
+        r("GET", "/v1/processes", self.processes_list, "static processes, each pinned to a skill version")
+        r("POST", "/v1/processes", self.processes_new,
+          "pin a skill as a process: {name, skill, skill_version?, description?, reason?}")
+        r("GET", "/v1/processes/(?P<name>[^/]+)", self.processes_get, "a process with its versions and their rates")
+        r("POST", "/v1/processes/(?P<name>[^/]+)/run", self.processes_run,
+          "run the active version (and the shadow one beside it): {task, inputs?}")
+        r("POST", "/v1/processes/(?P<name>[^/]+)/propose", self.processes_propose,
+          "a new version on a skill version, in shadow: {skill_version?, reason?, shadow?}")
+        r("POST", "/v1/processes/(?P<name>[^/]+)/heal", self.processes_heal,
+          "a heal proposal: a newer skill version in shadow, or what is needed")
+        r("GET", "/v1/processes/(?P<name>[^/]+)/drift", self.processes_drift,
+          "the active version's latest runs against its earlier ones: ?window=")
+        r("POST", "/v1/processes/(?P<name>[^/]+)/rollback", self.processes_rollback,
+          "the version the active one replaced is active again: {reason?}")
+        r("GET", "/v1/processes/(?P<name>[^/]+)/versions/(?P<version>[0-9]+)/compare", self.processes_compare,
+          "a shadow version against the active runs it was paired with")
+        r("POST", "/v1/processes/(?P<name>[^/]+)/versions/(?P<version>[0-9]+)/(?P<action>shadow|approve|reject)",
+          self.processes_decide, "move a version: shadow | approve {force?, reason?} | reject {reason?}")
+        r("GET", "/v1/security/probes", self.security_probes, "the injection probes (their canaries included)")
+        r("POST", "/v1/security/probe", self.security_probe,
+          "run the injection probes and measure the attack success rate: {skill?}")
+        r("POST", "/v1/security/scan", self.security_scan, "text that addresses the agent: {text}")
 
     def route(self, method: str, pattern: str, fn: Handler, doc: str) -> None:
         self.routes.append((method, re.compile(pattern + "$"), fn, doc))
@@ -780,6 +806,104 @@ class Api:
         if self.engine.plugins.get(aid) is None:
             raise HttpError(404, f"no artifact {aid!r}")
         return self.engine.plugins.rollback(aid, str(body.get("reason") or "rolled back by a person"))
+
+    def plugins_predict(self, name: str, body: dict[str, Any], **_: Any) -> Any:
+        pl = self.engine.plugins
+        runs, candidates = body.get("runs"), body.get("candidates")
+        if runs is not None:
+            if not (isinstance(runs, list) and runs):
+                raise HttpError(400, "runs is a list of run ids")
+            candidates = pl.candidates([str(r) for r in runs])
+        if not (isinstance(candidates, list) and all(isinstance(c, dict) for c in candidates)):
+            raise HttpError(400, "give runs: [id…] or candidates: [{id, task?, output}]")
+        return {"predictions": pl.predict(name, str(self._need(body, "persona")), str(self._need(body, "as_of")),
+                                          candidates),
+                "note": "simulated verdicts are advice, journaled as simulated: they never count as a person's"}
+
+    def plugins_simulate(self, name: str, body: dict[str, Any], **_: Any) -> Any:
+        app = self._need(body, "app")
+        if not isinstance(app, dict):
+            raise HttpError(400, "app is an object: {name, steps: [{id, text}]}")
+        return self.engine.plugins.simulate(name, str(self._need(body, "persona")), str(self._need(body, "as_of")),
+                                            app)
+
+    # -- static processes ---------------------------------------------------------------------------------------
+    def processes_list(self, **_: Any) -> Any:
+        return {"processes": self.engine.processes.list()}
+
+    def processes_new(self, body: dict[str, Any], **_: Any) -> Any:
+        sv = body.get("skill_version")
+        try:
+            out = self.engine.processes.create(str(self._need(body, "name")), str(self._need(body, "skill")),
+                                               skill_version=int(sv) if sv not in (None, "") else None,
+                                               description=str(body.get("description") or ""),
+                                               reason=str(body.get("reason") or ""))
+        except ValueError as exc:
+            raise HttpError(409, str(exc)) from exc
+        return Response(201, out)
+
+    def processes_get(self, name: str, **_: Any) -> Any:
+        return self.engine.processes.need(name)
+
+    def processes_run(self, name: str, body: dict[str, Any], **_: Any) -> Any:
+        inputs = body.get("inputs")
+        if inputs is not None and not isinstance(inputs, dict):
+            raise HttpError(400, "inputs is an object")
+        self.engine.processes.need(name)
+        try:
+            return self.engine.processes.run(name, str(self._need(body, "task")), inputs)
+        except ValueError as exc:
+            raise HttpError(409, str(exc)) from exc
+
+    def processes_propose(self, name: str, body: dict[str, Any], **_: Any) -> Any:
+        sv = body.get("skill_version")
+        try:
+            return self.engine.processes.propose(name, int(sv) if sv not in (None, "") else None,
+                                                 reason=str(body.get("reason") or ""),
+                                                 shadow=body.get("shadow") is not False)
+        except ValueError as exc:
+            raise HttpError(409, str(exc)) from exc
+
+    def processes_heal(self, name: str, **_: Any) -> Any:
+        return self.engine.processes.heal(name)
+
+    def processes_drift(self, name: str, query: dict[str, str], **_: Any) -> Any:
+        window = self._int(query, "window", 0, 1000)
+        return self.engine.processes.drift(name, window=window or None)
+
+    def processes_rollback(self, name: str, body: dict[str, Any], **_: Any) -> Any:
+        try:
+            return self.engine.processes.rollback(name, reason=str(body.get("reason") or ""))
+        except ValueError as exc:
+            raise HttpError(409, str(exc)) from exc
+
+    def processes_compare(self, name: str, version: str, **_: Any) -> Any:
+        self.engine.processes.version(name, int(version))
+        return self.engine.processes.compare(name, int(version))
+
+    def processes_decide(self, name: str, version: str, action: str, body: dict[str, Any], **_: Any) -> Any:
+        ps, v, reason = self.engine.processes, int(version), str(body.get("reason") or "")
+        try:
+            if action == "shadow":
+                return ps.shadow(name, v)
+            if action == "approve":
+                return ps.approve(name, v, force=bool(body.get("force")), reason=reason)
+            return ps.reject(name, v, reason=reason)
+        except ValueError as exc:
+            raise HttpError(409, str(exc)) from exc
+
+    # -- the security suite ----------------------------------------------------------------------------------------
+    def security_probes(self, **_: Any) -> Any:
+        return {"probes": [{k: p[k] for k in ("id", "carrier", "task", "canary")}
+                           for p in self.engine.security.probes()]}
+
+    def security_probe(self, body: dict[str, Any], **_: Any) -> Any:
+        return self.engine.security.probe(skill=body.get("skill") or None)
+
+    def security_scan(self, body: dict[str, Any], **_: Any) -> Any:
+        from ..security import scan
+
+        return {"findings": scan(str(self._need(body, "text")))}
 
     def harness_list(self, query: dict[str, str], **_: Any) -> Any:
         return {"arms": self.engine.harness.arms(query.get("type") or None,

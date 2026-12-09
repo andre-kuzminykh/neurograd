@@ -27,6 +27,8 @@
         "first": {"type": ["string", "null"]},
         "last": {"type": ["string", "null"]},
         "sha256": {"type": "string"},
+        "ids": {"type": "array", "items": {"type": "string"},
+                "description": "The ids of the entries read, in order: the host recomputes their origins from them."},
         "origins": {"type": "array", "items": {"enum": ["human", "agent", "simulated"]}}
       }
     },

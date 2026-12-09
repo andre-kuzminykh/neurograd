@@ -102,3 +102,13 @@ def test_personas_load_from_a_file(tmp_path, persona) -> None:
         PersonaSimulator(str(tmp_path / "missing.json"))
     with pytest.raises(ValueError):
         PersonaSimulator({}, k=0)
+
+
+def test_a_relative_persona_file_is_found_under_the_root_a_host_gives(tmp_path, ops_lead, monkeypatch) -> None:
+    """Regression: a host started elsewhere passed "personas.json" and the file was looked for in its cwd."""
+    save_personas(PersonaSimulator({"persona_ops": ops_lead}).personas, tmp_path / "personas.json")
+    monkeypatch.chdir(tmp_path.parent)
+    sim = PersonaSimulator("personas.json", root=tmp_path)
+    assert list(sim.personas) == ["persona_ops"]
+    with pytest.raises(FileNotFoundError):
+        PersonaSimulator("personas.json")  # without a root: the current directory, which has no such file

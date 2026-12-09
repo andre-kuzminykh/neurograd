@@ -81,11 +81,15 @@ class PersonaSimulator:
     name = "pygmalion"
 
     def __init__(self, personas: Mapping[str, Any] | Iterable[Any] | str | Path, *, k: int = 5,
-                 min_relevance: float = 0.1) -> None:
+                 min_relevance: float = 0.1, root: str | Path | None = None) -> None:
+        """``personas``: a file, the file format as a dict, or personas by id. ``root``: where a relative file
+        path is found (a host passes its project folder; by default, the current directory)."""
         if int(k) < 1:
             raise ValueError("k must be at least 1")
         if not 0.0 <= float(min_relevance) <= 1.0:
             raise ValueError("min_relevance must be within [0, 1]")
+        if root is not None and isinstance(personas, (str, Path)) and not Path(personas).is_absolute():
+            personas = Path(root) / personas
         self.personas = load_personas(personas)
         self.k = int(k)
         self.min_relevance = float(min_relevance)
