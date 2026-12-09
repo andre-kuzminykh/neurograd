@@ -266,6 +266,11 @@ class Plugins:
             cand = e.evals.run_cases_with(cases, {"_artifacts": after})
             verdict = compare(base, cand, tolerance=float(e.workspace.config["learn"].get("tolerance", 0.0)))
             gate = {k: verdict[k] for k in ("cases", "baseline", "candidate", "regressed", "coverage", "flags")}
+            gate["applied"] = self._applied(cand, art["id"])
+            if manifest["kind"] in ADAPTER_KINDS and not gate["applied"]:  # both arms ran the same requests
+                return "pending", (f"it changed no model request on the {len(cases)} gate case(s), so the gate "
+                                   "measured nothing; add eval cases it applies to, or admit it by hand once you "
+                                   "have checked it"), gate
             if verdict["verdict"] != "accepted":
                 return ("pending" if verdict["verdict"] == "unscored" else "rejected"), verdict["reason"], gate
         extra: dict[str, Any] = dict(static)
@@ -277,7 +282,17 @@ class Plugins:
         gate["checks"] = extra
         if not cases:
             return "pending", "no eval cases to measure it on; admit it by hand once you have checked it", gate
-        return "active", f"admitted: {gate['baseline']:.2f} → {gate['candidate']:.2f} on {gate['cases']} case(s)", gate
+        return "active", (f"admitted: {gate['baseline']:.2f} → {gate['candidate']:.2f} on {gate['cases']} case(s), "
+                          f"{gate['applied']} of them changed by it"), gate
+
+    def _applied(self, report: dict[str, Any], aid: str) -> int:
+        """How many of a gate arm's cases the artifact changed a model request in (sub-runs included)."""
+        n = 0
+        for r in report.get("results") or []:
+            if r.get("run_id") and any(ev["type"] == "plugin.applied" and ev["data"].get("artifact") == aid
+                                       for ev in self.engine.events.of_tree(r["run_id"])):
+                n += 1
+        return n
 
     # -- at run time ------------------------------------------------------------------------------------------------
     def adapt(self, request: ModelRequest, ctx: "Ctx") -> ModelRequest:

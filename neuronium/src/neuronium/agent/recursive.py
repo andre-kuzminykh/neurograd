@@ -28,7 +28,7 @@ from ..checklist import Checklist, better, issues_of, meets, regressed
 from ..checklist import render as render_check
 from ..events import BudgetExceeded
 from ..skills.expr import REF, refs, render
-from ..skills.ir import Op, SkillGraph
+from ..skills.ir import Op, SkillGraph, needs_inputs
 from ..skills.library import Skill
 from ..skills.runtime import OpError, OpState, Outcome, Runtime
 from ..util import as_text, clip, tokenize
@@ -38,6 +38,9 @@ if TYPE_CHECKING:  # pragma: no cover
     from ..engine import Engine
     from ..runctx import Ctx
     from ..tools.base import Tool
+
+
+PASS_SCORE = 0.5  # a finished run scored below this counts as failed: in case memory, processes and the CLI
 
 
 @dataclass
@@ -57,6 +60,11 @@ class Result:
     @property
     def ok(self) -> bool:
         return self.status == "ok"
+
+    @property
+    def passed(self) -> bool:
+        """Finished, and its check (verifier or checklist) did not score it below the bar."""
+        return self.ok and (self.score is None or self.score >= PASS_SCORE)
 
     def text(self) -> str:
         return as_text(self.output)
@@ -90,16 +98,29 @@ class Agent:
             if chosen is None or (chosen.status == "retired" and not pinned):
                 return Result(ctx.run_id, "failed", task_type=task_type, mode="skill",
                               error=f"no usable skill named {skill!r}")
+            missing = chosen.skill_graph().missing(inputs)
+            if missing:  # it would run on its own placeholders ("{{notes}}"): say so before any model is asked
+                return Result(ctx.run_id, "failed", task_type=task_type, mode="skill",
+                              error=needs_inputs(f"skill {skill!r}", missing))
             why = {"named": True}
         elif mode in (None, "auto", "skill"):
-            # relevance decides whether a skill applies; among those that do, the best-ranked one runs
+            # relevance decides whether a skill applies; among those that do, the best-ranked one runs — if this
+            # task gives it what it reads (a skill that needs notes cannot summarise a task that has none)
             threshold = e.skill_rag.threshold(ctx)
-            fits = [(s, relevance) for s, _, relevance in used["matches"] if relevance >= threshold]
+            matches = []
+            for s, rank, relevance in used["matches"]:
+                missing = s.skill_graph().missing(inputs)
+                if not missing:
+                    matches.append((s, rank, relevance))
+                elif relevance >= threshold:
+                    ctx.emit("skill.skipped", skill=s.name, version=s.version, missing=missing,
+                             relevance=round(relevance, 4))
+            fits = [(s, relevance) for s, _, relevance in matches if relevance >= threshold]
             if fits:
                 chosen, relevance = fits[0]
                 why = {"relevance": relevance, "threshold": threshold}
-            elif used["matches"] and ctx.h("skill_judge", False):  # the uncertain band: ask whether it fits
-                best, _, relevance = max(used["matches"], key=lambda m: m[2])
+            elif matches and ctx.h("skill_judge", False):  # the uncertain band: ask whether it fits
+                best, _, relevance = max(matches, key=lambda m: m[2])
                 if relevance >= threshold - float(ctx.h("skill_judge_band", 0.15)):
                     fits_it = e.skill_rag.judge(task, best, ctx)
                     ctx.emit("skill.judged", skill=best.name, relevance=relevance, threshold=threshold, fits=fits_it)
@@ -149,7 +170,13 @@ class Agent:
 
     def run_graph(self, task: str, graph: SkillGraph, ctx: "Ctx", *, inputs: dict[str, Any] | None = None) -> Result:
         """Run a given graph as it is (a candidate skill version under evaluation, a flow file)."""
-        outcome = self.runtime.run(graph, ctx, inputs={"task": task, **(inputs or {})})
+        given = {"task": task, **(inputs or {})}
+        missing = graph.missing(given)
+        if missing:
+            run = self.engine.runs.get(ctx.run_id) or {}
+            return Result(ctx.run_id, "failed", None, None, run.get("task_type") or "general", None, "graph",
+                          needs_inputs("the graph", missing))
+        outcome = self.runtime.run(graph, ctx, inputs=given)
         self.engine.runs.save_graph(ctx.run_id, outcome.realized())
         run = self.engine.runs.get(ctx.run_id) or {}
         return Result(ctx.run_id, outcome.status, outcome.output, None, run.get("task_type") or "general", None,
@@ -354,6 +381,9 @@ class Agent:
         sk = e.skills.get(name)
         if sk is None or sk.status == "retired":
             raise OpError(f"no usable skill named {name!r}")
+        missing = sk.skill_graph().missing(inputs)
+        if missing:  # the step forgot what the skill reads: a repair can add it
+            raise OpError(needs_inputs(f"skill {name!r}", missing) + " (pass it in the step's \"inputs\")")
         task = as_text(inputs.get("task", ""))
         harness = {**inherited(ctx.harness), "_skill_doc": sk.doc}
         child = e.open_run(task or name, kind="skill", parent=ctx, depth=ctx.depth, skill=name, harness=harness)
@@ -459,7 +489,7 @@ class Agent:
     def record(self, task: str, ctx: "Ctx", result: Result, outcome: Outcome, chosen: Skill | None, *,
                replaced: str | None = None) -> None:
         e = self.engine
-        ok = result.ok and (result.score is None or result.score >= 0.5)
+        ok = result.passed
         e.cases.add(ctx.run_id, task, result.task_type, summary=summarize(outcome),
                     outcome="ok" if ok else "failed", score=result.score)
         # a must nobody could decide is no evidence either way: the skill and the harness arm are not credited
@@ -540,6 +570,7 @@ INHERITED = ("_artifacts",)  # private settings a sub-run keeps: a gate's trial 
 def inherited(harness: dict[str, Any]) -> dict[str, Any]:
     """The settings a child run inherits: the public knobs, and the private ones in ``INHERITED``."""
     return {k: v for k, v in harness.items() if not k.startswith("_") or k in INHERITED}
+
 
 
 def restates(sub: str, task: str) -> bool:

@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .._version import __version__
+from ..skills.ir import MissingInputs
 from ..store import loads
 from ..util import clip, new_id, now
 
@@ -853,6 +854,8 @@ class Api:
         self.engine.processes.need(name)
         try:
             return self.engine.processes.run(name, str(self._need(body, "task")), inputs)
+        except MissingInputs as exc:  # the request's own fault, unlike a process with no active version
+            raise HttpError(400, str(exc)) from exc
         except ValueError as exc:
             raise HttpError(409, str(exc)) from exc
 

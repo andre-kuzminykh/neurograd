@@ -412,13 +412,14 @@ class Engine:
                 note: str = "", checklist: Any = None, patience: int | None = None) -> dict[str, Any]:
         """Make a result better against its checklist, keeping every attempt.
 
-        ``redo``: one more attempt at what failed, with a person's ``note``. ``auto``: attempts until the target
-        is met — every must passes and at least ``target`` of the wants (default ``harness.improve_target``) —
-        stopping on a plateau (``patience`` attempts without progress), on a regression (an attempt that loses a
-        must that passed is discarded), on ``max_iter``, or when the budget ends. The best attempt becomes the
-        run's result; the request and the attempts go to the decision journal (``redo`` by the person, ``auto``
-        as the agent's own choice). Without a checklist ``auto`` has no way to know when to stop and refuses;
-        ``redo`` then just makes one new attempt from the note."""
+        ``redo``: one more attempt at what failed, with a person's ``note``. The checklist does not judge the note,
+        so with a note an attempt that ties the result is taken: the person asked for the change. ``auto``: attempts
+        until the target is met — every must passes and at least ``target`` of the wants (default
+        ``harness.improve_target``) — stopping on a plateau (``patience`` attempts without progress), on a
+        regression (an attempt that loses a must that passed is discarded), on ``max_iter``, or when the budget ends.
+        The best attempt becomes the run's result; the request and the attempts go to the decision journal (``redo``
+        by the person, ``auto`` as the agent's own choice). Without a checklist ``auto`` has no way to know when to
+        stop and refuses; ``redo`` then just makes one new attempt from the note."""
         if mode not in ("redo", "auto"):
             raise ValueError(f"mode is redo or auto, not {mode!r}")
         run, ctx = self._improve_ctx(run_ref)
@@ -470,7 +471,9 @@ class Engine:
             iteration += 1
             new = self.checker.evaluate(cl, task, text, ctx) if cl is not None else None
             lost = regressed(new, summary) if new is not None and summary is not None else []
-            adopt = new is None or (not lost and better(new, summary))
+            # a person's note asks for a change the checklist does not judge: a tie says nothing against it
+            asked_for = mode == "redo" and bool(note)
+            adopt = new is None or (not lost and (better(new, summary) or asked_for and not better(summary, new)))
             attempts.append({"id": f"a{iteration}", "output": clip(text, 4000),
                              "score": new["score"] if new else None, "line": render(new) if new else "",
                              "chosen": False, **({"lost": lost} if lost else {})})

@@ -82,6 +82,28 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   (`<dir>/<name>/SKILL.md`), but importing that `<dir>` stopped at "No such file …/SKILL.md". A folder without a
   `SKILL.md` of its own now imports every skill folder directly under it.
 
+Found by a live run of the new subsystems, with a coding agent answering every model request:
+
+* **A redo threw away the change a person asked for.** "Give each use as one short line with a concrete example"
+  produced exactly that, but the checklist does not judge the note, both versions passed the same items, and the
+  redo kept the old result as "no better". After a note, an attempt that ties is now taken; one that loses a must
+  or scores lower is still discarded.
+* **A skill from a flow file said it took only the task.** `digest` reads `{{notes}}`, yet its card read "in: task",
+  the planner's composition check saw nothing missing, and running it without notes ended `ok` with the literal
+  `{{notes}}` sent to the model. A graph now takes every name its templates read that no step produces (and a flow
+  file's own `inputs` are kept). Run by name, by a flow or as a step without them, it fails before any model is
+  asked; a task that does not give them is planned instead (`skill.skipped`), and the skill's record is not
+  charged. A process called without them is refused before either version runs (HTTP 400), so neither version is
+  charged with the caller's mistake, and `skills run` now prints why a run failed.
+* **The plug-in gate admitted an artifact it never saw work.** A few-shot pack whose one example was too far from
+  both gate cases to be shown changed no request, so both sides ran alike and it was admitted on "1.00 → 1.00". The
+  gate now counts the cases the artifact changed (`applied`), and an adapter that changed none stays pending.
+* **The command line called a rejected result "ok".** A task that gave no meeting notes finished with the verifier
+  rejecting the answer twice (score 0.30). The engine filed the case as a failure, but the headline read a green
+  "✔ ok". A finished run scored below 0.5 now reads "! done, the check did not pass" and lists the verifier's
+  issues; the exit code is still 0, because the run itself finished. One bar (`PASS_SCORE`) serves case memory,
+  processes and the command line.
+
 Found by the end-to-end journeys and by live runs with a real model answering:
 
 * **Learned skills are reused.**

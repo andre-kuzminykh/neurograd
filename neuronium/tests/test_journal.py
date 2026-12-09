@@ -308,3 +308,27 @@ def test_an_adapter_scoped_to_skills_applies_only_inside_them(make_engine) -> No
     e.plugins.admit(e.plugins.submit(art, plugin="shouter")["id"], force=True)
     assert e.run("say hi", mode="plan").text().startswith("done")  # a planned run is in no skill: untouched
     assert e.run("say hi", skill="greet").text().startswith("DONE")  # the skill's steps are adapted
+
+
+# == regressions ================================================================================================
+
+def test_the_gate_does_not_admit_an_artifact_it_never_saw_work(make_engine) -> None:
+    """Regression: a pack that changed no request on any gate case was admitted on "1.00 → 1.00".
+
+    In a live run a few-shot pack of one example about graphs was measured on two capital-city cases. Its example
+    was too far from both to be shown, so the candidate ran exactly as the baseline did, and the gate admitted it as
+    if it had measured something. It now counts the cases the artifact changed a request in, and with none it
+    waits, as it does when there are no cases at all."""
+    e, model = make_engine({"plan": {"steps": [{"id": "s1", "kind": "llm", "prompt": "Reply to: {{task}}"}],
+                                     "output": "s1"},
+                            "thought.cot": caps_if_told, "verify": {"pass": True, "score": 0.9, "issues": []}},
+                           config={**NO_EXPLORE, "plugins": {"shouter": {"use": "test_journal:Shouter"}}})
+    e.evals.add_case("smoke", {"task": "say hi", "checks": [{"type": "regex", "value": "^done"}]})
+    elsewhere = {**Shouter().compile([]), "id": "art_shout_elsewhere", "applies_to": {"task_types": ["no-such-type"]}}
+    out = e.plugins.admit(e.plugins.submit(elsewhere, plugin="shouter")["id"])
+    assert out["status"] == "pending" and out["gate"]["applied"] == 0
+    assert "changed no model request on the 1 gate case" in out["reason"]
+    assert [x["action"] for x in e.journal.query(target_kind="artifact")] == ["decide"]
+    everywhere = e.plugins.submit({**Shouter().compile([]), "id": "art_shout_everywhere"}, plugin="shouter")
+    out = e.plugins.admit(everywhere["id"])  # one that does change the requests is measured, and here it regresses
+    assert out["status"] == "rejected" and out["gate"]["applied"] == 1
