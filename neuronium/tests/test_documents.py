@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import builtins
+import sys
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from neuronium.tools.base import ToolCtx, ToolError
 from neuronium.tools.builtin import fs_grep, fs_read
-from neuronium.tools.documents import excel_date, is_date_format, read_document
+from neuronium.tools.documents import excel_date, excel_number, is_date_format, read_document
 
 SHEET_NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' \
            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
@@ -68,6 +70,22 @@ def test_a_workbook_reads_as_csv_with_dates_and_strings_resolved(tmp_path: Path)
     assert "## Sheet: Lookup (1 rows, hidden)\n7" in text
 
 
+def test_a_workbook_number_reads_as_excel_shows_it(tmp_path: Path) -> None:
+    """Regression (Business Bench pilot): a sum stored as 85.069999999999993 read as that, where Excel shows 85.07."""
+    _zip(tmp_path / "pay.xlsx", {
+        "xl/workbook.xml": f'<workbook {SHEET_NS}><sheets><sheet name="Pay" sheetId="1" r:id="rId1"/></sheets>'
+                           '</workbook>',
+        "xl/_rels/workbook.xml.rels": f'<Relationships {REL_NS}>'
+                                      '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+        "xl/worksheets/sheet1.xml": f'<worksheet {SHEET_NS}><sheetData><row r="1">'
+                                    '<c r="A1"><v>85.069999999999993</v></c><c r="B1"><v>85.98999999999999</v></c>'
+                                    '<c r="C1"><v>1234567890123456</v></c><c r="D1"><v>0.1</v></c></row>'
+                                    '</sheetData></worksheet>'})
+    assert fs_read({"path": "pay.xlsx"}, ToolCtx(tmp_path)).splitlines()[1] == "85.07,85.99,1234567890123456,0.1"
+    assert excel_number("3.0000000000000004") == "3" and excel_number("1.5E-3") == "0.0015"
+    assert excel_number("1234567890123456.5") == "1234567890123456.5" and excel_number("#N/A") == "#N/A"
+
+
 def test_a_document_and_a_deck_read_in_their_own_order(tmp_path: Path) -> None:
     _zip(tmp_path / "memo.docx", {
         "word/document.xml": f'<w:document {WORD_NS}><w:body>'
@@ -105,6 +123,34 @@ def test_a_pdf_without_a_reader_library_says_how_to_read_it(tmp_path: Path, monk
     monkeypatch.setattr(builtins, "__import__", no_pdf_libraries)
     with pytest.raises(ToolError, match="invoice.pdf is a PDF: reading its text needs pdfplumber or pypdf"):
         fs_read({"path": "invoice.pdf"}, ToolCtx(tmp_path))
+
+
+@pytest.mark.parametrize("library", ["pdfplumber", "pypdf"])
+def test_a_scanned_pdf_page_says_it_has_no_text(tmp_path: Path, monkeypatch, library: str) -> None:
+    """Regression: a scanned page came back as its heading alone ("## Page 2"), which reads as an empty page;
+    a model then had nothing to tell it that the page held a report it needed."""
+    pages = [SimpleNamespace(extract_text=lambda: "Report 4: railing loose\n"),
+             SimpleNamespace(extract_text=lambda: None)]
+
+    class Opened:  # what pdfplumber.open returns: a context manager with pages
+        def __init__(self, path):
+            self.pages = pages
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    if library == "pdfplumber":
+        monkeypatch.setitem(sys.modules, "pdfplumber", SimpleNamespace(open=Opened))
+    else:
+        monkeypatch.setitem(sys.modules, "pdfplumber", None)  # import fails, so the pypdf path runs
+        monkeypatch.setitem(sys.modules, "pypdf", SimpleNamespace(PdfReader=Opened))
+    (tmp_path / "audit.pdf").write_bytes(b"%PDF-1.4\n")
+    assert fs_read({"path": "audit.pdf"}, ToolCtx(tmp_path)).split("\n") == [
+        "## Page 1", "Report 4: railing loose", "",
+        "## Page 2", "(no text could be read on this page: it may be a scanned image, whose text only OCR can read)"]
 
 
 def test_other_binary_files_are_refused_and_skipped_by_search(tmp_path: Path) -> None:

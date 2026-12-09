@@ -231,6 +231,19 @@ def head_tail(text: str, n: int) -> str:
     return f"{text[:half]}\n… [{cut} characters cut] …\n{text[-half:]}"
 
 
+def share(sizes: Iterable[int], budget: int) -> int:
+    """How long each of several texts may stay so that together they fit in ``budget`` characters: the largest
+    cap with ``sum(min(size, cap)) <= budget``. Short texts stay whole and the long ones split what is left
+    equally, where one fixed cap for all cut a long text that had room beside the short ones."""
+    sizes = sorted(sizes)
+    left, n = max(0, budget), len(sizes)
+    for i, size in enumerate(sizes):
+        if size * (n - i) > left:
+            return left // (n - i)
+        left -= size
+    return sizes[-1] if sizes else left
+
+
 def slugify(text: str, n: int = 48) -> str:
     words = tokenize(text)[:6] or ["skill"]
     slug = "-".join(words)

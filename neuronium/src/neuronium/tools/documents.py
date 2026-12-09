@@ -10,6 +10,7 @@ text of such files instead.
 * **pptx**: the text of each slide, in the deck's order.
 * **pdf**: text page by page, through ``pdfplumber`` or ``pypdf`` when one is installed; without them the
   error says so and points to the ``python`` tool. PDF text needs a real parser: none is in the standard library.
+  A page without a text layer, such as a scan, says so, rather than reading as an empty page.
 
 Office files are zip archives of XML, read here with the standard library only. A part that inflates beyond
 ``MAX_PART`` is refused rather than inflated, and rendering stops at ``MAX_TEXT`` characters with a marker.
@@ -259,7 +260,20 @@ def _cell_text(c: ET.Element, shared: list[str], dates: set[int], date1904: bool
             return excel_date(float(raw), date1904)
         except (ValueError, OverflowError):
             return raw
-    return raw
+    return excel_number(raw)
+
+
+def excel_number(raw: str) -> str:
+    """A stored number as Excel shows it: to 15 significant digits, Excel's own precision. Regression: a sum
+    stored as 85.069999999999993 read as that, where Excel and openpyxl show 85.07 (Business Bench pilot). A
+    whole number stays as stored, so a long account number does not turn into an exponent."""
+    if not any(ch in raw for ch in ".eE"):
+        return raw
+    try:
+        shown = f"{float(raw):.15g}"
+    except (ValueError, OverflowError):
+        return raw
+    return raw if "e" in shown and "e" not in raw.lower() else shown
 
 
 def excel_date(serial: float, date1904: bool = False) -> str:
@@ -329,6 +343,15 @@ def _pptx(zf: zipfile.ZipFile, names: set[str]) -> Iterator[str]:
 
 
 # -- PDF ------------------------------------------------------------------------------------------------------
+NO_TEXT = "(no text could be read on this page: it may be a scanned image, whose text only OCR can read)"
+
+
+def _page(number: int, text: str | None) -> str:
+    """One page under its heading. Regression: a scanned page came back as its heading alone, which reads as an
+    empty page, and the model could not tell that the page held what it was looking for."""
+    return f"## Page {number}\n{(text or '').strip() or NO_TEXT}\n"
+
+
 def _pdf(path: Path) -> str:
     try:
         import pdfplumber  # type: ignore[import-not-found]
@@ -337,8 +360,7 @@ def _pdf(path: Path) -> str:
     if pdfplumber is not None:
         try:
             with pdfplumber.open(str(path)) as pdf:
-                return _render(f"## Page {i}\n{(page.extract_text() or '').strip()}\n"
-                               for i, page in enumerate(pdf.pages, 1))
+                return _render(_page(i, page.extract_text()) for i, page in enumerate(pdf.pages, 1))
         except Exception as exc:  # the library's own error types; reported as the file's
             raise ToolError(f"{path.name}: the PDF could not be read ({exc})") from exc
     try:
@@ -348,7 +370,6 @@ def _pdf(path: Path) -> str:
                         "and neither is installed; the python tool may have another way to open it") from None
     try:
         reader = PdfReader(str(path))
-        return _render(f"## Page {i}\n{(page.extract_text() or '').strip()}\n"
-                       for i, page in enumerate(reader.pages, 1))
+        return _render(_page(i, page.extract_text()) for i, page in enumerate(reader.pages, 1))
     except Exception as exc:  # pypdf raises many types for a damaged file
         raise ToolError(f"{path.name}: the PDF could not be read ({exc})") from exc

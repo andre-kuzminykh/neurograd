@@ -110,7 +110,13 @@ for τ² to give a slow answerer the time it needs. Read their numbers with thes
   Only the airline domain is offered, and what the agent had to tell the customer is matched as substrings
   unless `--communicate semantic` asks τ²'s LLM judge (which needs that judge's key).
 * **Through a relay, token counts are the relay's estimate**: four characters a token, of the whole request and
-  the whole answer. A provider's count differs, and its prompt cache bills a repeated prefix for less.
+  the whole answer. A provider's count differs, and its prompt cache bills a repeated prefix for less. Business
+  Bench's own line for a run says `in=0 out=0`: its runner reads usage only from the agents it ships, so the
+  count is in this driver's row (from Neuronium's own record of its calls), not in the runner's `result.json`.
+* **A driver's closing summary covers its whole results file**, every run so far under that label, not only the
+  tasks of that call; it says how many rows it counted. Each row keeps the commit its run used, and the summary
+  counts them (`commits`): a pilot run in waves can span a fix. The summary's `environment` is the one that wrote
+  it.
 
 ## Data
 

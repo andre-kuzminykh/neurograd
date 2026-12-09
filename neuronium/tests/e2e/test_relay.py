@@ -92,3 +92,21 @@ def test_the_answerer_sees_a_tools_whole_schema_where_it_says_more_than_names_an
     assert not any(line.startswith("  parameters:") and "path" in line for line in lines)  # nothing more to say
     schema = next(line for line in lines if line.startswith("  parameters:") and "cabin" in line)
     assert json.loads(schema.split(":", 1)[1]) == nested["parameters"]
+
+
+def test_next_shows_a_finished_jobs_result_again_once_nothing_is_left(tmp_path: Path) -> None:
+    """Regression: the finished job's report was shown once; an answerer that cut it short (``| head -c 3000``)
+    lost the reward line, and every later ``next`` said only "no request yet; running job(s): none"."""
+    jobs = tmp_path / "q" / "jobs"
+    jobs.mkdir(parents=True)
+    (jobs / "job.pid").write_text("1", encoding="utf-8")
+    (jobs / "job.exit").write_text("0\n", encoding="utf-8")
+    (jobs / "job.log").write_text("step 1\nairline 38: reward 1.0 (user_stop)\n", encoding="utf-8")
+
+    def next_() -> str:
+        return subprocess.run([sys.executable, str(HERE / "relay_llm.py"), "next", str(tmp_path / "q"), "--wait", "5"],
+                              capture_output=True, text=True, timeout=30, check=False).stdout
+
+    first, again = next_(), next_()
+    assert first.startswith("=== job job finished: exit 0") and "reward 1.0" in first
+    assert again.startswith("=== job job finished earlier: exit 0") and "reward 1.0" in again

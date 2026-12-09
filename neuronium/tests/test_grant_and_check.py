@@ -131,7 +131,9 @@ def test_a_refined_answer_is_written_from_the_same_evidence(make_engine) -> None
     assert "customer c7: Ann, gold tier" in asked and "no tool is called now" in asked
 
 
-def test_the_evidence_is_bounded_by_the_runs_own_budget_and_keeps_the_latest_steps(make_engine) -> None:
+def test_the_evidence_is_bounded_by_the_runs_own_budget_and_keeps_the_steps_at_both_ends(make_engine) -> None:
+    """Regression (Business Bench pilot): it kept only the most recent steps, so after a long run the check never
+    saw the files the answer was drawn from ("(13 earlier steps not shown)")."""
     pages = [{"tool_calls": [{"name": "page", "arguments": {"n": i}}]} for i in range(1, 13)]
     e, model = make_engine({"loop": [*pages, "Twelve pages read."], "verify": PASS}, NO_EXPLORE)
     e.tools.add(Tool("page", "Read a page of the handbook.", schema({"n": "integer"}, ["n"]),
@@ -144,8 +146,12 @@ def test_the_evidence_is_bounded_by_the_runs_own_budget_and_keeps_the_latest_ste
     evidence = user.split("Task:\n")[0]
     # the context as the run read it: 12,000 characters (twice context_tokens), its start and its end
     assert "POLICY START" in evidence and "CONVERSATION END" in evidence and "characters cut" in evidence
-    # the steps: the most recent that fit in 6,000 characters, each result shortened past 1,500
-    assert "end of page 12" in evidence and "page 1:" not in evidence and "earlier steps not shown)" in evidence
+    # the steps: too many to keep 1,500 characters each in 12,000, so those at both ends that fit in 6,000, each
+    # shortened past 1,500: the last, the first, the one before the last, …
+    assert "end of page 12" in evidence and "page 1:" in evidence and "end of page 11" in evidence
+    assert "page 6:" not in evidence and "steps in between not shown)" in evidence
+    steps = evidence.split("(oldest first)\n")[1]
+    assert steps.index("page 1:") < steps.index("steps in between not shown") < steps.index("end of page 12")
     assert len(evidence) < 12000 + 6000 + 1000
 
 
@@ -173,6 +179,24 @@ def test_the_check_reads_an_earlier_turn_the_middle_of_a_result_and_a_calls_last
     assert "1957-10-05" in evidence  # an earlier turn, in the middle of a 21,000-character conversation
     assert "HAT190 $146" in evidence  # the middle of a 2,700-character search result
     assert "certificate_8045380" in evidence  # the last argument of a 330-character call
+
+
+def test_the_check_reads_a_long_dump_whole_beside_short_steps(make_engine) -> None:
+    """Regression (Business Bench pilot): every result was cut past 6,000 characters, so a dump of the input files
+    lost the notes in its middle, the very rules the answer had to follow, though the room left beside the short
+    steps would have held the dump whole."""
+    dump = "## export.csv\n" + "2026-09-01,refund,12.00\n" * 300 + "## notes.md\n- RULE: a refund settles in 3 days\n" \
+        + "## pms.csv\n" + "2026-09-02,refund,15.00\n" * 300
+    calls = [{"tool_calls": [{"name": "dump", "arguments": {}}]},
+             {"tool_calls": [{"name": "count", "arguments": {}}]}, "20 rows reconciled."]
+    e, model = make_engine({"loop": calls, "verify": PASS}, NO_EXPLORE)
+    e.tools.add(Tool("dump", "Print every input file.", schema({}), lambda args, _ctx: dump, "read"))
+    e.tools.add(Tool("count", "Count the rows.", schema({}), lambda args, _ctx: "20 rows", "read"))
+    e.run("reconcile the refunds", mode="loop", harness={"_tools": ["dump", "count"]})
+    [check] = [c for c in model.calls if c.purpose == "verify"]
+    evidence = check.messages[-1].content.split("Task:\n")[0]
+    assert len(dump) > 14000 and "RULE: a refund settles in 3 days" in evidence and "characters cut" not in evidence
+    assert "20 rows" in evidence
 
 
 def test_the_verify_prompt_without_evidence_is_unchanged() -> None:

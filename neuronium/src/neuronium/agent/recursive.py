@@ -36,7 +36,7 @@ from ..skills.expr import REF, refs, render
 from ..skills.ir import Op, SkillGraph, needs_inputs
 from ..skills.library import Skill
 from ..skills.runtime import OpError, OpState, Outcome, Runtime, join_part
-from ..util import as_text, canonical_json, clip, head_tail, tokenize
+from ..util import as_text, canonical_json, clip, head_tail, share, tokenize
 from .loop import WHY, ToolLoop
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -507,17 +507,22 @@ class Agent:
         return None
 
     def progress(self, graph: SkillGraph, states: dict[str, OpState], ctx: "Ctx") -> str:
-        """The steps so far in run order, one line each; a result's preview gets an equal share of about a third
-        of the context (between 80 and 600 characters), so a long task's listing stays inside it."""
+        """The steps so far in run order, one line each, with their results in a third of the context
+        (``context_tokens`` characters): short results whole, long ones sharing what is left, at least 80
+        characters each, so a long task's listing stays inside it.
+        Regression: every preview was cut at 600 characters, so the planner saw a 1,151-character email cut off
+        mid-sentence and could not plan from it; it had to hand the data to a step that wrote code it could not
+        run (Business Bench pilot)."""
         shown = [i for i in graph.topo() if states.get(i) and states[i].status in ("done", "failed", "skipped")]
-        each = max(80, min(600, int(ctx.h("context_tokens", 24000)) // max(1, len(shown))))
+        results = {i: " ".join(as_text(states[i].output).split()) for i in shown if states[i].status == "done"}
+        each = max(80, share([len(r) for r in results.values()], int(ctx.h("context_tokens", 24000)) // 3))
         lines = []
         for i in shown:
             op, st = graph.op(i), states[i]
             what = op.name or clip(" ".join(str(op.prompt or op.task or op.tool or op.skill or op.code).split()), 80)
             head = f"- {i} ({op.kind}) {what}"
             if st.status == "done":
-                lines.append(f"{head}: {clip(' '.join(as_text(st.output).split()), each)}")
+                lines.append(f"{head}: {clip(results[i], each)}")
             elif st.status == "failed":
                 lines.append(f"{head} [failed: {clip(st.error, 200)}]")
             else:
@@ -716,36 +721,57 @@ class Agent:
 
     def evidence(self, outcome: Outcome, ctx: "Ctx") -> str:
         """What a run's answer rests on, for its check: the context given with the task, as the run read it, and
-        each step the run took with its arguments and what it returned: the most recent steps, as many as fit in
-        the run's context budget (``context_tokens`` characters), each result shortened past a quarter of it.
+        each step the run took with its arguments and what it returned, in as much room as the context has
+        (twice ``context_tokens`` characters): short results whole, long ones sharing what is left. When there
+        are too many steps for each to keep ``EVIDENCE_STEP`` characters, the steps at both ends are shown, the
+        first (the reads a run starts from) and the most recent (the steps that made its answer), each result
+        shortened past a quarter of ``context_tokens``.
         Regression: the verifier saw only the task and the answer, so it could not tell a figure a tool returned
         from an invented one, and it failed answers that rightly asked the person to confirm first.
         Regression: the check then cut the context to 16,000 characters, a result to 1,500 and a call's arguments
         to 300, so it missed the date of birth an answer quoted from an earlier turn, the price a search returned
-        in its middle and the payment a booking named (τ²-bench pilot)."""
+        in its middle and the payment a booking named (τ²-bench pilot).
+        Regression: it kept only the most recent steps, so after a long run it never saw the files the answer was
+        drawn from: "(13 earlier steps not shown)" hid the policy and five reports; and it cut every result past
+        6,000 characters, so a dump of the input files lost the notes that held the task's rules, though the
+        room left beside the short steps would have held them whole (Business Bench pilot)."""
         budget = int(ctx.h("context_tokens", 24000))
         parts = []
         given = str(ctx.harness.get("_context") or "").strip()
         if given:  # bounded as the run's own context is (engine.run): the check reads what the run read
             parts.append("## Context given with the task\n" + head_tail(given, budget * 2))
-        lines = []
+        heads, bodies = [], []
         for op in outcome.graph.ops:
             st = outcome.states.get(op.id)
             if op.id == outcome.graph.output or st is None or st.status not in ("done", "failed"):
                 continue  # the answer itself is shown as the result
-            got = as_text(st.output) if st.status == "done" else f"FAILED: {st.error}"
-            lines.append(f"- {step_line(op)} → {head_tail(got.strip(), max(EVIDENCE_STEP, budget // 4))}")
-        kept: list[str] = []
-        used = 0
-        for line in reversed(lines):
-            if kept and used + len(line) > budget:
+            heads.append(f"- {step_line(op)} → ")
+            bodies.append((as_text(st.output) if st.status == "done" else f"FAILED: {st.error}").strip())
+        room = 2 * budget  # the bound the context given with the task has (engine.run)
+        each = share([len(b) for b in bodies], room - sum(len(h) + 40 for h in heads))  # 40: a cut's marker
+        if each < EVIDENCE_STEP:
+            each, room = max(EVIDENCE_STEP, budget // 4), budget
+        lines = [h + head_tail(b, each) for h, b in zip(heads, bodies)]
+        budget = room
+        first: list[str] = []
+        last: list[str] = []  # most recent first
+        used, i, j = 0, 0, len(lines) - 1
+        while i <= j:  # the last step, the first, the one before the last, the second, …, while they fit
+            latest = len(last) <= len(first)
+            line = lines[j] if latest else lines[i]
+            if (first or last) and used + len(line) > budget:
                 break
-            kept.append(line)
+            if latest:
+                last.append(line)
+                j -= 1
+            else:
+                first.append(line)
+                i += 1
             used += len(line) + 1
         if lines:
-            skipped = len(lines) - len(kept)
-            parts.append("## Steps the run took, with what they returned (oldest first)\n"
-                         + (f"({skipped} earlier steps not shown)\n" if skipped else "") + "\n".join(kept[::-1]))
+            skipped = len(lines) - len(first) - len(last)
+            shown = first + ([f"({skipped} steps in between not shown)"] if skipped else []) + last[::-1]
+            parts.append("## Steps the run took, with what they returned (oldest first)\n" + "\n".join(shown))
         return "\n\n".join(parts)
 
     def verify(self, task: str, output: Any, ctx: "Ctx", *, checks: str = "", evidence: str = ""

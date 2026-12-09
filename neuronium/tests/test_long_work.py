@@ -38,6 +38,29 @@ def test_a_long_task_is_planned_in_parts_and_each_part_reads_what_came_before(ma
     assert {("s1", "s4"), ("s2", "s3")} <= {(x["src"], x["dst"]) for x in real["graph"]["edges"]}
 
 
+def test_the_next_part_sees_a_short_result_whole_and_a_long_one_shortened(make_engine) -> None:
+    """Regression (Business Bench pilot): every step's preview was cut at 600 characters, so the planner saw a
+    1,151-character email cut off mid-sentence and could not plan from it. Results share a third of the context:
+    the short ones whole, the long ones what is left."""
+    email = "Hi, please post the payroll entry. " + "Net pay is owed under the plan. " * 34 + "Thanks, Grace"
+    register = "employee,gross,net\n" + "Ann,1000.00,800.00\n" * 2000
+    part1 = {"steps": [{"id": "s1", "kind": "tool", "name": "read the email", "tool": "email", "args": {}},
+                       {"id": "s2", "kind": "tool", "name": "read the register", "tool": "register", "args": {}}],
+             "output": "s2", "more": True, "remaining": "post the entry"}
+    part2 = {"steps": [{"id": "s3", "kind": "tool", "tool": "email", "args": {}}], "output": "s3", "more": False}
+    e, model = make_engine({"plan": part1, "plan.extend": part2, **DONE}, NO_EXPLORE)
+    e.tools.add(Tool("email", "Read the email.", schema({}), lambda args, _ctx: email, "read"))
+    e.tools.add(Tool("register", "Read the register.", schema({}), lambda args, _ctx: register, "read"))
+    r = e.run("post the payroll entry", mode="plan")
+    assert r.ok
+    user = _calls(model, "plan.extend")[0].messages[-1].content
+    assert len(email) > 1100 and f"- s1 (tool) read the email: {email}\n" in user  # whole
+    line = next(x for x in user.splitlines() if x.startswith("- s2 (tool) read the register: "))
+    shown = len(line) - len("- s2 (tool) read the register: ")
+    assert line.endswith("…") and 7900 <= len(email) + shown <= 8000  # what the email left of 8,000 characters
+    assert "a long result is shortened" in user
+
+
 def test_a_plan_with_too_many_steps_is_asked_again_in_parts(make_engine) -> None:
     """Regression: a plan longer than ``max_ops`` was sent back once as invalid and then dropped — the task ran as
     one step. The planner is asked to plan it in parts, and the run goes on part by part."""

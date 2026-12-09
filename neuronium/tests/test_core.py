@@ -10,7 +10,7 @@ from neuronium.store import Store
 from neuronium.tools.builtin import confine, safe_eval_math
 from neuronium.tools.base import ToolError
 from neuronium.tools.policy import Policy
-from neuronium.util import _stem, clip, extract_json, head_tail, similarity, slugify, tokenize
+from neuronium.util import _stem, clip, extract_json, head_tail, share, similarity, slugify, tokenize
 from neuronium.workspace import Workspace
 
 
@@ -43,6 +43,13 @@ def test_text_helpers() -> None:
     assert clip("abcdef", 4) == "abc…"
     assert "cut" in head_tail("a" * 100, 20)
     assert slugify("Describe each item!") == "describe-each-item"
+
+
+def test_a_budget_is_shared_short_texts_whole_and_long_ones_equally() -> None:
+    assert share([300, 500, 14000, 8300], 48000) == 14000  # everything fits: the cap is the longest
+    assert share([300, 500, 14000, 8300], 20000) == 10900  # all whole but the longest, which gets what is left
+    assert share([300, 500, 14000, 8300], 12000) == 5600  # the two short ones whole, the long ones 5,600 each
+    assert share([5000, 5000, 5000], 6000) == 2000 and share([], 100) == 100 and share([10], 0) == 0
 
 
 def test_calculator_is_exact_and_safe() -> None:

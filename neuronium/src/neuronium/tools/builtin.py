@@ -190,19 +190,39 @@ def shell(args: dict[str, Any], t: ToolCtx) -> str:
     return head_tail(out, 20_000)
 
 
+FENCED = re.compile(r"```[\w+.-]*[^\n]*\n(.*?)```", re.DOTALL)
+
+
+def unfence(code: str) -> str | None:
+    """The code inside a markdown fence, when the text as given is not Python and holds exactly one fenced block:
+    models wrap code in fences, and a plan passes a step's reply on as code (``{"code": "{{s3}}"}``), where a
+    fence made the whole step a syntax error. Text that compiles is never touched."""
+    try:
+        compile(code, "<code>", "exec")
+        return None
+    except SyntaxError:
+        blocks = FENCED.findall(code)
+        return blocks[0] if len(blocks) == 1 else None
+    except ValueError:  # a null byte: not code a fence could explain
+        return None
+
+
 def python_run(args: dict[str, Any], t: ToolCtx) -> str:
     """Run Python code in a new interpreter (``-I``: no environment, user site or current folder on its path), in
-    the project folder: files it writes stay there."""
+    the project folder: files it writes stay there. Code that came in a markdown fence runs from inside it."""
     import sys
 
     timeout = min(600, int(args.get("timeout") or 60))
+    code = str(args["code"])
+    inner = unfence(code)
     try:
-        proc = subprocess.run([sys.executable, "-I", "-c", str(args["code"])], cwd=str(t.root), capture_output=True,
-                              text=True, timeout=timeout)
+        proc = subprocess.run([sys.executable, "-I", "-c", inner if inner is not None else code], cwd=str(t.root),
+                              capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise ToolError(f"python: timed out after {timeout}s") from None
     out = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
-    return head_tail(f"exit {proc.returncode}\n{out}".strip(), 20_000)
+    note = "\n[note] the code came in a markdown fence; the code inside it was run" if inner is not None else ""
+    return head_tail(f"exit {proc.returncode}\n{out}".strip(), 20_000) + note
 
 
 def builtin_tools() -> list[Tool]:
@@ -222,9 +242,11 @@ def builtin_tools() -> list[Tool]:
              schema({"expression": "string"}, ["expression"]), calc, "read"),
         Tool("http_get", "Fetch a web page or API over HTTP(S) and return its text.",
              schema({"url": "string", "max_chars": "integer"}, ["url"]), http_get, "network"),
-        Tool("shell", "Run a shell command in the project folder and return its exit code and output.",
+        Tool("shell", "Run a shell command in the project folder and return its exit code and output (past 20,000 "
+                      "characters its middle is cut).",
              schema({"command": "string", "timeout": "number"}, ["command"]), shell, "exec"),
-        Tool("python", "Run Python code in a new interpreter in the project folder and return what it prints; files "
-                       "it writes stay in the project.",
+        Tool("python", "Run Python code in a new interpreter in the project folder and return what it prints (past "
+                       "20,000 characters its middle is cut: print what matters, or write it to a file and read that "
+                       "in parts); files it writes stay in the project.",
              schema({"code": "string", "timeout": "number"}, ["code"]), python_run, "exec"),
     ]

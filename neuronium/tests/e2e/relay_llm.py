@@ -119,6 +119,23 @@ def finished_jobs(folder: Path) -> list[str]:
         if jobs.exists() else []
 
 
+def reported_jobs(folder: Path) -> list[str]:
+    jobs = folder / "jobs"
+    return sorted(p.stem for p in jobs.glob("*.reported")) if jobs.exists() else []
+
+
+def job_report(folder: Path, name: str, lines: int, again: bool = False) -> str:
+    """A finished job's exit code and the end of its output. Shown again on every later ``next`` once nothing is
+    left to answer: an answerer that cut the first report short (``| head``) lost the result with it, and every
+    later ``next`` said only "no request yet" (business benchmarks' pilots)."""
+    jobs = folder / "jobs"
+    code = (jobs / f"{name}.exit").read_text(encoding="utf-8").strip()
+    log = (jobs / f"{name}.log").read_text(encoding="utf-8", errors="replace")
+    tail = "\n".join(log.splitlines()[-lines:])
+    return (f"=== job {name} finished{' earlier' if again else ''}: exit {code} · last {lines} line(s) of its "
+            f"output ===\n{tail}")
+
+
 def running_jobs(folder: Path) -> list[str]:
     jobs = folder / "jobs"
     return sorted(p.stem for p in jobs.glob("*.pid") if not (jobs / f"{p.stem}.exit").exists()) \
@@ -169,13 +186,13 @@ def cmd_next(a: argparse.Namespace) -> int:
             return 0
         done = finished_jobs(folder)
         if done:
-            jobs = folder / "jobs"
             for name in done:
-                code = (jobs / f"{name}.exit").read_text(encoding="utf-8").strip()
-                log = (jobs / f"{name}.log").read_text(encoding="utf-8", errors="replace")
-                tail = "\n".join(log.splitlines()[-a.lines:])
-                print(f"=== job {name} finished: exit {code} · last {a.lines} line(s) of its output ===\n{tail}")
-                (jobs / f"{name}.reported").write_text("", encoding="utf-8")
+                print(job_report(folder, name, a.lines))
+                (folder / "jobs" / f"{name}.reported").write_text("", encoding="utf-8")
+            return 0
+        if not running_jobs(folder) and reported_jobs(folder):  # all over: say so again, the result with it
+            for name in reported_jobs(folder):
+                print(job_report(folder, name, a.lines, again=True))
             return 0
         if time.monotonic() > deadline:
             running = running_jobs(folder)

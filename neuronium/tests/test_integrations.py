@@ -152,6 +152,27 @@ def test_builtin_file_tools_are_confined(tmp_path) -> None:
     assert "42" in tools["python"].fn({"code": "print(6*7)"}, ctx)
 
 
+def test_python_runs_code_that_came_in_a_markdown_fence(tmp_path) -> None:
+    """A plan passes a step's reply on as code ({"code": "{{s3}}"}), and models wrap code in fences: the fence made
+    the step a syntax error (found in the Business Bench pilot). The code inside one fence runs, and says so; code
+    that is Python as given runs as given, even with a fence inside a string."""
+    from neuronium.tools.base import ToolCtx
+    from neuronium.tools.builtin import builtin_tools, unfence
+
+    run = {t.name: t for t in builtin_tools()}["python"].fn
+    fenced = "Here is the script:\n```python\ntotal = 6 * 7\nprint(total)\n```\n"
+    out = run({"code": fenced}, ToolCtx(tmp_path))
+    assert out.startswith("exit 0\n42") and out.endswith("the code inside it was run")
+    assert unfence('print("```python\\nx\\n```")') is None  # Python as given: untouched
+    assert unfence("```\nprint(1)\n```\n```\nprint(2)\n```") is None  # two blocks: which to run is a guess
+    assert "SyntaxError" in run({"code": "print(1"}, ToolCtx(tmp_path))  # not code, and no fence to explain it
+    assert "20,000 characters" in {t.name: t for t in builtin_tools()}["python"].description
+    from neuronium import prompts
+
+    system, _ = prompts.plan("t", context="", tools="", code_ops="", depth=0, max_depth=1, max_ops=12)
+    assert 'code an llm step wrote runs as python\'s {"code": "{{sN}}"} (tell that step to reply with the code' in system
+
+
 def test_doctor_calls_the_model_instead_of_trusting_the_config(make_engine) -> None:
     """Regression: doctor said "ok" for a model it never contacted, so a wrong address, key or model name
     surfaced only in the middle of the first task."""

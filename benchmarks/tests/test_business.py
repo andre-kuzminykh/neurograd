@@ -117,15 +117,15 @@ def test_an_attempt_row_reads_the_graders_result_the_answer_and_the_engine_datab
 def test_the_business_bench_summary_counts_only_graded_attempts() -> None:
     rows = [{"id": "a", "category": "reports", "passed": True, "checks_passed": 3, "checks": 3, "model_calls": 5,
              "input_tokens": 900, "output_tokens": 90, "tool_calls": 4, "timed_out": False, "engine": "loop",
-             "modes": ["loop"]},
+             "modes": ["loop"], "commit": "1111111"},
             {"id": "b", "category": "bookkeeping", "passed": False, "checks_passed": 1, "checks": 4, "model_calls": 7,
-             "tool_calls": 2, "timed_out": True, "engine": "auto", "modes": ["direct", "plan"]},
-            {"id": "c", "error": "the runner left no result"}]
+             "tool_calls": 2, "timed_out": True, "engine": "auto", "modes": ["direct", "plan"], "commit": "2222222"},
+            {"id": "c", "error": "the runner left no result", "commit": "2222222"}]
     assert business_bench.summary(rows) == {
         "tasks": 3, "graded": 2, "passed": 1, "pass_rate": 0.5, "checks_passed": 4, "checks": 7,
         "by_category": {"bookkeeping": "0/1", "reports": "1/1"}, "model_calls": 12, "input_tokens": 900,
         "output_tokens": 90, "tool_calls": 6, "timed_out": 1, "engines": {"loop": 1, "auto": 1},
-        "modes": {"loop": 1, "plan": 1}}
+        "modes": {"loop": 1, "plan": 1}, "commits": {"1111111": 1, "2222222": 1}}  # a pilot may span a fix
     assert business_bench.summary([])["pass_rate"] is None
 
 
@@ -195,12 +195,13 @@ def test_tau2_usage_and_summary_read_the_engine_database_and_the_scored_rows(tmp
         "tool_calls": 1, "loop_stops": 1, "context_clipped": 1}
     assert tau2_agent.engine_usage(tmp_path / "missing.db") == {}
     rows = [{"id": "8", "reward": 1.0, "passed": True, "termination": "user_stop", "model_calls": 9, "tool_calls": 3,
-             "input_tokens": 500, "output_tokens": 50},
-            {"id": "30", "reward": 0.0, "passed": False, "termination": "max_steps", "model_calls": 20},
+             "input_tokens": 500, "output_tokens": 50, "commit": "1111111"},
+            {"id": "30", "reward": 0.0, "passed": False, "termination": "max_steps", "model_calls": 20,
+             "commit": "1111111"},
             {"id": "32", "reward": None, "passed": False, "termination": "agent_error", "input_tokens": 7}]
     assert tau2_agent.summary(rows) == {"tasks": 3, "scored": 2, "passed": 1, "pass_rate": 0.5, "model_calls": 29,
                                         "input_tokens": 500, "output_tokens": 50, "tool_calls": 3,
-                                        "terminations": {"user_stop": 1, "max_steps": 1}}
+                                        "terminations": {"user_stop": 1, "max_steps": 1}, "commits": {"1111111": 2}}
 
 
 class _Message:

@@ -327,12 +327,27 @@ Found while running business benchmarks (Business Bench and τ²-bench):
   could not tell a figure a tool returned from an invented one, and it could fail a right answer that asks the
   customer to confirm first, which a refinement then rewrote without the facts. The verifier and the refinement
   now read what the answer rests on: the context given with the task, as the run read it, and each step the run
-  took with its arguments and what it returned (the most recent steps, within the run's `context_tokens`). A stated
-  fact or action the evidence does not support is an issue; asking for a confirmation the context's rules require
-  is not, and neither is declining what they forbid. A check now costs the tokens of that evidence too. (A first
-  version cut the context to 16,000 characters, a result to 1,500 and a call's arguments to 300; the τ²-bench pilot
-  showed checks missing the very facts they were there for: a date of birth from an earlier turn, a price in the
-  middle of a search, the payment a booking named.)
+  took with its arguments and what it returned, in as much room as the context has (short results whole, long ones
+  sharing what is left; with too many steps, those at both ends: the first and the most recent). A stated fact or
+  action the evidence does not support is an issue; asking for a confirmation the context's rules require is not,
+  and neither is declining what they forbid. A check now costs the tokens of that evidence too. (A first version
+  cut the context to 16,000 characters, a result to 1,500 and a call's arguments to 300; the τ²-bench pilot showed
+  checks missing the very facts they were there for: a date of birth from an earlier turn, a price in the middle of
+  a search, the payment a booking named. A second kept only the most recent steps and cut each result past 6,000
+  characters; in the Business Bench pilot a check saw neither the email whose rules the answer followed, read in
+  an early step, nor the notes in the middle of a dump of the input files.)
+* **A plan's next part saw every earlier result cut at 600 characters**, so the planner read a 1,151-character
+  email broken off mid-sentence and could not plan from the data: it handed the files to a step that wrote code it
+  could not run. Results now share a third of `context_tokens`: short ones whole, long ones what is left.
+* **A scanned PDF page read as an empty page**: `fs_read` gave its heading alone. A page without a text layer now
+  says so, and that only OCR can read an image's text.
+* **Workbook numbers read with their float noise**: a sum stored as 85.069999999999993 came back as that, where
+  Excel and openpyxl show 85.07. Numbers now read to Excel's 15 significant digits; whole numbers stay as stored.
+* **`python` ran code wrapped in a markdown fence as Python, a syntax error.** Models fence code, and a plan passes
+  a step's reply on as code (`{"code": "{{s3}}"}`). Text that does not compile but holds one fenced block now runs
+  from inside the fence, and the output says so. The planner is told the pattern (an llm step writes the code,
+  python runs `{{sN}}`), which the pilots' answerers each found by trying. `python` and `shell` say that their
+  output is cut past 20,000 characters, which the model learned only by seeing a cut.
 * **The loop's prompt told the model to call several read-only tools at once**, which contradicted a policy saying
   one call at a time; it now yields to the instructions given. The `python` tool said it ran in an "isolated"
   interpreter, which left unclear whether the files it writes persist; it says they do.
@@ -340,7 +355,9 @@ Found while running business benchmarks (Business Bench and τ²-bench):
   only when stdin has something within a second. Tools are shown with their whole parameter schema (fields,
   allowed values, what is required), as a model is sent them, not only their top-level names and types. The usage
   the fake model and the relay report counts the whole request and answer (about four characters a token), not
-  only the system prompt and the last message, which made a long tool loop look as cheap as its first turn.
+  only the system prompt and the last message, which made a long tool loop look as cheap as its first turn. Once
+  nothing is left to answer, `next` shows a finished job's exit code and the end of its output again: an answerer
+  that cut the first report short lost the result with it.
 
 ### Added
 

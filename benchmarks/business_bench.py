@@ -162,7 +162,8 @@ def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
                                                                 "tool_calls")},
             "timed_out": sum(r.get("timed_out", False) for r in graded),
             "engines": dict(Counter(str(r.get("engine")) for r in graded if r.get("engine"))),  # as asked
-            "modes": dict(Counter(r["modes"][-1] for r in graded if r.get("modes")))}  # as each task ran in the end
+            "modes": dict(Counter(r["modes"][-1] for r in graded if r.get("modes"))),  # as each task ran in the end
+            "commits": dict(Counter(r["commit"] for r in graded if r.get("commit")))}  # the code the attempts ran
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -206,10 +207,12 @@ def main(argv: list[str] | None = None) -> int:
               f"{r.get('model_calls')} model calls, {r.get('wall_s')} s", flush=True)
     rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines() if line.strip()]
     path = out.with_suffix(".summary.json")
+    # the environment is the one that wrote this summary; the code each attempt ran is in "commits"
     path.write_text(json.dumps({"pilot": f"business-bench-{a.label}", "environment": environment(),
                                 "timeout": a.timeout, **summary(rows)}, ensure_ascii=False, indent=1) + "\n",
                     encoding="utf-8")
-    print(json.dumps(summary(rows), ensure_ascii=False))
+    # the whole results file, every run so far under this label, not only this call's tasks
+    print(f"all {len(rows)} rows in {out.name}: " + json.dumps(summary(rows), ensure_ascii=False))
     return 0
 
 

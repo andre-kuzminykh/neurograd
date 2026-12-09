@@ -227,7 +227,8 @@ def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "pass_rate": round(sum(r["passed"] for r in done) / len(done), 3) if done else None,
             **{k: sum(r.get(k) or 0 for r in done) for k in ("model_calls", "input_tokens", "output_tokens",
                                                              "tool_calls")},
-            "terminations": dict(Counter(r.get("termination") for r in done))}
+            "terminations": dict(Counter(r.get("termination") for r in done)),
+            "commits": dict(Counter(r["commit"] for r in done if r.get("commit")))}  # the code the conversations ran
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -275,11 +276,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{a.domain} {tid}: reward {row['reward']} ({row['termination']}), {row.get('model_calls')} model "
               f"calls, {row['turns']} turns", flush=True)
     rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines() if line.strip()]
+    # the environment is the one that wrote this summary; the code each conversation ran is in "commits"
     (PILOT / f"{name}.summary.json").write_text(json.dumps(
         {"pilot": name, "environment": environment(), "split": a.split, "seed": a.seed,
          "user_simulator": user.get("llm"), "communicate": a.communicate, **summary(rows)}, ensure_ascii=False,
         indent=1) + "\n", encoding="utf-8")
-    print(json.dumps(summary(rows), ensure_ascii=False))
+    # the whole results file, every run so far under this label, not only this call's tasks
+    print(f"all {len(rows)} rows in {out.name}: " + json.dumps(summary(rows), ensure_ascii=False))
     return 0
 
 

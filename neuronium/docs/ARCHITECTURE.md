@@ -146,9 +146,12 @@ sequenceDiagram
 
 * **The check.** The verifier (and the refinement after it) reads what the answer rests on. That is the context
   given with the task, as the run read it (bounded as the run's own is: twice `context_tokens` characters, its
-  start and most recent end), and each step the run took with its arguments and what it returned: the most recent
-  steps within `context_tokens` characters, each result shortened past a quarter of that (at least 1,500
-  characters, `EVIDENCE_STEP`), each call's arguments past 2,000 (`EVIDENCE_ARGS`). Templates are not shown. A fact,
+  start and most recent end), and each step the run took with its arguments and what it returned, in as much room
+  as the context has: short results whole, long ones sharing what is left equally. When there are too many steps
+  for each to keep 1,500 characters (`EVIDENCE_STEP`), it shows the steps at both ends, the first (the reads a run
+  starts from) and the most recent (those that made the answer), within `context_tokens` characters, each result
+  shortened past a quarter of that. A call's arguments are shortened past 2,000 characters (`EVIDENCE_ARGS`).
+  Templates are not shown. A fact,
   figure or action the evidence does not support is an issue. A confirmation the context's rules require before
   acting is not, and neither is declining what they forbid, saying why. The evidence leads the request, so across
   the turns of a conversation its stable start is a cacheable prefix.
@@ -491,7 +494,8 @@ skills, sub-skills and replays.
 * **A plan made in parts.** One planner answer holds at most `max_ops` steps. A task that needs more is planned
   in parts: the planner sets `"more": true` and says in `"remaining"` what is left. When nothing is left to run
   and the part reached its output, the runtime asks the agent for the next part (`plan.extend`). The planner then
-  sees the task, its context, one line per finished step with a preview of its result, and what it said was left,
+  sees the task, its context, one line per finished step with its result (in a third of `context_tokens`
+  characters: short results whole, long ones sharing what is left, at least 80 each), and what it said was left,
   and its new steps (ids from the next `sN` on) may read any earlier step whole (`{{s3}}`) or wait for it
   (`after`). The part joins the graph (`plan.extended`); a taken id is renamed `w<part>_<id>`. The parts are
   capped by `harness.max_windows` (10), and the shared budget (`max_total_ops`, `max_llm_calls`, `max_seconds`)
@@ -1060,7 +1064,9 @@ stream.
   the API returns 403.
 * **Execution.** `shell` and `python` are `exec`, so they always ask in `ask` mode. They run in the project
   folder with a timeout. This is a convenience, not a sandbox: deny them (`"deny": ["shell", "python"]`) or run
-  the engine in a container where that matters.
+  the engine in a container where that matters. Their output past 20,000 characters has its middle cut, as their
+  descriptions tell the model. Code given to `python` that is not Python as written but holds one markdown-fenced
+  block runs from inside the fence (a plan passes a step's reply on as code), and the output says so.
 * **Secrets** live only in environment variables:
   * the config names a variable (`api_key_env`, `${NAME}` in MCP env and API headers);
   * `neuronium config set` refuses keys that look like secrets;
