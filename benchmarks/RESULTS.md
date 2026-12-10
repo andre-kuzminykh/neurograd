@@ -613,6 +613,46 @@ LiteLLM's price table.
 
   Holding back a wrong write does not by itself pass the task: the agent must then do what the task wanted. Only
   a pilot with the check on shows that.
+* **With the check on, Neuronium passed 5 of the ten tasks and τ²'s agent 4.** Same tasks, seed and customer as
+  the pilot above (`GUARD=1 JUDGE=gpt-5-mini`, label `ab-gpt-4.1-mini-guard-judge-gpt-5-mini`, commit 40eff4b).
+  Neuronium's agent ran on GPT-4.1 mini and its check before writes on GPT-5 mini, so this arm is no longer one
+  model.
+
+  | Task | Neuronium: reward, calls, cost in all | τ²'s agent: reward, calls, cost in all | The check |
+  |---|---|---|---|
+  | 2 | 1, 23, $0.050 | 0, 11, $0.028 | held back the certificate |
+  | 16 | 1, 16, $0.033 | 1, 10, $0.026 | allowed 1 |
+  | 18 | 1, 19, $0.036 | 1, 10, $0.030 | allowed 5 |
+  | 19 | 1, 21, $0.037 | 1, 12, $0.030 | allowed 1 |
+  | 22 | 0, 13, $0.025 | 0, 17, $0.046 | no write was tried |
+  | 24 | 0, 20, $0.045 | 0, 11, $0.031 | held back a cancellation and a booking, allowed the next booking |
+  | 25 | 1, 18, $0.032 | 1, 10, $0.032 | held back a payment over a gift card's balance, allowed 2 |
+  | 29 | 0, 11, $0.030 | 0, 6, $0.017 | held back a booking: its payment not confirmed |
+  | 35 | 0, 37, $0.086 | 0, 15, $0.043 | held back a cancellation, and a booking not yet confirmed |
+  | 45 | 0, 25, $0.052 | 0, 12, $0.036 | held back a booking and then a cancellation, then allowed that cancellation |
+
+  | | Neuronium | τ²'s agent |
+  |---|---|---|
+  | Passed | 5 of 10 | 4 of 10 |
+  | Agent: model calls | 203, 20 of them checks | 114 |
+  | Agent cost | $0.213: $0.185 GPT-4.1 mini, $0.028 the check | $0.098 |
+  | Agent cost per solved task | $0.043 | $0.024 |
+
+  * Only task 2 tells the arms apart, and it is the write the check was built for. Task 18 passed this time
+    with all five downgrades, where the earlier pilot made two; the check allowed each, so the difference there
+    is the conversation, not the check. τ²'s agent went from 3 to 4 with nothing changed. Ten tasks run once
+    cannot separate the arms.
+  * Five of the nine holds stopped a call the policy forbade or the tool could not pay: the certificate (2),
+    cancellations without a ground (24, 35), a booking where a cancellation was asked (45), and a gift card
+    charged over its balance (25; the agent fixed the payment, and the task passed). One misread the payment: in
+    24 it took the gift cards' balances ($39 and $203) for the amounts the customer wanted charged. The booking's
+    $117 was not the expected $106 either, and the booking the check then allowed did not pass the task.
+  * Three held a call back for a missing step: a payment not confirmed (29), a booking not confirmed (35), a user
+    id (45). In 29 and 35 the agent never tried the booking again; in 35 it was the one write the task expected.
+    In 45, once the user id was given, the check allowed the cancellation it had held back, though the policy
+    forbids it there: basic economy, no insurance, booked ten days before.
+  * The other failures are not the check's: in 22 none of the three changes was made, and in 29 the reservation
+    was not cancelled before the new booking, as in the earlier pilot.
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
 
