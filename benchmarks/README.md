@@ -114,6 +114,8 @@ row keeps is stripped of anything key-shaped first (a provider that rejects a ke
 spending limit on the OpenAI project is a second guard the driver cannot replace: the budget is the driver's
 estimate from list prices. The results go to `results/pilot/tau2-airline-ab-<model>*`.
 
+`tau2_regrade` gives the pilot a baseline graded the same way: it scores the conversations τ² ships with its published results (by default GPT-4.1 mini's airline runs) again, with the installed τ²'s evaluator, offline, and reports them over all tasks and over the pilot's ten (`T2V/bin/python -m benchmarks.tau2_regrade --tau2 T2`). The published rewards were given by the τ² of their day, whose airline tasks and grader have changed since.
+
 A relay pilot puts any answerer behind both: one relay per queue (`relay_llm.py serve`), `--config` pointed at its
 `base_url` (and for τ², `--user-config` at another relay's: `{"llm": "openai/relay-user", "llm_args":
 {"api_base": URL, "api_key": "relay"}}`), and `--timeout` for Business Bench or the config's `harness.max_seconds`

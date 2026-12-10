@@ -18,6 +18,7 @@ items (a hash of the id) and the numbers that judge it are from the other four f
 | simulation with the shipped `gate.compare` | the learning gate | on ten cases a harmful edit got through one time in five | default raised to twenty cases |
 | pilots with a coding agent answering as the model | `ask`, the planner, the probes | the judge never saw what a follow-up query found | bug fixed |
 | Business Bench (desk track, 10 of 187 tasks) and τ²-bench (airline, 10 of 50), a coding agent as the model | the whole agent on business work | 9 of 10 and 10 of 10; the check of an answer saw only the task and the answer, then too little of the steps; plans saw results cut at 600 characters; a scanned page read as empty | ten bugs fixed; the check reads the context and every step |
+| τ²-bench A/B (airline, 10 of 50): Neuronium against τ²'s own agent, both on GPT-4.1 mini | the harness against a bare model loop | 3 of 10 each, the level of τ²'s own GPT-4.1 mini runs re-scored (13 of 40); Neuronium's agent calls cost 1.7 times as much; its check after each turn came after the wrong action it should have stopped | the loop's cache layout fixed (53% → 67% from the cache on one task) |
 
 ## 1. Retrieval: MuSiQue, 2WikiMultiHopQA, HotpotQA, and PopQA and NQ as controls
 
@@ -505,6 +506,60 @@ frozen scorer (conservative-v7). On this pilot's ten:
   tasks were run again from the start with `direct`, which sends a step's prompt as it is. Whether a provider's
   API refuses such requests has not been checked; if one does, `direct` avoids them.
 
+### τ²-bench A/B: Neuronium against τ²'s own agent, on the same model
+
+Run on 10 December 2026 on a VM with `benchmarks/vm/tau2_ab.sh` (`smoke`, then `pilot`, one label). Both arms ran
+GPT-4.1 mini at temperature 0. The customer was GPT-5.2 at low reasoning effort, as on the leaderboard. The ten
+tasks came from τ²'s test split, drawn with seed 1 outside the dev set: 2, 16, 18, 19, 22, 24, 25, 29, 35 and 45.
+Each ran once, on τ² `d92229001ad5` and Neuronium `36702c7`, which includes the loop's cache fix. Dollars are from
+LiteLLM's price table.
+
+| | Neuronium | τ²'s agent |
+|---|---|---|
+| Passed | 3 of 10 (16, 19, 25) | 3 of 10 (16, 18, 25) |
+| Agent: model calls | 158 | 119 |
+| Agent: prompt tokens, share from OpenAI's cache | 739,349, 66% | 597,457, 88% |
+| Agent: tool calls | 82 | 88 |
+| Agent cost | $0.168 | $0.100 |
+| Customer cost | $0.173 | $0.223 |
+| Cost in all | $0.341 | $0.323 |
+| Agent cost per solved task | $0.056 | $0.033 |
+
+| Task | Neuronium: reward, calls, cost in all | τ²'s agent: reward, calls, cost in all | GPT-4.1 mini, τ²'s 2025 runs re-scored |
+|---|---|---|---|
+| 2 | 0, 24, $0.053 | 0, 14, $0.035 | 0 of 4 |
+| 16 | 1, 17, $0.034 | 1, 9, $0.022 | 4 of 4 |
+| 18 | 0, 14, $0.023 | 1, 12, $0.036 | 0 of 4 |
+| 19 | 1, 13, $0.024 | 0, 11, $0.024 | 3 of 4 |
+| 22 | 0, 10, $0.021 | 0, 11, $0.023 | 0 of 4 |
+| 24 | 0, 11, $0.028 | 0, 12, $0.037 | 0 of 4 |
+| 25 | 1, 12, $0.025 | 1, 12, $0.035 | 4 of 4 |
+| 29 | 0, 9, $0.020 | 0, 8, $0.021 | 0 of 4 |
+| 35 | 0, 25, $0.058 | 0, 18, $0.052 | 0 of 4 |
+| 45 | 0, 23, $0.054 | 0, 12, $0.038 | 2 of 4 |
+
+* **Here the harness solved no more tasks than τ²'s agent, and its agent calls cost 1.7 times as much.** Both
+  arms passed 16 and 25; only Neuronium passed 19, and only τ²'s agent passed 18; neither passed the other six.
+  Ten tasks run once cannot separate the arms: a difference of one task either way is chance.
+* **Both arms are at GPT-4.1 mini's own level.** τ² ships the conversations of its 2025 GPT-4.1 mini runs, with
+  GPT-4.1 as the customer and four runs of each of the 50 tasks. `benchmarks/tau2_regrade.py` scores them again
+  with the τ² commit the pilot ran on:
+  * 87 of 200 runs pass, 43.5% (50.5% as published);
+  * on these ten tasks, 13 of 40, or 32.5%. Each arm passed 3 of 10.
+
+  Task 2's grade is what changed: all four published runs that passed it sent the customer a $50 certificate,
+  which the pinned commit's database check fails.
+* **The check after each turn cannot stop a wrong action, only a wrong reply.** In task 2 both agents sent a $50
+  certificate that the policy does not allow, because the customer neither changed nor cancelled the reservation.
+  Neuronium's check runs after the turn, when the tool has already run and the database has changed. It is one
+  extra model call a turn; in the earlier τ² pilot, checks were 45 of 167 calls.
+* **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
+  the code before the cache fix had 53%; the same task after the fix, 67%.
+
+Limits: one run per task, with a customer that is not the one in the 2025 runs. The rows and conversations stay on
+the VM that ran them (`benchmarks/results/pilot/tau2-airline-ab2-gpt-4.1-mini*`); the numbers above are copied from
+the run's output.
+
 ## 8. What the benchmarks found
 
 Every item below is fixed on this branch, with a regression test that fails on the old code (see the CHANGELOG):
@@ -529,7 +584,6 @@ Links by name (section 1) came from it. What the business pilots found is in sec
 | Benchmark | Measures | Needs |
 |---|---|---|
 | AppWorld, BFCL v3 | tool use end to end, multi-turn function calling | an API model; AppWorld its own environment |
-| τ²-bench A/B: Neuronium against τ²'s standard agent on the same model | what the harness adds, and at what price per solved task | an OpenAI key. The driver is ready (`--arm neuronium,standard`, `--budget`, `--exclude-dev`) and checked offline on τ² itself (`tau2_offline_check`); `benchmarks/vm/tau2_ab.sh` runs the planned pilot on any machine with a key: 10 of τ²'s test-split tasks outside the dev set, two arms on GPT-4.1 mini, the leaderboard's customer, at most $3. Its smoke run (task 2) passed in both arms, at $0.044 of agent calls for Neuronium (34 calls) against $0.011 for τ²'s agent (16); 53% of Neuronium's prompt tokens came from OpenAI's cache, against 91%, because the loop put the task before the context. That layout is fixed (`neuronium/CHANGELOG.md`); the pilot has not run |
 | τ²-bench beyond the pilot | all 50 airline tasks, retail and telecom, numbers comparable with published ones | an API model as the agent; the leaderboard's customer, GPT-5.2 (an OpenAI key); four runs of each task; a driver for the other two domains |
 | Business Bench beyond the pilot | the other 177 desk tasks, at the benchmark's own time limits | an API model, and a container for answer isolation |
 | WorkArena, TheAgentCompany, CRMArena-Pro | business workflows | an API model, their environments (a ServiceNow instance, a Docker company) |
