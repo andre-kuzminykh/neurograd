@@ -15,6 +15,7 @@
 # ARMS=neuronium runs one arm (default: both).
 # replay: each write call in this machine's pilots (REPLAY_PILOTS, default all) and in τ²'s published runs of the same
 # model is checked again by each of VARIANTS, scored against the task's expected actions; no conversation is rerun.
+# VARIANTS other than the default add their names to the replay's labels, so one run does not overwrite another's.
 # JUDGE=gpt-5-mini: the check before writes runs on that model (roles.guard, reasoning effort JUDGE_EFFORT, low; empty
 # for a model without reasoning), the agent and its other checks stay on AGENT_MODEL; labels get -judge-<model>.
 set -euo pipefail
@@ -156,6 +157,7 @@ case "${1:-}" in
       case "$d" in *guard-replay*) ;; *) n="${d#tau2-airline-}"; echo "${n%-neuronium}" ;; esac
     done | paste -sd, -)}"
     variants=(); IFS=, read -ra names <<< "$VARIANTS"; for v in "${names[@]}"; do variants+=(--variant "$v"); done
+    vtag=""; [ "$VARIANTS" = engine,conditions ] || vtag="-${VARIANTS//,/-}"  # other instructions: a report of their own
     replay() {  # one replay: its label, then where its conversations come from
       local label="$1"; shift
       NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY LITELLM_LOCAL_MODEL_COST_MAP=True \
@@ -165,14 +167,14 @@ case "${1:-}" in
     }
     if [ -n "$pilots" ]; then
       args=(); IFS=, read -ra labels <<< "$pilots"; for l in "${labels[@]}"; do args+=(--pilot "$l"); done
-      replay "pilots$TAG" "${args[@]}"
+      replay "pilots$TAG$vtag" "${args[@]}"
     fi
     # τ² ships GPT-4.1 mini's own runs (four of each task): the ten the check was designed on, then the forty others
-    replay "published-pilot-tasks$TAG" --published --trials 4 --tasks 2,16,18,19,22,24,25,29,35,45
-    replay "published-held-out$TAG" --published --trials 2 --held-out
+    replay "published-pilot-tasks$TAG$vtag" --published --trials 4 --tasks 2,16,18,19,22,24,25,29,35,45
+    replay "published-held-out$TAG$vtag" --published --trials 2 --held-out
     ;;
   *)
-    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac
