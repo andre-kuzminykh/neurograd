@@ -62,7 +62,8 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   the tools τ² marks as changing its database (`--guard`). On the first smoke run with it, the check allowed that
   certificate. Measured on 114 recorded writes (`benchmarks/tau2_guard_replay.py`), GPT-4.1 mini as the judge held
   back 55% of the writes the tasks expected and 33% of the others: it does not tell them apart. Leave the check off
-  with a judge that weak; a stronger judge (`roles.guard`) is being measured.
+  with a judge that weak. On the same writes GPT-5 mini as the judge (`roles.guard`) allowed 88% of the expected
+  writes and held back 52% of the others.
 
 * **The decision journal** (`neurograd.journal/1`): every accept, reject, edit, rating, redo, approval, promotion
   and rollback is an append-only entry saying who decided, about what, why, by which checklist and among which

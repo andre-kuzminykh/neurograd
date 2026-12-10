@@ -584,8 +584,35 @@ LiteLLM's price table.
   rule also requires that the customer change or cancel the reservation. The cancellations in 24 and 35 got "the cancellation conditions are met". Its wrong blocks
   were mostly about confirmation, or held back one of several calls that together did what was asked ("the
   action only updates one reservation", in task 18). The published runs of the other forty tasks were replayed
-  too; that output is not in this table. With this judge the check stays off. The same
-  calls are next put to a reasoning model as the judge, with the agent unchanged (`JUDGE` in `tau2_ab.sh`).
+  too; that output is not in this table. With this judge the check stays off.
+* **With GPT-5 mini as the judge, at low reasoning effort, it does.** The agent's calls are the same; only the
+  check runs on another model (`JUDGE=gpt-5-mini`, the engine's instructions). A pilot with it is no longer one
+  model: GPT-4.1 mini acts, GPT-5 mini checks its writes. The held-out set is τ²'s published runs of the forty test
+  tasks outside the pilot's ten, which the check was not designed on.
+
+  | Writes | Expected writes allowed | Unexpected writes held back | Refused by the tool, held back | Cost |
+  |---|---|---|---|---|
+  | this pilot's (40) | 15 of 17 | 9 of 16 | 3 of 7 | $0.048 |
+  | published, ten tasks (74) | 32 of 34 | 13 of 32 | 2 of 8 | $0.100 |
+  | published, held out (107) | 32 of 39 | 29 of 51 | 11 of 17 | $0.144 |
+
+  On the first two sets, where GPT-4.1 mini allowed 45% of the expected writes and held back 33% of the others,
+  GPT-5 mini allows 92% and holds back 46%. On the held-out set it allows 82% and holds back 57%.
+  * Of the seven expected writes it held back there, five are what the policy says at that moment, so the
+    task's expected action is the wrong label for them. In task 7 the agent had moved one reservation to economy
+    where the task wanted business first, so the policy no longer allowed cancelling it (held back twice); the
+    customer gave "a change of plans" as the reason, which the other reservation's insurance does not cover.
+    Task 39's gold cancels an economy reservation whose insurance does not cover the reason given. In task 14 the
+    agent had not asked for the reason. The other two are its mistakes: business-class cancellations in tasks 39
+    and 42, which the policy allows.
+  * It still misses rules that need a second fact. It allowed the task-2 certificate in four of the seven
+    recorded conversations that sent it; GPT-4.1 mini allowed it in every one. In task 39 it allowed cancelling
+    two reservations whose flights had already flown.
+  * On Neuronium's own conversations in this pilot it held back all four writes that failed its tasks (2, 24, 35,
+    45). It also held back two calls in task 18, which failed anyway.
+
+  Holding back a wrong write does not by itself pass the task: the agent must then do what the task wanted. Only
+  a pilot with the check on shows that.
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
 
