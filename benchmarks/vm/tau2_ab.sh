@@ -10,6 +10,8 @@
 #
 # smoke and pilot need OPENAI_API_KEY in the environment (read -rs OPENAI_API_KEY && export OPENAI_API_KEY); the
 # script never writes it anywhere. The budget counts the smoke too: both write under one label.
+# GUARD=1: Neuronium checks each call that changes τ²'s database before it runs (label ab-<model>-guard).
+# ARMS=neuronium runs one arm (default: both).
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -22,7 +24,9 @@ BUDGET="${BUDGET:-3}"                                   # dollars, both arms, cu
 SPLIT="${SPLIT:-test}"                                  # τ²'s test split: a model may later train on its train split
 N="${N:-10}"                                            # tasks, drawn with SEED from SPLIT outside the dev set
 SEED="${SEED:-1}"
-LABEL="${LABEL:-ab-$AGENT_MODEL}"
+GUARD="${GUARD:-0}"                                     # 1: Neuronium's check before each write (harness.guard)
+ARMS="${ARMS:-neuronium,standard}"
+if [ "$GUARD" = 1 ]; then LABEL="${LABEL:-ab-$AGENT_MODEL-guard}"; else LABEL="${LABEL:-ab-$AGENT_MODEL}"; fi
 PY="$WORK/venv/bin/python"
 CONF="$WORK/configs"
 LOGS="$WORK/logs"
@@ -51,12 +55,14 @@ configs() {
 drive() {  # the driver, with the key passed to Neuronium by name and τ²'s log in $LOGS
   local log="$LOGS/$1.log"
   shift
+  local extra=()
+  [ "$GUARD" = 1 ] && extra+=(--guard)
   cd "$REPO"
   NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY LITELLM_LOCAL_MODEL_COST_MAP=True \
-    "$PY" -m benchmarks.tau2_agent --domain airline --arm neuronium,standard --split "$SPLIT" --n "$N" \
+    "$PY" -m benchmarks.tau2_agent --domain airline --arm "$ARMS" --split "$SPLIT" --n "$N" \
     --seed "$SEED" --exclude-dev \
     --config "$CONF/model.json" --agent-config "$CONF/agent.json" --user-config "$CONF/user.json" \
-    --budget "$BUDGET" --label "$LABEL" "$@" 2>>"$log"
+    --budget "$BUDGET" --label "$LABEL" "${extra[@]}" "$@" 2>>"$log"
   echo "τ²'s log: $log"
 }
 
@@ -73,7 +79,8 @@ print(f"{r['pilot']}: budget ${r['budget']}, stopped: {r['stopped'] or 'no'}")
 for arm, s in r["arms"].items():
     print(f"  {arm:9} passed {s['passed']}/{s['scored']}  cost ${s.get('cost')}  agent ${s.get('agent_cost')}"
           f"  agent per solved task ${s.get('agent_cost_per_pass')}  calls {s['model_calls']}"
-          f"  prompt tokens {s['input_tokens']} ({s['cached_tokens']} cached)")
+          f"  prompt tokens {s['input_tokens']} ({s['cached_tokens']} cached)"
+          + (f"  checks before writes {s['guard_checks']}, held back {s['guard_blocked']}" if "guard_checks" in s else ""))
     if s.get("failed_conversations"):
         print(f"  {arm:9} {s['failed_conversations']} conversations failed (τ²'s log says why); the same command "
               "runs them again")
@@ -122,7 +129,7 @@ case "${1:-}" in
     report
     ;;
   *)
-    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

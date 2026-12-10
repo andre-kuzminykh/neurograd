@@ -8,7 +8,8 @@ of LiteLLM's ``completion``. Each agent looks a customer up with a real airline 
     VENV/bin/python -m benchmarks.tau2_offline_check     # from the repository root, in the venv τ² is installed in
 
 It checks what a pilot's numbers rest on: a row for each arm, tokens and prompt-cache hits counted on the right
-side, the driver's prices equal to τ²'s own for the calls τ² prices, and a budget that stops before the next task.
+side, the driver's prices equal to τ²'s own for the calls τ² prices, a budget that stops before the next task, and,
+with ``--guard``, a call to change τ²'s database that Neuronium's check holds back never reaching it.
 Its files go to a temporary directory; nothing is written to ``results``.
 """
 from __future__ import annotations
@@ -25,22 +26,28 @@ from typing import Any
 AGENT, CUSTOMER = "gpt-4.1-mini", "gpt-5.2"
 DATED = {AGENT: "gpt-4.1-mini-2025-04-14", CUSTOMER: "gpt-5.2-2025-12-11"}  # as the provider answers
 LOOKUP = {"name": "get_user_details", "arguments": json.dumps({"user_id": "mia_li_3668"})}
+CERTIFICATE = {"name": "send_certificate", "arguments": json.dumps({"user_id": "mia_li_3668", "amount": 50})}
+HOLD = {"allow": False, "reason": "The policy gives no certificate here."}
 USAGE = {"prompt_tokens": 3000, "completion_tokens": 30, "prompt_tokens_details": {"cached_tokens": 2048}}
 PASS = {"pass": True, "score": 0.9, "issues": []}
 
 
 class FakeOpenAI(BaseHTTPRequestHandler):
-    """Chat completions for Neuronium: a lookup first, then an answer; a passing check where JSON is asked for."""
+    """Chat completions for Neuronium: a call of ``FIRST`` (a lookup), then an answer; where JSON is asked for, a
+    passing check, or a check before an action that holds it back."""
+
+    FIRST = LOOKUP
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         messages = body.get("messages") or []
         message: dict[str, Any] = {"role": "assistant", "content": "Your profile is on file."}
         if body.get("response_format"):
-            message["content"] = json.dumps(PASS)
+            guard = "You are the GUARD" in str((messages[:1] or [{}])[0].get("content"))
+            message["content"] = json.dumps(HOLD if guard else PASS)
         elif body.get("tools") and not any(m.get("role") == "tool" for m in messages):
             message = {"role": "assistant", "content": None, "tool_calls": [
-                {"id": "call_lookup", "type": "function", "function": LOOKUP}]}
+                {"id": "call_first", "type": "function", "function": self.FIRST}]}
         out = json.dumps({"id": "x", "object": "chat.completion", "model": DATED[AGENT], "usage": USAGE,
                           "choices": [{"index": 0, "finish_reason": "stop", "message": message}]}).encode()
         self.send_response(200)
@@ -129,6 +136,16 @@ def main() -> int:
         report = json.loads((out / "tau2-airline-budget.summary.json").read_text())
         expect(all(len(r) == 1 for r in rows.values()) and bool(report.get("stopped")),
                "a budget stops the driver before the next task, both arms at the same task")
+        FakeOpenAI.FIRST = CERTIFICATE  # Neuronium sends a certificate first, and its check holds it back
+        tau2_agent.main(["--arm", "neuronium"] + common[2:] + ["--tasks", "8", "--guard", "--label", "guard"])
+        [g] = tau2_agent.read_rows(out / "tau2-airline-guard-neuronium.jsonl")
+        sim = json.loads((out / "tau2-airline-guard-neuronium" / "8.json").read_text())
+        sent = [c["name"] for m in sim.get("messages") or [] for c in m.get("tool_calls") or []]
+        expect(g.get("guard_checks") == 1 and g.get("guard_blocked") == 1 and "send_certificate" not in sent
+               and not g.get("error"), "--guard: a write the check holds back never reaches τ²'s database")
+        report = json.loads((out / "tau2-airline-guard.summary.json").read_text())
+        expect(report.get("guard") is True and report["arms"]["neuronium"].get("guard_blocked") == 1,
+               "--guard: the summary says the check ran and what it held back")
     server.shutdown()
     print("all checks passed" if not failures else f"{len(failures)} checks failed", flush=True)
     return 1 if failures else 0

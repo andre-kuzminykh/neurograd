@@ -107,7 +107,7 @@ An event looks like this:
 
 `node` is the operation id for op-level events. The event types are listed in
 [ARCHITECTURE.md](ARCHITECTURE.md#events). For a UI, the most useful are `run.start` and `run.end` (with
-`data.parent` for sub-agents), `plan`, `op.start`, `op.end`, `tool.call`, `tool.result`, `verify`,
+`data.parent` for sub-agents), `plan`, `op.start`, `op.end`, `tool.call`, `tool.result`, `guard`, `verify`,
 `approval.request` and `learn.proposal`.
 
 ### Checklists and improving a result

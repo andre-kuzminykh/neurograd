@@ -46,6 +46,16 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **The check before an action** (`harness.guard`, off by default). The check of a result runs after the run, when a
+  tool that changes records has already run. With `guard` on, each call of such a tool is first judged in one model
+  call (the critic role, purpose `guard`): by the rules in the context given with the task, what the person asked for
+  and confirmed, and what the run's steps returned. A call the check does not allow is not run, and the agent reads
+  the reason in its place; a check whose answer cannot be read holds the call back. `true` checks every tool whose
+  risk is not `read`; a list checks the tools it names. Each check is a `guard` event. Found by the τ²-bench A/B: in
+  one task both agents sent a $50 certificate the airline's rules did not allow, and Neuronium's check came after
+  the certificate was sent. The τ² driver passes the tools τ² marks as changing its database (`--guard`); its effect
+  on a pilot has not been measured yet.
+
 * **The decision journal** (`neurograd.journal/1`): every accept, reject, edit, rating, redo, approval, promotion
   and rollback is an append-only entry saying who decided, about what, why, by which checklist and among which
   candidates. A changed verdict supersedes the earlier one; every entry says whether its judgement was a

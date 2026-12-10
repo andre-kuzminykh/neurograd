@@ -186,6 +186,36 @@ def verify(task: str, output: str, checks: str = "", evidence: str = "") -> tupl
     return system, user
 
 
+def guard(task: str, action: str, description: str = "", evidence: str = "") -> tuple[str, str]:
+    """The check of one action before it runs (``harness.guard``): whether the rules given with the task allow this
+    exact call now. The check after a run judges what the agent says; by then a tool that changes records has
+    already run, so an action is judged here, before it happens. What the run knows leads the request, as in the
+    verifier's, so the checks of one conversation share a prefix a provider's prompt cache can serve; the action,
+    which changes with each call, comes last."""
+    system = BASE + (
+        "\n\nYou are the GUARD. An agent is about to take the action below; once it runs, it changes something "
+        "outside the conversation (records, money, messages, files). Decide whether it may run now. Judge it by the "
+        "rules in the context given with the task, by what the person asked for and confirmed, and by the facts "
+        "the steps returned. Block it when a rule forbids it, or allows it only under a condition that the context "
+        "and the steps do not show to hold; when its arguments differ from what the person asked for or from what "
+        "the steps returned; or when the rules require the person's explicit confirmation and the conversation "
+        "does not show it for this action. Otherwise allow it: do not block it for anything the rules and the "
+        "request leave open. Return ONLY JSON: {\"allow\": true|false, \"reason\": \"the rule or fact that "
+        "decides, in one sentence\"}."
+    )
+    lead = f"{evidence.strip()}\n\n" if evidence.strip() else ""
+    user = lead + f"Task:\n{task}\n\nAction about to run:\n{action}\n" + (
+        f"What the tool does: {description}\n" if description.strip() else "")
+    return system, user
+
+
+def guard_blocked(name: str, reason: str) -> str:
+    """What the agent reads in place of a tool's result when the check before the action stopped it."""
+    reason = reason.strip() if reason.strip().endswith((".", "!", "?")) else reason.strip() + "."
+    return (f"NOT DONE: {name} was not run. The check before actions stopped it: {reason} Do not repeat this "
+            "call unless that changes. Tell the person what you can do instead, or ask for what is missing.")
+
+
 def checklist_make(task: str, context: str = "") -> tuple[str, str]:
     """TICK-style: the task becomes a checklist of binary criteria (arXiv:2410.03608)."""
     system = BASE + (

@@ -112,7 +112,7 @@ budget the price of a model LiteLLM's table lacks, such as one you serve yoursel
 `OPENAI_API_KEY` and writes it nowhere; τ²'s logs stay in `$TAU2_WORK/logs`, out of the repository, and an error a
 row keeps is stripped of anything key-shaped first (a provider that rejects a key echoes its start and end). A
 spending limit on the OpenAI project is a second guard the driver cannot replace: the budget is the driver's
-estimate from list prices. The results go to `results/pilot/tau2-airline-ab-<model>*`.
+estimate from list prices. The results go to `results/pilot/tau2-airline-ab-<model>*`. `GUARD=1` (the driver's `--guard`) turns on Neuronium's check before an action for the tools τ² marks as changing its database (`harness.guard`), under the label `ab-<model>-guard`; each row then counts the checks and the calls they held back. `ARMS=neuronium` runs one arm.
 
 `tau2_regrade` gives the pilot a baseline graded the same way: it scores the conversations τ² ships with its published results (by default GPT-4.1 mini's airline runs) again, with the installed τ²'s evaluator, offline, and reports them over all tasks and over the pilot's ten (`T2V/bin/python -m benchmarks.tau2_regrade --tau2 T2`). The published rewards were given by the τ² of their day, whose airline tasks and grader have changed since.
 

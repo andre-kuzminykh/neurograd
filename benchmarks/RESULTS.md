@@ -552,7 +552,13 @@ LiteLLM's price table.
 * **The check after each turn cannot stop a wrong action, only a wrong reply.** In task 2 both agents sent a $50
   certificate that the policy does not allow, because the customer neither changed nor cancelled the reservation.
   Neuronium's check runs after the turn, when the tool has already run and the database has changed. It is one
-  extra model call a turn; in the earlier τ² pilot, checks were 45 of 167 calls.
+  extra model call a turn; in the earlier τ² pilot, checks were 45 of 167 calls. Of the seven tasks Neuronium
+  failed, four ended with a change the task did not want: the certificate (2), cancelling a reservation
+  (24 and 35), booking a flight (45). The other three were changes it left undone: two of five downgrades (18),
+  none of three changes (22), the cancellation before a new booking (29). τ²'s agent made an unwanted or wrong
+  change in all seven of its failures. A check before each such call is now in the engine (`harness.guard`,
+  `--guard` here; `neuronium/CHANGELOG.md`); it can stop the first kind, not the second, and has not been run on a
+  pilot yet.
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
 

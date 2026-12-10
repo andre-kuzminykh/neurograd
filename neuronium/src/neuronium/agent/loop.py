@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 from .. import prompts
 from ..events import BudgetExceeded
@@ -93,7 +93,8 @@ class ToolLoop:
                 return self._finish(graph, states, prev, ctx.continued("loop", messages, resp).strip(),
                                     "final answer")
             messages.append(Message("assistant", resp.text, tool_calls=resp.tool_calls))
-            results = self._call_all(resp.tool_calls, ctx, skill_tools)
+            results = self._call_all(resp.tool_calls, ctx, skill_tools, task,
+                                     lambda: self.agent.evidence(Outcome("running", None, graph, states), ctx))
             stuck = False
             for call, (text, ok) in zip(resp.tool_calls, results):
                 messages.append(Message("tool", text, tool_call_id=call.id, name=call.name))
@@ -149,15 +150,20 @@ class ToolLoop:
         graph.output = oid
         return Outcome("ok", text, graph, states)
 
-    def _call_all(self, calls: list[ToolCall], ctx: "Ctx", skill_tools: dict[str, str]) -> list[tuple[str, bool]]:
+    def _call_all(self, calls: list[ToolCall], ctx: "Ctx", skill_tools: dict[str, str], task: str = "",
+                  steps: "Callable[[], str] | None" = None) -> list[tuple[str, bool]]:
         e = self.agent.engine
         reads = all((e.tools.get(c.name) is not None and e.tools.get(c.name).risk == "read") for c in calls)  # type: ignore[union-attr]
         if reads and len(calls) > 1:
             with ThreadPoolExecutor(max_workers=min(8, len(calls))) as pool:
-                return [f.result() for f in [pool.submit(self._call, c, ctx, skill_tools) for c in calls]]
-        return [self._call(c, ctx, skill_tools) for c in calls]
+                return [f.result() for f in [pool.submit(self._call, c, ctx, skill_tools, task, steps)
+                                             for c in calls]]
+        return [self._call(c, ctx, skill_tools, task, steps) for c in calls]
 
-    def _call(self, call: ToolCall, ctx: "Ctx", skill_tools: dict[str, str]) -> tuple[str, bool]:
+    def _call(self, call: ToolCall, ctx: "Ctx", skill_tools: dict[str, str], task: str = "",
+              steps: "Callable[[], str] | None" = None) -> tuple[str, bool]:
+        """One call of the model's: a sub-agent, a skill, or a registered tool, which ``harness.guard`` may check
+        first against the context's rules (``steps``: what the run knows so far, built only when a check runs)."""
         e = self.agent.engine
         allowed = self.agent.granted(ctx)
         if allowed is not None and call.name not in allowed:  # a name the model was not shown: not a way round
@@ -175,6 +181,10 @@ class ToolLoop:
             if call.name in skill_tools:
                 out = self.agent.call_skill(skill_tools[call.name], {"task": str(args.get("task") or "")}, ctx)
                 return as_text(out), True
+            if self.agent.guarded(call.name, ctx):
+                held = self.agent.guard(call.name, args, task, ctx, steps() if steps else "")
+                if held:
+                    return prompts.guard_blocked(call.name, held), False
             res = e.tools.call(call.name, args, ctx=ctx, approver=e.approver)
             return res.text(), res.ok
         except BudgetExceeded:

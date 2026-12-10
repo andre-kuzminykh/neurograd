@@ -190,6 +190,18 @@ sequenceDiagram
   first. The threshold is not on the rank, because a fresh provisional skill would then need a near-verbatim
   repeat of its task to run again, and could never earn its promotion. If the skill fails, the agent falls back
   to planning (`skill.fallback`).
+* **The check before an action** (`harness.guard`, off). The check of a result comes after the run, when a tool
+  that changes records has already run: it can correct what the agent says, not what it did. With `guard` on, each
+  call of such a tool is judged first, in one model call in the critic role (`guard`): by the rules in the context
+  given with the task, by what the person asked for and confirmed, and by what the run's steps returned. The check
+  sees the context and the steps as the check of a result does, then the task and the exact call with its
+  arguments. A call it allows runs; one it does not is not run, and the agent reads `NOT DONE` with the reason in
+  place of a result (in a plan, the step fails with it, and the plan is repaired or replanned). A check whose answer
+  cannot be read holds the call back. `true` checks every tool whose risk is not `read`; a list checks the tools it
+  names (an integration that knows which of its tools change something passes those). Each check is a `guard`
+  event (`tool`, `allowed`, `reason`). Offline it never runs: there is no model to judge, and the permissions alone
+  decide. In plan mode the check sees what the plan holds so far (its inputs and its earlier steps' results), not
+  the steps' arguments.
 * **The fast path** (`harness.fast_path`, on). Where the planner would be asked, a responder first gets the task
   and the context without the skill listing (it can call nothing). It answers after a line `ANSWER:` (`fast.answered`), or
   replies `NEEDS_PLAN` and the planner takes over (`fast.escalated`, `needs_plan`). The answer is accepted like
@@ -903,7 +915,7 @@ Every change of a process is a journal entry. CLI `process`; `/v1/processes`.
 | Purpose | Role |
 |---|---|
 | `plan`, `repair`, `replan` | planner |
-| `verify`, `thought.score`, `rag.judge`, `eval`, `checklist`, `security`, `skill.judge` | critic |
+| `verify`, `guard`, `thought.score`, `rag.judge`, `eval`, `checklist`, `security`, `skill.judge` | critic |
 | `gradient`, `update`, `reflect`, `distill`, `diagnose` | learner |
 | `extract` | extractor |
 | `compact` | summarizer |
@@ -1037,7 +1049,7 @@ stream.
 | recursion | `child.start`, `agent.inline` |
 | models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.truncated`, `input.clipped`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `tool.dry_run`, `mcp.error` |
 | loop mode | `loop.compacted`, `loop.stuck`, `loop.turn_limit` |
-| verification and recording | `verify`, `checklist`, `checklist.invalid`, `checklist.refined`, `checklist.undecided`, `counted` |
+| verification and recording | `verify`, `guard`, `checklist`, `checklist.invalid`, `checklist.refined`, `checklist.undecided`, `counted` |
 | improving | `improve.start`, `improve.attempt`, `improve.done` |
 | memory | `rag.round`, `rag.answer`, `records.answer`, `ingest.file`, `ingest.extract_failed` |
 | learning | `learn.diagnosis`, `learn.gradients`, `learn.backward_skipped`, `learn.proposal`, `learn.done` |
@@ -1109,7 +1121,7 @@ stream.
 | `model` | `provider` (`offline`), `name`, `base_url`, `api_key_env`, `timeout` (120), `retries` (3), `json_mode` (true), `max_tokens` (2048), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
 | `roles` | `{role: {…}}`: any key of `model`, per role; a role on another provider inherits nothing (see [Models and roles](#models-and-roles)) |
 | `embeddings` | `provider` (`hashing`), `dim` (1024), `name`, `base_url`, `api_key_env`, `min_similarity` (0.2 for hashing, 0 for models) |
-| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
+| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
 | `ingest` | `extract` (`auto`), `chunk_chars` (1200), `overlap` (150), `max_llm_chunks` (200), `max_file_bytes` (5 MB) |
 | `memory` | `episodes` (true), `rag_types` (`chunk`, `note`), `links` (true), `link_seeds` (5) |
 | `trace` | `full` (true), `max_chars` (20000) |
