@@ -297,7 +297,8 @@ def test_the_context_given_with_a_task_keeps_its_most_recent_end(make_engine) ->
     r = e.run("Answer the customer's latest message", mode="loop", context=talk)
     assert r.ok and len(talk) > 30_000 and not r.notes
     first = _calls(model, "loop")[0].messages[1].content
-    assert "POLICY: refunds" in first and first.endswith("LATEST: the customer asks to cancel order W123.\n")
+    assert "POLICY: refunds" in first and "LATEST: the customer asks to cancel order W123.\n" in first
+    assert first.endswith("Task:\nAnswer the customer's latest message")  # the context leads, the task closes
     assert "characters cut" not in first
 
 

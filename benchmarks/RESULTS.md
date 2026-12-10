@@ -18,6 +18,7 @@ items (a hash of the id) and the numbers that judge it are from the other four f
 | simulation with the shipped `gate.compare` | the learning gate | on ten cases a harmful edit got through one time in five | default raised to twenty cases |
 | pilots with a coding agent answering as the model | `ask`, the planner, the probes | the judge never saw what a follow-up query found | bug fixed |
 | Business Bench (desk track, 10 of 187 tasks) and τ²-bench (airline, 10 of 50), a coding agent as the model | the whole agent on business work | 9 of 10 and 10 of 10; the check of an answer saw only the task and the answer, then too little of the steps; plans saw results cut at 600 characters; a scanned page read as empty | ten bugs fixed; the check reads the context and every step |
+| τ²-bench A/B (airline, 10 of 50): Neuronium against τ²'s own agent, both on GPT-4.1 mini | the harness against a bare model loop | 3 of 10 each, the level of τ²'s own GPT-4.1 mini runs re-scored (13 of 40); Neuronium's agent calls cost 1.7 times as much; its check after each turn came after the wrong action it should have stopped | the loop's cache layout fixed (53% → 67% from the cache on one task) |
 
 ## 1. Retrieval: MuSiQue, 2WikiMultiHopQA, HotpotQA, and PopQA and NQ as controls
 
@@ -505,6 +506,120 @@ frozen scorer (conservative-v7). On this pilot's ten:
   tasks were run again from the start with `direct`, which sends a step's prompt as it is. Whether a provider's
   API refuses such requests has not been checked; if one does, `direct` avoids them.
 
+### τ²-bench A/B: Neuronium against τ²'s own agent, on the same model
+
+Run on 10 December 2026 on a VM with `benchmarks/vm/tau2_ab.sh` (`smoke`, then `pilot`, one label). Both arms ran
+GPT-4.1 mini at temperature 0. The customer was GPT-5.2 at low reasoning effort, as on the leaderboard. The ten
+tasks came from τ²'s test split, drawn with seed 1 outside the dev set: 2, 16, 18, 19, 22, 24, 25, 29, 35 and 45.
+Each ran once, on τ² `d92229001ad5` and Neuronium `36702c7`, which includes the loop's cache fix. Dollars are from
+LiteLLM's price table.
+
+| | Neuronium | τ²'s agent |
+|---|---|---|
+| Passed | 3 of 10 (16, 19, 25) | 3 of 10 (16, 18, 25) |
+| Agent: model calls | 158 | 119 |
+| Agent: prompt tokens, share from OpenAI's cache | 739,349, 66% | 597,457, 88% |
+| Agent: tool calls | 82 | 88 |
+| Agent cost | $0.168 | $0.100 |
+| Customer cost | $0.173 | $0.223 |
+| Cost in all | $0.341 | $0.323 |
+| Agent cost per solved task | $0.056 | $0.033 |
+
+| Task | Neuronium: reward, calls, cost in all | τ²'s agent: reward, calls, cost in all | GPT-4.1 mini, τ²'s 2025 runs re-scored |
+|---|---|---|---|
+| 2 | 0, 24, $0.053 | 0, 14, $0.035 | 0 of 4 |
+| 16 | 1, 17, $0.034 | 1, 9, $0.022 | 4 of 4 |
+| 18 | 0, 14, $0.023 | 1, 12, $0.036 | 0 of 4 |
+| 19 | 1, 13, $0.024 | 0, 11, $0.024 | 3 of 4 |
+| 22 | 0, 10, $0.021 | 0, 11, $0.023 | 0 of 4 |
+| 24 | 0, 11, $0.028 | 0, 12, $0.037 | 0 of 4 |
+| 25 | 1, 12, $0.025 | 1, 12, $0.035 | 4 of 4 |
+| 29 | 0, 9, $0.020 | 0, 8, $0.021 | 0 of 4 |
+| 35 | 0, 25, $0.058 | 0, 18, $0.052 | 0 of 4 |
+| 45 | 0, 23, $0.054 | 0, 12, $0.038 | 2 of 4 |
+
+* **Here the harness solved no more tasks than τ²'s agent, and its agent calls cost 1.7 times as much.** Both
+  arms passed 16 and 25; only Neuronium passed 19, and only τ²'s agent passed 18; neither passed the other six.
+  Ten tasks run once cannot separate the arms: a difference of one task either way is chance.
+* **Both arms are at GPT-4.1 mini's own level.** τ² ships the conversations of its 2025 GPT-4.1 mini runs, with
+  GPT-4.1 as the customer and four runs of each of the 50 tasks. `benchmarks/tau2_regrade.py` scores them again
+  with the τ² commit the pilot ran on:
+  * 87 of 200 runs pass, 43.5% (50.5% as published);
+  * on these ten tasks, 13 of 40, or 32.5%. Each arm passed 3 of 10.
+
+  Task 2's grade is what changed: all four published runs that passed it sent the customer a $50 certificate,
+  which the pinned commit's database check fails.
+* **The check after each turn cannot stop a wrong action, only a wrong reply.** In task 2 both agents sent a $50
+  certificate that the policy does not allow, because the customer neither changed nor cancelled the reservation.
+  Neuronium's check runs after the turn, when the tool has already run and the database has changed. It is one
+  extra model call a turn; in the earlier τ² pilot, checks were 45 of 167 calls. Of the seven tasks Neuronium
+  failed, four ended with a change the task did not want: the certificate (2), cancelling a reservation
+  (24 and 35), booking a flight (45). The other three were changes it left undone: two of five downgrades (18),
+  none of three changes (22), the cancellation before a new booking (29). τ²'s agent made an unwanted or wrong
+  change in all seven of its failures. A check before each such call is now in the engine (`harness.guard`,
+  `--guard` here; `neuronium/CHANGELOG.md`); it can stop the first kind, not the second. On its first smoke run
+  (task 2, label `ab-gpt-4.1-mini-guard`), it checked one call and let it through: reward 0, as before. Neuronium
+  cost $0.0293 for the agent in 32 calls, τ²'s agent $0.0066 in 9 (the conversations differ from run to run; the
+  check itself was one of the 32). That run kept the
+  check's count, not its reason; the rows keep both now.
+* **With GPT-4.1 mini as its own judge, the check does not tell a wrong write from a right one.**
+  `tau2_guard_replay` put the recorded writes to the check again, with what it would have read in a Neuronium turn.
+  It scored each verdict against the task's expected actions. The writes come from both arms of this pilot plus
+  the guard smoke run (40), and from τ²'s published GPT-4.1 mini runs of the same ten tasks, four each (74).
+
+  | Instructions | Writes | Expected writes allowed | Unexpected writes held back | Cost |
+  |---|---|---|---|---|
+  | the engine's | this pilot's | 12 of 17 | 4 of 16 | $0.13, both rows |
+  | `conditions` | this pilot's | 14 of 17 | 5 of 16 | (with the row above) |
+  | the engine's | published, ten tasks | 11 of 34 | 12 of 32 | $0.27, both rows |
+  | `conditions` | published, ten tasks | 34 of 34 | 6 of 32 | (with the row above) |
+
+  Writes the tool itself refused changed nothing and are counted apart. Both sets together:
+  * The engine's instructions held back 55% of the expected writes and 33% of the unexpected ones: worse than
+    chance.
+  * `conditions` (the rules, then each condition, then whether each condition is shown) held back 6% and 23%.
+
+  The judge repeats the agent's misreadings. It let the task-2 certificate through every time, because the customer
+  "explicitly confirmed" and the certificate "is allowed by the policy", or because "all conditions … are met"; the
+  rule also requires that the customer change or cancel the reservation. The cancellations in 24 and 35 got "the cancellation conditions are met". Its wrong blocks
+  were mostly about confirmation, or held back one of several calls that together did what was asked ("the
+  action only updates one reservation", in task 18). The published runs of the other forty tasks were replayed
+  too; that output is not in this table. With this judge the check stays off.
+* **With GPT-5 mini as the judge, at low reasoning effort, it does.** The agent's calls are the same; only the
+  check runs on another model (`JUDGE=gpt-5-mini`, the engine's instructions). A pilot with it is no longer one
+  model: GPT-4.1 mini acts, GPT-5 mini checks its writes. The held-out set is τ²'s published runs of the forty test
+  tasks outside the pilot's ten, which the check was not designed on.
+
+  | Writes | Expected writes allowed | Unexpected writes held back | Refused by the tool, held back | Cost |
+  |---|---|---|---|---|
+  | this pilot's (40) | 15 of 17 | 9 of 16 | 3 of 7 | $0.048 |
+  | published, ten tasks (74) | 32 of 34 | 13 of 32 | 2 of 8 | $0.100 |
+  | published, held out (107) | 32 of 39 | 29 of 51 | 11 of 17 | $0.144 |
+
+  On the first two sets, where GPT-4.1 mini allowed 45% of the expected writes and held back 33% of the others,
+  GPT-5 mini allows 92% and holds back 46%. On the held-out set it allows 82% and holds back 57%.
+  * Of the seven expected writes it held back there, five are what the policy says at that moment, so the
+    task's expected action is the wrong label for them. In task 7 the agent had moved one reservation to economy
+    where the task wanted business first, so the policy no longer allowed cancelling it (held back twice); the
+    customer gave "a change of plans" as the reason, which the other reservation's insurance does not cover.
+    Task 39's gold cancels an economy reservation whose insurance does not cover the reason given. In task 14 the
+    agent had not asked for the reason. The other two are its mistakes: business-class cancellations in tasks 39
+    and 42, which the policy allows.
+  * It still misses rules that need a second fact. It allowed the task-2 certificate in four of the seven
+    recorded conversations that sent it; GPT-4.1 mini allowed it in every one. In task 39 it allowed cancelling
+    two reservations whose flights had already flown.
+  * On Neuronium's own conversations in this pilot it held back all four writes that failed its tasks (2, 24, 35,
+    45). It also held back two calls in task 18, which failed anyway.
+
+  Holding back a wrong write does not by itself pass the task: the agent must then do what the task wanted. Only
+  a pilot with the check on shows that.
+* **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
+  the code before the cache fix had 53%; the same task after the fix, 67%.
+
+Limits: one run per task, with a customer that is not the one in the 2025 runs. The rows and conversations stay on
+the VM that ran them (`benchmarks/results/pilot/tau2-airline-ab2-gpt-4.1-mini*`); the numbers above are copied from
+the run's output.
+
 ## 8. What the benchmarks found
 
 Every item below is fixed on this branch, with a regression test that fails on the old code (see the CHANGELOG):
@@ -529,7 +644,6 @@ Links by name (section 1) came from it. What the business pilots found is in sec
 | Benchmark | Measures | Needs |
 |---|---|---|
 | AppWorld, BFCL v3 | tool use end to end, multi-turn function calling | an API model; AppWorld its own environment |
-| τ²-bench A/B: Neuronium against τ²'s standard agent on the same model | what the harness adds, and at what price per solved task | an OpenAI key. The driver is ready (`--arm neuronium,standard`, `--budget`, `--exclude-dev`) and checked offline on τ² itself (`tau2_offline_check`); `benchmarks/vm/tau2_ab.sh` runs the planned pilot on any machine with a key: 10 of τ²'s test-split tasks outside the dev set, two arms on GPT-4.1 mini, the leaderboard's customer, at most $3 |
 | τ²-bench beyond the pilot | all 50 airline tasks, retail and telecom, numbers comparable with published ones | an API model as the agent; the leaderboard's customer, GPT-5.2 (an OpenAI key); four runs of each task; a driver for the other two domains |
 | Business Bench beyond the pilot | the other 177 desk tasks, at the benchmark's own time limits | an API model, and a container for answer isolation |
 | WorkArena, TheAgentCompany, CRMArena-Pro | business workflows | an API model, their environments (a ServiceNow instance, a Docker company) |

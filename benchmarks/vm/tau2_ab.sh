@@ -7,9 +7,17 @@
 #   benchmarks/vm/tau2_ab.sh smoke     the pilot's first task, both arms                                 (cents)
 #   benchmarks/vm/tau2_ab.sh pilot     the other tasks; stops before a task that could pass $BUDGET      (≤ $BUDGET)
 #   benchmarks/vm/tau2_ab.sh report    both arms' summaries and the paired comparison
+#   benchmarks/vm/tau2_ab.sh replay    the check before writes, put again to recorded writes          (≤ 3 × $REPLAY_BUDGET)
 #
 # smoke and pilot need OPENAI_API_KEY in the environment (read -rs OPENAI_API_KEY && export OPENAI_API_KEY); the
 # script never writes it anywhere. The budget counts the smoke too: both write under one label.
+# GUARD=1: Neuronium checks each call that changes τ²'s database before it runs (label ab-<model>-guard).
+# ARMS=neuronium runs one arm (default: both).
+# replay: each write call in this machine's pilots (REPLAY_PILOTS, default all) and in τ²'s published runs of the same
+# model is checked again by each of VARIANTS, scored against the task's expected actions; no conversation is rerun.
+# VARIANTS other than the default add their names to the replay's labels, so one run does not overwrite another's.
+# JUDGE=gpt-5-mini: the check before writes runs on that model (roles.guard, reasoning effort JUDGE_EFFORT, low; empty
+# for a model without reasoning), the agent and its other checks stay on AGENT_MODEL; labels get -judge-<model>.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -22,7 +30,14 @@ BUDGET="${BUDGET:-3}"                                   # dollars, both arms, cu
 SPLIT="${SPLIT:-test}"                                  # τ²'s test split: a model may later train on its train split
 N="${N:-10}"                                            # tasks, drawn with SEED from SPLIT outside the dev set
 SEED="${SEED:-1}"
-LABEL="${LABEL:-ab-$AGENT_MODEL}"
+GUARD="${GUARD:-0}"                                     # 1: Neuronium's check before each write (harness.guard)
+JUDGE="${JUDGE:-}"                                      # the check's own model (default: AGENT_MODEL)
+JUDGE_EFFORT="${JUDGE_EFFORT-low}"
+TAG="${JUDGE:+-judge-$JUDGE}"
+ARMS="${ARMS:-neuronium,standard}"
+VARIANTS="${VARIANTS:-engine,conditions}"               # the check's instructions the replay compares
+REPLAY_BUDGET="${REPLAY_BUDGET:-0.5}"                   # dollars for each of the replay's three runs
+if [ "$GUARD" = 1 ]; then LABEL="${LABEL:-ab-$AGENT_MODEL-guard$TAG}"; else LABEL="${LABEL:-ab-$AGENT_MODEL}"; fi
 PY="$WORK/venv/bin/python"
 CONF="$WORK/configs"
 LOGS="$WORK/logs"
@@ -35,6 +50,10 @@ need_key() {
 }
 
 need_setup() {
+  if [ -L "$PY" ] && [ ! -e "$PY" ]; then  # a venv made in a container, run from the host: its Python is not here
+    echo "$WORK/venv was made by a Python this shell does not have: run this where setup ran (e.g. its container)" >&2
+    exit 1
+  fi
   if [ ! -x "$PY" ]; then
     echo "run '$0 setup' first" >&2
     exit 1
@@ -43,7 +62,13 @@ need_setup() {
 
 configs() {
   mkdir -p "$CONF" "$LOGS"
-  printf '{"model": {"provider": "openai", "name": "%s", "temperature": 0}}\n' "$AGENT_MODEL" > "$CONF/model.json"
+  if [ -n "$JUDGE" ]; then  # a reasoning model takes no temperature and counts its output as max_completion_tokens
+    printf '{"model": {"provider": "openai", "name": "%s", "temperature": 0}, "roles": {"guard": {"name": "%s", %s%s}}}\n' \
+      "$AGENT_MODEL" "$JUDGE" '"temperature": null, "token_param": "max_completion_tokens"' \
+      "${JUDGE_EFFORT:+, \"reasoning_effort\": \"$JUDGE_EFFORT\"}" > "$CONF/model.json"
+  else
+    printf '{"model": {"provider": "openai", "name": "%s", "temperature": 0}}\n' "$AGENT_MODEL" > "$CONF/model.json"
+  fi
   printf '{"llm": "%s", "llm_args": {"temperature": 0}}\n' "$AGENT_MODEL" > "$CONF/agent.json"
   printf '{"llm": "%s", "llm_args": {"reasoning_effort": "low"}}\n' "$CUSTOMER_MODEL" > "$CONF/user.json"
 }
@@ -51,12 +76,14 @@ configs() {
 drive() {  # the driver, with the key passed to Neuronium by name and τ²'s log in $LOGS
   local log="$LOGS/$1.log"
   shift
+  local extra=()
+  [ "$GUARD" = 1 ] && extra+=(--guard)
   cd "$REPO"
   NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY LITELLM_LOCAL_MODEL_COST_MAP=True \
-    "$PY" -m benchmarks.tau2_agent --domain airline --arm neuronium,standard --split "$SPLIT" --n "$N" \
+    "$PY" -m benchmarks.tau2_agent --domain airline --arm "$ARMS" --split "$SPLIT" --n "$N" \
     --seed "$SEED" --exclude-dev \
     --config "$CONF/model.json" --agent-config "$CONF/agent.json" --user-config "$CONF/user.json" \
-    --budget "$BUDGET" --label "$LABEL" "$@" 2>>"$log"
+    --budget "$BUDGET" --label "$LABEL" "${extra[@]}" "$@" 2>>"$log"
   echo "τ²'s log: $log"
 }
 
@@ -73,7 +100,8 @@ print(f"{r['pilot']}: budget ${r['budget']}, stopped: {r['stopped'] or 'no'}")
 for arm, s in r["arms"].items():
     print(f"  {arm:9} passed {s['passed']}/{s['scored']}  cost ${s.get('cost')}  agent ${s.get('agent_cost')}"
           f"  agent per solved task ${s.get('agent_cost_per_pass')}  calls {s['model_calls']}"
-          f"  prompt tokens {s['input_tokens']} ({s['cached_tokens']} cached)")
+          f"  prompt tokens {s['input_tokens']} ({s['cached_tokens']} cached)"
+          + (f"  checks before writes {s['guard_checks']}, held back {s['guard_blocked']}" if "guard_checks" in s else ""))
     if s.get("failed_conversations"):
         print(f"  {arm:9} {s['failed_conversations']} conversations failed (τ²'s log says why); the same command "
               "runs them again")
@@ -121,8 +149,32 @@ case "${1:-}" in
     need_setup
     report
     ;;
+  replay)
+    need_setup; need_key; configs
+    cd "$REPO"
+    pilots="${REPLAY_PILOTS:-$(cd benchmarks/results/pilot 2>/dev/null && for d in tau2-airline-*-neuronium; do
+      [ -d "$d" ] || continue  # no pilot yet: the glob stays as written
+      case "$d" in *guard-replay*) ;; *) n="${d#tau2-airline-}"; echo "${n%-neuronium}" ;; esac
+    done | paste -sd, -)}"
+    variants=(); IFS=, read -ra names <<< "$VARIANTS"; for v in "${names[@]}"; do variants+=(--variant "$v"); done
+    vtag=""; [ "$VARIANTS" = engine,conditions ] || vtag="-${VARIANTS//,/-}"  # other instructions: a report of their own
+    replay() {  # one replay: its label, then where its conversations come from
+      local label="$1"; shift
+      NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY LITELLM_LOCAL_MODEL_COST_MAP=True \
+        "$PY" -m benchmarks.tau2_guard_replay --tau2 "$WORK/tau2-bench" --config "$CONF/model.json" \
+        --budget "$REPLAY_BUDGET" --label "$label" "${variants[@]}" "$@" 2>>"$LOGS/replay.log" \
+        | grep -v '^\(ok\|--\)  '
+    }
+    if [ -n "$pilots" ]; then
+      args=(); IFS=, read -ra labels <<< "$pilots"; for l in "${labels[@]}"; do args+=(--pilot "$l"); done
+      replay "pilots$TAG$vtag" "${args[@]}"
+    fi
+    # τ² ships GPT-4.1 mini's own runs (four of each task): the ten the check was designed on, then the forty others
+    replay "published-pilot-tasks$TAG$vtag" --published --trials 4 --tasks 2,16,18,19,22,24,25,29,35,45
+    replay "published-held-out$TAG$vtag" --published --trials 2 --held-out
+    ;;
   *)
-    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

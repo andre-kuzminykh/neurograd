@@ -171,7 +171,9 @@ class Meter:
 
 def engine_usage(db: Path) -> dict[str, Any]:
     """Model calls by purpose, the tokens the provider reported (by model, prompt-cache hits apart), tool calls,
-    loops stopped and contexts clipped, from the engine's database."""
+    loops stopped, contexts clipped, and the checks before actions with the calls they held back, from the engine's
+    database; ``guards``: each check's action, verdict and reason, kept in the row because the database is not.
+    Regression: only the counts were kept, so a check that let a forbidden write through could not say why."""
     if not db.exists():
         return {}
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
@@ -181,7 +183,8 @@ def engine_usage(db: Path) -> dict[str, Any]:
         con.close()
     purposes: Counter[str] = Counter()
     by_model: dict[str, dict[str, int]] = {}
-    tools = stops = clipped = 0
+    tools = stops = clipped = checks = held = 0
+    guards: list[dict[str, Any]] = []
     for kind, raw in events:
         data = json.loads(raw or "{}")
         if kind == "llm.call":
@@ -192,10 +195,15 @@ def engine_usage(db: Path) -> dict[str, Any]:
         tools += kind == "tool.call"
         stops += kind == "loop.turn_limit"
         clipped += kind == "context.clipped"
+        if kind == "guard":  # the check before an action (harness.guard), and the calls it held back
+            checks += 1
+            held += data.get("allowed") is False
+            guards.append({k: data.get(k) for k in ("action", "allowed", "reason")})  # the engine's db is temporary
     t = side_totals(by_model)
     return {"model_calls": sum(purposes.values()), "purposes": dict(purposes), "input_tokens": t["input"],
             "cached_tokens": t["cached"], "output_tokens": t["output"], "by_model": by_model, "tool_calls": tools,
-            "loop_stops": stops, "context_clipped": clipped}
+            "loop_stops": stops, "context_clipped": clipped, "guard_checks": checks, "guard_blocked": held,
+            **({"guards": guards} if guards else {})}
 
 
 def agent_class() -> type:
@@ -210,7 +218,7 @@ def agent_class() -> type:
         """A half-duplex τ² agent whose turns are Neuronium runs in a worker thread."""
 
         def __init__(self, tools: list, domain_policy: str, *, config: dict[str, Any], home: Path,
-                     model: Any = None) -> None:
+                     model: Any = None, guard: list[str] | None = None) -> None:
             super().__init__(tools=tools, domain_policy=domain_policy)
             self.engine = Engine(home, config=config, env=engine_env(), model=model)  # model: a test's script
             self.engine.approver = lambda request: True  # the policy, not a person, says when to ask the customer
@@ -219,6 +227,7 @@ def agent_class() -> type:
             self.entries: list[tuple[str, str]] = []
             self.results: list[Any] = []
             self.names: list[str] = []
+            self.guard = list(guard or [])  # the tools τ² says change its database: checked before they run
             for tool in tools:  # risk "write" for all: the loop never runs two of them at once, so each call is
                 # one message of the conversation, answered before the next (a read-only pair would run in parallel)
                 spec = tool.openai_schema["function"]
@@ -274,8 +283,11 @@ def agent_class() -> type:
 
         def _run(self, text: str, context: str) -> None:
             try:
+                harness: dict[str, Any] = {"_tools": self.names}
+                if self.guard:
+                    harness["guard"] = self.guard
                 result = self.engine.run(turn_task(text), mode="loop", context=context, record=False,
-                                         harness={"_tools": self.names})
+                                         harness=harness)
                 self.results.append(result)
                 answer = result.text().strip() if result.ok and result.output is not None else ""
                 self.out.put(("done", answer or FALLBACK, result))
@@ -319,8 +331,9 @@ def tau2_commit() -> str:
 
 def run_task(domain: str, task: Any, config: dict[str, Any], user: dict[str, Any], home: Path, *, arm: str,
              agent_llm: dict[str, Any] | None, table: dict[str, Any], max_steps: int, max_errors: int, seed: int,
-             communicate: str = "substring") -> tuple[dict[str, Any], Any]:
-    """One conversation of one arm. A failure inside τ² still gives a row, with what its calls cost."""
+             communicate: str = "substring", guard: bool = False) -> tuple[dict[str, Any], Any]:
+    """One conversation of one arm. A failure inside τ² still gives a row, with what its calls cost. ``guard``:
+    Neuronium checks each call of a tool that τ² marks as changing its database before it runs."""
     from tau2.data_model.message import AssistantMessage
     from tau2.data_model.semantic_communication import CommunicateScoring
     from tau2.evaluator.evaluator import EvaluationType
@@ -334,7 +347,8 @@ def run_task(domain: str, task: Any, config: dict[str, Any], user: dict[str, Any
     llm_utils.completion = meter.wrap(completion)  # every LiteLLM call of this conversation, both sides
     env = build_environment(domain)
     if arm == "neuronium":
-        agent = agent_class()(env.get_tools(), env.get_policy(), config=config, home=home)
+        writes = sorted(t.name for t in env.get_tools() if env.tools.tool_mutates_state(t.name)) if guard else []
+        agent = agent_class()(env.get_tools(), env.get_policy(), config=config, home=home, guard=writes)
     else:
         agent = build_agent("llm_agent", env, llm=agent_llm["llm"], llm_args=dict(agent_llm.get("llm_args") or {}))
         agent.generate_next_message = meter.agent(agent.generate_next_message)
@@ -390,6 +404,8 @@ def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
                                                          "output_tokens", "tool_calls")},
         "terminations": dict(Counter(r.get("termination") for r in done)),
         "commits": dict(Counter(r["commit"] for r in done if r.get("commit")))}  # the code the conversations ran
+    if any("guard_checks" in r for r in done):  # the checks before actions, and the calls they held back
+        out.update({k: sum(r.get(k) or 0 for r in done) for k in ("guard_checks", "guard_blocked")})
     if any(r.get("error") for r in rows):  # conversations τ² could not finish, run again on the next call
         out["failed_conversations"] = sum(bool(r.get("error")) for r in rows)
     if any("tau2_commit" in r for r in rows):
@@ -453,6 +469,16 @@ def public(llm: dict[str, Any]) -> dict[str, Any]:
     return {"llm": llm.get("llm"), "llm_args": args}
 
 
+def load_config(path: str | None) -> dict[str, Any]:
+    """Neuronium's config for a conversation: no exploration, no learned skills, writes asked about (the bridge
+    says yes), and the given file merged in (the model), a section at a time."""
+    config: dict[str, Any] = {"permissions": {"mode": "ask"}, "learn": {"explore": False, "auto_skills": False}}
+    for key, value in (json.loads(Path(path).read_text(encoding="utf-8")) if path else {}).items():
+        config[key] = {**config[key], **value} if isinstance(value, dict) and isinstance(config.get(key), dict) \
+            else value
+    return config
+
+
 def main(argv: list[str] | None = None) -> int:
     os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")  # LiteLLM reads it on import: no price download
     import litellm
@@ -480,6 +506,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--prices", help="a JSON file of prices per token, {model: {input_cost_per_token, "
                     "cache_read_input_token_cost, output_cost_per_token}}, for a model LiteLLM's table lacks (one "
                     "you serve yourself)")
+    ap.add_argument("--guard", action="store_true",
+                    help="Neuronium checks each call of a tool that changes τ²'s database before it runs")
     ap.add_argument("--label", required=True)
     a = ap.parse_args(argv)
     arms = [x.strip() for x in a.arm.split(",") if x.strip()]
@@ -489,10 +517,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("tau2_agent: the neuronium arm needs --config")
     if "standard" in arms and not a.agent_config:
         raise SystemExit("tau2_agent: the standard arm needs --agent-config")
-    config = {"permissions": {"mode": "ask"}, "learn": {"explore": False, "auto_skills": False}}
-    for key, value in (json.loads(Path(a.config).read_text(encoding="utf-8")) if a.config else {}).items():
-        config[key] = {**config[key], **value} if isinstance(value, dict) and isinstance(config.get(key), dict) \
-            else value
+    config = load_config(a.config)
     agent_llm = json.loads(Path(a.agent_config).read_text(encoding="utf-8")) if a.agent_config else None
     user = json.loads(Path(a.user_config).read_text(encoding="utf-8"))
     if agent_llm and a.config and str(agent_llm.get("llm", "")).split("/")[-1] != \
@@ -527,7 +552,7 @@ def main(argv: list[str] | None = None) -> int:
             with tempfile.TemporaryDirectory(prefix="tau2-neuronium-") as home:
                 row, sim = run_task(a.domain, tasks[tid], config, user, Path(home), arm=arm, agent_llm=agent_llm,
                                     table=table, max_steps=a.max_steps, max_errors=a.max_errors,
-                                    seed=a.sim_seed, communicate=a.communicate)
+                                    seed=a.sim_seed, communicate=a.communicate, guard=a.guard)
             row.update(commit=commit, tau2_commit=harness)
             if sim is not None:
                 (PILOT / f"{base}-{arm}" / f"{tid}.json").write_text(sim.model_dump_json(indent=1), encoding="utf-8")
@@ -546,7 +571,8 @@ def main(argv: list[str] | None = None) -> int:
               for arm_rows in rows.values() for r in arm_rows for m in (r.get("by_model") or {}) if rates(table, m)}
     report = {"pilot": base, "environment": environment(), "split": a.split, "seed": a.seed,
               "exclude_dev": a.exclude_dev, "sim_seed": a.sim_seed, "max_steps": a.max_steps,
-              "max_errors": a.max_errors, "communicate": a.communicate, "budget": a.budget, "stopped": stop or None,
+              "max_errors": a.max_errors, "communicate": a.communicate, "guard": a.guard, "budget": a.budget,
+              "stopped": stop or None,
               "user_simulator": public(user), "standard_agent": public(agent_llm) if agent_llm else None,
               "neuronium_model": {k: v for k, v in (config.get("model") or {}).items() if "key" not in k.lower()},
               "prices_per_token": prices, "arms": {arm: summary(rows[arm]) for arm in arms}}

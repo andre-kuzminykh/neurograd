@@ -552,7 +552,12 @@ class Agent:
                 ctx.emit("tool.denied", tool=op.tool, reason="not granted")
                 raise OpError(f"{op.tool} is not one of the tools this run may use")
             args = render(op.args, env)
-            res = e.tools.call(op.tool, args if isinstance(args, dict) else {}, ctx=ctx, approver=e.approver)
+            args = args if isinstance(args, dict) else {}
+            if self.guarded(op.tool, ctx):
+                held = self.guard(op.tool, args, str(env.get("task") or ""), ctx, self.plan_evidence(env, ctx))
+                if held:
+                    raise OpError(f"{op.tool} was not run: the check before actions stopped it: {held}")
+            res = e.tools.call(op.tool, args, ctx=ctx, approver=e.approver)
             if not res.ok:
                 raise OpError(res.error or f"{op.tool} failed")
             return res.content
@@ -795,6 +800,61 @@ class Agent:
             if score2 >= score:
                 output, score, issues = improved, score2, issues2
         return score, issues, output
+
+    # == the check before an action ==============================================================================
+    def guarded(self, tool: str, ctx: "Ctx") -> bool:
+        """Whether a call of ``tool`` is checked before it runs (``harness.guard``): ``true`` checks every tool whose
+        risk is not "read", a list the tools it names. Never offline, where no model can judge."""
+        want = ctx.h("guard", False)
+        if not want or ctx.offline("guard"):
+            return False
+        if isinstance(want, (list, tuple, set)):
+            return tool in want
+        found = self.engine.tools.get(tool)
+        return found is not None and found.risk != "read"
+
+    def guard(self, tool: str, args: dict[str, Any], task: str, ctx: "Ctx", evidence: str = "") -> str:
+        """The check of one call before it runs: "" when it may run, else why not. ``evidence``: what the run knows
+        (``evidence``: the context given with the task and the steps so far). A check whose answer cannot be read
+        holds the call back: an action that should not have run cannot be taken back.
+        Regression: the only check came after the run's answer, when the tool had already run: in τ²-bench both
+        agents sent a $50 certificate the airline's rules did not allow, and the check could only judge the
+        reply that followed.
+        A verdict may list the conditions it checked (``{"conditions": [{"condition", "holds", "evidence"}]}``);
+        one it shows not to hold holds the call back even if the verdict says allow."""
+        found = self.engine.tools.get(tool)
+        action = f"{tool} {canonical_json(args)}"
+        try:
+            v = ctx.ask_json("guard", *prompts.guard(task, action, found.description if found else "", evidence))
+        except ValueError:
+            ctx.emit("guard", tool=tool, action=clip(action, 600), allowed=False, reason="no readable answer")
+            return "the check gave no readable answer, so the call was held back."
+        allow = v.get("allow") if isinstance(v, dict) else None
+        allowed = allow is True or str(allow).strip().lower() in ("true", "yes")
+        reason = " ".join(str(v.get("reason") or "").split()) if isinstance(v, dict) else ""
+        listed = v.get("conditions") if isinstance(v, dict) else None
+        unmet = [c for c in listed if isinstance(c, dict) and str(c.get("holds")).strip().lower() in ("false", "no")] \
+            if isinstance(listed, list) else []
+        if allowed and unmet:  # the verdict's own conditions decide: one it shows unmet holds the call back
+            allowed = False
+            reason = " ".join(f"{unmet[0].get('condition') or 'a condition'} does not hold: "
+                              f"{unmet[0].get('evidence') or 'nothing shows it'}".split())
+        ctx.emit("guard", tool=tool, action=clip(action, 600), allowed=allowed, reason=clip(reason, 300))
+        return "" if allowed else (reason or "it does not follow the rules given with the task.")
+
+    def plan_evidence(self, env: dict[str, Any], ctx: "Ctx") -> str:
+        """What a plan's step rests on, for the check before its action: the context given with the task and what
+        the plan holds so far (its inputs and the results of its earlier steps), each shortened past
+        ``EVIDENCE_STEP`` characters."""
+        parts = []
+        given = str(ctx.harness.get("_context") or "").strip()
+        if given:
+            parts.append("## Context given with the task\n" + head_tail(given, int(ctx.h("context_tokens", 24000)) * 2))
+        held = [f"- {k}: {head_tail(as_text(v).strip(), EVIDENCE_STEP)}" for k, v in env.items()
+                if k not in ("task", "nodes") and v not in (None, "")]
+        if held:
+            parts.append("## What the plan has so far (inputs and earlier steps' results)\n" + "\n".join(held))
+        return "\n\n".join(parts)
 
     def accept_check(self, task: str, output: Any, cl: Checklist, ctx: "Ctx", evidence: str = ""
                      ) -> tuple[float | None, list[str], Any, dict[str, Any]]:

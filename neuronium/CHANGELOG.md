@@ -46,6 +46,25 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **A purpose can have a model of its own.** A `roles` entry named after a purpose (such as `guard`) serves that
+  purpose alone, in place of its role's entry. The check before an action can then run on a reasoning model while the
+  check of the answer, also in the critic's role, stays on the default model.
+
+* **The check before an action** (`harness.guard`, off by default). The check of a result runs after the run, when a
+  tool that changes records has already run. With `guard` on, each call of such a tool is first judged in one model
+  call (the critic role, purpose `guard`): by the rules in the context given with the task, what the person asked for
+  and confirmed, and what the run's steps returned. A call the check does not allow is not run, and the agent reads
+  the reason in its place; a check whose answer cannot be read holds the call back. `true` checks every tool whose
+  risk is not `read`; a list checks the tools it names. Each check is a `guard` event with the call it judged
+  (`action`). A verdict that lists the conditions it checked (`conditions`) and shows one not to hold holds the
+  call back even if it says allow. Found by the τ²-bench A/B: in one task both agents sent a $50 certificate the
+  airline's rules did not allow, and Neuronium's check came after the certificate was sent. The τ² driver passes
+  the tools τ² marks as changing its database (`--guard`). On the first smoke run with it, the check allowed that
+  certificate. Measured on 114 recorded writes (`benchmarks/tau2_guard_replay.py`), GPT-4.1 mini as the judge held
+  back 55% of the writes the tasks expected and 33% of the others: it does not tell them apart. Leave the check off
+  with a judge that weak. On the same writes GPT-5 mini as the judge (`roles.guard`) allowed 88% of the expected
+  writes and held back 52% of the others.
+
 * **The decision journal** (`neurograd.journal/1`): every accept, reject, edit, rating, redo, approval, promotion
   and rollback is an append-only entry saying who decided, about what, why, by which checklist and among which
   candidates. A changed verdict supersedes the earlier one; every entry says whether its judgement was a
@@ -143,6 +162,14 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **The loop broke the provider's prompt cache on every turn of a conversation.** Its first user message put the
+  task before the context, so the context a conversation shares from one turn to the next sat behind the part
+  that changes. In a τ²-bench airline run on the same model, 53% of Neuronium's prompt tokens came from OpenAI's
+  cache, against 91% for τ²'s own agent. The context now leads and the task closes the message ("Task:" and the
+  task), as the responder's and the verifier's requests are already laid out. On a scripted four-turn τ²
+  conversation replayed offline, the prompt tokens that repeat the start of an earlier request, counted by
+  OpenAI's caching rule, rose from 64% to 74% (in the loop's own requests, from 66% to 79%). No live run has
+  measured it yet.
 * **Breaking the judge raised the eval score.** A check that could not run was left out of the denominator. It now
   counts against the score, the share of checks that ran is reported as coverage, and the gate rejects a
   candidate whose coverage fell.

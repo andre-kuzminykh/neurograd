@@ -55,12 +55,12 @@ class Ctx:
 
     def role_for(self, purpose: str, role: str | None = None) -> str:
         """The role a call is made in: the one given, else the purpose's (a sub-agent routed to another model
-        keeps that model for its worker calls)."""
+        keeps that model for its worker calls; a ``roles`` entry named after the purpose serves it alone)."""
         if role:
             return role
         if self.harness.get("_role") and role_of(purpose) == "worker":
             return str(self.harness["_role"])
-        return role_of(purpose)
+        return self.engine.router.role_for(purpose)
 
     def max_tokens_for(self, purpose: str, role: str | None = None) -> int:
         """The output limit a call of this purpose runs under: its role's parameter, else its model's own."""
