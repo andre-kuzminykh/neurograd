@@ -167,6 +167,22 @@ def test_the_loops_system_prompt_carries_no_task_and_its_tools_come_in_name_orde
     assert names[:cut] == sorted(names[:cut]) and cut > 1
 
 
+def test_the_runs_of_a_conversation_share_its_context_as_their_prefix(make_engine) -> None:
+    """Regression: the loop's first turn put the task before the context, so each turn of a τ²-bench conversation
+    broke the cached prefix just before the policy (53% of the prompt tokens cached, against 91% for τ²'s own
+    agent on the same model)."""
+    e, model = make_engine({"loop": "Done.", "verify": VERIFIED}, NO_EXPLORE)
+    policy = "## The policy\nRefunds go to the original card. " + "Rule. " * 200
+    earlier = policy + "\n\n## The conversation so far\ncustomer: hi\nagent: Hello, how can I help?"
+    e.run("The customer's latest message: cancel order W123", mode="loop", context=earlier)
+    e.run("The customer's latest message: yes, go ahead", mode="loop",
+          context=earlier + "\ncustomer: cancel order W123\nagent: Shall I cancel W123?")
+    first, second = [c.messages[1].content for c in model.calls if c.purpose == "loop"]
+    shared = next((i for i, (a, b) in enumerate(zip(first, second)) if a != b), min(len(first), len(second)))
+    assert shared >= len(earlier)  # the whole context the two runs have in common, the policy first
+    assert first.endswith("Task:\nThe customer's latest message: cancel order W123")
+
+
 def test_anthropic_marks_the_stable_prefix_and_a_conversations_latest_turn() -> None:
     tools = [ToolSpec("a_tool", "A", SCHEMA), ToolSpec("b_tool", "B", SCHEMA)]
     one_off = ModelRequest([Message("system", "rules"), Message("user", "task")], tools=tools)

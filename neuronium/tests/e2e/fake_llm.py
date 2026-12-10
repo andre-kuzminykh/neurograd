@@ -342,7 +342,8 @@ class Brain:
     def loop(self, call: Call) -> tuple[str, list[dict[str, Any]]]:
         """The tool loop: first ask for the tools the task needs, then answer from their results."""
         first = next((t["text"] for t in call.turns if t["role"] == "user" and t["text"].strip()), "")
-        task = first.split("\n\n")[0] if first else ""
+        # the task follows "Task:" after the context, or is the whole turn when there is no context
+        task = first.rsplit("Task:\n", 1)[-1] if first else ""
         results = [t["text"] for t in call.turns if t["role"] == "tool"]
         if not results:
             calls = []

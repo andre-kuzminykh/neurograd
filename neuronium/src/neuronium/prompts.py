@@ -398,8 +398,14 @@ def loop_system(depth: int, max_depth: int, delegate: bool | None = None) -> str
 
 
 def loop_task(task: str, context: str) -> str:
-    """The loop's first user turn: the task, then what is known around it."""
-    return task + (f"\n\n{context}" if context.strip() else "")
+    """The loop's first user turn: what is known around the task, then the task, as the responder's and the
+    verifier's requests are laid out. The runs of one conversation or workflow share a context that grows at its
+    end, so it leads, and a provider's prompt cache serves it from one run to the next; the task, which changes
+    with each run, comes last, where the model reads it just before it acts.
+    Regression: the task led, so each turn of a τ²-bench conversation broke the cached prefix just before the
+    policy: 53% of Neuronium's prompt tokens came from the cache, against 91% for τ²'s own agent on the same
+    model."""
+    return (f"{context}\n\nTask:\n" if context.strip() else "") + task
 
 
 def compact(transcript: str) -> str:

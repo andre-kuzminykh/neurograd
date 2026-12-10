@@ -143,6 +143,14 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **The loop broke the provider's prompt cache on every turn of a conversation.** Its first user message put the
+  task before the context, so the context a conversation shares from one turn to the next sat behind the part
+  that changes. In a τ²-bench airline run on the same model, 53% of Neuronium's prompt tokens came from OpenAI's
+  cache, against 91% for τ²'s own agent. The context now leads and the task closes the message ("Task:" and the
+  task), as the responder's and the verifier's requests are already laid out. On a scripted four-turn τ²
+  conversation replayed offline, the prompt tokens that repeat the start of an earlier request, counted by
+  OpenAI's caching rule, rose from 64% to 74% (in the loop's own requests, from 66% to 79%). No live run has
+  measured it yet.
 * **Breaking the judge raised the eval score.** A check that could not run was left out of the denominator. It now
   counts against the score, the share of checks that ran is reported as coverage, and the gate rejects a
   candidate whose coverage fell.
