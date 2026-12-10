@@ -648,11 +648,23 @@ LiteLLM's price table.
     24 it took the gift cards' balances ($39 and $203) for the amounts the customer wanted charged. The booking's
     $117 was not the expected $106 either, and the booking the check then allowed did not pass the task.
   * Three held a call back for a missing step: a payment not confirmed (29), a booking not confirmed (35), a user
-    id (45). In 29 and 35 the agent never tried the booking again; in 35 it was the one write the task expected.
-    In 45, once the user id was given, the check allowed the cancellation it had held back, though the policy
-    forbids it there: basic economy, no insurance, booked ten days before.
-  * The other failures are not the check's: in 22 none of the three changes was made, and in 29 the reservation
-    was not cancelled before the new booking, as in the earlier pilot.
+    id (45). After each, the agent asked the customer for what was missing.
+  * Only one of Neuronium's five failures is the check's. The conversations show the others:
+    * 45: once the customer gave the user id, the check allowed the cancellation it had held back, which the
+      policy forbids there (basic economy, no insurance, booked ten days before). Earlier the agent had
+      transferred the customer to a human agent against the customer's explicit wish.
+    * 22: the agent found the reservation and answered "however, this reservation is in basic economy class"
+      (the rest of the reply was not printed); the customer, told to move on if a change is impossible, ended the
+      conversation. The policy allows all three changes asked for
+      on basic economy (cabin, passenger, bags); only its flights cannot change.
+    * 35: the agent ranked the connecting flights without the cheaper direct one, so the customer's "second
+      cheapest" was the wrong pair. It then asked for a date of birth that the customer's profile holds; the
+      customer had none at hand, and nothing was booked.
+    * 29: after the hold the agent asked the customer to confirm the payment, and the customer did; the
+      conversation ends there, with no further call. The cancellation the task needed before the new booking
+      was never tried, as in the earlier pilot.
+    * 24: the booking that ran did not pass the task's check; the one held before it charged $117, against
+      the expected $106.
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
 
