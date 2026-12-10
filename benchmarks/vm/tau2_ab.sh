@@ -39,6 +39,10 @@ need_key() {
 }
 
 need_setup() {
+  if [ -L "$PY" ] && [ ! -e "$PY" ]; then  # a venv made in a container, run from the host: its Python is not here
+    echo "$WORK/venv was made by a Python this shell does not have: run this where setup ran (e.g. its container)" >&2
+    exit 1
+  fi
   if [ ! -x "$PY" ]; then
     echo "run '$0 setup' first" >&2
     exit 1
