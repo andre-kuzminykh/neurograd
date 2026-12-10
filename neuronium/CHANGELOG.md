@@ -46,6 +46,10 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **A purpose can have a model of its own.** A `roles` entry named after a purpose (such as `guard`) serves that
+  purpose alone, in place of its role's entry. The check before an action can then run on a reasoning model while the
+  check of the answer, also in the critic's role, stays on the default model.
+
 * **The check before an action** (`harness.guard`, off by default). The check of a result runs after the run, when a
   tool that changes records has already run. With `guard` on, each call of such a tool is first judged in one model
   call (the critic role, purpose `guard`): by the rules in the context given with the task, what the person asked for
@@ -56,8 +60,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   call back even if it says allow. Found by the τ²-bench A/B: in one task both agents sent a $50 certificate the
   airline's rules did not allow, and Neuronium's check came after the certificate was sent. The τ² driver passes
   the tools τ² marks as changing its database (`--guard`). On the first smoke run with it, the check allowed that
-  certificate: the engine's instructions for the check are not yet good enough with GPT-4.1 mini as the judge, and
-  are being measured on recorded calls (`benchmarks/tau2_guard_replay.py`) before a pilot.
+  certificate. Measured on 114 recorded writes (`benchmarks/tau2_guard_replay.py`), GPT-4.1 mini as the judge held
+  back 55% of the writes the tasks expected and 33% of the others: it does not tell them apart. Leave the check off
+  with a judge that weak; a stronger judge (`roles.guard`) is being measured.
 
 * **The decision journal** (`neurograd.journal/1`): every accept, reject, edit, rating, redo, approval, promotion
   and rollback is an append-only entry saying who decided, about what, why, by which checklist and among which

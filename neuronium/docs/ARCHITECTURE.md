@@ -192,7 +192,8 @@ sequenceDiagram
   to planning (`skill.fallback`).
 * **The check before an action** (`harness.guard`, off). The check of a result comes after the run, when a tool
   that changes records has already run: it can correct what the agent says, not what it did. With `guard` on, each
-  call of such a tool is judged first, in one model call in the critic role (`guard`): by the rules in the context
+  call of such a tool is judged first, in one model call in the critic role (`guard`; a `roles.guard` entry gives
+  it a model of its own, see [Models and roles](#models-and-roles)): by the rules in the context
   given with the task, by what the person asked for and confirmed, and by what the run's steps returned. The check
   sees the context and the steps as the check of a result does, then the task and the exact call with its
   arguments. A call it allows runs; one it does not is not run, and the agent reads `NOT DONE` with the reason in
@@ -927,7 +928,9 @@ learner are the yardstick: no plug-in adapts their requests. The fast path's `di
 
 `roles` in the config gives a role its own model and its own parameters. A role on the default model's provider
 starts from the `model` section and overrides what it sets; a role on another provider inherits nothing, since
-one provider's endpoint, key variable or parameters would be wrong for the other.
+one provider's endpoint, key variable or parameters would be wrong for the other. An entry named after a purpose
+(`guard`, `verify`, …) serves that purpose alone, in place of its role's entry, and is built the same way: the check
+before an action can run on a reasoning model while the rest of the critic's work stays where it is.
 
 | Key | Sets |
 |---|---|

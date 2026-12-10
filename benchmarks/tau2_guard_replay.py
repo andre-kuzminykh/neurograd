@@ -175,8 +175,8 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
                 if (only and tid not in only) or tid in skip or tid not in tasks:
                     continue
                 for point in write_calls(messages, writes):
-                    if spent + 2 * each * len(variants) > a.budget:  # twice the dearest check: prompts grow
-                        stopped = f"the next check could pass the budget of ${a.budget}"
+                    if stopped or spent + 2 * each * len(variants) > a.budget:  # twice the dearest: prompts grow
+                        stopped = stopped or f"the next check could pass the budget of ${a.budget}"
                         break
                     harness = {**engine.workspace.config["harness"], "guard": True,
                                "_context": head_tail(turn_context(policy, point["before"]), limit),
@@ -206,7 +206,9 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
                             tally(by_model, str(d.get("model") or ""), int(d.get("input") or 0),
                                   int(d.get("cached") or 0), int(d.get("output") or 0))
                         cost = price(by_model, table)
-                        if cost is not None:
+                        if cost is None:  # a budget it cannot count is no budget: stop after this call
+                            stopped = f"no price for {', '.join(sorted(by_model))}: give one with --prices"
+                        else:
                             each, spent = max(each, cost - spent), cost
                         calls.append({"variant": variant, "source": source, "task": tid, "trial": trial,
                                       "tool": point["tool"], "args": point["args"], "expected": wanted,

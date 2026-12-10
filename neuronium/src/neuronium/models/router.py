@@ -2,7 +2,8 @@
 
 Roles let a cheap model do the leaves and a strong one plan and judge (model routing per task pays: a
 router over several models beat a single strong model at equal cost). Purposes map onto roles; the
-config's ``roles`` section overrides the default model per role, and each role may set its own request
+config's ``roles`` section overrides the default model per role (an entry named after a purpose, such as
+``guard``, serves that purpose alone, in place of its role's), and each role may set its own request
 parameters (``temperature``, ``max_tokens``, ``top_p``, ``seed``, ``stop``, ``reasoning_effort``, ``extra``)
 and connection settings (``timeout``, ``retries``, ``cache``). ``"temperature": null`` says the model takes
 no sampling parameters at all.
@@ -122,8 +123,14 @@ class Router:
         cfg = self.settings(role)
         return {k: cfg[k] for k in REQUEST_PARAMS if k in cfg}
 
+    def role_for(self, purpose: str) -> str:
+        """The role a purpose is served in: a ``roles`` entry named after the purpose itself, else its role. The
+        check before an action can then run on a stronger model while the rest of the critic's work does not."""
+        roles = self.config.get("roles") or {}
+        return purpose if isinstance(roles, Mapping) and isinstance(roles.get(purpose), Mapping) else role_of(purpose)
+
     def for_purpose(self, purpose: str) -> Model:
-        return self.for_role(role_of(purpose))
+        return self.for_role(self.role_for(purpose))
 
     @property
     def offline(self) -> bool:

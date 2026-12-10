@@ -561,8 +561,31 @@ LiteLLM's price table.
   (task 2, label `ab-gpt-4.1-mini-guard`), it checked one call and let it through: reward 0, as before. Neuronium
   cost $0.0293 for the agent in 32 calls, τ²'s agent $0.0066 in 9 (the conversations differ from run to run; the
   check itself was one of the 32). That run kept the
-  check's count, not its reason; the rows keep both now. Before a pilot, the check is being measured on recorded
-  calls (`tau2_guard_replay`).
+  check's count, not its reason; the rows keep both now.
+* **With GPT-4.1 mini as its own judge, the check does not tell a wrong write from a right one.**
+  `tau2_guard_replay` put the recorded writes to the check again, with what it would have read in a Neuronium turn.
+  It scored each verdict against the task's expected actions. The writes come from both arms of this pilot plus
+  the guard smoke run (40), and from τ²'s published GPT-4.1 mini runs of the same ten tasks, four each (74).
+
+  | Instructions | Writes | Expected writes allowed | Unexpected writes held back | Cost |
+  |---|---|---|---|---|
+  | the engine's | this pilot's | 12 of 17 | 4 of 16 | $0.13, both rows |
+  | `conditions` | this pilot's | 14 of 17 | 5 of 16 | (with the row above) |
+  | the engine's | published, ten tasks | 11 of 34 | 12 of 32 | $0.27, both rows |
+  | `conditions` | published, ten tasks | 34 of 34 | 6 of 32 | (with the row above) |
+
+  Writes the tool itself refused changed nothing and are counted apart. Both sets together:
+  * The engine's instructions held back 55% of the expected writes and 33% of the unexpected ones: worse than
+    chance.
+  * `conditions` (the rules, then each condition, then whether each condition is shown) held back 6% and 23%.
+
+  The judge repeats the agent's misreadings. It let the task-2 certificate through every time, because the customer
+  "explicitly confirmed" and the certificate "is allowed by the policy", or because "all conditions … are met"; the
+  rule also requires that the customer change or cancel the reservation. The cancellations in 24 and 35 got "the cancellation conditions are met". Its wrong blocks
+  were mostly about confirmation, or held back one of several calls that together did what was asked ("the
+  action only updates one reservation", in task 18). The published runs of the other forty tasks were replayed
+  too; that output is not in this table. With this judge the check stays off. The same
+  calls are next put to a reasoning model as the judge, with the agent unchanged (`JUDGE` in `tau2_ab.sh`).
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
 

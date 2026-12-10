@@ -103,6 +103,21 @@ def test_a_role_on_another_provider_inherits_nothing_from_the_model_section() ->
     assert critic.token_param == "max_completion_tokens" and router.params("critic") == {"temperature": 0.3}
 
 
+def test_a_purpose_can_have_a_model_of_its_own() -> None:
+    """A ``roles`` entry named after a purpose serves that purpose alone, over its role's: the check before an
+    action on a reasoning model, the rest of the critic's work on the default."""
+    config = {"model": {"provider": "openai", "name": "small", "api_key_env": "K"},
+              "roles": {"guard": {"name": "judge", "temperature": None, "token_param": "max_completion_tokens",
+                                  "reasoning_effort": "low"}}}
+    router = Router(config, lambda k: "key")
+    assert (router.role_for("guard"), router.role_for("verify"), router.role_for("plan")) == \
+        ("guard", "critic", "planner")
+    judge = router.for_purpose("guard")
+    assert judge.name == "judge" and judge.temperature is None and judge.token_param == "max_completion_tokens"
+    assert router.params("guard") == {"temperature": None, "reasoning_effort": "low"}
+    assert router.for_purpose("verify").name == "small" and router.params("critic") == {}
+
+
 def test_describe_shows_each_roles_model_and_parameters_but_no_key() -> None:
     config = {"model": {"provider": "openai", "name": "cheap", "api_key_env": "MY_KEY"},
               "roles": {"planner": {"provider": "anthropic", "name": "strong", "reasoning_effort": "high",

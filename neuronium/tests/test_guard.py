@@ -123,6 +123,20 @@ def test_a_condition_the_verdict_shows_unmet_holds_the_call_back_though_it_says_
                                        "they said they will call back")
 
 
+def test_the_check_can_run_on_a_model_of_its_own(make_engine) -> None:
+    """``roles.guard`` gives the check before an action its own model and parameters; the check of the answer
+    stays in the critic's role."""
+    sent: list[dict] = []
+    e, model = make_engine({"loop": [CERTIFICATE, "I cannot send it."], "guard": NO, "verify": PASS},
+                           {**NO_EXPLORE, "roles": {"guard": {"reasoning_effort": "low"}}})
+    _tools(e, sent)
+    r = _run(e, guard=True)
+    assert r.ok and sent == []
+    [check] = _guard_calls(model)
+    assert (check.role, check.reasoning_effort) == ("guard", "low")
+    assert {c.role for c in model.calls if c.purpose == "verify"} <= {"critic"}
+
+
 def test_a_planned_step_is_checked_before_its_tool_runs(make_engine) -> None:
     plan = {"steps": [{"id": "s1", "kind": "tool", "tool": "lookup", "args": {"id": "R1"}},
                       {"id": "s2", "kind": "tool", "tool": "send_certificate",

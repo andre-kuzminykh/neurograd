@@ -38,6 +38,7 @@ class FakeOpenAI(BaseHTTPRequestHandler):
 
     FIRST = LOOKUP
     GUARDS: list[str] = []  # the system prompt of each check before an action, in order
+    BODIES: list[dict[str, Any]] = []  # each check's request, as the provider receives it
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
@@ -48,6 +49,7 @@ class FakeOpenAI(BaseHTTPRequestHandler):
             guard = "You are the GUARD" in system
             if guard:
                 FakeOpenAI.GUARDS.append(system)
+                FakeOpenAI.BODIES.append(body)
             message["content"] = json.dumps(HOLD if guard else PASS)
         elif body.get("tools") and not any(m.get("role") == "tool" for m in messages):
             message = {"role": "assistant", "content": None, "tool_calls": [
@@ -171,6 +173,17 @@ def main() -> int:
         sent = FakeOpenAI.GUARDS[-2:]  # the two checks' system prompts: the engine's, then the variant's
         expect(len(sent) == 2 and sent[0] != sent[1] and "three steps" in sent[1],
                "guard replay: a variant replaces the check's instructions, and only for its own check")
+        # JUDGE: the check on a reasoning model of its own (roles.guard), the agent's model unchanged
+        model = json.loads((out / "model.json").read_text())
+        model["roles"] = {"guard": {"name": "gpt-5-mini", "temperature": None, "token_param": "max_completion_tokens",
+                                    "reasoning_effort": "low"}}
+        (out / "judge.json").write_text(json.dumps(model))
+        tau2_guard_replay.main(["--config", str(out / "judge.json"), "--pilot", "unchecked", "--budget", "1",
+                                "--label", "judge"] + (["--tau2", str(root)] if (root / "data").is_dir() else []))
+        body = FakeOpenAI.BODIES[-1]
+        expect(body.get("model") == "gpt-5-mini" and "temperature" not in body and body.get("reasoning_effort") == "low"
+               and "max_completion_tokens" in body and "max_tokens" not in body,
+               "JUDGE: the check goes to its own reasoning model with that model's parameters")
     server.shutdown()
     print("all checks passed" if not failures else f"{len(failures)} checks failed", flush=True)
     return 1 if failures else 0
