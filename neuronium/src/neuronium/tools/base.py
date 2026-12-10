@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from ..models.base import ToolSpec
-from ..util import as_text, clip, similarity
+from ..util import as_text, bm25, clip, stems
 from .policy import Policy
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -106,13 +106,20 @@ class ToolRegistry:
 
     def select(self, query: str, k: int = 12, *, include: Iterable[str] = (), exclude: Iterable[str] = ()
                ) -> list[Tool]:
-        """The ``k`` tools most relevant to ``query`` (always including ``include``)."""
+        """The ``k`` tools most relevant to ``query`` (always including ``include``): BM25 over each tool's name
+        and description, ties by name.
+
+        A tool left off this list cannot be planned. Plain word overlap, used before, divided by the square root
+        of a description's length, so a long description naming the request's rare words lost to a short one
+        sharing a common word; BM25 weighs a word by how few tools carry it. On TaskBench's three tool sets it
+        put every tool a request needs into the twelve for more requests (``benchmarks/shortlist.py``)."""
         self._load()
         skip = set(exclude)
         forced = [self._tools[n] for n in include if n in self._tools and n not in skip]
         rest = [t for t in self._tools.values() if t.name not in skip and t not in forced]
-        rest.sort(key=lambda t: (-similarity(query, f"{t.name.replace('_', ' ')} {t.description}"), t.name))
-        return (forced + rest)[: max(k, len(forced))]
+        scores = bm25(stems(query), [stems(f"{t.name.replace('_', ' ')} {t.description}") for t in rest])
+        ranked = sorted(zip(scores, rest), key=lambda st: (-st[0], st[1].name))
+        return (forced + [t for _, t in ranked])[: max(k, len(forced))]
 
     # -- calling ------------------------------------------------------------------------------------
     def call(self, name: str, args: dict[str, Any] | None, *, ctx: "Ctx | None" = None,

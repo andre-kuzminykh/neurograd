@@ -1,0 +1,267 @@
+{
+ "benchmark": "skills-toolret-customized",
+ "environment": {
+  "neuronium": "0.2.0",
+  "commit": "d31d5c0+dirty",
+  "python": "3.13.18",
+  "machine": "Linux x86_64",
+  "cpus": 4,
+  "date": "2026-12-09",
+  "passed_env": []
+ },
+ "per_task": 50,
+ "seed": 0,
+ "result": {
+  "category": "customized",
+  "tools": 3367,
+  "queries_sampled": 341,
+  "library_seconds": 1.88,
+  "search_ms_p50": 106.1,
+  "search_ms_p90": 156.0,
+  "systems": {
+   "bm25": {
+    "ndcg@10": {
+     "mean": 0.4579,
+     "lo": 0.415,
+     "hi": 0.5035,
+     "n": 341
+    },
+    "recall@10": {
+     "mean": 0.544,
+     "lo": 0.4956,
+     "hi": 0.5927,
+     "n": 341
+    },
+    "complete@10": {
+     "mean": 0.4311,
+     "lo": 0.3783,
+     "hi": 0.4868,
+     "n": 341
+    },
+    "complete@10_multi_tool": {
+     "mean": 0.1811,
+     "lo": 0.1181,
+     "hi": 0.252,
+     "n": 127
+    }
+   },
+   "neuronium": {
+    "ndcg@10": {
+     "mean": 0.4558,
+     "lo": 0.4138,
+     "hi": 0.5001,
+     "n": 341
+    },
+    "recall@10": {
+     "mean": 0.5444,
+     "lo": 0.4965,
+     "hi": 0.5914,
+     "n": 341
+    },
+    "complete@10": {
+     "mean": 0.4311,
+     "lo": 0.3783,
+     "hi": 0.4839,
+     "n": 341
+    },
+    "complete@10_multi_tool": {
+     "mean": 0.1732,
+     "lo": 0.1102,
+     "hi": 0.2362,
+     "n": 127
+    },
+    "vs_bm25_ndcg@10": {
+     "mean": -0.0021,
+     "lo": -0.0151,
+     "hi": 0.0109,
+     "n": 341
+    }
+   },
+   "seed_bm25": {
+    "ndcg@10": {
+     "mean": 0.4558,
+     "lo": 0.4138,
+     "hi": 0.5001,
+     "n": 341
+    },
+    "recall@10": {
+     "mean": 0.5444,
+     "lo": 0.4965,
+     "hi": 0.5914,
+     "n": 341
+    },
+    "complete@10": {
+     "mean": 0.4311,
+     "lo": 0.3783,
+     "hi": 0.4839,
+     "n": 341
+    },
+    "complete@10_multi_tool": {
+     "mean": 0.1732,
+     "lo": 0.1102,
+     "hi": 0.2362,
+     "n": 127
+    },
+    "vs_bm25_ndcg@10": {
+     "mean": -0.0021,
+     "lo": -0.0151,
+     "hi": 0.0109,
+     "n": 341
+    }
+   },
+   "seed_bm25_full_doc": {
+    "ndcg@10": {
+     "mean": 0.4586,
+     "lo": 0.4164,
+     "hi": 0.5029,
+     "n": 341
+    },
+    "recall@10": {
+     "mean": 0.5456,
+     "lo": 0.4975,
+     "hi": 0.5946,
+     "n": 341
+    },
+    "complete@10": {
+     "mean": 0.434,
+     "lo": 0.3812,
+     "hi": 0.4868,
+     "n": 341
+    },
+    "complete@10_multi_tool": {
+     "mean": 0.189,
+     "lo": 0.126,
+     "hi": 0.2598,
+     "n": 127
+    },
+    "vs_bm25_ndcg@10": {
+     "mean": 0.0007,
+     "lo": -0.0112,
+     "hi": 0.0127,
+     "n": 341
+    }
+   },
+   "seed_fit": {
+    "ndcg@10": {
+     "mean": 0.3345,
+     "lo": 0.2952,
+     "hi": 0.3746,
+     "n": 341
+    },
+    "recall@10": {
+     "mean": 0.4388,
+     "lo": 0.3918,
+     "hi": 0.4878,
+     "n": 341
+    },
+    "complete@10": {
+     "mean": 0.3314,
+     "lo": 0.2815,
+     "hi": 0.3812,
+     "n": 341
+    },
+    "complete@10_multi_tool": {
+     "mean": 0.1102,
+     "lo": 0.0551,
+     "hi": 0.1654,
+     "n": 127
+    },
+    "vs_bm25_ndcg@10": {
+     "mean": -0.1234,
+     "lo": -0.1519,
+     "hi": -0.0946,
+     "n": 341
+    }
+   },
+   "seed_fused": {
+    "ndcg@10": {
+     "mean": 0.4081,
+     "lo": 0.3673,
+     "hi": 0.4494,
+     "n": 341
+    },
+    "recall@10": {
+     "mean": 0.52,
+     "lo": 0.4742,
+     "hi": 0.568,
+     "n": 341
+    },
+    "complete@10": {
+     "mean": 0.3988,
+     "lo": 0.349,
+     "hi": 0.4516,
+     "n": 341
+    },
+    "complete@10_multi_tool": {
+     "mean": 0.1339,
+     "lo": 0.0787,
+     "hi": 0.189,
+     "n": 127
+    },
+    "vs_bm25_ndcg@10": {
+     "mean": -0.0498,
+     "lo": -0.0698,
+     "hi": -0.0292,
+     "n": 341
+    }
+   }
+  },
+  "bm25_all_queries": {
+   "ndcg@10": {
+    "mean": 0.3885,
+    "lo": 0.3652,
+    "hi": 0.4121,
+    "n": 982
+   },
+   "queries": 982
+  },
+  "by_task": {
+   "appbench": {
+    "n": 32,
+    "bm25": 0.8014,
+    "neuronium": 0.7784
+   },
+   "gpt4tools": {
+    "n": 32,
+    "bm25": 0.7406,
+    "neuronium": 0.6713
+   },
+   "gta": {
+    "n": 14,
+    "bm25": 0.0,
+    "neuronium": 0.0
+   },
+   "metatool": {
+    "n": 50,
+    "bm25": 0.3644,
+    "neuronium": 0.3729
+   },
+   "taskbench-huggingface": {
+    "n": 23,
+    "bm25": 0.5234,
+    "neuronium": 0.5231
+   },
+   "taskbench-multimedia": {
+    "n": 40,
+    "bm25": 0.7302,
+    "neuronium": 0.7512
+   },
+   "tool-be-honest": {
+    "n": 50,
+    "bm25": 0.3835,
+    "neuronium": 0.3832
+   },
+   "toolalpaca": {
+    "n": 50,
+    "bm25": 0.5046,
+    "neuronium": 0.4981
+   },
+   "toolbench-sam": {
+    "n": 50,
+    "bm25": 0.0584,
+    "neuronium": 0.0849
+   }
+  },
+  "seconds": 52.66
+ }
+}

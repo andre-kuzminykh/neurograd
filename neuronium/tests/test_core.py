@@ -10,7 +10,7 @@ from neuronium.store import Store
 from neuronium.tools.builtin import confine, safe_eval_math
 from neuronium.tools.base import ToolError
 from neuronium.tools.policy import Policy
-from neuronium.util import _stem, clip, extract_json, head_tail, similarity, slugify, tokenize
+from neuronium.util import _stem, clip, extract_json, head_tail, share, similarity, slugify, tokenize
 from neuronium.workspace import Workspace
 
 
@@ -45,6 +45,13 @@ def test_text_helpers() -> None:
     assert slugify("Describe each item!") == "describe-each-item"
 
 
+def test_a_budget_is_shared_short_texts_whole_and_long_ones_equally() -> None:
+    assert share([300, 500, 14000, 8300], 48000) == 14000  # everything fits: the cap is the longest
+    assert share([300, 500, 14000, 8300], 20000) == 10900  # all whole but the longest, which gets what is left
+    assert share([300, 500, 14000, 8300], 12000) == 5600  # the two short ones whole, the long ones 5,600 each
+    assert share([5000, 5000, 5000], 6000) == 2000 and share([], 100) == 100 and share([10], 0) == 0
+
+
 def test_calculator_is_exact_and_safe() -> None:
     assert safe_eval_math("2**10 + sqrt(16)") == 1028
     assert safe_eval_math("7 // 2") == 3
@@ -73,6 +80,28 @@ def test_policy_modes_and_rules() -> None:
     assert Policy("read-only").check("fs_write", "write", {}) == "deny"
     with pytest.raises(ValueError):
         Policy("yolo")
+
+
+def test_the_tool_shortlist_offers_the_tool_a_long_description_matches(engine) -> None:
+    """Regression: the planner's tool shortlist ranked by word overlap, which counts each shared word once and
+    divides by the square root of the description's length. The one tool that reads text out of an image (its
+    description long, saying "text" four times) fell behind four short text tools and three built-ins, so the
+    planner was never offered it. Measured on TaskBench (benchmarks/shortlist.py); BM25 ranks it third."""
+    from neuronium.tools.base import Tool
+
+    params = {"type": "object", "properties": {"input": {"type": "string"}}, "required": ["input"]}
+    for name, description in {
+        "image_to_text": "Image to text models output a text from a given image. Image captioning or optical "
+                         "character recognition can be considered as the most common applications of image to text.",
+        "text_generation": "Generate text from a prompt.",
+        "summarization": "Summarize a text.",
+        "translation": "Translate a text into another language.",
+        "text_to_image": "Generate an image from a text.",
+    }.items():
+        engine.tools.add(Tool(name, description, params, lambda args, ctx: "ok"))
+    offered = [t.name for t in engine.tools.select("Extract the text from my screenshot example.jpg.", 5)]
+    assert "image_to_text" in offered
+    assert engine.tools.select("Extract the text", 5, include=["calc"])[0].name == "calc"  # a forced tool stays
 
 
 def test_budget_stops_the_tree() -> None:

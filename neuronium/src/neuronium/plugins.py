@@ -30,6 +30,7 @@ there and not wherever the process was started.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import importlib
 import inspect
@@ -422,5 +423,4 @@ def _from_dict(out: Any, request: ModelRequest) -> ModelRequest:
         old = keep.get((m["role"], content))
         msgs.append(Message(m["role"], content, old.tool_calls, old.tool_call_id, old.name) if old
                     else Message(m["role"], content))
-    return ModelRequest(messages=msgs, tools=request.tools, json=request.json, temperature=request.temperature,
-                        max_tokens=request.max_tokens, purpose=request.purpose, role=request.role)
+    return dataclasses.replace(request, messages=msgs)  # the role's parameters travel with it

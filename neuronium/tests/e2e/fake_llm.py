@@ -34,6 +34,7 @@ MARKERS: list[tuple[str, str, str]] = [
     ("loop", "system", "calling tools in a loop"),
     ("compact", "user", "Summarise this agent transcript"),
     ("replan", "user", "Re-plan the REMAINING work"),
+    ("plan.extend", "user", "This task is planned in parts"),  # the planner's next part: same system prompt
     ("plan", "system", "You are the PLANNER"),
     ("repair", "system", "You are the REPAIRER"),
     ("verify", "system", "You are the VERIFIER"),
@@ -60,11 +61,12 @@ MARKERS: list[tuple[str, str, str]] = [
     ("thought.final", "user", "Using this reasoning, give the complete final answer"),
     ("cot", "user", "Think step by step, then give the complete final answer after a line 'ANSWER:'"),
     ("records.answer", "system", "You answer from the company's TYPED RECORDS"),
+    ("direct", "system", "You are the RESPONDER"),
     ("worker", "system", "You are part of Neuronium"),
 ]
 
 # purposes whose prompt demands a JSON answer: over the OpenAI API they must arrive in JSON mode
-JSON_PURPOSES = {"plan", "replan", "repair", "verify", "diagnose", "gradient", "update", "judge", "reflect",
+JSON_PURPOSES = {"plan", "plan.extend", "replan", "repair", "verify", "diagnose", "gradient", "update", "judge", "reflect",
                  "distill", "extract", "rag.plan", "rag.judge", "thought.expand", "thought.score", "checklist",
                  "checklist.judge", "skill.judge"}
 
@@ -242,6 +244,8 @@ class Brain:
             depth = re.search(r"Recursion depth: (\d+) of (\d+)", u)
             can_delegate = bool(depth) and int(depth.group(1)) < int(depth.group(2))
             return json.dumps(plan_for(task, tools, can_delegate)), []
+        if p == "plan.extend":  # the brain plans every task in one part: nothing is ever left
+            return json.dumps({"steps": [], "more": False}), []
         if p == "repair":
             return json.dumps({"action": "give_up", "why": "the failed step cannot be done another way"}), []
         if p == "verify":
@@ -326,6 +330,11 @@ class Brain:
         if p == "cot":
             problem = u.split("\n\nThink step by step")[0]
             return f"Thinking it through.\nANSWER: {work(problem)}", []
+        if p == "direct":  # answers a task marked "Quick:" itself; any other task goes to the planner
+            task = section(u, "Task:\n")
+            if task.lower().startswith("quick:"):
+                return f"Easy.\nANSWER: {work(task)}", []
+            return "NEEDS_PLAN", []
         if p == "worker":
             return work(u), []
         raise LookupError(p)
@@ -403,6 +412,19 @@ def _anthropic_turns(body: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
         if texts or calls:
             turns.append({"role": m.get("role"), "text": "".join(texts), "tool_calls": calls})
     return system, turns
+
+
+def usage(system: str, turns: list[dict[str, Any]], specs: list[dict[str, Any]], text: str,
+          calls: list[dict[str, Any]]) -> tuple[int, int]:
+    """The tokens a provider would bill, at about four characters a token: the whole request (the system prompt,
+    every turn with its tool calls and results, the tools' schemas) and the whole answer (its text and calls).
+    Counting only the system prompt and the last message, as before, missed what a long run resends each turn."""
+    def calls_text(cs: list[dict[str, Any]]) -> str:
+        return json.dumps([{"name": c.get("name"), "arguments": c.get("arguments")} for c in cs]) if cs else ""
+
+    sent = len(system) + len(json.dumps(specs) if specs else "") + sum(
+        len(t.get("text") or "") + len(calls_text(t.get("tool_calls") or [])) for t in turns)
+    return sent // 4 + 1, (len(text) + len(calls_text(calls))) // 4 + 1
 
 
 def embed(text: str, dim: int = 64) -> list[float]:
@@ -536,11 +558,11 @@ class FakeLLM:
             message["tool_calls"] = [{"id": c["id"], "type": "function",
                                       "function": {"name": c["name"], "arguments": json.dumps(c["arguments"])}}
                                      for c in calls]
+        sent, written = usage(system, turns, call.specs, text, calls)
         return 200, {"id": "chatcmpl-fake", "object": "chat.completion", "model": call.model,
                      "choices": [{"index": 0, "message": message,
                                   "finish_reason": "tool_calls" if calls else "stop"}],
-                     "usage": {"prompt_tokens": len(system + user) // 4, "completion_tokens": len(text) // 4 + 1,
-                               "total_tokens": len(system + user + text) // 4 + 1}}
+                     "usage": {"prompt_tokens": sent, "completion_tokens": written, "total_tokens": sent + written}}
 
     def chat_anthropic(self, body: dict[str, Any], headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
         system, turns = _anthropic_turns(body)
@@ -557,6 +579,7 @@ class FakeLLM:
         text, calls = got
         content: list[dict[str, Any]] = [{"type": "text", "text": text}] if text else []
         content += [{"type": "tool_use", "id": c["id"], "name": c["name"], "input": c["arguments"]} for c in calls]
+        sent, written = usage(system, turns, call.specs, text, calls)
         return 200, {"id": "msg_fake", "type": "message", "role": "assistant", "model": call.model,
                      "content": content, "stop_reason": "tool_use" if calls else "end_turn",
-                     "usage": {"input_tokens": len(system + user) // 4, "output_tokens": len(text) // 4 + 1}}
+                     "usage": {"input_tokens": sent, "output_tokens": written}}

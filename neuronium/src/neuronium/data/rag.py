@@ -1,7 +1,8 @@
 """Agentic GraphRAG: a question is answered by searching, walking the graph and judging the evidence.
 
 One round = hybrid search for each query, then a personalized-PageRank walk from the entities those hits
-mention (multi-hop: a fact two documents away is reached through a shared entity). A judge decides whether
+mention (multi-hop: a fact two documents away is reached through a shared entity), then links by name: the
+documents the question names and those the best passages name (``links.py``) join the ranking. A judge decides whether
 the evidence suffices; if not, it names what is missing and the next queries. The answer cites evidence as
 [n]; uncited fact sentences and citations to nothing are reported, not hidden.
 
@@ -14,8 +15,9 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from .. import prompts
-from ..util import _stem, clip, similarity, tokenize
+from ..util import _stem, clip, similarity, stems, tokenize
 from .graph import TEXT_TYPES, DataGraph, norm
+from .links import TitleIndex, bridges
 from .search import Search, hit, rrf
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -23,6 +25,9 @@ if TYPE_CHECKING:  # pragma: no cover
 
 _SENT = re.compile(r"(?<=[.!?…\]])\s+(?=[^\s\[a-zа-яё])|\n+")
 _CITE = re.compile(r"\[(\d{1,3})\]")
+# a passage is read whole: ingestion cuts up to 1,200 characters and repeats the previous one's last 150 (the engine
+# passes its own ingest sizes); cut at 900, an eighth of the passages lost their tail, facts and all
+PASSAGE_CHARS = 1350
 NOT_FOUND_EN = "No answer to this question was found in memory."
 NOT_FOUND_RU = "В памяти не найдено ответа на этот вопрос."
 
@@ -37,10 +42,15 @@ class GraphRAG:
     """Evidence comes from documents and notes; the agent's own past episodes are left out by default (they
     are its earlier outputs — useful as experience, not as sources of fact)."""
 
-    def __init__(self, graph: DataGraph, search: Search, types: tuple[str, ...] = ("chunk", "note")) -> None:
+    def __init__(self, graph: DataGraph, search: Search, types: tuple[str, ...] = ("chunk", "note"), *,
+                 passage_chars: int = PASSAGE_CHARS, links: bool = True, link_seeds: int = 5) -> None:
         self.graph = graph
         self.search = search
         self.types = tuple(types)
+        self.passage_chars = passage_chars  # the most of one item the judge and the answer read
+        self.links = links  # follow names: the documents the question and the best passages name by title
+        self.link_seeds = link_seeds  # how many of the best passages are read for names
+        self.titles = TitleIndex(graph)
 
     # -- one retrieval step -----------------------------------------------------------------------------
     def retrieve(self, query: str, *, k: int = 8) -> list[dict[str, Any]]:
@@ -72,19 +82,66 @@ class GraphRAG:
         direct = [h["id"] for h in hits if h["type"] in self.types or
                   (h["text"] and h["type"] not in TEXT_TYPES and h["type"] != "document")]
         order = rrf([direct, walked])
+        named: list[str] = []
+        linked: list[str] = []
+        if self.links and "chunk" in self.types:
+            order, named, linked = self.follow_names(query, order)
         by_id = {h["id"]: h for h in hits}
         out = []
         for nid in order[:k]:
+            tag = ("+graph" if nid in walked else "") + ("+title" if nid in named else "") + \
+                ("+link" if nid in linked else "")
             if nid in by_id:
                 h = dict(by_id[nid])
-                h["via"] = h["via"] + ("+graph" if nid in walked else "")
+                h["via"] = h["via"] + tag
             else:
                 node = self.graph.node(nid)
                 if not node:
                     continue
-                h = hit(node, 0.0, "graph")
+                h = hit(node, 0.0, tag.lstrip("+") or "graph")
             out.append(h)
         return out
+
+    def follow_names(self, query: str, order: list[str]) -> tuple[list[str], list[str], list[str]]:
+        """Links by name (``links.py``): the passages of the documents the question names, and of those the best
+        passages name, fused with ``order`` by reciprocal rank — the question's own names count twice. Returns the
+        new order, the named passages and the linked ones.
+
+        Only a question that names a document is followed further: a question that names nothing (NQ's "who has
+        the oldest team in the nba") gives the names in its top passages no anchor, and following them there cost
+        NQ 8 points of recall@5 on the dev fifth; with the guard NQ is unchanged and the multi-hop sets keep their
+        gain (benchmarks/RESULTS.md). The walk finds a multi-hop question's second hop but ranks it too low; a
+        name in a top passage is the strongest pointer to it there is without a model."""
+        index = self.titles
+        rank = {nid: r for r, nid in enumerate(order)}
+
+        def best(doc: str) -> str | None:  # the document's passage that ranks best, else its first
+            chunks = index.chunks(doc)
+            if not chunks:
+                return None
+            return min(chunks, key=lambda c: (rank.get(c["id"], len(rank)), int(c["id"] not in rank)))["id"]
+
+        named: list[str] = []
+        skip: set[str] = set()
+        for title in index.named(query, exact=False):
+            docs = index.documents(title, exact=False)
+            skip.update(docs)
+            ids = [c for c in (best(d) for d in docs) if c]
+            named += sorted(ids, key=lambda c: rank.get(c, len(rank)))[:2]  # a title several documents share
+        named = list(dict.fromkeys(named))
+        if not named:  # the question names no document: nothing anchors the names in the passages
+            return order, [], []
+        seeds = [(self.graph.node(c), 1.0) for c in named]
+        seeds += [(self.graph.node(c), 1.0 / (r + 2)) for r, c in enumerate(order[:self.link_seeds])
+                  if c not in named]
+        seeds = [(n, w) for n, w in seeds if n and n["type"] == "chunk"]
+        scored = bridges(query, seeds, index, skip=skip, idf=self.search.idf(stems(query)))
+        linked = []
+        for doc, _ in sorted(scored.items(), key=lambda kv: -kv[1]):
+            c = best(doc)
+            if c and c not in linked:
+                linked.append(c)
+        return rrf([order, named, linked], weights=[1.0, 2.0, 1.0]), named, linked
 
     # -- the agentic loop ----------------------------------------------------------------------------------
     def ask(self, question: str, ctx: "Ctx", *, k: int = 8, max_rounds: int | None = None) -> dict[str, Any]:
@@ -99,6 +156,9 @@ class GraphRAG:
                 pass
         evidence: dict[str, dict[str, Any]] = {}
         asked: list[str] = []
+        view: list[str] = []  # what the judge saw last, in its numbering
+        relied: list[str] = []  # what it said bears on the answer
+        shown: set[str] = set()  # everything it has seen
         sufficient = False
         missing = ""
         for r in range(rounds):
@@ -106,42 +166,55 @@ class GraphRAG:
             if not todo:
                 break
             new = 0
+            found: list[list[str]] = []  # each query's hits, best first
             for q in todo:
                 asked.append(q)
+                ids = []
                 for h in self.retrieve(q, k=k):
                     if h["id"] not in evidence:
                         evidence[h["id"]] = h
                         new += 1
+                    ids.append(h["id"])
+                found.append(ids)
             ctx.emit("rag.round", round=r + 1, queries=todo, new=new, total=len(evidence))
             if not evidence:
                 break
             if online:
+                ahead = judge_view(relied or view, found, evidence)
+                if not set(ahead) - shown:
+                    break  # nothing the judge has not read: its last verdict stands
+                view = ahead
+                shown.update(view)
                 try:
                     verdict = ctx.ask_json("rag.judge", None,
-                                           prompts.rag_judge(question, render(list(evidence.values())[:12])))
+                                           prompts.rag_judge(question, render([evidence[i] for i in view],
+                                                                              self.passage_chars)))
                     sufficient = bool(verdict.get("sufficient"))
                     missing = str(verdict.get("missing") or "")
                     queries = [str(q) for q in (verdict.get("next_queries") or []) if str(q).strip()][:3]
+                    relied = [view[n - 1] for n in numbers(verdict.get("relevant"), len(view))]
                 except (ValueError, AttributeError):
                     sufficient, queries = True, []
+                if sufficient:
+                    break
             else:
                 cover = coverage(question, " ".join(h["name"] + " " + h["text"] for h in evidence.values()))
                 sufficient = cover >= 0.7
                 missing = "" if sufficient else f"term coverage {cover:.0%}"
                 queries = self._offline_next(question, evidence, asked)
-            if sufficient or new == 0:
-                break
-        ranked = sorted(evidence.values(), key=lambda h: -similarity(question, h["name"] + " " + h["text"]))
-        final = [h for h in ranked if h["text"]][: max(k, 6)]
-        if online:
-            system, user = prompts.rag_answer(question, render(final))
+                if sufficient or new == 0:
+                    break
+        if online:  # the answer reads what the judge read, what it relied on first
+            final = [evidence[i] for i in dict.fromkeys(relied + view)]
+            system, user = prompts.rag_answer(question, render(final, self.passage_chars))
             answer = ctx.text("rag.answer", system, user)
             mode = "model"
         else:
+            final = select_evidence(question, list(evidence.values()), max(k, 6))
             answer = extractive(question, final)
             mode = "extractive"
         answer, check = ground(answer, len(final))
-        found = answer not in (NOT_FOUND_EN, NOT_FOUND_RU)
+        found = not said_not_found(answer)
         if not found:
             check["grounded"] = 1.0  # nothing is claimed
         ctx.emit("rag.answer", evidence=len(final), grounded=check["grounded"], mode=mode)
@@ -164,8 +237,59 @@ class GraphRAG:
         return [q for q in dict.fromkeys(out) if q and q not in asked][:3]
 
 
-def render(evidence: list[dict[str, Any]]) -> str:
-    return "\n\n".join(f"[{i + 1}] ({h.get('source') or h['type']}: {h['name']})\n{clip(h['text'], 900)}"
+def select_evidence(question: str, evidence: list[dict[str, Any]], n: int) -> list[dict[str, Any]]:
+    """The ``n`` items an extractive answer (offline, no judge) may cite: the most similar to the question,
+    passages from documents first (:func:`passages_first`)."""
+    ranked = sorted((h for h in evidence if h["text"]),
+                    key=lambda h: -similarity(question, h["name"] + " " + h["text"]))
+    return passages_first(ranked, n)
+
+
+def passages_first(items: list[dict[str, Any]], n: int) -> list[dict[str, Any]]:
+    """At most ``n`` of ``items``, in their order, passages from documents before entity descriptions.
+
+    A description is a summary the model wrote at extraction: short and full of names, it outranks a long
+    passage on similarity alone, but it is second-hand. So the passages take the places and leave two (or
+    fewer, if there are fewer) for descriptions, which carry the graph's links between them."""
+    passages = [h for h in items if h["type"] in TEXT_TYPES]
+    described = [h for h in items if h["type"] not in TEXT_TYPES]
+    kept = passages[: max(0, n - min(2, len(described)))]
+    return kept + described[: max(0, n - len(kept))]
+
+
+JUDGE_VIEW = 12  # items the judge reads at once; the answer is written from the same items
+
+
+def judge_view(carried: list[str], found: list[list[str]], evidence: dict[str, dict[str, Any]],
+               cap: int = JUDGE_VIEW) -> list[str]:
+    """What the judge reads next: what it kept from before, then this round's hits — each query's best in turn,
+    passages before descriptions — with at least half the places left to the hits it has not read.
+
+    The judge used to read the first twelve items gathered. The first round alone gathers up to 32 (the question
+    and three planned queries, eight hits each), so the hits of its own follow-up queries never reached it, and
+    the answer was then written from items picked again by word overlap — which drops a bridge passage."""
+    order: list[str] = []
+    for rank in range(max((len(f) for f in found), default=0)):
+        for hits in found:
+            if rank < len(hits) and hits[rank] not in order:
+                order.append(hits[rank])
+    fresh = [evidence[i] for i in order if i not in carried and evidence[i].get("text")]
+    keep = carried[: cap - min(cap // 2, len(fresh))]
+    return keep + [h["id"] for h in passages_first(fresh, cap - len(keep))]
+
+
+def numbers(value: Any, n: int) -> list[int]:
+    """The evidence numbers a judge named (``[2, "3", "[5]"]``), each once, those from 1 to ``n`` only."""
+    out: list[int] = []
+    for item in value if isinstance(value, list) else []:
+        m = re.fullmatch(r"\[?\s*(\d{1,3})\s*\]?", str(item).strip())
+        if m and 1 <= int(m.group(1)) <= n and int(m.group(1)) not in out:
+            out.append(int(m.group(1)))
+    return out
+
+
+def render(evidence: list[dict[str, Any]], chars: int = PASSAGE_CHARS) -> str:
+    return "\n\n".join(f"[{i + 1}] ({h.get('source') or h['type']}: {h['name']})\n{clip(h['text'], chars)}"
                        for i, h in enumerate(evidence))
 
 
@@ -197,6 +321,20 @@ def extractive(question: str, evidence: list[dict[str, Any]], n: int = 3) -> str
     if not picked:
         return NOT_FOUND_RU if is_russian(question) else NOT_FOUND_EN
     return "\n".join(picked)
+
+
+_NOT_FOUND = re.compile(r"not found in (?:the )?memory|в памяти не найден|не найден\w* в памяти", re.I)
+
+
+def said_not_found(answer: str) -> bool:
+    """Whether an answer says the evidence does not hold it: the engine's own sentence, or a model's answer whose
+    first sentence says it was not found in memory (as the answer prompt asks) and cites nothing. Such an answer
+    may go on to cite what it did find on the way — a film's director, but not where the director was born. An
+    answer that opens with a cited fact and names a missing detail later answered the question."""
+    if answer in (NOT_FOUND_EN, NOT_FOUND_RU):
+        return True
+    first = _SENT.split(answer.strip(), 1)[0]
+    return bool(_NOT_FOUND.search(first)) and not _CITE.search(first)
 
 
 def ground(answer: str, n_evidence: int) -> tuple[str, dict[str, Any]]:

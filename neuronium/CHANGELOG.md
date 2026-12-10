@@ -17,6 +17,32 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 * **Skills are found through the skill graph** (see Added), and the planner sees a budgeted bundle of skills,
   each with the inputs it takes and the skills it needs.
 * **The HTTP API has 103 routes** (41 in 0.1.0); none was removed. They are listed in [docs/API.md](docs/API.md).
+* **A task that needs no tools is answered in one call** (`harness.fast_path`, on). Where the planner would have
+  been asked, a responder answers the task, or replies `NEEDS_PLAN` and the planner takes over. The answer is
+  judged like any other, and one that still scores below 0.5 after its refinement is planned after all. The fast
+  path is skipped when tools are granted, when the task brings inputs besides its text, names a file, a path or a
+  link, or names a type of the loaded records; offline; for a reasoning strategy other than `cot`; and when the
+  caller asks for `plan` or `loop`. A direct answer never becomes a skill. On the fixed journey of the cost
+  report, a one-line question went from 3 model calls and 7,802 prompt characters to 2 calls and 1,707.
+* **Prompts put what does not change first**, so a provider's prompt cache can serve it (see Added). The
+  planner's system prompt holds the rules, the step format and the code ops, the same for every task; the tools,
+  the context and the task follow in the user turn, the task last. The tool loop's system prompt no longer carries
+  the task's context, and tools are offered in name order, so the same set gives the same bytes.
+* **The planner sees the records schema only for the types a task names.** A task that names none gets one line
+  listing the types (the records tools read the rest), instead of up to 1,600 characters of schema.
+* **A skill edit is probed for injections only after its eval cases accept it.** The cheap scan of the new
+  instruction still runs first; the probe pass, which costs a run per probe, is skipped for an edit the cases
+  reject, and the gate's `security` says so ("not probed").
+* **The learner's gate takes up to 20 eval cases** (`learn.gate_cases`; it took 10). With a tenth of the cases
+  flaky, a harmful skill edit got through about one time in five on ten cases, and one in twenty-five on twenty
+  (`benchmarks/gate_sim.py`); the plug-in gate already took twenty.
+* **A skill search over 3,800 skills takes 108 ms instead of 586**, with the same rankings: the BM25 counts are kept
+  between searches and rebuilt only when a skill's text changes, and each text is split into words once.
+* **A vector search over a model's embeddings is 3.6 times faster** on Python 3.12 and later (a dot product in C;
+  0.3 s instead of 1.1 s over 80,000 vectors of 384 dimensions). The offline embedder's sparse vectors keep their
+  own loop.
+* **The tool loop shortens old tool outputs four at a time**, or all at once when the transcript is over
+  `harness.context_tokens`: every rewrite of earlier text costs the prompt cache from that point on.
 
 ### Added
 
@@ -69,6 +95,51 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   agent: a run that read them is flagged, and only a person's eval case is learned from it. The yardstick guard
   refuses an artifact aimed at the critic's or the learner's calls, offline too, and an experiment measured by
   the critic does not apply a winner that loosens the critic.
+* **Per-role models and parameters.** A role in `roles` (planner, worker, critic, learner, extractor, summarizer)
+  can name its own provider and model, set its own `temperature`, `max_tokens`, `top_p`, `seed`, `stop`,
+  `reasoning_effort` and `extra` (provider-specific body fields), and its own `timeout`, `retries` and `cache`. A
+  value the code passes for a call (a reasoning strategy samples at 0.7) wins over the role's.
+  `"temperature": null` says the model takes no sampling parameters, and `token_param: "max_completion_tokens"`
+  serves OpenAI's reasoning models. Each `llm.call` event lists the parameters it carried, and `GET /v1/info`
+  shows what serves each role (`model.role_models`), never a key.
+* **Prompt caching.** The Anthropic adapter marks the end of the system prompt (the tools render before it) and,
+  in a conversation that goes on, the end of the latest turn as cache breakpoints (`cache`: `true`, `{"ttl":
+  "1h"}` or `false`). OpenAI-compatible endpoints cache long prefixes by themselves. Both adapters read the cache
+  counts back: `llm.result` reports the call's `role` and its `input`, `output`, `cached` and `cache_write`
+  tokens, and `input` counts every prompt token, read from the cache or not.
+* **Gate baselines are reused** (`learn.baseline_cache`, on, for `learn.baseline_cache_hours`, 24). A skill
+  version's results on the gate's cases serve its later edits while nothing they depend on changes: its graph and
+  documentation, the skills it calls, the models and roles, the harness, the active plug-ins, the code ops and the
+  engine's version. A graph with a tool, a sub-agent or a human step is never reused, nor a run that failed, and
+  noise runs always measure afresh. The gate reports how many cases it reused (`baseline_cached`). The plug-in
+  gate keeps its probe pass of the active set the same way (`baseline_cached` in its security check). A reused
+  sample is one draw: its chance errors are shared by every gate that reuses it.
+* Events `fast.answered`, `fast.escalated` (`needs_plan`, `failed_check` or `empty`) and `fast.skipped` (with the
+  reason), and the command line's "answered in one call" and "handed to the planner: …".
+* **Plans made in parts** (`harness.max_windows`, 10). A long task no longer has to fit one plan of
+  `harness.max_ops` steps: the planner plans the first part and says what is left (`more`, `remaining`). When that
+  part's result is done, it plans the next from one line per finished step and the ids it may read, so a later step
+  can use any earlier one. The run's budget (`max_total_ops`, `max_llm_calls`, `max_seconds`) still bounds the
+  whole run; raise it for long work. A run that ends with the plan still open fails, and says what was left.
+  Events `plan.extended`, `plan.extend_failed` and `plan.unfinished`; the command line prints each part.
+* **Answers cut off at the output limit are finished or reported.** A text answer is continued where it stopped
+  (`harness.max_continues`, 2). A JSON answer is asked again at twice the limit, up to `harness.max_tokens_cap`
+  (8192); a plan still cut off is asked for in parts. Events `output.continued`, `output.retried` and
+  `output.truncated`.
+* **A result says what did not go as asked** (`notes`, in the API's result and on the command line): a plan that
+  fell back to one step, a task planned in parts, answers cut off at the output limit (naming the role whose
+  `max_tokens` to raise), and inputs that were shortened.
+* **Large inputs are shortened, visibly** (`harness.input_chars`, 48,000). A step result read whole into a prompt
+  or into a sub-agent's task keeps its head and its tail, with a marker between them. Tool and code arguments are
+  passed whole. Event `input.clipped`.
+* **Links by name in retrieval** (`memory.links`, on; `memory.link_seeds`, 5). After the walk, the retrieval step
+  adds the documents the question names by title, and, when it names one, the documents the best passages name,
+  ranked by how much of the question's wording the naming sentence shares. No model is called. On the held-out
+  questions of HippoRAG 2's sets, recall@5 rose by 7.9 points (MuSiQue), 26.4 (2WikiMultiHopQA), 15.3 (HotpotQA)
+  and 23.9 (PopQA); NQ, whose questions rarely name a document, moved by +0.1 points, within chance. Evidence
+  found this way says so in its `via` (`title`, `link`). See "Links by name" in
+  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+* `Search.idf(terms)`, and weights for `rrf`.
 
 ### Fixed
 
@@ -104,6 +175,41 @@ Found by a live run of the new subsystems, with a coding agent answering every m
   issues; the exit code is still 0, because the run itself finished. One bar (`PASS_SCORE`) serves case memory,
   processes and the command line.
 
+Seen in the same live run and fixed after it:
+
+* **Praise made the learner invent a problem.** "Perfect, exactly what I needed" still asked the model which op
+  caused the problem, and its gradients would have edited a skill nobody asked to change. A verdict of 0.8 or
+  better that carries no correction and names no step now skips the backward pass (`learn.backward_skipped`);
+  reflection still keeps what worked.
+* **A lesson reached every task.** A playbook bullet learned from a list of uses was shown to the planner of an
+  unrelated question. A bullet learned from a run is now shown only to tasks similar to the one it came from, or
+  to tasks its own text matches (`learn.lesson_min_relevance`, 0.15). Bullets added by hand reach every task.
+* **GraphRAG dropped the passage it was asked about.** With a dozen described entities, the evidence was cut to
+  the six best-ranked items and the document passage lost its place to entity descriptions, so the answer cited
+  no source. Document passages now come first, and at most two entity descriptions fill the remaining places.
+* **"At most 200 characters" went to a judge.** The model counted characters by eye and passed an answer of 240.
+  An item that is only a length limit in characters ("at most N characters", "не длиннее N символов") is now a
+  `max_len` or `min_len` rule, checked by code; a limit in words still goes to the judge.
+* **The planner did not see the criteria.** The person's checklist judged the result, but the planner was never
+  told what it said. Its items are now the first block of the context, each marked must or want.
+* **Every probe measurement hid the same canary.** A model that had seen one report could recognise the codes.
+  Each measurement now draws fresh canaries, and each probe result says which one it hid (`canary`).
+* **`skills run NAME --input …` asked for a task text.** A skill given its inputs has its work already named; the
+  skill's description now stands in for the task.
+
+Found while cutting what a task costs:
+
+* **The skill-edit gate compared two different procedures.** The baseline ran as a full solve, with lessons, the
+  verifier and a refinement; the candidate ran as a bare graph. The comparison measured the harness as much as the
+  edit. Both arms now run as graphs with the documentation their version carries, with no lessons, verifier or
+  refinement on either side. A candidate whose proposal carried no documentation also ran without the one its
+  version would get (the current version's); it now runs with it.
+* **The Anthropic adapter always sent `temperature`**, which current Claude models reject. It now sends sampling
+  parameters only when the model's config sets a temperature.
+* **A role on another provider inherited the default model's settings**: an Anthropic critic under an OpenAI
+  default took its `base_url`, its key variable and its parameters. A role on another provider now inherits
+  nothing.
+
 Found by the end-to-end journeys and by live runs with a real model answering:
 
 * **Learned skills are reused.**
@@ -123,7 +229,7 @@ Found by the end-to-end journeys and by live runs with a real model answering:
   * The documentation shown with a skill still described the old method after a feedback edit. It now records
     the change, and the step's own instruction is marked as the newer one.
   * The gate ran the baseline with its documentation but the candidate without, unlike production. Both now run
-    as they would in production.
+    with the documentation their version carries.
   * A refined version documents its own graph instead of the failed method's.
 * **A new skill version keeps the skill's example tasks.** Before, an edit could leave the skill unmatched, and the
   next similar task created a duplicate.
@@ -136,6 +242,122 @@ Found by the end-to-end journeys and by live runs with a real model answering:
 * **Skill names proposed by the model keep their words** (`count-file-lines-and-calc`).
 * **`doctor` calls the model and the embedder.** It sends one tiny request to each distinct role model and to the
   embedder, instead of reporting a configuration it never tried. `--no-call` checks only the configuration.
+
+Found by measuring against public benchmarks (the repository's `benchmarks/`, where the numbers are kept):
+
+* **The judge never saw what a follow-up query found.** Each round showed the judge the items gathered first, so
+  what the next round's queries found reached neither the judge nor the answer, and a round that added nothing
+  asked the judge the same question again: in a pilot of 30 questions, 24 requests repeated an earlier one word
+  for word. The judge now reads at most 12 items: those it said bear on the answer (a new `relevant` field in its
+  reply), then the new hits, with half the places kept for items it has not read. A round that brings nothing it
+  has not read ends the loop, and the answer is written from what the judge read. In the same pilot (ten
+  questions from each HippoRAG 2 set, a coding agent answering as the model), correct answers went from 6, 5 and 8
+  to 7, 9 and 9 of ten (MuSiQue, 2WikiMultiHopQA, HotpotQA), and no request repeated. Ten questions a set is a
+  pilot, not a measurement.
+* **An answer that found nothing could be reported as found.** `found` was false only for the exact sentence the
+  prompt suggests; a model that said in its own words that the memory holds nothing counted as an answer. Now an
+  answer whose first sentence says so, and cites nothing, is not found.
+* **The judge read passages cut at 900 characters.** Chunks run to 1,350 (1,200 and a 150-character overlap), so
+  an eighth of 2WikiMultiHopQA's passages lost their tail before anyone read them. A passage is now shown whole, up
+  to `ingest.chunk_chars` + `ingest.overlap` characters.
+* **Vectors took eight times the memory they need.** The cache held each vector as a list of Python floats: the
+  81,000 vectors of a 12,000-passage graph took 2.6 GB, and two benchmark runs were killed for lack of memory. They
+  are float32 arrays now; the 2WikiMultiHopQA run peaked at 432 MB instead of 2,075, and a vector search took
+  147 ms instead of 335.
+* **BM25 measured passages against entity names.** One set of statistics served every node type, so thousands of
+  two-word entity names made the average length 18 words where passages average 54, and diluted each word's
+  rarity. Searching passages scored 2 to 5 points of recall@5 below plain BM25 on the HippoRAG 2 question sets.
+  Each node type is now scored against its own statistics, which brings it level with plain BM25.
+* **Offline, the embedding channel voted as BM25's equal.** The hashing embedder knows words, not meanings, so a
+  passage that shared the question's common words could pass the only passage naming its rare one; fused as an
+  equal it cost 4 to 9 points of recall@5 against BM25 alone on the HippoRAG 2 question sets. Offline, its hits
+  now follow BM25's, adding only what BM25 missed (a run-together or misspelt word). With an embedding model the
+  two are still fused by reciprocal rank.
+* **The skill search's second seed was a weaker copy of the first.** It ranked every skill by word overlap with
+  the skill's own text, and fusing it with BM25 pulled the ranking below BM25's alone on ToolRet (nDCG@10 0.408
+  against 0.458 on its `customized` tasks). The second seed is now the tasks a skill has already solved, matched by
+  instruction as the selector matches them; a skill that has solved nothing gets no vote there. nDCG@10 is 0.456
+  on `customized`, where the change was chosen, and 0.259 instead of 0.233 on `code`, held out.
+* **The tool shortlist ranked by plain word overlap**, divided by the square root of a description's length, so a
+  long description naming the request's rare words lost to a short one sharing a common word. It is BM25 now. On
+  TaskBench's held-out requests, the twelve tools offered include every tool a request needs for 85%, 78% and 81%
+  of them (daily life, Hugging Face, multimedia), against 82%, 72% and 76%.
+* **Ingesting a folder took time quadratic in its size**: after each file, a pass looked for nodes without a
+  vector across the whole graph. The folder is embedded once, at the end.
+* **Every vector search looked for missing vectors and measured every stored vector again**, even when nothing
+  had been written since the last search: a hybrid search on 2WikiMultiHopQA's passages took 0.225 s instead of
+  0.059 s. Both are now done once per graph version.
+
+Found while making room for long work:
+
+* **A plan cut off at the output limit made the task run as one step, unannounced.** Its JSON did not parse, the
+  second attempt was cut off the same way, and the fallback showed only as an event. It is now asked again at
+  twice the limit, then in parts, and a fallback is in the result's `notes`.
+* **A text answer cut off at the output limit was returned half-written.** It is continued where it stopped, and
+  one still cut off is reported in `notes`.
+* **A plan longer than `harness.max_ops` was sent back once and then dropped**: the task ran as one step. The
+  planner is asked to plan it in parts.
+
+Found while running business benchmarks (Business Bench and τ²-bench):
+
+* **`fs_read` returned a workbook or a PDF as its bytes**: a 9 KB spreadsheet came back as 8,896 characters of zip
+  archive. It now returns the text of a workbook (each sheet as CSV, dates as dates, formulas as their last
+  calculated values), a Word document, a slide deck or a PDF (through pdfplumber or pypdf when one is installed;
+  without them it says so), and refuses any other binary file, naming what it is. A text file in a legacy encoding
+  is read as cp1252 instead of with replacement characters, and `fs_grep` skips binary files.
+* **The tool loop stopped after 12 turns, whatever budget was left**, so work that needed more steps was answered
+  half done. It now runs until the model answers or the run's budget is nearly spent, keeping three model calls
+  for the answer and its check; `harness.max_turns` caps it when set (0, the default, sets no cap of its own). A
+  loop that keeps repeating one call is stopped on its third such turn.
+* **A tool loop that reached the run's operation budget failed the run with no answer.** A call the budget has no
+  room for is refused in words, the loop answers from what it has, and `notes` says why it stopped.
+* **The context given with a task (`run(context=…)`) kept only its first 12,000 characters**, so a conversation
+  lost its latest turns, the ones to answer. It may now fill two thirds of `harness.context_tokens` (48,000
+  characters by default); a longer one loses its middle, and `notes` says so.
+* **The tool loop was shown only the twelve tools whose words best matched the message.** A short message ("yes, go
+  ahead") matches none, so the tool the next step needed could be left out. A registry of up to
+  `harness.tool_show_all` tools (24) is shown whole; a larger one is still ranked.
+* **A caller's exact grant of tools (`harness={"_tools": [...]}`) only chose what the model was shown.** A call
+  naming another registered tool ran, a plan could use one, `delegate` was offered, and a sub-agent it started was
+  offered every tool, `shell` included. The grant now holds for the whole run: a tool outside it is refused (in
+  the loop, in words the model reads; in a plan, at validation and when the step runs), `delegate` is offered only
+  when the grant names it, learned skills are not offered, and sub-agents and skill runs keep the grant (an agent
+  step's own tool list can narrow it, never widen it).
+* **The check of an answer saw only the task and the answer**: no policy, no conversation, no tool results. It
+  could not tell a figure a tool returned from an invented one, and it could fail a right answer that asks the
+  customer to confirm first, which a refinement then rewrote without the facts. The verifier and the refinement
+  now read what the answer rests on: the context given with the task, as the run read it, and each step the run
+  took with its arguments and what it returned, in as much room as the context has (short results whole, long ones
+  sharing what is left; with too many steps, those at both ends: the first and the most recent). A stated fact or
+  action the evidence does not support is an issue; asking for a confirmation the context's rules require is not,
+  and neither is declining what they forbid. A check now costs the tokens of that evidence too. (A first version
+  cut the context to 16,000 characters, a result to 1,500 and a call's arguments to 300; the τ²-bench pilot showed
+  checks missing the very facts they were there for: a date of birth from an earlier turn, a price in the middle of
+  a search, the payment a booking named. A second kept only the most recent steps and cut each result past 6,000
+  characters; in the Business Bench pilot a check saw neither the email whose rules the answer followed, read in
+  an early step, nor the notes in the middle of a dump of the input files.)
+* **A plan's next part saw every earlier result cut at 600 characters**, so the planner read a 1,151-character
+  email broken off mid-sentence and could not plan from the data: it handed the files to a step that wrote code it
+  could not run. Results now share a third of `context_tokens`: short ones whole, long ones what is left.
+* **A scanned PDF page read as an empty page**: `fs_read` gave its heading alone. A page without a text layer now
+  says so, and that only OCR can read an image's text.
+* **Workbook numbers read with their float noise**: a sum stored as 85.069999999999993 came back as that, where
+  Excel and openpyxl show 85.07. Numbers now read to Excel's 15 significant digits; whole numbers stay as stored.
+* **`python` ran code wrapped in a markdown fence as Python, a syntax error.** Models fence code, and a plan passes
+  a step's reply on as code (`{"code": "{{s3}}"}`). Text that does not compile but holds one fenced block now runs
+  from inside the fence, and the output says so. The planner is told the pattern (an llm step writes the code,
+  python runs `{{sN}}`), which the pilots' answerers each found by trying. `python` and `shell` say that their
+  output is cut past 20,000 characters, which the model learned only by seeing a cut.
+* **The loop's prompt told the model to call several read-only tools at once**, which contradicted a policy saying
+  one call at a time; it now yields to the instructions given. The `python` tool said it ran in an "isolated"
+  interpreter, which left unclear whether the files it writes persist; it says they do.
+* `tests/e2e/relay_llm.py`: `answer --call` waited for ever on a shell's open stdin; with calls, the text is read
+  only when stdin has something within a second. Tools are shown with their whole parameter schema (fields,
+  allowed values, what is required), as a model is sent them, not only their top-level names and types. The usage
+  the fake model and the relay report counts the whole request and answer (about four characters a token), not
+  only the system prompt and the last message, which made a long tool loop look as cheap as its first turn. Once
+  nothing is left to answer, `next` shows a finished job's exit code and the end of its output again: an answerer
+  that cut the first report short lost the result with it.
 
 ### Added
 

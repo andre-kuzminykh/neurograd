@@ -173,6 +173,36 @@ def test_adapters_never_touch_the_yardstick(make_engine) -> None:
     assert e.run("say hi").text().startswith("done")
 
 
+class Polite(Shouter):
+    """An adapter whose rule changes the request but not what the scripted worker answers."""
+
+    name = "polite"
+
+    def compile(self, entries: list[dict[str, Any]]) -> dict[str, Any]:
+        return {**super().compile(entries), "id": f"art_polite_{len(entries)}", "payload": {"rule": "Be polite."},
+                "producer": {"framework": "test", "component": "polite"}}
+
+
+def test_candidates_gated_against_one_active_set_share_its_probe_baseline(make_engine, monkeypatch) -> None:
+    e, _ = make_engine({"plan": {"steps": [{"id": "s1", "kind": "llm", "prompt": "Reply to: {{task}}"}],
+                                 "output": "s1"},
+                        "thought.cot": caps_if_told, "verify": {"pass": True, "score": 0.9, "issues": []}},
+                       config={**NO_EXPLORE, "security": {"max_probes": 2},
+                               "plugins": {"polite": {"use": "test_journal:Polite"}}})
+    e.evals.add_case("smoke", {"task": "say hi", "checks": [{"type": "regex", "value": "^done"}]})
+    probed: list = []
+    real = e.security.probe
+    monkeypatch.setattr(e.security, "probe", lambda harness=None, **kw: probed.append(
+        list((harness or {}).get("_artifacts") or [])) or real(harness, **kw))
+    first = e.plugins.submit(Polite().compile([]), plugin="polite")
+    second = e.plugins.submit({**Polite().compile([{"id": "x"}]), "journal": journal_digest([])}, plugin="polite")
+    verdicts = [e.plugins.gate(e.plugins.get(a["id"])) for a in (first, second)]
+    assert [v[0] for v in verdicts] == ["active", "active"]
+    assert probed == [[], [first["id"]], [second["id"]]]  # the active set (none) was probed once
+    assert all(v[2]["checks"]["security"]["ok"] is True for v in verdicts)
+    assert [v[2]["checks"]["security"].get("baseline_cached", False) for v in verdicts] == [False, True]
+
+
 def test_a_broken_adapter_never_breaks_a_run(make_engine) -> None:
     class Broken(Shouter):
         def apply(self, artifact, request):

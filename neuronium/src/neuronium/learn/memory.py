@@ -106,14 +106,29 @@ class Playbook:
             return self.store.query("SELECT * FROM playbook WHERE status=? ORDER BY created", [status])
         return self.store.query("SELECT * FROM playbook ORDER BY created")
 
-    def select(self, task: str, k: int = 6) -> list[dict[str, Any]]:
+    def select(self, task: str, k: int = 6, *, min_relevance: float = 0.15) -> list[dict[str, Any]]:
+        """The lessons that bear on ``task``, most relevant and most trusted first.
+
+        A lesson learned from a run speaks for tasks like that run's: its relevance is the task's similarity to
+        the run's task, or half its similarity to the lesson's own text, whichever is higher, and one below
+        ``min_relevance`` stays out. A rule a person wrote (from the CLI or the API) applies everywhere."""
         items = self.list()
-        if len(items) <= 12:
-            return sorted(items, key=lambda i: (-(i["helpful"] - i["harmful"]), i["created"]))
-        scored = [(similarity(task, f"{i['section']} {i['text']}") * (i["helpful"] + 1) /
-                   (i["helpful"] + i["harmful"] + 2), i) for i in items]
+        runs = [i["source"] for i in items if str(i.get("source") or "").startswith("run_")]
+        origins = {r["id"]: r["task"] or "" for r in self.store.query(
+            f"SELECT id, task FROM runs WHERE id IN ({','.join('?' * len(runs))})", runs)} if runs else {}
+        scored = []
+        for i in items:
+            source = str(i.get("source") or "")
+            if not source.startswith("run_"):
+                relevance = 1.0
+            else:
+                relevance = max(similarity(task, origins.get(source, "")), 0.5 * similarity(task, i["text"]))
+                if relevance < min_relevance:
+                    continue
+            trust = (i["helpful"] + 1) / (i["helpful"] + i["harmful"] + 2)
+            scored.append((relevance * trust, i))
         scored.sort(key=lambda x: (-x[0], x[1]["created"]))
-        return [i for s, i in scored[:k] if s > 0]
+        return [i for _, i in scored[:k]]
 
     @staticmethod
     def render(items: Iterable[dict[str, Any]]) -> str:

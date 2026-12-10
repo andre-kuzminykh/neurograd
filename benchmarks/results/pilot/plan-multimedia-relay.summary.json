@@ -1,0 +1,53 @@
+{
+ "pilot": "plan-multimedia-relay",
+ "environment": {
+  "neuronium": "0.2.0",
+  "commit": "d31d5c0+dirty",
+  "python": "3.13.18",
+  "machine": "Linux x86_64",
+  "cpus": 4,
+  "date": "2026-12-09"
+ },
+ "domain": "multimedia",
+ "label": "relay",
+ "n": 10,
+ "seed": 0,
+ "node_f1": {
+  "mean": 0.9407,
+  "lo": 0.8757,
+  "hi": 1.0,
+  "n": 10
+ },
+ "link_f1": {
+  "mean": 0.7521,
+  "lo": 0.5354,
+  "hi": 0.9375,
+  "n": 8
+ },
+ "offered_recall": {
+  "mean": 0.9167,
+  "lo": 0.8333,
+  "hi": 1.0,
+  "n": 10
+ },
+ "by_type": {
+  "single": {
+   "n": 2,
+   "node_f1": 1.0
+  },
+  "chain": {
+   "n": 4,
+   "node_f1": 0.902
+  },
+  "dag": {
+   "n": 4,
+   "node_f1": 0.95
+  }
+ },
+ "calls_per_task": {
+  "mean": 1.0,
+  "lo": 1.0,
+  "hi": 1.0,
+  "n": 10
+ }
+}

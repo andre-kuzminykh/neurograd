@@ -1,0 +1,306 @@
+"""What a task costs: a model and parameters per role, a prompt whose stable part comes first (a provider
+caches it), context that carries only what the task names, and the fast path that answers a simple task in one
+call and hands the rest to the planner."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from neuronium.agent.loop import ELIDE_ABOVE, ELIDE_BATCH, KEEP_RECENT_TOOL_RESULTS, ToolLoop
+from neuronium.agent.recursive import escalates
+from neuronium.models.anthropic import AnthropicModel
+from neuronium.models.anthropic import parse_response as anthropic_response
+from neuronium.models.base import Message, ModelRequest, ModelResponse, ToolCall, ToolSpec, Usage
+from neuronium.models.openai_compat import parse_response as openai_response
+from neuronium.models.router import Router, build_model
+from neuronium.skills.ir import SkillGraph
+from neuronium.workspace import DEFAULT_CONFIG
+
+from scripts import LIST_SCRIPT, NO_EXPLORE
+
+VERIFIED = {"pass": True, "score": 0.9, "issues": []}
+FAST = {"harness": {"fast_path": True}, **NO_EXPLORE}
+SCHEMA = {"type": "object", "properties": {}}
+DEMO = Path(__file__).resolve().parents[1] / "examples" / "records-demo.jsonl"
+
+
+def events(e, run_id: str, kind: str) -> list[dict]:
+    return [{k: v for k, v in ev["data"].items() if k != "depth"} for ev in e.events.of_run(run_id)
+            if ev["type"] == kind]
+
+
+def with_records(e) -> None:
+    e.set_schema("demo")
+    e.records.load([json.loads(line) for line in DEMO.read_text(encoding="utf-8").splitlines() if line.strip()])
+
+
+# -- a model and parameters per role -------------------------------------------------------------------------------
+def test_a_roles_parameters_reach_its_requests(make_engine) -> None:
+    roles = {"planner": {"temperature": 0.3, "max_tokens": 700, "top_p": 0.9, "seed": 7, "stop": ["END"]},
+             "critic": {"reasoning_effort": "low", "extra": {"metadata": {"tier": "cheap"}}}}
+    e, model = make_engine(LIST_SCRIPT, {"roles": roles, **NO_EXPLORE})
+    e.run("apples, pears, plums")
+    plan = next(c for c in model.calls if c.purpose == "plan")
+    assert (plan.role, plan.temperature, plan.max_tokens, plan.top_p, plan.seed, plan.stop) == \
+        ("planner", 0.3, 700, 0.9, 7, ["END"])
+    verify = next(c for c in model.calls if c.purpose == "verify")
+    assert verify.role == "critic" and verify.reasoning_effort == "low"
+    assert verify.extra == {"metadata": {"tier": "cheap"}}
+    assert verify.temperature is None and verify.max_tokens == 2048  # unset: the model section's, or none
+    worker = next(c for c in model.calls if c.purpose == "thought.cot")
+    assert worker.role == "worker" and worker.temperature is None and worker.seed is None
+
+
+def test_a_temperature_the_code_gives_wins_over_the_roles(make_engine) -> None:
+    e, model = make_engine({"*": "ok"}, {"roles": {"worker": {"temperature": 0.1, "seed": 3}}})
+    ctx = e.open_run("sample twice", record=False)
+    ctx.call("thought.generate", system="s", user="u", temperature=0.7)  # self-consistency samples at 0.7
+    ctx.call("thought.generate", system="s", user="u")
+    e.close_run(ctx, "ok")
+    first, second = model.calls[-2:]
+    assert (first.temperature, first.seed) == (0.7, 3) and (second.temperature, second.seed) == (0.1, 3)
+
+
+def test_an_openai_payload_follows_its_models_config() -> None:
+    request = ModelRequest([Message("user", "hi")], temperature=0.5, top_p=0.8, seed=1, stop=["X"],
+                           reasoning_effort="high", extra={"metadata": {"a": 1}})
+    reasoning = build_model({"provider": "openai", "name": "r", "temperature": None, "max_tokens": 900,
+                             "token_param": "max_completion_tokens"}, lambda k: "")
+    body = reasoning.payload(request)
+    assert "temperature" not in body and "top_p" not in body  # null: the model takes no sampling parameters
+    assert body["max_completion_tokens"] == 900 and "max_tokens" not in body
+    assert (body["seed"], body["stop"], body["reasoning_effort"], body["metadata"]) == (1, ["X"], "high", {"a": 1})
+    plain = build_model({"provider": "openai", "name": "m"}, lambda k: "").payload(ModelRequest([Message("user", "x")]))
+    assert plain["temperature"] == 0.0 and plain["max_tokens"] == 2048  # absent: the deterministic default
+
+
+def test_anthropic_sends_no_temperature_unless_its_config_sets_one() -> None:
+    """Regression: the Anthropic adapter always sent ``temperature`` (0.0 by default), which current Claude
+    models reject with a 400; ``top_p`` likewise."""
+    request = ModelRequest([Message("system", "rules"), Message("user", "hi")], temperature=0.7, top_p=0.9)
+    body = AnthropicModel("strong-model", "k").payload(request)
+    assert "temperature" not in body and "top_p" not in body
+    older = build_model({"provider": "anthropic", "name": "claude-old", "temperature": 0.2}, lambda k: "key")
+    assert older.payload(ModelRequest([Message("user", "hi")]))["temperature"] == 0.2
+    assert older.payload(request)["temperature"] == 0.7 and older.payload(request)["top_p"] == 0.9
+
+
+def test_a_role_on_another_provider_inherits_nothing_from_the_model_section() -> None:
+    """Regression: a role's section was laid over the model section whatever its provider, so a Claude planner
+    beside a local OpenAI-compatible worker posted to the worker's base_url with the worker's key variable (and,
+    with parameters per role, would have sent the worker's temperature too)."""
+    config = {"model": {"provider": "vllm", "name": "small", "base_url": "http://gpu:8000/v1",
+                        "api_key_env": "LOCAL_KEY", "temperature": 0.3, "token_param": "max_completion_tokens"},
+              "roles": {"planner": {"provider": "anthropic", "name": "strong-model"}, "critic": {"name": "small-critic"}}}
+    keys = {"LOCAL_KEY": "local", "ANTHROPIC_API_KEY": "anthropic"}
+    router = Router(config, lambda k: keys.get(k, ""))
+    planner = router.for_role("planner")
+    assert isinstance(planner, AnthropicModel) and planner.base_url == "https://api.anthropic.com/v1"
+    assert planner.api_key == "anthropic" and planner.temperature is None and router.params("planner") == {}
+    critic = router.for_role("critic")  # the same provider: the rest is inherited
+    assert critic.name == "small-critic" and critic.base_url == "http://gpu:8000/v1"
+    assert critic.token_param == "max_completion_tokens" and router.params("critic") == {"temperature": 0.3}
+
+
+def test_describe_shows_each_roles_model_and_parameters_but_no_key() -> None:
+    config = {"model": {"provider": "openai", "name": "cheap", "api_key_env": "MY_KEY"},
+              "roles": {"planner": {"provider": "anthropic", "name": "strong", "reasoning_effort": "high",
+                                    "cache": {"ttl": "1h"}},
+                        "worker": {"temperature": 0.2, "max_tokens": 400}}}
+    described = Router(config, lambda k: "secret-value").describe()
+    assert described["role_models"] == {
+        "planner": {"provider": "anthropic", "name": "strong", "reasoning_effort": "high", "cache": {"ttl": "1h"}},
+        "worker": {"provider": "openai", "name": "cheap", "temperature": 0.2, "max_tokens": 400}}
+    assert "secret-value" not in str(described) and "MY_KEY" not in str(described)
+
+
+def test_a_calls_event_names_its_role_and_what_the_prompt_cache_served(make_engine) -> None:
+    served = ModelResponse(text="ok", model="m", usage=Usage(1200, 30, cached_tokens=1000, cache_write_tokens=0))
+    e, _ = make_engine({"*": served})
+    ctx = e.open_run("one call", record=False)
+    ctx.call("verify", system="s", user="u")
+    e.close_run(ctx, "ok")
+    result = events(e, ctx.run_id, "llm.result")[-1]
+    assert (result["role"], result["input"], result["output"], result["cached"], result["cache_write"]) == \
+        ("critic", 1200, 30, 1000, 0)
+    assert events(e, ctx.run_id, "llm.call")[-1]["role"] == "critic"
+
+
+def test_a_calls_event_shows_the_parameters_it_was_sent_with(make_engine) -> None:
+    e, _ = make_engine({"*": "ok"}, {"roles": {"critic": {"temperature": 0.0, "seed": 7}}})
+    ctx = e.open_run("two calls", record=False)
+    ctx.call("verify", system="s", user="u")
+    ctx.call("thought.generate", system="s", user="u", temperature=0.7)
+    e.close_run(ctx, "ok")
+    critic, worker = events(e, ctx.run_id, "llm.call")[-2:]
+    assert critic["params"] == {"temperature": 0.0, "seed": 7, "max_tokens": 2048}
+    assert worker["params"] == {"temperature": 0.7, "max_tokens": 2048}
+
+
+# -- the stable part of a prompt comes first --------------------------------------------------------------------------
+def test_the_planners_system_prompt_is_the_same_for_every_task(make_engine) -> None:
+    e, model = make_engine(LIST_SCRIPT, NO_EXPLORE)
+    e.run("apples, pears, plums")
+    e.run("Write a haiku about rivers")
+    plans = [c for c in model.calls if c.purpose == "plan"]
+    assert len(plans) == 2
+    system = plans[0].messages[0].content
+    assert plans[1].messages[0].content == system and "## Available code ops" in system
+    assert "apples" not in system and "Available tools" not in system  # what varies is in the user turn
+    for call, task in zip(plans, ("apples, pears, plums", "Write a haiku about rivers")):
+        user = call.messages[1].content
+        assert user.startswith("Recursion depth: 0 of 1.") and user.endswith(f"Task:\n{task}")
+        tools = re.findall(r"^- ([\w-]+)\(", user.split("## Available tools\n", 1)[1], re.M)
+        assert tools and tools == sorted(tools)  # the same set gives the same bytes
+
+
+def test_the_loops_system_prompt_carries_no_task_and_its_tools_come_in_name_order(make_engine) -> None:
+    e, model = make_engine({"loop": "Done.", "verify": VERIFIED}, NO_EXPLORE)
+    e.run("What do my notes say?", mode="loop")
+    e.run("Count the files in the project", mode="loop")
+    first, second = [c for c in model.calls if c.purpose == "loop"]
+    assert first.messages[0].content == second.messages[0].content
+    assert "notes" not in first.messages[0].content and first.messages[1].content.startswith("What do my notes say?")
+    names = [t.name for t in first.tools]
+    cut = names.index("delegate")
+    assert names[:cut] == sorted(names[:cut]) and cut > 1
+
+
+def test_anthropic_marks_the_stable_prefix_and_a_conversations_latest_turn() -> None:
+    tools = [ToolSpec("a_tool", "A", SCHEMA), ToolSpec("b_tool", "B", SCHEMA)]
+    one_off = ModelRequest([Message("system", "rules"), Message("user", "task")], tools=tools)
+    body = AnthropicModel("c", "k").payload(one_off)
+    assert body["system"] == [{"type": "text", "text": "rules", "cache_control": {"type": "ephemeral"}}]
+    assert str(body).count("cache_control") == 1  # a one-off request's unique tail is not written to the cache
+    turns = one_off.messages + [Message("assistant", "", [ToolCall("c1", "a_tool", {})]),
+                                Message("tool", "result", tool_call_id="c1")]
+    body = AnthropicModel("c", "k").payload(ModelRequest(turns, tools=tools))
+    assert body["messages"][-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+    assert str(body).count("cache_control") == 2  # the system prompt, and the latest turn for the next one
+    hour = AnthropicModel("c", "k", cache={"ttl": "1h"}).payload(one_off)
+    assert hour["system"][-1]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert "cache_control" not in str(AnthropicModel("c", "k", cache=False).payload(ModelRequest(turns, tools=tools)))
+    bare = AnthropicModel("c", "k").payload(ModelRequest([Message("user", "task")], tools=tools))
+    assert bare["tools"][-1]["cache_control"] == {"type": "ephemeral"} and "cache_control" not in bare["tools"][0]
+
+
+def test_both_providers_report_what_the_prompt_cache_served() -> None:
+    openai = openai_response({"choices": [{"message": {"content": "hi"}}],
+                              "usage": {"prompt_tokens": 2000, "completion_tokens": 10,
+                                        "prompt_tokens_details": {"cached_tokens": 1536}}}, "m")
+    assert (openai.usage.input_tokens, openai.usage.cached_tokens, openai.usage.total) == (2000, 1536, 2010)
+    claude = anthropic_response({"content": [{"type": "text", "text": "hi"}],
+                                 "usage": {"input_tokens": 50, "cache_read_input_tokens": 1800,
+                                           "cache_creation_input_tokens": 200, "output_tokens": 12}}, "m")
+    # Anthropic's input_tokens is only the uncached rest: the prompt is the sum of the three
+    assert (claude.usage.input_tokens, claude.usage.cached_tokens, claude.usage.cache_write_tokens,
+            claude.usage.output_tokens) == (2050, 1800, 200, 12)
+
+
+def test_the_loop_shortens_old_tool_outputs_in_batches() -> None:
+    def transcript(n: int) -> list[Message]:
+        msgs = [Message("system", "rules"), Message("user", "task")]
+        for i in range(n):
+            msgs += [Message("assistant", "", [ToolCall(f"c{i}", "fs_read", {})]),
+                     Message("tool", "x" * (ELIDE_ABOVE + 100) + str(i), tool_call_id=f"c{i}")]
+        return msgs
+
+    def elided(msgs: list[Message]) -> int:
+        return sum(m.content.endswith("[elided]") for m in msgs)
+
+    loop = ToolLoop(None)
+    waiting = transcript(KEEP_RECENT_TOOL_RESULTS + ELIDE_BATCH - 1)
+    loop._elide(waiting, 10**9)
+    assert elided(waiting) == 0  # three old outputs wait: rewriting earlier text costs the cached prefix
+    due = transcript(KEEP_RECENT_TOOL_RESULTS + ELIDE_BATCH)
+    loop._elide(due, 10**9)
+    assert elided(due) == ELIDE_BATCH
+    over = transcript(KEEP_RECENT_TOOL_RESULTS + 1)
+    loop._elide(over, 100)
+    assert elided(over) == 1  # over the context budget: at once
+
+
+# -- context carries what the task names --------------------------------------------------------------------------
+def test_the_planner_sees_the_schema_only_of_the_record_types_a_task_names(make_engine) -> None:
+    e, model = make_engine(LIST_SCRIPT, NO_EXPLORE)
+    with_records(e)
+    e.run("apples, pears, plums")
+    e.run("Which invoices are overdue?")
+    plain, invoices = [c.messages[1].content for c in model.calls if c.purpose == "plan"]
+    assert "The task names none of them" in plain and "INVOICE" in plain and "amount*:number" not in plain
+    assert "- INVOICE [key number]: number*:string, amount*:number" in invoices
+    assert "The task names none of them" not in invoices and "- EMPLOYEE" not in invoices
+
+
+# -- the fast path ----------------------------------------------------------------------------------------------
+def test_the_fast_path_is_on_by_default() -> None:
+    assert DEFAULT_CONFIG["harness"]["fast_path"] is True
+
+
+def test_a_simple_task_is_answered_in_one_call_and_still_checked(make_engine) -> None:
+    e, model = make_engine({"direct": "Six sevens.\nANSWER: 42", "verify": VERIFIED}, FAST)
+    e.skills.add("haiku-writer", SkillGraph.single("Write a haiku about {{task}}"),
+                 description="Write a haiku about a topic")
+    r = e.run("What is 6 times 7?")
+    assert r.ok and r.mode == "direct" and r.text() == "42" and r.score == 0.9 and r.created_skill is None
+    assert model.purposes() == ["direct", "verify"]
+    assert events(e, r.run_id, "fast.answered") == [{"chars": 2}] and not events(e, r.run_id, "plan")
+    direct = model.calls[0]
+    assert direct.role == "worker" and "You are the RESPONDER" in direct.messages[0].content
+    assert "Known skills" not in direct.messages[1].content  # it can call nothing: the skill listing stays out
+    assert direct.messages[1].content.endswith("Task:\nWhat is 6 times 7?")
+
+
+def test_the_responder_hands_a_task_it_cannot_do_to_the_planner(make_engine) -> None:
+    e, model = make_engine({**LIST_SCRIPT, "direct": "NEEDS_PLAN"}, FAST)
+    r = e.run("apples, pears, plums")
+    assert r.ok and r.mode == "plan" and r.created_skill == "describe-list"
+    assert model.purposes()[:2] == ["direct", "plan"]
+    assert events(e, r.run_id, "fast.escalated") == [{"reason": "needs_plan"}]
+
+
+def test_a_fast_answer_that_fails_its_check_is_planned_after_all(make_engine) -> None:
+    failed = {"pass": False, "score": 0.2, "issues": ["it lists nothing"]}
+    e, model = make_engine({**LIST_SCRIPT, "direct": "ANSWER: a fruit bowl", "refine": "still a fruit bowl",
+                            "verify": [failed, failed, VERIFIED]}, FAST)
+    r = e.run("apples, pears, plums")
+    assert r.ok and r.mode == "plan" and r.score == 0.9 and "Describe: apples" in r.text()
+    assert model.purposes()[:5] == ["direct", "verify", "refine", "verify", "plan"]
+    assert events(e, r.run_id, "fast.escalated") == [{"reason": "failed_check", "score": 0.2}]
+    assert [d["mode"] for d in events(e, r.run_id, "solve.mode")] == ["direct", "plan"]
+    assert e.runs.graph(r.run_id)["graph"]["ops"][0]["name"] == "split"  # the plan's graph is the one kept
+
+
+def test_the_fast_path_steps_aside_where_a_plan_is_needed(make_engine, engine) -> None:
+    e, _ = make_engine({}, FAST)
+    with_records(e)
+
+    def why(task: str, inputs: dict | None = None, *, on=e, **harness) -> str:
+        ctx = on.open_run(task, harness=harness, record=False)
+        try:
+            return on.agent.fast_skip(task, {"task": task, **(inputs or {})}, ctx)
+        finally:
+            on.close_run(ctx, "ok")
+
+    assert why("What is 6 times 7?") == ""
+    assert why("Explain A/B testing in one paragraph") == ""
+    assert why("What is 6 times 7?", fast_path=False) == "off"
+    assert why("What is 6 times 7?", strategy="sc") == "strategy"  # a deliberate strategy is not bypassed
+    assert why("What is 6 times 7?", _tools=["calc"]) == "tools granted"
+    assert why("Summarize them", {"notes": "a, b"}) == "inputs"  # a plan reads them; the responder would not
+    assert why("Which invoices are overdue?") == "records"
+    assert why("Summarize notes.txt") == "files or links"
+    assert why("What does https://example.org say?") == "files or links"
+    assert why("What is 6 times 7?", on=engine) == "offline"
+
+
+def test_an_explicit_plan_mode_or_a_failed_skill_gets_a_plan(make_engine) -> None:
+    e, model = make_engine({**LIST_SCRIPT, "direct": "ANSWER: 42"}, FAST)
+    r = e.run("apples, pears, plums", mode="plan")
+    assert r.mode == "plan" and "direct" not in model.purposes()
+
+
+def test_what_counts_as_handing_a_task_on() -> None:
+    assert escalates("NEEDS_PLAN") and escalates("**NEEDS_PLAN**") and escalates("I need the file. NEEDS_PLAN")
+    assert not escalates("Six sevens.\nANSWER: 42") and not escalates("ANSWER: NEEDS_PLAN is a word I know")

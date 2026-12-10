@@ -31,6 +31,9 @@ class CachedModel(Model):
     def key(self, request: ModelRequest) -> str:
         body = {"ns": self.namespace, "model": self.inner.name, "purpose": request.purpose, "json": request.json,
                 "temperature": request.temperature, "max_tokens": request.max_tokens,
+                **{k: v for k, v in (("top_p", request.top_p), ("seed", request.seed), ("stop", request.stop),
+                                     ("reasoning_effort", request.reasoning_effort),
+                                     ("extra", request.extra or None)) if v is not None},
                 "tools": [{"name": t.name, "parameters": t.parameters} for t in request.tools],
                 "messages": [{"role": m.role, "content": m.content, "name": m.name, "tool_call_id": m.tool_call_id,
                               "tool_calls": [{"name": c.name, "arguments": c.arguments} for c in m.tool_calls]}
@@ -52,14 +55,16 @@ class CachedModel(Model):
 
 def _dump(r: ModelResponse) -> str:
     return json.dumps({"text": r.text, "model": r.model, "finish": r.finish,
-                       "usage": [r.usage.input_tokens, r.usage.output_tokens],
+                       "usage": [r.usage.input_tokens, r.usage.output_tokens, r.usage.cached_tokens,
+                                 r.usage.cache_write_tokens],
                        "tool_calls": [{"id": c.id, "name": c.name, "arguments": c.arguments} for c in r.tool_calls]},
                       ensure_ascii=False)
 
 
 def _response(d: dict[str, Any]) -> ModelResponse:
-    usage = d.get("usage") or [0, 0]
+    usage = list(d.get("usage") or []) + [0, 0, 0, 0]  # entries written before the cache fields have two
     return ModelResponse(text=str(d.get("text") or ""), model=str(d.get("model") or ""),
-                         finish=str(d.get("finish") or ""), usage=Usage(int(usage[0]), int(usage[1])),
+                         finish=str(d.get("finish") or ""),
+                         usage=Usage(int(usage[0]), int(usage[1]), int(usage[2]), int(usage[3])),
                          tool_calls=[ToolCall(str(c.get("id") or ""), str(c["name"]), dict(c.get("arguments") or {}))
                                      for c in d.get("tool_calls") or []])

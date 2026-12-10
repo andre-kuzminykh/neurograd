@@ -1,0 +1,138 @@
+"""The τ² A/B driver on τ² itself, with no network and no key: run it before a paid pilot.
+
+Both arms meet τ²'s real airline environment, orchestrator and evaluator. The models are scripted: Neuronium's
+answers come from a local stand-in for the OpenAI API (so its own client, token counts and prompt-cache hits are the
+ones a pilot reads), and τ²'s LiteLLM calls, the standard agent's and the customer's, from a function put in place
+of LiteLLM's ``completion``. Each agent looks a customer up with a real airline tool before it answers.
+
+    VENV/bin/python -m benchmarks.tau2_offline_check     # from the repository root, in the venv τ² is installed in
+
+It checks what a pilot's numbers rest on: a row for each arm, tokens and prompt-cache hits counted on the right
+side, the driver's prices equal to τ²'s own for the calls τ² prices, and a budget that stops before the next task.
+Its files go to a temporary directory; nothing is written to ``results``.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+AGENT, CUSTOMER = "gpt-4.1-mini", "gpt-5.2"
+DATED = {AGENT: "gpt-4.1-mini-2025-04-14", CUSTOMER: "gpt-5.2-2025-12-11"}  # as the provider answers
+LOOKUP = {"name": "get_user_details", "arguments": json.dumps({"user_id": "mia_li_3668"})}
+USAGE = {"prompt_tokens": 3000, "completion_tokens": 30, "prompt_tokens_details": {"cached_tokens": 2048}}
+PASS = {"pass": True, "score": 0.9, "issues": []}
+
+
+class FakeOpenAI(BaseHTTPRequestHandler):
+    """Chat completions for Neuronium: a lookup first, then an answer; a passing check where JSON is asked for."""
+
+    def do_POST(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        messages = body.get("messages") or []
+        message: dict[str, Any] = {"role": "assistant", "content": "Your profile is on file."}
+        if body.get("response_format"):
+            message["content"] = json.dumps(PASS)
+        elif body.get("tools") and not any(m.get("role") == "tool" for m in messages):
+            message = {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "call_lookup", "type": "function", "function": LOOKUP}]}
+        out = json.dumps({"id": "x", "object": "chat.completion", "model": DATED[AGENT], "usage": USAGE,
+                          "choices": [{"index": 0, "finish_reason": "stop", "message": message}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    def log_message(self, *args: Any) -> None:
+        pass
+
+
+def scripted_completion(litellm: Any) -> Any:
+    """LiteLLM's ``completion`` for τ²: the standard agent (it has tools) looks up, then answers; the customer
+    opens, then ends the conversation."""
+    def completion(model: str, messages: list, tools: Any = None, **kw: Any) -> Any:
+        name = model.split("/")[-1]
+        if tools and (messages[-1].get("role") if isinstance(messages[-1], dict) else None) != "tool":
+            message = {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "call_lookup", "type": "function", "function": LOOKUP}]}
+        elif tools:
+            message = {"role": "assistant", "content": "Your profile is on file."}
+        else:
+            text = "Hi, please look up my profile. My user id is mia_li_3668." if len(messages) <= 3 \
+                else "Thank you. ###STOP###"
+            message = {"role": "assistant", "content": text}
+        return litellm.ModelResponse(model=DATED.get(name, name), choices=[
+            {"index": 0, "finish_reason": "stop", "message": message}], usage=litellm.Usage(**USAGE))
+    return completion
+
+
+def main() -> int:
+    os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+    os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1,localhost"  # the stand-in is local
+    os.environ["NEURONIUM_BENCH_PASS_ENV"] = "TAU2_CHECK_KEY"  # the only key the engine sees: not a real one
+    os.environ["TAU2_CHECK_KEY"] = "offline-check"
+    import litellm
+    from tau2.utils import llm_utils
+
+    from benchmarks import tau2_agent
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FakeOpenAI)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    llm_utils.completion = scripted_completion(litellm)
+    failures: list[str] = []
+
+    def expect(ok: bool, what: str) -> None:
+        print(("ok    " if ok else "FAIL  ") + what, flush=True)
+        if not ok:
+            failures.append(what)
+
+    with tempfile.TemporaryDirectory(prefix="tau2-check-") as tmp:
+        out = Path(tmp)
+        tau2_agent.PILOT = out
+        (out / "model.json").write_text(json.dumps({"model": {
+            "provider": "openai", "name": AGENT, "base_url": f"http://127.0.0.1:{server.server_port}/v1",
+            "api_key_env": "TAU2_CHECK_KEY", "temperature": 0, "retries": 0}}))
+        (out / "agent.json").write_text(json.dumps({"llm": AGENT, "llm_args": {"temperature": 0}}))
+        (out / "user.json").write_text(json.dumps({"llm": CUSTOMER, "llm_args": {"reasoning_effort": "low"}}))
+        common = ["--arm", "neuronium,standard", "--config", str(out / "model.json"), "--agent-config",
+                  str(out / "agent.json"), "--user-config", str(out / "user.json")]
+        tau2_agent.main(common + ["--tasks", "8", "--budget", "1", "--label", "check"])
+        rows = {arm: tau2_agent.read_rows(out / f"tau2-airline-check-{arm}.jsonl") for arm in tau2_agent.ARMS}
+        expect(all(len(r) == 1 for r in rows.values()), "one row for each arm")
+        n, s = rows["neuronium"][0], rows["standard"][0]
+        for arm, row in (("neuronium", n), ("standard", s)):
+            expect(row["termination"] == "user_stop" and not row.get("error"), f"{arm}: the customer ended it")
+            expect(row["tool_calls"] >= 1, f"{arm}: the lookup reached τ²'s airline tools")
+            expect(row["user_input_tokens"] > 0 and row["user_cached_tokens"] > 0,
+                   f"{arm}: the customer's tokens and cache hits are counted")
+            expect(row["user_cost"] is not None and abs(row["user_cost"] - (row["tau2_user_cost"] or 0)) < 1e-5,
+                   f"{arm}: the customer's price equals τ²'s own ({row['user_cost']} and {row['tau2_user_cost']})")
+            expect(bool(row.get("tau2_commit")) and bool(row.get("commit")), f"{arm}: both commits recorded")
+        expect(n["model_calls"] >= 2 and n["cached_tokens"] == 2048 * n["model_calls"],
+               "neuronium: every call's tokens and cache hits come from its provider's answers")
+        priced = tau2_agent.price(n["by_model"], litellm.model_cost)
+        expect(n["agent_cost"] is not None and n["agent_cost"] > 0 and n["agent_cost"] == priced,
+               f"neuronium: its calls are priced ({n['agent_cost']})")
+        expect(s["model_calls"] == 2 and s["cached_tokens"] == 4096, "standard: its two calls counted on its side")
+        expect(s["agent_cost"] is not None and abs(s["agent_cost"] - (s["tau2_agent_cost"] or 0)) < 1e-5,
+               f"standard: its price equals τ²'s own ({s['agent_cost']} and {s['tau2_agent_cost']})")
+        report = json.loads((out / "tau2-airline-check.summary.json").read_text())
+        expect(report.get("paired", {}).get("tasks") == 1, "the summary pairs the arms")
+        tau2_agent.main(common + ["--tasks", "8,10", "--budget", "0.000001", "--label", "budget"])
+        rows = {arm: tau2_agent.read_rows(out / f"tau2-airline-budget-{arm}.jsonl") for arm in tau2_agent.ARMS}
+        report = json.loads((out / "tau2-airline-budget.summary.json").read_text())
+        expect(all(len(r) == 1 for r in rows.values()) and bool(report.get("stopped")),
+               "a budget stops the driver before the next task, both arms at the same task")
+    server.shutdown()
+    print("all checks passed" if not failures else f"{len(failures)} checks failed", flush=True)
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

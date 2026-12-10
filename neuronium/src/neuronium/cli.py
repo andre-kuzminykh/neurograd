@@ -139,6 +139,12 @@ class Printer:
                 self.write(s.dim(f"{g('dot')} context: " + "; ".join(parts)), level)
         elif t == "solve.mode":
             self.write(s.dim(f"{g('dot')} mode {d.get('mode')}"), level)
+        elif t == "fast.answered":
+            self.write(s.dim(f"{g('dot')} answered in one call"), level)
+        elif t == "fast.escalated":
+            why = {"needs_plan": "it needs a plan", "failed_check": "the answer failed its check",
+                   "empty": "no answer came"}.get(str(d.get("reason")), str(d.get("reason")))
+            self.write(s.dim(f"{g('dot')} handed to the planner: {why}"), level)
         elif t == "skill.selected":
             self.write(s.magenta(f"{g('dot')} skill {d.get('skill')} v{d.get('version')} ({d.get('status')})"), level)
         elif t == "skill.skipped":
@@ -158,7 +164,41 @@ class Printer:
                 except Exception:
                     pass
         elif t == "plan.invalid":
-            self.write(s.yellow(f"{g('warn')} plan invalid: {_one_line(d.get('problems'))}"), level)
+            where = f"part {d['part']} of the plan" if d.get("part") else "plan"
+            then = " — running the task as one step" if d.get("fallback") else ""
+            self.write(s.yellow(f"{g('warn')} {where} invalid: {_one_line(d.get('problems'))}{then}"), level)
+        elif t == "plan.extended":
+            if d.get("ops"):
+                left = f" · left: {_one_line(d.get('remaining'), 80)}" if d.get("more") else " · last part"
+                self.write(s.dim(f"{g('dot')} plan part {d.get('part')}: +{len(d.get('ops') or [])} op(s){left}"),
+                           level)
+            else:
+                self.write(s.dim(f"{g('dot')} plan complete after part {int(d.get('part') or 1) - 1}"), level)
+        elif t == "plan.extend_failed":
+            self.write(s.red(f"{g('fail')} part {d.get('part')} of the plan not planned: "
+                             f"{_one_line(d.get('error'), 120)}"), level)
+        elif t == "plan.unfinished":
+            n = int(d.get("parts") or 1)
+            left = f": still to do: {_one_line(d.get('remaining'), 100)}" if d.get("remaining") else ""
+            self.write(s.red(f"{g('fail')} plan not finished after {n} part{'s' if n != 1 else ''}{left}"), level)
+        elif t == "loop.turn_limit":
+            from .agent.loop import WHY
+
+            n = int(d.get("turns") or 0)
+            self.write(s.yellow(f"{g('warn')} tool loop stopped after {n} turn{'s' if n != 1 else ''}: "
+                                f"{WHY.get(str(d.get('reason')), 'it reached a limit')} — answering from what it "
+                                f"has"), level)
+        elif t == "output.retried":
+            self.write(s.yellow(f"{g('repair')} {d.get('purpose')}: cut off at {d.get('max_tokens')} tokens, "
+                                f"asking again with {d.get('retry')}"), level)
+        elif t == "output.continued":
+            self.write(s.dim(f"{g('repair')} {d.get('purpose')}: continued {d.get('continues')}× past the "
+                             f"output limit"), level)
+        elif t == "output.truncated":
+            self.write(s.red(f"{g('warn')} {d.get('purpose')}: the answer stopped at the output limit"), level)
+        elif t == "input.clipped":
+            self.write(s.yellow(f"{g('warn')} {at}input shortened to {d.get('limit')} chars: "
+                                f"{_one_line(d.get('refs'), 90)}"), level)
         elif t == "op.start":
             self.write(s.dim(f"{g('dot')} {at}{d.get('kind')} {_one_line(d.get('name'), 80)}"), level)
         elif t == "op.end":
@@ -228,6 +268,8 @@ class Printer:
         elif t == "learn.diagnosis":
             why = _one_line(d.get("argument"), 100)
             self.write(s.dim(f"{g('dot')} diagnosis: step {d.get('step')}" + (f" — {why}" if why else "")), level)
+        elif t == "learn.backward_skipped":
+            self.write(s.dim(f"{g('dot')} no diagnosis: {d.get('reason')}"), level)
         elif t == "learn.gradients":
             self.write(s.dim(f"{g('dot')} {d.get('ops', 0)} textual gradient(s)"), level)
         elif t == "learn.proposal":
@@ -485,6 +527,8 @@ def cmd_run(app: App) -> int:
                 _err(app.style.yellow(f"  {'; '.join(_one_line(i) for i in result.issues[:3])}"))
             if result.checklist:
                 _err(_checklist_line(app, result.checklist))
+            for note in result.notes:
+                _err(app.style.yellow(f"  {app.style.g('warn')} {note}"))
             if result.created_skill:
                 _err(app.style.magenta(f"  {app.style.g('star')} learned skill {result.created_skill} "
                                        f"(provisional until it succeeds again)"))
@@ -607,6 +651,8 @@ def cmd_chat(app: App) -> int:
         _err(_summary_line(app, result, started))
         if result.checklist:
             _err(_checklist_line(app, result.checklist))
+        for note in result.notes:
+            _err(app.style.yellow(f"  {app.style.g('warn')} {note}"))
         last = result.run_id
         history.append((line, result.text()))
     return 0
@@ -906,6 +952,8 @@ def cmd_skills(app: App) -> int:
         return 0 if n else 1
     if what == "run":
         task = " ".join(a.args[1:]) or (sys.stdin.read().strip() if not sys.stdin.isatty() else "")
+        if not task and a.input and lib.get(name) is not None:  # the inputs are the work: the skill says what it is
+            task = lib.get(name).description or name  # type: ignore[union-attr]
         if not task:
             raise SystemExit("neuronium: skills run NAME TASK")
         started = time.time()

@@ -3,13 +3,14 @@ a calibrated gate, the uncertain band, and the agent's own search, inspect and p
 from __future__ import annotations
 
 import json
+import math
 
 import pytest
 
 from neuronium.serve.http import Api
 from neuronium.skills.ir import SkillGraph
-from neuronium.skills.rag import bm25, ppr, rrf
-from neuronium.util import stems
+from neuronium.skills.rag import ppr, rrf
+from neuronium.util import bm25, stems
 
 from scripts import NO_EXPLORE  # noqa: E402
 
@@ -38,6 +39,97 @@ def test_bm25_rrf_and_ppr() -> None:
     assert ranks == [[1, 0, 2], [0, 0, 1]] and fused[2] > fused[0] > fused[1] == 0
     mass = ppr(["a", "b", "c"], {"a": {"b": 1.0}, "b": {"a": 1.0}}, {"a": 1.0})
     assert mass["b"] > 0 and mass["c"] == 0 and abs(sum(mass.values()) - 1) < 1e-6
+
+
+def test_the_bm25_index_scores_as_the_formula_does() -> None:
+    import random
+
+    from neuronium.util import BM25Index
+
+    def formula(query: list[str], docs: list[list[str]], k1: float = 1.2, b: float = 0.75) -> list[float]:
+        n = len(docs)
+        avgdl = sum(len(d) for d in docs) / n or 1.0
+        df = {t: sum(1 for d in docs if t in d) for d in docs for t in d}
+        out = []
+        for d in docs:
+            score = 0.0
+            for t in set(query):
+                f = d.count(t)
+                if f:
+                    idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
+                    score += idf * f * (k1 + 1) / (f + k1 * (1 - b + b * len(d) / avgdl))
+            out.append(score)
+        return out
+
+    rng = random.Random(7)
+    vocab = [f"w{i}" for i in range(40)]
+    docs = [[rng.choice(vocab) for _ in range(rng.randint(0, 30))] for _ in range(50)]
+    index = BM25Index(docs)
+    for _ in range(20):
+        query = [rng.choice(vocab) for _ in range(rng.randint(1, 6))]
+        assert index.scores(query) == formula(query, docs) == bm25(query, docs)  # to the bit: ties stay ties
+
+
+PDF_LIBRARY = [
+    ("pdf-tables", "Extract tables from PDF files into rows and columns",
+     "Reads each page of a PDF, finds ruled and unruled tables, merges cells that span rows, keeps headers, and "
+     "writes every table as CSV with its page number; scanned pages go through OCR first."),
+    ("extract-text", "Extract text from a report", ""),
+    ("csv-report", "Write a CSV report", ""),
+    ("ocr-scan", "OCR a scanned image", ""),
+]
+
+
+def test_skills_that_have_solved_nothing_rank_as_their_text_does(engine) -> None:
+    """Regression (ToolRet, benchmarks/skills.py): the second seed ranked every skill by word overlap with its own
+    text, a weaker copy of BM25 that favours short texts. Fused with BM25, it put a short near-miss above the
+    skill that fits, here as over 247 queries, where nDCG@10 fell 0.057 below BM25's alone. The second seed now
+    votes only for skills that have solved a task like this one."""
+    for name, description, doc in PDF_LIBRARY:
+        engine.skills.add(name, plan(description), description=description, doc=doc, status="confirmed")
+    hits = engine.skill_rag.search("Extract the tables from this PDF report", k=3)
+    assert [h.skill.name for h in hits] == ["pdf-tables", "extract-text", "csv-report"]
+    assert [h.why for h in hits] == [["bm25 #1"], ["bm25 #2"], ["bm25 #3"]]
+
+
+def test_a_skill_that_solved_a_task_like_this_one_gets_the_second_vote(engine) -> None:
+    for name, description, doc in PDF_LIBRARY:
+        engine.skills.add(name, plan(description), description=description, doc=doc, status="confirmed")
+    engine.skills.add("invoice-totals", plan("Add up: {{task}}"), description="Add up amounts", status="confirmed",
+                      meta={"examples": ["Sum the totals of these invoices: INV-7 120 EUR, INV-8 80 EUR"]})
+    hits = engine.skill_rag.search("Sum the totals of these invoices: INV-9 300 EUR, INV-10 45 EUR", k=3)
+    assert hits[0].skill.name == "invoice-totals" and "solved #1" in hits[0].why
+    assert not any(w.startswith("solved") for h in hits[1:] for w in h.why)
+
+
+def test_a_search_tokenizes_only_what_changed(engine, monkeypatch) -> None:
+    """Regression (ToolRet): each search tokenized every skill's text twice over, and the task once per skill —
+    nine tenths of a search's time, half a second for 3,800 skills. The words and the BM25 counts are now kept
+    until a skill changes."""
+    import neuronium.skills.library as library_module
+    import neuronium.skills.rag as rag_module
+
+    calls = {"stems": 0, "token_set": 0}
+
+    def counting(name, fn):
+        def wrapper(text):
+            calls[name] += 1
+            return fn(text)
+        return wrapper
+
+    monkeypatch.setattr(rag_module, "stems", counting("stems", rag_module.stems))
+    monkeypatch.setattr(library_module, "token_set", counting("token_set", library_module.token_set))
+    for name, description, doc in PDF_LIBRARY:
+        engine.skills.add(name, plan(description), description=description, doc=doc, status="confirmed")
+    engine.skill_rag.search("Extract the tables from this PDF report")
+    assert calls == {"stems": 5, "token_set": 5}  # four skills and the task
+    for _ in range(3):
+        engine.skill_rag.search("Read the text of a scanned page")
+    assert calls == {"stems": 8, "token_set": 8}  # the task alone, each time
+    engine.skills.add("pdf-merge", plan("Merge: {{task}}"), description="Merge PDF files", status="confirmed")
+    engine.skill_rag.search("Merge these two PDF files")
+    assert calls["token_set"] == 10  # the new skill and the task; the BM25 counts are rebuilt
+    assert calls["stems"] == 8 + 5 + 1
 
 
 def test_seeds_are_fused_and_explained(engine) -> None:

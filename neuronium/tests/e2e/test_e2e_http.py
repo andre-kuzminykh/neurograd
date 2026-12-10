@@ -61,7 +61,9 @@ def test_the_learning_cycle_over_http(tmp_path, fake, serve) -> None:
     assert first["run_id"] in trajectories and third["run_id"] in trajectories
     assert second["run_id"] not in trajectories
     calls = trajectories[first["run_id"]]["calls"]
-    assert [c["purpose"] for c in calls][0] == "plan" and all(c["messages"] and c["response"] for c in calls)
+    # the responder handed the task on (it needs the notes), then the planner planned it
+    assert [c["purpose"] for c in calls][:2] == ["direct", "plan"] and all(c["messages"] and c["response"]
+                                                                           for c in calls)
 
     graph = api.get(f"/runs/{first['run_id']}/graph")
     assert set(graph["states"]) == {"s1", "s2"} and "graph TD" in graph["mermaid"]

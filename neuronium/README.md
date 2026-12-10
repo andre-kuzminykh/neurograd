@@ -20,8 +20,10 @@ contracts and are never imported: [Syntropy](../syntropy/) learns from people's 
   three rankers fused by reciprocal rank and a Personalized PageRank walk over `uses`, `requires` and co-use, so
   a method arrives with what it needs.
 * **Dynamic and static.** For a new task the agent selects a skill or plans a graph, repairs and re-plans it as
-  it runs, or works in a tool loop. A **static process** runs one pinned skill version without repairs; a new
-  version runs in shadow on the same inputs and goes live only with a person's approval.
+  it runs, or works in a tool loop. A long task is planned in parts: each part is planned from what the parts
+  before it produced. A tool loop runs until the work is done or the budget is nearly spent, and then answers
+  with what is unfinished. A **static process** runs one pinned skill version without repairs; a new version runs in
+  shadow on the same inputs and goes live only with a person's approval.
 * **Done means a checklist.** Items are *must* or *want*, verdicts *yes*, *no* or *unknown*, judged one question
   at a time. Unknown is never yes. `redo` makes one more attempt with your note, `auto` improves until the target
   is met, `accept` is your verdict.
@@ -116,7 +118,21 @@ neuronium doctor                              # calls the model and embedder onc
 ```
 
 Different roles can use different models (`planner`, `critic`, `learner`, `worker`, `extractor`,
-`summarizer`). For example, a strong model can plan and judge while a cheap local model does the leaves.
+`summarizer`). For example, a strong model can plan and judge while a cheap local model does the leaves. Each
+role can also set its own `temperature`, `max_tokens`, `top_p`, `seed`, `stop`, `reasoning_effort` and `extra`
+(provider-specific fields), and its own `timeout`, `retries` and `cache`:
+
+```jsonc
+"model": {"provider": "openai", "name": "<model>"},
+"roles": {"planner": {"temperature": 0.2, "max_tokens": 1200},           // the default model, its own settings
+          "worker":  {"provider": "ollama", "name": "<local model>"},    // another provider inherits nothing
+          "critic":  {"provider": "anthropic", "name": "<model>", "max_tokens": 800}}
+```
+
+A task that needs no tools is answered in one call, and the planner is asked only when the answer needs more
+(`harness.fast_path`). Prompts put what does not change first, so a provider's prompt cache serves it; each
+`llm.result` event reports the tokens read from the cache. See
+[What a task costs](docs/ARCHITECTURE.md#what-a-task-costs).
 For semantic recall, set `embeddings.provider` to `openai` or `ollama` with an embedding model; the default
 hashing embedder is lexical. See [`examples/config.json`](examples/config.json).
 
@@ -339,6 +355,11 @@ gives machine-readable output.
   check's precision is measured before it may block anything.
 * **Sub-agent depth defaults to 1.** The evidence says deeper recursion often hurts. The self-harness may try
   depth 2 per task type, and keeps it only if rewards agree.
+* **Without a checklist, the verifier judges plausibility.** It sees the task and the result, not what the
+  tools returned, so it can pass a fluent answer it had no way to check. Rule checks, a checklist or eval cases
+  are the stronger signal.
+* **The fast path trusts the responder to know what it does not know.** An answer it should have looked up is
+  caught only by the check that follows it. Switch it off with `harness.fast_path: false`.
 * **Learning is bounded by its signal.** A skill edit without eval cases is only provisional. Add cases with
   `neuronium eval add`, or every `--fix` you give becomes one. Small samples get wide intervals, honestly.
 * Most results this design draws on are recent single-lab preprints; see [docs/RESEARCH.md](docs/RESEARCH.md).

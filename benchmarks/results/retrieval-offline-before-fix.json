@@ -1,0 +1,404 @@
+{
+ "benchmark": "retrieval-offline-before-fix",
+ "environment": {
+  "neuronium": "0.2.0",
+  "commit": "d31d5c0+dirty",
+  "python": "3.13.18",
+  "machine": "Linux x86_64",
+  "cpus": 4,
+  "date": "2026-12-09",
+  "passed_env": []
+ },
+ "sets": {
+  "2wiki": {
+   "dataset": "2wiki",
+   "questions": 1000,
+   "passages": 6119,
+   "config": "offline",
+   "gold_missing_in_corpus": 0,
+   "graph": {
+    "nodes": {
+     "chunk": 6654,
+     "concept": 34246,
+     "document": 6119
+    },
+    "edges": {
+     "co_occurs": 212172,
+     "contains": 6654,
+     "mentions": 65449,
+     "next": 535
+    },
+    "vectors": 47019,
+    "documents": 6119,
+    "total_nodes": 47019,
+    "total_edges": 284810
+   },
+   "build_seconds": 65.3,
+   "seconds": 2277.43,
+   "systems": {
+    "bm25": {
+     "recall@2": {
+      "mean": 0.5565,
+      "lo": 0.5393,
+      "hi": 0.573,
+      "n": 1000
+     },
+     "recall@5": {
+      "mean": 0.6603,
+      "lo": 0.6445,
+      "hi": 0.6765,
+      "n": 1000
+     },
+     "recall@10": {
+      "mean": 0.7125,
+      "lo": 0.697,
+      "hi": 0.7275,
+      "n": 1000
+     },
+     "complete@5": {
+      "mean": 0.332,
+      "lo": 0.303,
+      "hi": 0.362,
+      "n": 1000
+     },
+     "latency_ms_p50": 1.3
+    },
+    "hybrid": {
+     "recall@2": {
+      "mean": 0.4597,
+      "lo": 0.442,
+      "hi": 0.4765,
+      "n": 1000
+     },
+     "recall@5": {
+      "mean": 0.5685,
+      "lo": 0.5513,
+      "hi": 0.5863,
+      "n": 1000
+     },
+     "recall@10": {
+      "mean": 0.643,
+      "lo": 0.626,
+      "hi": 0.6597,
+      "n": 1000
+     },
+     "complete@5": {
+      "mean": 0.243,
+      "lo": 0.217,
+      "hi": 0.271,
+      "n": 1000
+     },
+     "latency_ms_p50": 271.3,
+     "vs_bm25_recall@5": {
+      "mean": -0.0917,
+      "lo": -0.1042,
+      "hi": -0.0793,
+      "n": 1000
+     }
+    },
+    "graphrag": {
+     "recall@2": {
+      "mean": 0.4965,
+      "lo": 0.4798,
+      "hi": 0.5132,
+      "n": 1000
+     },
+     "recall@5": {
+      "mean": 0.6298,
+      "lo": 0.613,
+      "hi": 0.6472,
+      "n": 1000
+     },
+     "recall@10": {
+      "mean": 0.774,
+      "lo": 0.7572,
+      "hi": 0.789,
+      "n": 1000
+     },
+     "complete@5": {
+      "mean": 0.318,
+      "lo": 0.291,
+      "hi": 0.348,
+      "n": 1000
+     },
+     "latency_ms_p50": 1697.3,
+     "vs_bm25_recall@5": {
+      "mean": -0.0305,
+      "lo": -0.042,
+      "hi": -0.0187,
+      "n": 1000
+     }
+    }
+   },
+   "environment": {
+    "neuronium": "0.2.0",
+    "commit": "d31d5c0+dirty",
+    "python": "3.13.18",
+    "machine": "Linux x86_64",
+    "cpus": 4,
+    "date": "2026-12-09"
+   }
+  },
+  "hotpotqa": {
+   "dataset": "hotpotqa",
+   "questions": 1000,
+   "passages": 9811,
+   "config": "offline",
+   "gold_missing_in_corpus": 0,
+   "graph": {
+    "nodes": {
+     "chunk": 10243,
+     "concept": 57781,
+     "document": 9811
+    },
+    "edges": {
+     "co_occurs": 401169,
+     "contains": 10243,
+     "mentions": 114550,
+     "next": 432
+    },
+    "vectors": 77835,
+    "documents": 9811,
+    "total_nodes": 77835,
+    "total_edges": 526394
+   },
+   "build_seconds": 0.8,
+   "seconds": 584.04,
+   "systems": {
+    "bm25": {
+     "recall@2": {
+      "mean": 0.58,
+      "lo": 0.562,
+      "hi": 0.5985,
+      "n": 1000
+     },
+     "recall@5": {
+      "mean": 0.742,
+      "lo": 0.7255,
+      "hi": 0.76,
+      "n": 1000
+     },
+     "recall@10": {
+      "mean": 0.8655,
+      "lo": 0.852,
+      "hi": 0.8795,
+      "n": 1000
+     },
+     "complete@5": {
+      "mean": 0.517,
+      "lo": 0.488,
+      "hi": 0.548,
+      "n": 1000
+     },
+     "latency_ms_p50": 1.9
+    },
+    "hybrid": {
+     "recall@2": {
+      "mean": 0.4955,
+      "lo": 0.476,
+      "hi": 0.5155,
+      "n": 1000
+     },
+     "recall@5": {
+      "mean": 0.6725,
+      "lo": 0.6535,
+      "hi": 0.6915,
+      "n": 1000
+     },
+     "recall@10": {
+      "mean": 0.7955,
+      "lo": 0.779,
+      "hi": 0.812,
+      "n": 1000
+     },
+     "complete@5": {
+      "mean": 0.425,
+      "lo": 0.395,
+      "hi": 0.456,
+      "n": 1000
+     },
+     "latency_ms_p50": 101.5,
+     "vs_bm25_recall@5": {
+      "mean": -0.0695,
+      "lo": -0.085,
+      "hi": -0.054,
+      "n": 1000
+     }
+    },
+    "graphrag": {
+     "recall@2": {
+      "mean": 0.481,
+      "lo": 0.462,
+      "hi": 0.501,
+      "n": 1000
+     },
+     "recall@5": {
+      "mean": 0.678,
+      "lo": 0.658,
+      "hi": 0.6975,
+      "n": 1000
+     },
+     "recall@10": {
+      "mean": 0.83,
+      "lo": 0.8135,
+      "hi": 0.8465,
+      "n": 1000
+     },
+     "complete@5": {
+      "mean": 0.431,
+      "lo": 0.4,
+      "hi": 0.462,
+      "n": 1000
+     },
+     "latency_ms_p50": 440.9,
+     "vs_bm25_recall@5": {
+      "mean": -0.064,
+      "lo": -0.0805,
+      "hi": -0.0475,
+      "n": 1000
+     }
+    }
+   },
+   "environment": {
+    "neuronium": "0.2.0",
+    "commit": "d31d5c0+dirty",
+    "python": "3.13.18",
+    "machine": "Linux x86_64",
+    "cpus": 4,
+    "date": "2026-12-09",
+    "passed_env": []
+   }
+  },
+  "musique": {
+   "dataset": "musique",
+   "questions": 1000,
+   "passages": 11656,
+   "config": "offline",
+   "gold_missing_in_corpus": 0,
+   "graph": {
+    "nodes": {
+     "chunk": 12015,
+     "concept": 57241,
+     "document": 11656
+    },
+    "edges": {
+     "co_occurs": 391092,
+     "contains": 12015,
+     "mentions": 116351,
+     "next": 359
+    },
+    "vectors": 80912,
+    "documents": 11656,
+    "total_nodes": 80912,
+    "total_edges": 519817
+   },
+   "build_seconds": 0.82,
+   "seconds": 596.08,
+   "systems": {
+    "bm25": {
+     "recall@2": {
+      "mean": 0.3508,
+      "lo": 0.3347,
+      "hi": 0.3668,
+      "n": 1000
+     },
+     "recall@5": {
+      "mean": 0.4566,
+      "lo": 0.4399,
+      "hi": 0.4731,
+      "n": 1000
+     },
+     "recall@10": {
+      "mean": 0.5222,
+      "lo": 0.5049,
+      "hi": 0.5391,
+      "n": 1000
+     },
+     "complete@5": {
+      "mean": 0.109,
+      "lo": 0.09,
+      "hi": 0.128,
+      "n": 1000
+     },
+     "latency_ms_p50": 1.9
+    },
+    "hybrid": {
+     "recall@2": {
+      "mean": 0.2559,
+      "lo": 0.24,
+      "hi": 0.272,
+      "n": 1000
+     },
+     "recall@5": {
+      "mean": 0.3463,
+      "lo": 0.3286,
+      "hi": 0.3639,
+      "n": 1000
+     },
+     "recall@10": {
+      "mean": 0.4254,
+      "lo": 0.4056,
+      "hi": 0.4442,
+      "n": 1000
+     },
+     "complete@5": {
+      "mean": 0.074,
+      "lo": 0.057,
+      "hi": 0.09,
+      "n": 1000
+     },
+     "latency_ms_p50": 114.1,
+     "vs_bm25_recall@5": {
+      "mean": -0.1103,
+      "lo": -0.1245,
+      "hi": -0.0963,
+      "n": 1000
+     }
+    },
+    "graphrag": {
+     "recall@2": {
+      "mean": 0.2778,
+      "lo": 0.261,
+      "hi": 0.2941,
+      "n": 1000
+     },
+     "recall@5": {
+      "mean": 0.3902,
+      "lo": 0.3717,
+      "hi": 0.4078,
+      "n": 1000
+     },
+     "recall@10": {
+      "mean": 0.5016,
+      "lo": 0.4823,
+      "hi": 0.5205,
+      "n": 1000
+     },
+     "complete@5": {
+      "mean": 0.095,
+      "lo": 0.077,
+      "hi": 0.112,
+      "n": 1000
+     },
+     "latency_ms_p50": 437.3,
+     "vs_bm25_recall@5": {
+      "mean": -0.0664,
+      "lo": -0.082,
+      "hi": -0.0508,
+      "n": 1000
+     }
+    }
+   },
+   "environment": {
+    "neuronium": "0.2.0",
+    "commit": "d31d5c0+dirty",
+    "python": "3.13.18",
+    "machine": "Linux x86_64",
+    "cpus": 4,
+    "date": "2026-12-09",
+    "passed_env": []
+   }
+  }
+ },
+ "note": "measured before BM25 kept statistics per node type and before the offline embedder became a fallback after BM25 (see RESULTS.md); kept to compare with retrieval-offline.json"
+}

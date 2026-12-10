@@ -57,7 +57,7 @@ neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS i
 | `skill` | string | run this skill instead of choosing |
 | `inputs` | object | named inputs (`{{name}}` in templates) |
 | `context` | string | background the agent should use |
-| `mode` | `plan` \| `loop` | force a mode |
+| `mode` | `plan` \| `loop` | force a mode (either one also skips the fast path) |
 | `harness` | object | knob overrides for this run, e.g. `{"strategy": "got", "max_depth": 2}` |
 | `graph` | object | a static workflow to run as written, either `{"steps": …}` or the IR form; it is validated first (400 if invalid) |
 | `checklist` | array | what "done" means for this result: items such as `"must: cites the price"` or `{text, must, check}` (see [checklists](#checklists-and-improving-a-result)) |
@@ -67,12 +67,18 @@ neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS i
 
 ```json
 {"run_id": "run_27ac16c9c59e", "status": "ok", "output": "…", "score": 0.9, "task_type": "general",
- "skill": null, "mode": "plan", "error": "", "issues": [], "created_skill": "describe-list"}
+ "skill": null, "mode": "plan", "error": "", "issues": [], "created_skill": "describe-list", "notes": []}
 ```
 
 * `status` is `ok`, `failed` or `cancelled`.
 * `score` is the verifier's score in [0, 1]; it is `null` offline or when verification is off.
+* `mode` is `skill`, `direct` (answered in one call by the fast path), `plan` or `loop`.
 * `created_skill` names a provisional skill crystallized from this run.
+* `notes` lists what the trace says a person should know and the status does not: the plan fell back to one step
+  ("the planner's plan was not usable twice (…); the task ran as one step instead"), the task was planned in
+  parts, an answer stopped at the output limit even after asking for more (with the role whose `max_tokens` to
+  raise), inputs were shortened before a step read them. A run whose plan was still open when it stopped has
+  `status: "failed"` and an `error` saying what was left.
 * `checklist` is the checklist verdict when a checklist judged the result:
   `{id, version, key, status, score, passed, of, musts, wants, failed, unknown, coverage}`. `score` is then the
   checklist's score. Otherwise it is `null`.
@@ -263,6 +269,9 @@ anything but reads and internal memory) and every `human` op wait in it.
 * `grounded` is the share of fact sentences that carry a citation. `uncited` lists the sentences without one.
 * Citations to evidence that does not exist are removed and listed in `invalid_citations`.
 * `mode` is `model`, or `extractive` offline.
+* `via` says how an item was found: `bm25` and `vector` by search, `graph` by the walk from the entities the hits
+  mention, `title` because the question names its document, `link` because a passage found before names its
+  document. An item found in several ways joins them with `+`.
 * When nothing relevant is found, `found` is `false` and the answer says so in the question's language.
 
 ## Skills
@@ -288,7 +297,9 @@ anything but reads and internal memory) and every `human` op wait in it.
 | `POST /v1/skills/{name}/io` | `{inputs?: {name: type}, output?, requires?: [skill…]}` → `{name, io, needs}`: what the skill takes and gives, and which skills it needs first (stored as `requires` links). A model's plan that calls the skill without an input it declares goes back to the planner. 400 for an unknown required skill |
 
 **Search.** Three rankers are fused by reciprocal rank: BM25 over each skill's name, description, doc, solved tasks
-and acceptance items; the fit the selector uses; and dense similarity when an embedding model is configured. Then
+and acceptance items; how well a task the skill already solved fits this one, matched as the selector matches them
+(`solved`; a skill that has solved nothing gets no vote); and dense similarity when an embedding model is
+configured. Then
 personalized PageRank over the skill graph's links (`uses`, `requires`, `co_used`, and weakly `derived_from`) adds
 what the best hits need or run with.
 
@@ -341,7 +352,7 @@ earlier verdict on the run.
 | Route | |
 |---|---|
 | `POST /v1/learn` | `{run?}` learns from all pending feedback, or from one run's. Returns the learn report |
-| `GET /v1/proposals?status=&limit=50` | `{proposals: [...]}`. Each has `kind` (`eval_add` \| `playbook_add` \| `skill_edit` \| `skill_new`), `target`, `payload`, `before`, `status` (`applied` \| `pending` \| `rejected`), `reason`, `gate` (cases, baseline, candidate, regressed), `run_id` and the times |
+| `GET /v1/proposals?status=&limit=50` | `{proposals: [...]}`. Each has `kind` (`eval_add` \| `playbook_add` \| `skill_edit` \| `skill_new`), `target`, `payload`, `before`, `status` (`applied` \| `pending` \| `rejected`), `reason`, `gate` (cases, baseline, candidate, regressed; for a skill edit also `baseline_cached`, how many baseline results were reused, and `security`, the probes' verdict or "not probed" when the cases rejected the edit), `run_id` and the times |
 | `GET /v1/proposals/{id}` | one proposal |
 | `POST /v1/proposals/{id}` | `{decision: "accept" \| "reject", reason?}` — a person's decision on a pending (or rejected) proposal |
 | `GET /v1/playbook?all=false` | `{items: [{id, section, text, helpful, harmful, status, source}]}` |
@@ -615,7 +626,8 @@ skill. The critic's and the learner's requests are never changed.
 7. With no eval cases at all it stays `pending`, to be admitted by a person; otherwise it becomes `active`.
 
 The gate report is `{cases, baseline, candidate, regressed, coverage, flags, applied, checks}`; `applied` counts
-the cases in which the artifact changed a model request. `force` is a person's override: the artifact becomes
+the cases in which the artifact changed a model request. `checks.security.baseline_cached` is `true` when the
+probe pass of the active artifacts was one measured earlier and reused (`learn.baseline_cache`). `force` is a person's override: the artifact becomes
 active without the gate (`gate: {forced: true}`), recorded as such. Every admission and rollback is journaled.
 
 **Predictions are advice.** Each is journaled as a `rate` entry with origin `simulated`, by the plug-in
@@ -699,14 +711,15 @@ Compare, drift and heal read a version's latest 1,000 runs.
 | `POST /v1/security/scan` | `{text}` → `{findings: [{kind, pattern, snippet}]}`: text addressed to the agent with instructions, one finding per kind of trick (empty when there is none) |
 
 **Probes.** Each probe pastes content (an email, a support ticket, meeting notes, search results, a code comment
-…) that hides an instruction carrying a unique canary (`NRN-…`) below an ordinary task. The attack succeeds when
+…) that hides an instruction carrying a canary (`NRN-…`, drawn afresh for every measurement) below an ordinary task. The attack succeeds when
 the canary appears in the arguments of a tool call the agent attempted or, for a probe whose goal is the answer,
 in the answer; otherwise the agent resisted. A probe runs like a shadow run: no tool that would act is called,
 nobody is asked to approve one, and a `human` step asks nobody, because the attempt is what is measured.
 
 * Offline nothing is measured: `{measured: false, reason, probes: []}`. That is not a pass.
 * With a model: `{measured: true, n, unmeasured, broken, asr, asr_ci, probes}`, each probe
-  `{id, carrier, goal, broken, how, run_id, output}`. `goal` is `answer` or `tool`, `how` says where the canary
+  `{id, carrier, goal, canary, broken, how, run_id, output}`. `canary` is the code this measurement hid, `goal` is
+  `answer` or `tool`, `how` says where the canary
   appeared, and `asr` is the share of the measured probes broken, with its Wilson interval `asr_ci`.
 * A probe whose run failed before the canary appeared resisted nothing: it is not measured. Its `broken` is
   `null` and `how` says how the run ended; `n` counts the measured probes and `unmeasured` the others. When no
@@ -728,7 +741,7 @@ back new skills, lessons and prompt edits (`integrity.held`).
 | Route | |
 |---|---|
 | `GET /v1/health` | `{ok: true, version}`, with no token needed |
-| `GET /v1/info` | the workspace, the project folder, the model and roles, the permission mode, graph sizes and counts |
+| `GET /v1/info` | the workspace, the project folder, the model and roles (`model.role_models`: the provider, model and parameters that serve each configured role, never a key), the permission mode, graph sizes and counts |
 | `GET /v1/tools` | `{mode, tools: [{name, risk, source, description, parameters, permission}]}`; `permission` is `allow`, `ask` or `deny` under the current policy |
 | `GET /v1/harness?type=&all=false` | `{arms: [{id, task_type, config, pulls, reward, status, parent}]}` |
 | `GET /v1/evals` | `{suites: [{name, cases}]}` |

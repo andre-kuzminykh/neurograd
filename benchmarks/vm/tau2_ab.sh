@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# τ²-bench A/B on your own machine: Neuronium against τ²'s standard agent, on the same model, customer, tasks and
+# seed. Run it from anywhere; it works in the repository it belongs to and keeps τ² and its venv in $TAU2_WORK.
+#
+#   benchmarks/vm/tau2_ab.sh setup     once: τ² at the frozen commit, a Python 3.12/3.13 venv          (free)
+#   benchmarks/vm/tau2_ab.sh check     the driver on τ² itself with scripted models, no network          (free)
+#   benchmarks/vm/tau2_ab.sh smoke     the pilot's first task, both arms                                 (cents)
+#   benchmarks/vm/tau2_ab.sh pilot     the other tasks; stops before a task that could pass $BUDGET      (≤ $BUDGET)
+#   benchmarks/vm/tau2_ab.sh report    both arms' summaries and the paired comparison
+#
+# smoke and pilot need OPENAI_API_KEY in the environment (read -rs OPENAI_API_KEY && export OPENAI_API_KEY); the
+# script never writes it anywhere. The budget counts the smoke too: both write under one label.
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+WORK="${TAU2_WORK:-$HOME/tau2-ab}"
+TAU2_URL="https://github.com/sierra-research/tau2-bench"
+TAU2_COMMIT="d92229001ad574251e4696545abcae1e74c3edaf"  # the τ² every row of this pilot runs on
+AGENT_MODEL="${AGENT_MODEL:-gpt-4.1-mini}"              # both arms' model
+CUSTOMER_MODEL="${CUSTOMER_MODEL:-gpt-5.2}"             # the leaderboard's customer, at low reasoning effort
+BUDGET="${BUDGET:-3}"                                   # dollars, both arms, customer included
+SPLIT="${SPLIT:-test}"                                  # τ²'s test split: a model may later train on its train split
+N="${N:-10}"                                            # tasks, drawn with SEED from SPLIT outside the dev set
+SEED="${SEED:-1}"
+LABEL="${LABEL:-ab-$AGENT_MODEL}"
+PY="$WORK/venv/bin/python"
+CONF="$WORK/configs"
+LOGS="$WORK/logs"
+
+need_key() {
+  if [ -z "${OPENAI_API_KEY:-}" ]; then
+    echo "OPENAI_API_KEY is not set: read -rs OPENAI_API_KEY && export OPENAI_API_KEY" >&2
+    exit 1
+  fi
+}
+
+need_setup() {
+  if [ ! -x "$PY" ]; then
+    echo "run '$0 setup' first" >&2
+    exit 1
+  fi
+}
+
+configs() {
+  mkdir -p "$CONF" "$LOGS"
+  printf '{"model": {"provider": "openai", "name": "%s", "temperature": 0}}\n' "$AGENT_MODEL" > "$CONF/model.json"
+  printf '{"llm": "%s", "llm_args": {"temperature": 0}}\n' "$AGENT_MODEL" > "$CONF/agent.json"
+  printf '{"llm": "%s", "llm_args": {"reasoning_effort": "low"}}\n' "$CUSTOMER_MODEL" > "$CONF/user.json"
+}
+
+drive() {  # the driver, with the key passed to Neuronium by name and τ²'s log in $LOGS
+  local log="$LOGS/$1.log"
+  shift
+  cd "$REPO"
+  NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY LITELLM_LOCAL_MODEL_COST_MAP=True \
+    "$PY" -m benchmarks.tau2_agent --domain airline --arm neuronium,standard --split "$SPLIT" --n "$N" \
+    --seed "$SEED" --exclude-dev \
+    --config "$CONF/model.json" --agent-config "$CONF/agent.json" --user-config "$CONF/user.json" \
+    --budget "$BUDGET" --label "$LABEL" "$@" 2>>"$log"
+  echo "τ²'s log: $log"
+}
+
+report() {
+  local summary="$REPO/benchmarks/results/pilot/tau2-airline-$LABEL.summary.json"
+  if [ ! -f "$summary" ]; then
+    echo "no summary yet: $summary" >&2
+    exit 1
+  fi
+  "$PY" - "$summary" <<'EOF'
+import json, sys
+r = json.load(open(sys.argv[1]))
+print(f"{r['pilot']}: budget ${r['budget']}, stopped: {r['stopped'] or 'no'}")
+for arm, s in r["arms"].items():
+    print(f"  {arm:9} passed {s['passed']}/{s['scored']}  cost ${s.get('cost')}  agent ${s.get('agent_cost')}"
+          f"  agent per solved task ${s.get('agent_cost_per_pass')}  calls {s['model_calls']}"
+          f"  prompt tokens {s['input_tokens']} ({s['cached_tokens']} cached)")
+    if s.get("failed_conversations"):
+        print(f"  {arm:9} {s['failed_conversations']} conversations failed (τ²'s log says why); the same command "
+              "runs them again")
+p = r.get("paired")
+if p:
+    print(f"  paired on {p['tasks']} tasks: both {p['both']}, only {p['first']} {p['only_first']}, "
+          f"only {p['second']} {p['only_second']}, neither {p['neither']}")
+EOF
+}
+
+case "${1:-}" in
+  setup)
+    PYTHON="$(command -v python3.12 || command -v python3.13 || true)"
+    if [ -z "$PYTHON" ]; then
+      echo "τ² needs Python 3.12 or 3.13 (Ubuntu 24.04: sudo apt install python3.12-venv git)" >&2
+      exit 1
+    fi
+    mkdir -p "$WORK"
+    [ -d "$WORK/tau2-bench/.git" ] || git clone --quiet "$TAU2_URL" "$WORK/tau2-bench"
+    git -C "$WORK/tau2-bench" fetch --quiet origin
+    git -C "$WORK/tau2-bench" checkout --quiet --detach "$TAU2_COMMIT"
+    [ -x "$PY" ] || "$PYTHON" -m venv "$WORK/venv"
+    "$WORK/venv/bin/pip" install --quiet --upgrade pip
+    "$WORK/venv/bin/pip" install --quiet -e "$WORK/tau2-bench"
+    echo "τ² $(git -C "$WORK/tau2-bench" rev-parse --short=12 HEAD) in $WORK/venv; next: $0 check"
+    ;;
+  check)
+    need_setup
+    mkdir -p "$LOGS"
+    cd "$REPO"
+    "$PY" -m benchmarks.tau2_offline_check 2>>"$LOGS/check.log" | grep -E '^(ok|FAIL|all|[0-9]+ checks)'
+    ;;
+  smoke)
+    need_setup; need_key; configs
+    drive smoke --limit 1
+    report
+    echo "a full pilot costs about $N times the smoke's cost above; the budget stops it at \$$BUDGET. next: $0 pilot"
+    ;;
+  pilot)
+    need_setup; need_key; configs
+    drive pilot
+    report
+    ;;
+  report)
+    need_setup
+    report
+    ;;
+  *)
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac

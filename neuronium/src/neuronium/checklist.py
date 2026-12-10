@@ -27,6 +27,7 @@ anything (in-context reward hacking, arXiv:2402.06627), so eval checks stay held
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Iterable
 
@@ -64,12 +65,14 @@ class Item:
             for prefix, flag in (("must:", True), ("want:", False), ("should:", False)):
                 if text.lower().startswith(prefix):
                     text, must = text[len(prefix):].strip(), flag
-            return cls(f"i{i}", text, must, None, source)
+            return cls(f"i{i}", text, must, length_rule(text), source)
         if isinstance(x, dict):
             check = x.get("check")
             if check is None and x.get("type") in RULES:  # an eval case's check given directly
                 check = {k: v for k, v in x.items() if k not in ("text", "must", "id", "source")}
             text = str(x.get("text") or (_describe(check) if check else "")).strip()
+            if check is None:
+                check = length_rule(text)
             return cls(str(x.get("id") or f"i{i}"), text, bool(x.get("must", True)),
                        dict(check) if isinstance(check, dict) else None, str(x.get("source") or source))
         raise ValueError(f"a checklist item is text or an object, not {type(x).__name__}")
@@ -110,6 +113,30 @@ class Checklist:
                 it.id += "'"
             seen.add(it.id)
         return cls([i for i in items if i.text], key=key)
+
+
+_SUBJECT = r"(?:(?:the\s+)?(?:result|answer|text|output|reply|response|summary)\s+(?:is\s+|must\s+be\s+|should\s+be\s+)?" \
+           r"|(?:ответ|результат|текст)\s+(?:должен\s+быть\s+)?)?"
+_LIMITS = [  # (pattern of what comes before the number, the rule, how the number maps to its value)
+    (r"(?:at\s+most|no\s+more\s+than|not\s+more\s+than|up\s+to|max(?:imum)?|≤|<=|не\s+длиннее|не\s+более|"
+     r"не\s+больше|максимум|до)", "max_len", 0),
+    (r"(?:under|less\s+than|fewer\s+than|shorter\s+than|<|короче|меньше)", "max_len", -1),
+    (r"(?:at\s+least|no\s+fewer\s+than|no\s+less\s+than|min(?:imum)?|≥|>=|не\s+короче|не\s+менее|не\s+меньше|"
+     r"минимум|хотя\s+бы)", "min_len", 0),
+]
+_UNIT = r"(?:characters?|chars?|symbols?|символ\w*|знак\w*)"
+
+
+def length_rule(text: str) -> dict[str, Any] | None:
+    """The rule for an item that only limits the length in characters ("at most 400 characters", "не длиннее
+    300 символов"): the code counts them, a judge would guess. Anything more in the item, or a count of words,
+    is left to the judge."""
+    t = " ".join(text.lower().split()).rstrip(".!")
+    for before, rule, shift in _LIMITS:
+        m = re.fullmatch(_SUBJECT + before + r"\s*(\d[\d\s,]*)\s*" + _UNIT + r"(?:\s+(?:long|in\s+length))?", t)
+        if m:
+            return {"type": rule, "value": int(re.sub(r"[\s,]", "", m.group(1))) + shift}
+    return None
 
 
 def _describe(check: dict[str, Any] | None) -> str:

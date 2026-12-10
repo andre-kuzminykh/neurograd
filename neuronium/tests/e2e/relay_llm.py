@@ -72,8 +72,8 @@ def write(path: Path, text: str) -> None:
     tmp.replace(path)  # atomic: the other side never reads half a file
 
 
-def render(req: dict[str, Any]) -> str:
-    """The request as the model sees it, plus how to reply."""
+def render(req: dict[str, Any], folder: Path | str = "Q") -> str:
+    """The request as the model sees it, plus how to reply (to the queue ``folder``)."""
     wants_json = req["json"] or req["purpose"] in JSON_PURPOSES
     out = [f"=== request {req['id']} · {req['api']} · model label {req['model']!r} · "
            f"purpose (guessed from the prompt): {req['purpose']}" + (" · reply with ONE JSON object only"
@@ -88,12 +88,20 @@ def render(req: dict[str, Any]) -> str:
         out += [head, t.get("text") or ""]
     if req["tools"]:
         out.append("--- tools you may call (answer with --call NAME 'JSON-ARGS', repeatable; text optional) ---")
-        for spec in req["tools"]:
+        for spec in req["tools"]:  # the whole schema, as a model is sent it: fields, allowed values, required
             params = (spec.get("parameters") or {}).get("properties") or {}
             args = ", ".join(f"{k}: {(v or {}).get('type', 'any')}" for k, v in params.items())
             out.append(f"- {spec['name']}({args}) — {spec.get('description', '')}")
-    out.append(f"=== answer: python tests/e2e/relay_llm.py answer Q {req['id']} <<'EOF' ... EOF ===")
+            if _nested(spec.get("parameters") or {}):
+                out.append("  parameters: " + json.dumps(spec["parameters"], ensure_ascii=False))
+    out.append(f"=== answer: python tests/e2e/relay_llm.py answer {folder} {req['id']} <<'EOF' ... EOF ===")
     return "\n".join(out)
+
+
+def _nested(schema: dict[str, Any]) -> bool:
+    """Whether a parameter schema says more than its top-level names and types (descriptions, items, enums)."""
+    props = (schema.get("properties") or {}).values()
+    return any(set(v or {}) - {"type"} for v in props) or bool(schema.get("required"))
 
 
 def pending(folder: Path) -> list[dict[str, Any]]:
@@ -109,6 +117,23 @@ def finished_jobs(folder: Path) -> list[str]:
     jobs = folder / "jobs"
     return sorted(p.stem for p in jobs.glob("*.exit") if not (jobs / f"{p.stem}.reported").exists()) \
         if jobs.exists() else []
+
+
+def reported_jobs(folder: Path) -> list[str]:
+    jobs = folder / "jobs"
+    return sorted(p.stem for p in jobs.glob("*.reported")) if jobs.exists() else []
+
+
+def job_report(folder: Path, name: str, lines: int, again: bool = False) -> str:
+    """A finished job's exit code and the end of its output. Shown again on every later ``next`` once nothing is
+    left to answer: an answerer that cut the first report short (``| head``) lost the result with it, and every
+    later ``next`` said only "no request yet" (business benchmarks' pilots)."""
+    jobs = folder / "jobs"
+    code = (jobs / f"{name}.exit").read_text(encoding="utf-8").strip()
+    log = (jobs / f"{name}.log").read_text(encoding="utf-8", errors="replace")
+    tail = "\n".join(log.splitlines()[-lines:])
+    return (f"=== job {name} finished{' earlier' if again else ''}: exit {code} · last {lines} line(s) of its "
+            f"output ===\n{tail}")
 
 
 def running_jobs(folder: Path) -> list[str]:
@@ -155,25 +180,39 @@ def cmd_next(a: argparse.Namespace) -> int:
     while True:
         waiting = pending(folder)
         if waiting:
-            print(render(waiting[0]))
+            print(render(waiting[0], folder))
             if len(waiting) > 1:
                 print(f"({len(waiting) - 1} more request(s) waiting after this one)")
             return 0
         done = finished_jobs(folder)
         if done:
-            jobs = folder / "jobs"
             for name in done:
-                code = (jobs / f"{name}.exit").read_text(encoding="utf-8").strip()
-                log = (jobs / f"{name}.log").read_text(encoding="utf-8", errors="replace")
-                tail = "\n".join(log.splitlines()[-a.lines:])
-                print(f"=== job {name} finished: exit {code} · last {a.lines} line(s) of its output ===\n{tail}")
-                (jobs / f"{name}.reported").write_text("", encoding="utf-8")
+                print(job_report(folder, name, a.lines))
+                (folder / "jobs" / f"{name}.reported").write_text("", encoding="utf-8")
+            return 0
+        if not running_jobs(folder) and reported_jobs(folder):  # all over: say so again, the result with it
+            for name in reported_jobs(folder):
+                print(job_report(folder, name, a.lines, again=True))
             return 0
         if time.monotonic() > deadline:
             running = running_jobs(folder)
             print(f"no request yet; running job(s): {', '.join(running) or 'none'} — run next again")
             return 0
         time.sleep(0.3)
+
+
+def piped_text(optional: bool) -> str:
+    """stdin's text. With tool calls the text is optional: it is read only when stdin has something to read
+    within a second (a here-document, a pipe, /dev/null), so an answer of calls alone, run from a shell whose
+    stdin stays open, does not wait for ever (it did, in the business benchmarks' pilots)."""
+    if not optional:
+        return sys.stdin.read()
+    if sys.stdin.isatty():
+        return ""
+    import select
+
+    ready, _, _ = select.select([sys.stdin], [], [], 1.0)
+    return sys.stdin.read() if ready else ""
 
 
 def cmd_answer(a: argparse.Namespace) -> int:
@@ -188,7 +227,7 @@ def cmd_answer(a: argparse.Namespace) -> int:
         except json.JSONDecodeError as exc:
             print(f"--call {name}: arguments are not JSON ({exc})", file=sys.stderr)
             return 2
-    text = "" if (calls and sys.stdin.isatty()) else sys.stdin.read()
+    text = piped_text(bool(calls))
     write(folder / f"{a.id}.answer.json", json.dumps({"text": text.strip("\n"), "tool_calls": calls,
                                                      "answered": time.time()}, ensure_ascii=False, indent=1))
     print(f"answered {a.id}")

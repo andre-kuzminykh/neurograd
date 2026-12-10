@@ -14,8 +14,9 @@ Retrieval (after Graph RAG-Tool Fusion, arXiv:2502.07223; Agent-as-a-Graph, arXi
 arXiv:2508.05152; SkillDAG, arXiv:2606.03056):
 
 1. **seeds** — three rankers: BM25 over the skill's name, description, doc, the tasks it solved and its
-   acceptance criteria; the instruction-aware fit the selector gates on; dense similarity when an embedding
-   model is configured. They are fused by reciprocal rank (RRF, k = 60), so no ranker's scale dominates.
+   acceptance criteria; how well the tasks it already solved fit this one, by instruction as the selector
+   matches them (a skill that has solved none gets no vote here); dense similarity when an embedding model is
+   configured. They are fused by reciprocal rank (RRF, k = 60), so no ranker's scale dominates.
 2. **expand** — personalized PageRank from the seeds over uses / requires / co_used: what a method needs and
    what usually goes with it surfaces even when its words do not match the task.
 3. **bundle** — the planner sees the best skills that fit a token budget, each with its inputs, its output and
@@ -39,7 +40,7 @@ from typing import TYPE_CHECKING, Any, Iterable
 from .. import prompts
 from ..stats import wilson
 from ..store import loads
-from ..util import clip, estimate_tokens, stems
+from ..util import BM25Index, clip, estimate_tokens, stems
 from .ir import SkillGraph
 from .library import Skill
 
@@ -77,27 +78,6 @@ def io_of(skill: Skill) -> dict[str, Any]:
     for name in skill.skill_graph().needs():
         inputs.setdefault(name, "text")
     return {"inputs": inputs, "output": str(declared.get("output") or "text")}
-
-
-def bm25(query: list[str], docs: list[list[str]], k1: float = 1.2, b: float = 0.75) -> list[float]:
-    """Okapi BM25 of each document for the query terms."""
-    n = len(docs)
-    if not n or not query:
-        return [0.0] * n
-    avgdl = sum(len(d) for d in docs) / n or 1.0
-    df = Counter(t for d in docs for t in set(d))
-    tfs = [Counter(d) for d in docs]
-    out = []
-    for d, tf in zip(docs, tfs):
-        score = 0.0
-        for t in set(query):
-            f = tf.get(t, 0)
-            if not f:
-                continue
-            idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
-            score += idf * f * (k1 + 1) / (f + k1 * (1 - b + b * len(d) / avgdl))
-        out.append(score)
-    return out
 
 
 def rrf(rankings: Iterable[list[float]], k: int = RRF_K) -> tuple[list[float], list[list[int]]]:
@@ -149,6 +129,7 @@ class SkillRAG:
     def __init__(self, engine: "Engine") -> None:
         self.engine = engine
         self._co: tuple[int, dict[tuple[str, str], int]] | None = None
+        self._lex: tuple[list[str], BM25Index] | None = None  # the BM25 seed's index, for the texts it was built on
 
     # -- the graph --------------------------------------------------------------------------------------------
     def co_use(self) -> dict[tuple[str, str], int]:
@@ -209,15 +190,13 @@ class SkillRAG:
         cands = [s for s in lib.list() if s.status != "retired" and s.name not in skip]
         if not cands:
             return []
-        rel = lib.relevances(task, cands)
-        docs = [stems(" ".join([s.name.replace("-", " ")] * 2 + [s.description] * 2 + [clip(s.doc, 600)]
-                               + list(s.stats.get("examples") or [])
-                               + [str(a.get("text") if isinstance(a, dict) else a)
-                                  for a in s.stats.get("acceptance") or []]))
-                for s in cands]
-        lexical = bm25(stems(task), docs)
-        rankers = [lexical, [r[0] for r in rel]]
-        names = ["bm25", "fit"]
+        rel, solved = lib.fits(task, cands)
+        lexical = self._index(cands).scores(stems(task))
+        # the second seed is the tasks a skill already solved, matched by instruction as the selector matches them.
+        # It once ranked every skill by word overlap with its own text: a weaker copy of BM25 that pulled the fused
+        # ranking below BM25's alone (ToolRet, benchmarks/skills.py) wherever skills had solved nothing yet
+        rankers = [lexical, solved]
+        names = ["bm25", "solved"]
         if any(r[2] is not None for r in rel):
             rankers.append([r[2] or 0.0 for r in rel])
             names.append("dense")
@@ -253,6 +232,19 @@ class SkillRAG:
                                      "graph")
         ranked = sorted(hits.values(), key=lambda h: (-h.score, h.skill.name))
         return ranked[:k]
+
+    def _index(self, cands: list[Skill]) -> BM25Index:
+        """The BM25 seed's index over each skill's name, description, doc, solved tasks and acceptance criteria,
+        rebuilt only when one of those texts changed: counting every skill's words on every query made a search
+        of 3,800 skills take half a second."""
+        texts = [" ".join([s.name.replace("-", " ")] * 2 + [s.description] * 2 + [clip(s.doc, 600)]
+                          + list(s.stats.get("examples") or [])
+                          + [str(a.get("text") if isinstance(a, dict) else a) for a in s.stats.get("acceptance") or []])
+                 for s in cands]
+        built = self._lex
+        if built is None or built[0] != texts:
+            built = self._lex = (texts, BM25Index([stems(t) for t in texts]))
+        return built[1]
 
     def _via(self, name: str, seeds: set[str]) -> str:
         """How a graph-only hit hangs on the seeds, in words ("used by x", "goes with y")."""

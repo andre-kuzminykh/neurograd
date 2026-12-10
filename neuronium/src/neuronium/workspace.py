@@ -32,9 +32,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "harness": {
         "engine": "auto", "strategy": "cot", "k": 3, "verify": True, "max_depth": 1, "max_ops": 12,
         "max_total_ops": 60, "max_llm_calls": 80, "max_seconds": 900, "max_replans": 1,
-        "max_edits": 3, "max_turns": 12, "parallel": 4, "tool_top_k": 12, "use_memory": True,
-        "use_cases": True, "use_playbook": True, "skill_threshold": 0.55, "context_tokens": 24000,
+        "max_edits": 3, "max_turns": 0, "parallel": 4, "tool_top_k": 12, "tool_show_all": 24,
+        "use_memory": True, "use_cases": True, "use_playbook": True, "skill_threshold": 0.55, "context_tokens": 24000,
         "max_foreach": 20, "refine": True,
+        # a task longer than one plan is planned in parts of at most max_ops steps, max_windows parts at most
+        # (the budget above still caps the whole run); an answer cut off at the output limit is continued
+        # max_continues times (text) or asked once more with twice the limit, up to max_tokens_cap (JSON);
+        # a value one step reads whole is shortened to input_chars characters, head and tail kept (0: never);
+        # the tool loop has no turn cap unless max_turns sets one: the budget above stops it, with room to answer
+        "max_windows": 10, "max_continues": 2, "max_tokens_cap": 8192, "input_chars": 48000,
+        # a task that needs no tools is answered in one call (the responder hands it to the planner otherwise)
+        "fast_path": True,
         # acceptance checklists: "given" uses the caller's and the skill's; "auto" also has a model write one
         "checklist": "given", "improve_target": 1.0, "improve_max_iter": 3, "improve_patience": 1,
         # the skill graph: tokens of skills shown to the planner; a model judges the uncertain band if enabled
@@ -42,7 +50,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "ingest": {"extract": "auto", "chunk_chars": 1200, "overlap": 150, "max_llm_chunks": 200,
                "max_file_bytes": 5_000_000},
-    "memory": {"episodes": True, "rag_types": ["chunk", "note"]},
+    # links: retrieval follows names — the documents the question and the best passages name by title
+    "memory": {"episodes": True, "rag_types": ["chunk", "note"], "links": True, "link_seeds": 5},
     "trace": {"full": True, "max_chars": 20000},
     "permissions": {"mode": "ask", "allow": [], "deny": []},
     "mcp_servers": {},
@@ -51,7 +60,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
               "promote_by": "count", "promote_target": 0.6, "holdout": 0.0, "noise_runs": 0, "window": 0,
               "cost_weight": 0.0,
               "auto_skills": True, "max_prompt_rules": 8, "tolerance": 0.0, "on_feedback": "auto",
-              "crystallize_min_score": 0.7, "max_gradients": 8, "explore": True},
+              "crystallize_min_score": 0.7, "max_gradients": 8, "explore": True, "lesson_min_relevance": 0.15,
+              # a version's results on the gate's cases, reused by its later edits while nothing they depend on
+              # changes (graph, docs, models, harness, plug-ins, engine), for this many hours
+              "baseline_cache": True, "baseline_cache_hours": 24},
     "server": {"host": "127.0.0.1", "port": 8765, "token_env": "NEURONIUM_API_TOKEN",
                "approval_timeout": 300},
     # who decides in this workspace: opaque ids only (never a name or an e-mail address)

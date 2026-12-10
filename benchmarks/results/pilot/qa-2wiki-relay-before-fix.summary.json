@@ -1,0 +1,66 @@
+{
+ "pilot": "qa-2wiki-relay-before-fix",
+ "environment": {
+  "neuronium": "0.2.0",
+  "commit": "d31d5c0+dirty",
+  "python": "3.13.18",
+  "machine": "Linux x86_64",
+  "cpus": 4,
+  "date": "2026-12-09",
+  "passed_env": []
+ },
+ "set": "2wiki",
+ "label": "relay-before-fix",
+ "n": 10,
+ "seed": 0,
+ "em": {
+  "mean": 0.0,
+  "lo": 0.0,
+  "hi": 0.0,
+  "n": 10
+ },
+ "f1": {
+  "mean": 0.0662,
+  "lo": 0.0182,
+  "hi": 0.1292,
+  "n": 10
+ },
+ "contains": {
+  "mean": 0.6,
+  "lo": 0.3,
+  "hi": 0.9,
+  "n": 10
+ },
+ "correct": {
+  "mean": 0.5,
+  "lo": 0.2,
+  "hi": 0.8,
+  "n": 10
+ },
+ "evidence_recall": {
+  "mean": 0.8,
+  "lo": 0.65,
+  "hi": 0.95,
+  "n": 10
+ },
+ "not_found": 5,
+ "calls_per_question": {
+  "mean": 3.6,
+  "lo": 3.1,
+  "hi": 4.1,
+  "n": 10
+ },
+ "repeated_calls_per_question": {
+  "mean": 0.4,
+  "lo": 0.0,
+  "hi": 1.0,
+  "n": 10
+ },
+ "prompt_chars_per_question": {
+  "mean": 14638.0,
+  "lo": 10571.3,
+  "hi": 19830.3,
+  "n": 10
+ },
+ "note": "before the ask-loop fix; 'repeated' recounted from the relay's request log (prompts the judge had already been sent for the same question) and 'found' from each reply's text (said_not_found), as the fixed engine reports them"
+}

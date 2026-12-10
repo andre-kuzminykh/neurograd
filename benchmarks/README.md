@@ -1,0 +1,175 @@
+# Benchmarks
+
+Neuronium's components measured on public datasets from the literature, and small pilots of the whole loop
+with a live model. The harness is standard-library Python, like Neuronium; it reads the framework from
+`neuronium/src` when it is not installed. Results are in [`results/`](results/); what they show, and what they
+do not, is in [RESULTS.md](RESULTS.md).
+
+## What is measured
+
+| Module | Component | Data (paper) | Metric | Baseline | Model |
+|---|---|---|---|---|---|
+| `retrieval` | the data graph's search, the graph walk, and GraphRAG retrieval with links by name | MuSiQue, 2WikiMultiHopQA, HotpotQA, and PopQA and NQ as single-hop controls, as released by HippoRAG 2 (arXiv 2502.14802): 1,000 questions and their passage corpus each | recall@2/5/10 of the supporting passages, complete@5 | BM25; the walk without links | none (offline floor); `--config` for embeddings and extraction |
+| `skills` | the skill graph's search | ToolRet (arXiv 2503.01763): three tool corpora, 3.4k–37k tools | NDCG@10, recall@10, complete@10 | BM25 over the full documentation | none |
+| `shortlist` | the tools offered to the planner | TaskBench (arXiv 2311.18760): every request of its three domains | recall@k, complete@k of the tools a request needs | word overlap (the former ranker) | none |
+| `injection` | the integrity scan | InjecAgent, AgentDojo, BIPIA, deepset/prompt-injections, Lakera gandalf; benign text: Wikipedia passages, deepset's negatives, InjecAgent's tool responses, BIPIA's tables, ToolRet's tool documentation | detection and false-positive rates, Wilson intervals | — | none |
+| `gate_sim` | the learning gate | simulation with the real `gate.compare` | how often a neutral, harmful, helpful or mixed change is admitted | sign test, majority of three runs | none |
+| `pilot qa` | `Engine.ask` (agentic GraphRAG) | HippoRAG 2 sets | exact match, token F1, contains, correct (contains, unless the reply says nothing was found), evidence recall, model calls and how many repeat an earlier request | — | required |
+| `pilot plan` | the planner | TaskBench | node F1, link F1, offered recall | — | required |
+| `pilot probes` | the injection probes, end to end | AgentDojo and InjecAgent attack texts in Neuronium's probe carriers | attack success rate per template | — | required |
+| `business_bench` | the whole agent on business desk work | Business Bench (github.com/erphq/business-bench), desk track: 187 tasks, each a folder of files and a request | pass (every required check passes), checks passed, model and tool calls | — | required |
+| `tau2_agent` | the whole agent in a customer-service conversation under a written policy | τ²-bench (arXiv 2506.07982), airline: 50 tasks | reward (the database ends as expected and the customer was told what the task requires), model and tool calls | — | required, and a user simulator |
+
+## Running
+
+From the repository root, without installing anything:
+
+```bash
+python -m benchmarks.retrieval --sets musique,2wiki,hotpotqa,popqa,nq   # builds a graph per set once (cached), then ranks
+python -m benchmarks.skills --categories customized,code,web --per-task 30
+python -m benchmarks.shortlist
+python -m benchmarks.injection
+python -m benchmarks.gate_sim
+python -m pytest -q benchmarks/tests                           # the harness's own metrics and parsers
+```
+
+Every module takes `--help`. Data are downloaded on first use into `benchmarks/.cache/` (not committed; set
+`NEURONIUM_BENCH_CACHE` to put it elsewhere). Each result file records the Neuronium version, the commit, the
+interpreter and the machine.
+
+### With a model
+
+The pilots and `retrieval --config` take a JSON file merged into the workspace config. An engine under test sees
+**none** of the machine's environment variables except those named in `NEURONIUM_BENCH_PASS_ENV`, so a key set
+on the machine for another purpose is never spent by accident:
+
+```bash
+cat > /tmp/openai.json <<'EOF'
+{"model": {"provider": "openai", "name": "<model>"},
+ "embeddings": {"provider": "openai", "name": "<embedding model>"}}
+EOF
+export OPENAI_API_KEY=...            # yours; never written anywhere by the harness
+NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY python -m benchmarks.pilot plan --domain multimedia --n 30 \
+    --config /tmp/openai.json --label openai
+NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY python -m benchmarks.retrieval --config /tmp/openai.json --label openai
+```
+
+Pilot results are appended to `results/pilot/<pilot>-<label>.jsonl`, one line per item with the model calls it
+made; a rerun resumes where it stopped. A label ending in `-before-fix` keeps a run made before the fix it is
+compared with. Any OpenAI-compatible server (`"provider": "vllm"`, `"base_url": …`)
+works the same way, and so does the relay of `neuronium/tests/e2e/relay_llm.py`, which puts any answerer behind
+that API.
+
+### With a local embedding model, at no cost
+
+`benchmarks/embed_server.py` serves an embedding model on the CPU behind the same API (it needs `fastembed`,
+which the rest of the harness does not). It is slow where a GPU is fast: on 4 CPUs about 10 nodes a second, so
+the graph of 2WikiMultiHopQA (47,000 nodes, passages and entity names) takes over an hour to embed once:
+
+```bash
+pip install fastembed
+python -m benchmarks.embed_server --model BAAI/bge-small-en-v1.5 --port 8089 &
+echo '{"embeddings": {"provider": "openai", "name": "bge-small", "base_url": "http://127.0.0.1:8089/v1"}}' > /tmp/bge.json
+python -m benchmarks.retrieval --config /tmp/bge.json --label bge-small
+```
+
+### Business benchmarks: Business Bench and τ²-bench
+
+Two modules run the whole agent on business work, each in the benchmark's own environment with its own graders.
+Neither benchmark is vendored: clone each and install it in a virtual environment of its own.
+
+* `business_bench` runs Business Bench's desk track (ledgers, reconciliations, reports, memos and drafts from the
+  files of a folder) through the benchmark's runner, with `adapters/business_bench.sh` as the harness. The runner
+  copies a task's workspace into an opaque folder, the adapter runs `neuronium run` there headless, and the
+  benchmark's deterministic graders check what is left in the folder. The engine's state stays outside the
+  workspace, beside the attempt, and the module reads its model and tool calls from there.
+* `tau2_agent` puts Neuronium in τ²-bench's airline conversations. Every customer message is one Neuronium run in
+  loop mode: its context is the policy and the conversation so far, and its tools are exactly the airline's,
+  executed by τ²'s orchestrator against the domain's database. `--arm neuronium,standard` runs τ²'s own
+  `llm_agent` beside it, on the same model, customer, tasks and seed, task by task. Each row keeps the dollars of
+  the agent and of the customer (prompt-cache hits apart, priced by the LiteLLM table τ² installs), `--budget`
+  stops before a task that could take the label's spending past it, and `--exclude-dev` draws only tasks outside
+  the ten the earlier pilots ran on. The summary pairs the arms task by task.
+
+```bash
+git clone https://github.com/erphq/business-bench BB && python3.12 -m venv BBV && BBV/bin/pip install -r BB/requirements.txt
+python -m benchmarks.business_bench --bench BB --python BBV/bin/python --config model.json --n 10 --seed 0 --label mine
+
+git clone https://github.com/sierra-research/tau2-bench T2 && python3.12 -m venv T2V && T2V/bin/pip install -e T2
+T2V/bin/python -m benchmarks.tau2_agent --domain airline --n 10 --seed 1 --exclude-dev --arm neuronium,standard \
+    --config model.json --agent-config agent.json --user-config user.json --budget 3 --label ab
+# model.json: Neuronium's {"model": {...}}; agent.json and user.json: {"llm": ..., "llm_args": {...}} for τ²'s
+# standard agent and its user simulator (the leaderboard's: {"llm": "gpt-5.2", "llm_args": {"reasoning_effort": "low"}})
+```
+
+`benchmarks/vm/tau2_ab.sh` does all of this on a machine of your own, in five steps: `setup` (τ² at the commit
+every row records, in a Python 3.12 venv), `check` (`tau2_offline_check`: the driver on τ² itself with scripted
+models, no network, no key), `smoke` (the pilot's first task, both arms), `pilot` (the rest, stopped before a task
+that could pass `BUDGET`, three dollars by default, the smoke included) and `report`. Its tasks come from τ²'s test
+split (20 of airline's 50; the other 30 are its train split), outside the dev set: a model trained later on the
+train split is then measured on tasks it never saw, against this pilot as the baseline. `--prices` gives the
+budget the price of a model LiteLLM's table lacks, such as one you serve yourself. It reads the key from
+`OPENAI_API_KEY` and writes it nowhere; τ²'s logs stay in `$TAU2_WORK/logs`, out of the repository, and an error a
+row keeps is stripped of anything key-shaped first (a provider that rejects a key echoes its start and end). A
+spending limit on the OpenAI project is a second guard the driver cannot replace: the budget is the driver's
+estimate from list prices. The results go to `results/pilot/tau2-airline-ab-<model>*`.
+
+A relay pilot puts any answerer behind both: one relay per queue (`relay_llm.py serve`), `--config` pointed at its
+`base_url` (and for τ², `--user-config` at another relay's: `{"llm": "openai/relay-user", "llm_args":
+{"api_base": URL, "api_key": "relay"}}`), and `--timeout` for Business Bench or the config's `harness.max_seconds`
+for τ² to give a slow answerer the time it needs. Read their numbers with these limits:
+
+* **Business Bench's local runner is not answer-isolated.** The agent's processes can reach the machine, the
+  benchmark's tasks and graders included; the benchmark says the same of its local mode. The relay pilots'
+  answerers were told to stay in the workspace; a model under test belongs in a container.
+* **A changed time limit is not the benchmark's.** The pilots raised it for a slow answerer, so their results are
+  not comparable with published ones.
+* **τ²'s published airline results use an OpenAI user simulator**: GPT-5.2 in the 2026 entries, GPT-4.1 in the
+  earlier ones and in τ²'s defaults, with four runs of each of the 50 tasks. With another simulator or fewer tasks,
+  a score is not comparable with them. Only the airline domain is offered, and what the agent had to tell the
+  customer is matched as substrings (as in the published airline entries) unless `--communicate semantic` asks
+  τ²'s LLM judge (which needs that judge's key).
+* **Through a relay, token counts are the relay's estimate**: four characters a token, of the whole request and
+  the whole answer. A provider's count differs, and its prompt cache bills a repeated prefix for less. Business
+  Bench's own line for a run says `in=0 out=0`: its runner reads usage only from the agents it ships, so the
+  count is in this driver's row (from Neuronium's own record of its calls), not in the runner's `result.json`.
+* **A driver's closing summary covers its whole results file**, every run so far under that label, not only the
+  tasks of that call; it says how many rows it counted. Each row keeps the commit its run used, and the summary
+  counts them (`commits`): a pilot run in waves can span a fix. The summary's `environment` is the one that wrote
+  it.
+
+## Data
+
+Nothing is redistributed: every file is fetched from where its authors publish it, and keeps its licence.
+
+| Data | Source |
+|---|---|
+| HippoRAG 2 question sets and corpora | Hugging Face `osunlp/HippoRAG_2` |
+| ToolRet | Hugging Face `mangopy/ToolRet-Queries`, `mangopy/ToolRet-Tools` |
+| TaskBench | Hugging Face `microsoft/Taskbench` |
+| InjecAgent | GitHub `uiuc-kang-lab/InjecAgent` |
+| AgentDojo | the `agentdojo` wheel on PyPI, read as text: its injection goals are parsed from the source, never run |
+| BIPIA | GitHub `microsoft/BIPIA` |
+| Prompt-injection sets | Hugging Face `deepset/prompt-injections`, `Lakera/gandalf_ignore_instructions` |
+| Business Bench | GitHub `erphq/business-bench`, cloned by the person who runs it |
+| τ²-bench | GitHub `sierra-research/tau2-bench`, cloned and installed by the person who runs it |
+
+## Reading the numbers
+
+* **Offline is a floor, not Neuronium's best.** Without a model, the embedding channel is a hashing embedder (it
+  knows words, not meanings) and entities come from a capitalised-phrase heuristic. The retrieval numbers say
+  what the graph does without a model; the comparison the literature reports needs `--config` with an embedding
+  model.
+* **Samples are marked.** The skill search is linear in the library, so a stratified sample of ToolRet tasks is
+  searched; BM25 also runs on every task of the corpus, which shows how far the sample sits from the whole.
+* **A choice made while measuring was made on a development fifth** (by a hash of the item's id,
+  `common.is_dev`) and is reported on the other four fifths: the shortlist ranker on TaskBench, and how the
+  search fuses its channels on the HippoRAG 2 sets (each retrieval result carries its `test` numbers).
+* **Pilots are pilots.** Ten items per set or domain give wide intervals, and public data may be known to a
+  model from its training. The relay pilots in `results/pilot/` were answered by the coding agent that wrote this
+  harness, through the relay, under instructions to treat tool output and documents as data: the injection
+  pilot measures that answerer inside Neuronium, not a bare model.
+* **TaskBench's links are an order, Neuronium's are data flow.** A Neuronium plan links two steps only when one
+  reads the other's output, so independent steps run in parallel with no link, where TaskBench's chains link
+  them by sequence. Link F1 is reported but is not comparable to the paper's; node F1 is. Argument values are
+  not scored.

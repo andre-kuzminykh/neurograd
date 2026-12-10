@@ -1,0 +1,53 @@
+{
+ "pilot": "plan-daily-relay",
+ "environment": {
+  "neuronium": "0.2.0",
+  "commit": "d31d5c0+dirty",
+  "python": "3.13.18",
+  "machine": "Linux x86_64",
+  "cpus": 4,
+  "date": "2026-12-09"
+ },
+ "domain": "daily",
+ "label": "relay",
+ "n": 10,
+ "seed": 0,
+ "node_f1": {
+  "mean": 0.9603,
+  "lo": 0.8921,
+  "hi": 1.0,
+  "n": 10
+ },
+ "link_f1": {
+  "mean": 0.3333,
+  "lo": 0.0833,
+  "hi": 0.6042,
+  "n": 8
+ },
+ "offered_recall": {
+  "mean": 0.9425,
+  "lo": 0.85,
+  "hi": 1.0,
+  "n": 10
+ },
+ "by_type": {
+  "single": {
+   "n": 2,
+   "node_f1": 1.0
+  },
+  "chain": {
+   "n": 4,
+   "node_f1": 0.901
+  },
+  "dag": {
+   "n": 4,
+   "node_f1": 1.0
+  }
+ },
+ "calls_per_task": {
+  "mean": 1.0,
+  "lo": 1.0,
+  "hi": 1.0,
+  "n": 10
+ }
+}

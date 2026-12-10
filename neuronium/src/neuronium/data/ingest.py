@@ -247,7 +247,9 @@ class Ingestor:
             if not text.strip():
                 report["skipped"].append(f"{rel}: empty")
                 continue
-            res = self.ingest_text(text, source=rel, title=file.name, ctx=ctx)
+            # embedded once, below: a pass per file looks for missing vectors across the whole graph each time,
+            # which made ingesting a folder quadratic in its size
+            res = self.ingest_text(text, source=rel, title=file.name, ctx=ctx, embed=False)
             if res["unchanged"]:
                 report["unchanged"] += 1
             else:
@@ -260,8 +262,10 @@ class Ingestor:
         self.graph.flush()
         return report
 
-    def ingest_text(self, text: str, *, source: str, title: str | None = None, ctx: "Ctx | None" = None
-                    ) -> dict[str, Any]:
+    def ingest_text(self, text: str, *, source: str, title: str | None = None, ctx: "Ctx | None" = None,
+                    embed: bool = True) -> dict[str, Any]:
+        """One text as a document, its chunks and the entities they mention. ``embed=False`` leaves the new nodes
+        without vectors, for a caller that ingests many texts and embeds once at the end (``ingest_path``)."""
         digest = short_hash(text, 24)
         doc_key = f"doc:{source}"
         old = self.graph.by_key(doc_key)
@@ -283,7 +287,8 @@ class Ingestor:
                 self.graph.link(prev, cid, "next")
             prev = cid
             entity_ids |= self.link_entities(cid, chunk, ctx)
-        self.graph.embed_missing()
+        if embed:
+            self.graph.embed_missing()
         self.graph.flush()
         return {"doc": doc, "chunks": len(chunks), "entities": len(entity_ids), "unchanged": False}
 

@@ -1,0 +1,66 @@
+{
+ "pilot": "qa-musique-relay-before-fix",
+ "environment": {
+  "neuronium": "0.2.0",
+  "commit": "d31d5c0+dirty",
+  "python": "3.13.18",
+  "machine": "Linux x86_64",
+  "cpus": 4,
+  "date": "2026-12-09",
+  "passed_env": []
+ },
+ "set": "musique",
+ "label": "relay-before-fix",
+ "n": 10,
+ "seed": 0,
+ "em": {
+  "mean": 0.0,
+  "lo": 0.0,
+  "hi": 0.0,
+  "n": 10
+ },
+ "f1": {
+  "mean": 0.0632,
+  "lo": 0.0437,
+  "hi": 0.0852,
+  "n": 10
+ },
+ "contains": {
+  "mean": 0.8,
+  "lo": 0.5,
+  "hi": 1.0,
+  "n": 10
+ },
+ "correct": {
+  "mean": 0.6,
+  "lo": 0.3,
+  "hi": 0.9,
+  "n": 10
+ },
+ "evidence_recall": {
+  "mean": 0.7583,
+  "lo": 0.5917,
+  "hi": 0.925,
+  "n": 10
+ },
+ "not_found": 4,
+ "calls_per_question": {
+  "mean": 4.4,
+  "lo": 3.8,
+  "hi": 4.8,
+  "n": 10
+ },
+ "repeated_calls_per_question": {
+  "mean": 1.4,
+  "lo": 0.8,
+  "hi": 1.8,
+  "n": 10
+ },
+ "prompt_chars_per_question": {
+  "mean": 20977.5,
+  "lo": 16131.8,
+  "hi": 24983.8,
+  "n": 10
+ },
+ "note": "before the ask-loop fix; 'repeated' recounted from the relay's request log (prompts the judge had already been sent for the same question) and 'found' from each reply's text (said_not_found), as the fixed engine reports them"
+}

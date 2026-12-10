@@ -27,8 +27,9 @@ SKILL_DOC = "Skill instructions (where a step's own instruction differs, the ste
 
 
 def context_blocks(playbook: str = "", cases: str = "", skills: str = "", memory: str = "",
-                   skill_doc: str = "", records: str = "") -> str:
+                   skill_doc: str = "", records: str = "", criteria: str = "") -> str:
     return "".join([
+        _block("Acceptance criteria (the result will be judged item by item: every must has to hold)", criteria),
         _block("Playbook (lessons learned; cite ids you follow as [pb-…])", playbook),
         _block("Similar past tasks", cases),
         _block("Known skills (call by name with kind 'skill')", skills),
@@ -51,12 +52,20 @@ PLAN_SCHEMA = """{
      "context": "only what the sub-agent needs to know", "tools": ["tool names it may use"],
      "check": "how its result will be judged (a postcondition)", "after": []}
   ],
-  "output": "id of the step whose result is the final answer"
+  "output": "id of the step whose result is the final answer",
+  "more": false,
+  "remaining": "only when more is true: what is still left to do after these steps"
 }"""
+
+# an answer cut off at the output limit is asked to go on from there
+CONTINUE = "Continue exactly where you stopped. Do not repeat anything and do not start over."
 
 
 def plan(task: str, *, context: str, tools: str, code_ops: str, depth: int, max_depth: int,
          max_ops: int) -> tuple[str, str]:
+    """The planner's prompt. What never changes between tasks (the rules, the step format, the code ops) is the
+    system prompt, so a provider's prompt cache serves it; what changes (tools chosen for the task, the context,
+    the task itself) follows in the user turn, the task last."""
     can_delegate = depth < max_depth
     system = BASE + (
         "\n\nYou are the PLANNER. Turn the task into a small graph of operations. Operation kinds:\n"
@@ -70,18 +79,49 @@ def plan(task: str, *, context: str, tools: str, code_ops: str, depth: int, max_
            "in parallel; never delegate the whole task unchanged; do simple or sequential work yourself.\n"
            if can_delegate else
            "- (delegation to sub-agents is not available at this depth: make every step llm, tool, code or skill)\n")
-        + f"\nRules: at most {max_ops} steps; independent steps must not depend on each other (they run in "
-        "parallel); refer to an earlier step's result as {{sN}} and to the task as {{task}}; the output step "
-        "must produce the final answer for the user; use tools for facts you do not have. "
-        "Return ONLY JSON in this shape:\n" + PLAN_SCHEMA
+        + f"\nRules: at most {max_ops} steps in one answer; independent steps must not depend on each other "
+        "(they run in parallel); refer to an earlier step's result as {{sN}} and to the task as {{task}}; the "
+        "output step must produce the final answer for the user; use tools for facts you do not have. A tool "
+        "step's argument may be an earlier result: code an llm step wrote runs as python's {\"code\": \"{{sN}}\"} "
+        "(tell that step to reply with the code alone). A task "
+        f"that needs more than {max_ops} steps is planned in parts: plan the first part, set \"more\": true and "
+        "say in \"remaining\" what is left; once it has run you see its results and plan the next part, whose "
+        "steps may read any earlier step. A plan that finishes the task sets \"more\": false. "
+        "Return ONLY JSON in this shape:\n" + PLAN_SCHEMA + "\n\n" + _block("Available code ops", code_ops)
     )
     user = (
-        f"Task:\n{task}\n\n{context}"
+        f"Recursion depth: {depth} of {max_depth}.\n\n"
         + _block("Available tools", tools)
-        + _block("Available code ops", code_ops)
-        + f"\nRecursion depth: {depth} of {max_depth}."
+        + (f"\n{context}" if context.strip() else "")
+        + f"\nTask:\n{task}"
     )
     return system, user
+
+
+def plan_extend(task: str, *, tools: str, context: str, done: str, remaining: str, next_id: int, max_ops: int,
+                part: int) -> str:
+    """The next part of a plan made in parts. The system prompt is the planner's own (a provider's cache serves
+    it again); this turn shows what has run, with its results (a long one shortened), and what the planner said
+    was left."""
+    return (
+        _block("Available tools", tools)
+        + (f"\n{context}" if context.strip() else "")
+        + f"\nTask:\n{task}\n\n"
+        + f"This task is planned in parts; this is part {part}. Steps done so far (a template reads any of them as "
+          "{{id}} and gets its whole result; below, a long result is shortened):\n" + done + "\n\n"
+        + _block("What you said was left", remaining)
+        + f"\nPlan the NEXT part: at most {max_ops} new steps, with ids from s{next_id} on; a step may read or "
+          "wait for (\"after\") any earlier step. Do not redo finished steps. If this part finishes the task, set "
+          "\"more\": false and make \"output\" the step whose result is the final answer; otherwise set "
+          "\"more\": true and say in \"remaining\" what is still left. If nothing is left to do, return "
+          "{\"steps\": [], \"more\": false}."
+    )
+
+
+def plan_in_parts(why: str, max_ops: int) -> str:
+    """A planning problem whose fix is a shorter plan that continues later."""
+    return (f"{why}: plan at most {max_ops} steps now with short prompts, set \"more\": true and say in "
+            "\"remaining\" what is left; you plan the rest after these steps have run")
 
 
 def plan_fix(problems: Iterable[str], previous: str) -> str:
@@ -109,14 +149,40 @@ def replan(task: str, done: str, failure: str) -> str:
             f"prompts if needed.\n\nTask:\n{task}")
 
 
+# --- the fast path: answer at once, or hand the task to the planner ----------------------------------------
+
+NEEDS_PLAN = "NEEDS_PLAN"
+
+
+def direct(task: str, context: str) -> tuple[str, str]:
+    """One call for a task that needs no tools and no plan; the model hands the rest to the planner."""
+    system = BASE + (
+        "\n\nYou are the RESPONDER. If you can do the task completely and correctly in this one reply, from the "
+        "context given and well-established general knowledge, do it: think briefly if that helps, then give the "
+        "complete final answer after a line 'ANSWER:'. Facts about this organisation, its people, files, records "
+        "or past work count only when the context states them. If the task needs anything more (reading files or "
+        "records, calling a tool or a skill, looking something up, several dependent steps, or facts you do not "
+        f"have), reply with exactly {NEEDS_PLAN} and nothing else: a planner with tools takes over."
+    )
+    return system, (f"{context}\n" if context.strip() else "") + f"Task:\n{task}"
+
+
 # --- verification and refinement -------------------------------------------------------------------------
 
-def verify(task: str, output: str, checks: str = "") -> tuple[str, str]:
+def verify(task: str, output: str, checks: str = "", evidence: str = "") -> tuple[str, str]:
+    """The check of a result, given what it rests on (``evidence``: the context given with the task and the steps
+    the run took, with what they returned). The evidence leads the request, so the part that stays the same from
+    one turn of a conversation to the next is a prefix a provider's prompt cache can serve."""
     system = BASE + (
-        "\n\nYou are the VERIFIER. Judge strictly whether the result fully accomplishes the task. Return ONLY "
-        "JSON: {\"pass\": true|false, \"score\": 0.0-1.0, \"issues\": [\"concrete problem\", ...]}."
+        "\n\nYou are the VERIFIER. Judge strictly whether the result fully accomplishes the task. Where the context "
+        "given with the task and the steps the run took are shown, judge the result by them: a fact, figure or action "
+        "the result states that they do not support is an issue; where the context's rules require asking the "
+        "person first (a confirmation, a missing detail), a result that asks for it is right, not incomplete, and "
+        "where they forbid what was asked, a result that declines it and says why is right. Return "
+        "ONLY JSON: {\"pass\": true|false, \"score\": 0.0-1.0, \"issues\": [\"concrete problem\", ...]}."
     )
-    user = f"Task:\n{task}\n\nResult:\n{output}\n" + _block("Acceptance checks", checks)
+    lead = f"{evidence.strip()}\n\n" if evidence.strip() else ""
+    user = lead + f"Task:\n{task}\n\nResult:\n{output}\n" + _block("Acceptance checks", checks)
     return system, user
 
 
@@ -156,9 +222,14 @@ def skill_fit(task: str, name: str, description: str, doc: str, examples: str) -
                     + _block("How it works", doc) + _block("Tasks it solved", examples))
 
 
-def refine(task: str, output: str, issues: str) -> str:
-    return (f"Improve the result so that it fully accomplishes the task and fixes every issue.\n\nTask:\n{task}\n\n"
-            f"Current result:\n{output}\n\nIssues:\n{issues}\n\nReturn only the improved result.")
+def refine(task: str, output: str, issues: str, evidence: str = "") -> str:
+    """A result rewritten against the issues its check found, from the same ``evidence`` the check saw."""
+    head = "Improve the result so that it fully accomplishes the task and fixes every issue."
+    if evidence.strip():
+        head += (" Change only the text: no tool is called now, so state no fact or action that the context and the "
+                 f"steps below do not show.\n\n{evidence.strip()}")
+    return (f"{head}\n\nTask:\n{task}\n\nCurrent result:\n{output}\n\nIssues:\n{issues}\n\n"
+            "Return only the improved result.")
 
 
 # --- the reasoning graph (thoughts inside one llm operation) ---------------------------------------------
@@ -221,8 +292,8 @@ def rag_plan(question: str) -> str:
 
 def rag_judge(question: str, evidence: str) -> str:
     return (f"Question:\n{question}\n\nEvidence found so far:\n{evidence}\n\nIs this evidence sufficient to answer "
-            "fully and correctly? Return ONLY JSON: {\"sufficient\": true|false, \"missing\": \"what is missing\", "
-            "\"next_queries\": [\"query\", ...]}.")
+            "fully and correctly? Return ONLY JSON: {\"sufficient\": true|false, \"relevant\": [numbers of the items "
+            "that bear on the answer], \"missing\": \"what is missing\", \"next_queries\": [\"query\", ...]}.")
 
 
 def rag_answer(question: str, evidence: str) -> tuple[str, str]:
@@ -315,12 +386,20 @@ def distill(task: str, graph: str, output: str) -> tuple[str, str]:
 
 # --- the tool loop -------------------------------------------------------------------------------------------
 
-def loop_system(context: str, depth: int, max_depth: int) -> str:
-    deleg = ("You may call 'delegate' to hand a self-contained sub-task to a new sub-agent with its own context."
-             if depth < max_depth else "Delegation is not available at this depth.")
+def loop_system(depth: int, max_depth: int, delegate: bool | None = None) -> str:
+    """The tool loop's system prompt: the same for every task at a depth, so it stays a cacheable prefix.
+    ``delegate`` False: delegation is not offered (a caller's grant of tools did not name it)."""
+    delegate = depth < max_depth if delegate is None else delegate
+    deleg = ("You may call 'delegate' to hand a self-contained sub-task to a new sub-agent with its own context. "
+             if delegate else "Delegation is not available at this depth. " if depth >= max_depth else "")
     return (BASE + "\n\nYou work on the task by calling tools in a loop until it is done. Call several read-only "
-            f"tools at once when they are independent. {deleg} When the task is complete, reply with the final "
-            "answer and no tool calls.\n\n" + context)
+            f"tools at once when they are independent, unless your instructions ask for one call at a time. {deleg}"
+            "When the task is complete, reply with the final answer and no tool calls.")
+
+
+def loop_task(task: str, context: str) -> str:
+    """The loop's first user turn: the task, then what is known around it."""
+    return task + (f"\n\n{context}" if context.strip() else "")
 
 
 def compact(transcript: str) -> str:

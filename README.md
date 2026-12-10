@@ -32,5 +32,10 @@ flowchart LR
 * **One gate:** whatever a plug-in produces (a few-shot pack, a fine-tuned model, a persona-based ranking) goes
   live only through Neuronium's gate, with a rollback.
 
+[`benchmarks/`](benchmarks/) measures Neuronium's components on public datasets from the literature (multi-hop
+retrieval, tool and skill retrieval, injection detection, the learning gate) and pilots the whole loop with a
+live model, business work included (Business Bench, τ²-bench); what the numbers show, and what they do not, is in
+[benchmarks/RESULTS.md](benchmarks/RESULTS.md).
+
 Start with [neuronium/README.md](neuronium/README.md). The working contract for the whole family is
 [AGENTS.md](AGENTS.md). Licensed under Apache-2.0.
