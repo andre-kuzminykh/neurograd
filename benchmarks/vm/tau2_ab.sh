@@ -7,11 +7,14 @@
 #   benchmarks/vm/tau2_ab.sh smoke     the pilot's first task, both arms                                 (cents)
 #   benchmarks/vm/tau2_ab.sh pilot     the other tasks; stops before a task that could pass $BUDGET      (≤ $BUDGET)
 #   benchmarks/vm/tau2_ab.sh report    both arms' summaries and the paired comparison
+#   benchmarks/vm/tau2_ab.sh replay    the check before writes, put again to recorded writes          (≤ 3 × $REPLAY_BUDGET)
 #
 # smoke and pilot need OPENAI_API_KEY in the environment (read -rs OPENAI_API_KEY && export OPENAI_API_KEY); the
 # script never writes it anywhere. The budget counts the smoke too: both write under one label.
 # GUARD=1: Neuronium checks each call that changes τ²'s database before it runs (label ab-<model>-guard).
 # ARMS=neuronium runs one arm (default: both).
+# replay: each write call in this machine's pilots (REPLAY_PILOTS, default all) and in τ²'s published runs of the same
+# model is checked again by each of VARIANTS, scored against the task's expected actions; no conversation is rerun.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -26,6 +29,8 @@ N="${N:-10}"                                            # tasks, drawn with SEED
 SEED="${SEED:-1}"
 GUARD="${GUARD:-0}"                                     # 1: Neuronium's check before each write (harness.guard)
 ARMS="${ARMS:-neuronium,standard}"
+VARIANTS="${VARIANTS:-engine,conditions}"               # the check's instructions the replay compares
+REPLAY_BUDGET="${REPLAY_BUDGET:-0.5}"                   # dollars for each of the replay's three runs
 if [ "$GUARD" = 1 ]; then LABEL="${LABEL:-ab-$AGENT_MODEL-guard}"; else LABEL="${LABEL:-ab-$AGENT_MODEL}"; fi
 PY="$WORK/venv/bin/python"
 CONF="$WORK/configs"
@@ -132,8 +137,30 @@ case "${1:-}" in
     need_setup
     report
     ;;
+  replay)
+    need_setup; need_key; configs
+    cd "$REPO"
+    pilots="${REPLAY_PILOTS:-$(cd benchmarks/results/pilot 2>/dev/null && for d in tau2-airline-*-neuronium; do
+      [ -d "$d" ] && case "$d" in *guard-replay*) ;; *) n="${d#tau2-airline-}"; echo "${n%-neuronium}" ;; esac
+    done | paste -sd, -)}"
+    variants=(); IFS=, read -ra names <<< "$VARIANTS"; for v in "${names[@]}"; do variants+=(--variant "$v"); done
+    replay() {  # one replay: its label, then where its conversations come from
+      local label="$1"; shift
+      NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY LITELLM_LOCAL_MODEL_COST_MAP=True \
+        "$PY" -m benchmarks.tau2_guard_replay --tau2 "$WORK/tau2-bench" --config "$CONF/model.json" \
+        --budget "$REPLAY_BUDGET" --label "$label" "${variants[@]}" "$@" 2>>"$LOGS/replay.log" \
+        | grep -v '^\(ok\|--\)  '
+    }
+    if [ -n "$pilots" ]; then
+      args=(); IFS=, read -ra labels <<< "$pilots"; for l in "${labels[@]}"; do args+=(--pilot "$l"); done
+      replay pilots "${args[@]}"
+    fi
+    # τ² ships GPT-4.1 mini's own runs (four of each task): the ten the check was designed on, then the forty others
+    replay published-pilot-tasks --published --trials 4 --tasks 2,16,18,19,22,24,25,29,35,45
+    replay published-held-out --published --trials 2 --held-out
+    ;;
   *)
-    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

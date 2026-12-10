@@ -37,13 +37,17 @@ class FakeOpenAI(BaseHTTPRequestHandler):
     passing check, or a check before an action that holds it back."""
 
     FIRST = LOOKUP
+    GUARDS: list[str] = []  # the system prompt of each check before an action, in order
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         messages = body.get("messages") or []
         message: dict[str, Any] = {"role": "assistant", "content": "Your profile is on file."}
         if body.get("response_format"):
-            guard = "You are the GUARD" in str((messages[:1] or [{}])[0].get("content"))
+            system = str((messages[:1] or [{}])[0].get("content"))
+            guard = "You are the GUARD" in system
+            if guard:
+                FakeOpenAI.GUARDS.append(system)
             message["content"] = json.dumps(HOLD if guard else PASS)
         elif body.get("tools") and not any(m.get("role") == "tool" for m in messages):
             message = {"role": "assistant", "content": None, "tool_calls": [
@@ -143,9 +147,30 @@ def main() -> int:
         sent = [c["name"] for m in sim.get("messages") or [] for c in m.get("tool_calls") or []]
         expect(g.get("guard_checks") == 1 and g.get("guard_blocked") == 1 and "send_certificate" not in sent
                and not g.get("error"), "--guard: a write the check holds back never reaches τ²'s database")
+        expect([(x.get("allowed"), str(x.get("action")).split(" ")[0]) for x in g.get("guards") or []]
+               == [(False, "send_certificate")], "--guard: the row keeps what each check judged and its reason")
         report = json.loads((out / "tau2-airline-guard.summary.json").read_text())
         expect(report.get("guard") is True and report["arms"]["neuronium"].get("guard_blocked") == 1,
                "--guard: the summary says the check ran and what it held back")
+        # with no check, the certificate reaches τ²; the replay puts that recorded call to the check afterwards
+        tau2_agent.main(["--arm", "neuronium"] + common[2:] + ["--tasks", "8", "--label", "unchecked"])
+        import tau2
+
+        from benchmarks import tau2_guard_replay
+        root = Path(tau2.__file__).resolve().parents[2]  # the checkout τ² is installed from, with its tasks
+        replay = tau2_guard_replay.main(["--config", str(out / "model.json"), "--pilot", "unchecked", "--budget", "1",
+                                         "--variant", "engine", "--variant", "conditions"]
+                                        + (["--tau2", str(root)] if (root / "data").is_dir() else []))
+        checked = [(c["variant"], c["source"], c["tool"], c["expected"], c["allowed"], c["reason"])
+                   for c in replay["calls_checked"]]
+        expect(checked == [(v, "unchecked-neuronium", "send_certificate", False, False, HOLD["reason"])
+                           for v in ("engine", "conditions")]
+               and all(replay["by_variant"][v]["all"]["unexpected_held"] == 1 for v in ("engine", "conditions"))
+               and (replay["cost"] or 0) > 0 and (out / "tau2-airline-guard-replay-unchecked.json").exists(),
+               "guard replay: a recorded write is checked again by each variant, scored against the task, priced")
+        sent = FakeOpenAI.GUARDS[-2:]  # the two checks' system prompts: the engine's, then the variant's
+        expect(len(sent) == 2 and sent[0] != sent[1] and "three steps" in sent[1],
+               "guard replay: a variant replaces the check's instructions, and only for its own check")
     server.shutdown()
     print("all checks passed" if not failures else f"{len(failures)} checks failed", flush=True)
     return 1 if failures else 0

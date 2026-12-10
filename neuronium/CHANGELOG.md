@@ -51,10 +51,13 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   call (the critic role, purpose `guard`): by the rules in the context given with the task, what the person asked for
   and confirmed, and what the run's steps returned. A call the check does not allow is not run, and the agent reads
   the reason in its place; a check whose answer cannot be read holds the call back. `true` checks every tool whose
-  risk is not `read`; a list checks the tools it names. Each check is a `guard` event. Found by the τ²-bench A/B: in
-  one task both agents sent a $50 certificate the airline's rules did not allow, and Neuronium's check came after
-  the certificate was sent. The τ² driver passes the tools τ² marks as changing its database (`--guard`); its effect
-  on a pilot has not been measured yet.
+  risk is not `read`; a list checks the tools it names. Each check is a `guard` event with the call it judged
+  (`action`). A verdict that lists the conditions it checked (`conditions`) and shows one not to hold holds the
+  call back even if it says allow. Found by the τ²-bench A/B: in one task both agents sent a $50 certificate the
+  airline's rules did not allow, and Neuronium's check came after the certificate was sent. The τ² driver passes
+  the tools τ² marks as changing its database (`--guard`). On the first smoke run with it, the check allowed that
+  certificate: the engine's instructions for the check are not yet good enough with GPT-4.1 mini as the judge, and
+  are being measured on recorded calls (`benchmarks/tau2_guard_replay.py`) before a pilot.
 
 * **The decision journal** (`neurograd.journal/1`): every accept, reject, edit, rating, redo, approval, promotion
   and rollback is an append-only entry saying who decided, about what, why, by which checklist and among which

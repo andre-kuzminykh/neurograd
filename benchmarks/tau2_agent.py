@@ -172,7 +172,8 @@ class Meter:
 def engine_usage(db: Path) -> dict[str, Any]:
     """Model calls by purpose, the tokens the provider reported (by model, prompt-cache hits apart), tool calls,
     loops stopped, contexts clipped, and the checks before actions with the calls they held back, from the engine's
-    database."""
+    database; ``guards``: each check's action, verdict and reason, kept in the row because the database is not.
+    Regression: only the counts were kept, so a check that let a forbidden write through could not say why."""
     if not db.exists():
         return {}
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
@@ -183,6 +184,7 @@ def engine_usage(db: Path) -> dict[str, Any]:
     purposes: Counter[str] = Counter()
     by_model: dict[str, dict[str, int]] = {}
     tools = stops = clipped = checks = held = 0
+    guards: list[dict[str, Any]] = []
     for kind, raw in events:
         data = json.loads(raw or "{}")
         if kind == "llm.call":
@@ -196,10 +198,12 @@ def engine_usage(db: Path) -> dict[str, Any]:
         if kind == "guard":  # the check before an action (harness.guard), and the calls it held back
             checks += 1
             held += data.get("allowed") is False
+            guards.append({k: data.get(k) for k in ("action", "allowed", "reason")})  # the engine's db is temporary
     t = side_totals(by_model)
     return {"model_calls": sum(purposes.values()), "purposes": dict(purposes), "input_tokens": t["input"],
             "cached_tokens": t["cached"], "output_tokens": t["output"], "by_model": by_model, "tool_calls": tools,
-            "loop_stops": stops, "context_clipped": clipped, "guard_checks": checks, "guard_blocked": held}
+            "loop_stops": stops, "context_clipped": clipped, "guard_checks": checks, "guard_blocked": held,
+            **({"guards": guards} if guards else {})}
 
 
 def agent_class() -> type:
@@ -465,6 +469,16 @@ def public(llm: dict[str, Any]) -> dict[str, Any]:
     return {"llm": llm.get("llm"), "llm_args": args}
 
 
+def load_config(path: str | None) -> dict[str, Any]:
+    """Neuronium's config for a conversation: no exploration, no learned skills, writes asked about (the bridge
+    says yes), and the given file merged in (the model), a section at a time."""
+    config: dict[str, Any] = {"permissions": {"mode": "ask"}, "learn": {"explore": False, "auto_skills": False}}
+    for key, value in (json.loads(Path(path).read_text(encoding="utf-8")) if path else {}).items():
+        config[key] = {**config[key], **value} if isinstance(value, dict) and isinstance(config.get(key), dict) \
+            else value
+    return config
+
+
 def main(argv: list[str] | None = None) -> int:
     os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")  # LiteLLM reads it on import: no price download
     import litellm
@@ -503,10 +517,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("tau2_agent: the neuronium arm needs --config")
     if "standard" in arms and not a.agent_config:
         raise SystemExit("tau2_agent: the standard arm needs --agent-config")
-    config = {"permissions": {"mode": "ask"}, "learn": {"explore": False, "auto_skills": False}}
-    for key, value in (json.loads(Path(a.config).read_text(encoding="utf-8")) if a.config else {}).items():
-        config[key] = {**config[key], **value} if isinstance(value, dict) and isinstance(config.get(key), dict) \
-            else value
+    config = load_config(a.config)
     agent_llm = json.loads(Path(a.agent_config).read_text(encoding="utf-8")) if a.agent_config else None
     user = json.loads(Path(a.user_config).read_text(encoding="utf-8"))
     if agent_llm and a.config and str(agent_llm.get("llm", "")).split("/")[-1] != \

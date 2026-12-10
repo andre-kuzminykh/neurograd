@@ -54,6 +54,7 @@ def test_a_write_the_rules_do_not_allow_is_not_run(make_engine) -> None:
     assert "only after a change or a cancellation." in after and "Do not repeat this call" in after
     [event] = e.events.of_run(r.run_id, ("guard",))
     assert event["data"]["tool"] == "send_certificate" and event["data"]["allowed"] is False
+    assert event["data"]["action"].startswith("send_certificate {")  # what was checked, for a reader of the events
     assert not e.events.of_run(r.run_id, ("tool.call",))[1:]  # one tool ran: the lookup
 
 
@@ -104,6 +105,22 @@ def test_a_check_that_gives_no_readable_answer_holds_the_call_back(make_engine) 
     assert r.ok and sent == []
     [event] = e.events.of_run(r.run_id, ("guard",))
     assert event["data"]["allowed"] is False and event["data"]["reason"] == "no readable answer"
+
+
+def test_a_condition_the_verdict_shows_unmet_holds_the_call_back_though_it_says_allow(make_engine) -> None:
+    sent: list[dict] = []
+    torn = {"conditions": [{"condition": "the delay is confirmed", "holds": True, "evidence": "R1: delayed"},
+                           {"condition": "the customer asked to change or cancel", "holds": False,
+                            "evidence": "they said they will call back"}],
+            "allow": True, "reason": "a delay was complained about"}
+    e, model = make_engine({"loop": [CERTIFICATE, "I cannot send it."], "guard": torn, "verify": PASS}, NO_EXPLORE)
+    _tools(e, sent)
+    r = _run(e, guard=True)
+    assert r.ok and sent == []
+    [event] = e.events.of_run(r.run_id, ("guard",))
+    assert event["data"]["allowed"] is False
+    assert event["data"]["reason"] == ("the customer asked to change or cancel does not hold: "
+                                       "they said they will call back")
 
 
 def test_a_planned_step_is_checked_before_its_tool_runs(make_engine) -> None:

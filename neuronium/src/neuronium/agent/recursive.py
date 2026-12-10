@@ -819,18 +819,27 @@ class Agent:
         holds the call back: an action that should not have run cannot be taken back.
         Regression: the only check came after the run's answer, when the tool had already run: in τ²-bench both
         agents sent a $50 certificate the airline's rules did not allow, and the check could only judge the
-        reply that followed."""
+        reply that followed.
+        A verdict may list the conditions it checked (``{"conditions": [{"condition", "holds", "evidence"}]}``);
+        one it shows not to hold holds the call back even if the verdict says allow."""
         found = self.engine.tools.get(tool)
         action = f"{tool} {canonical_json(args)}"
         try:
             v = ctx.ask_json("guard", *prompts.guard(task, action, found.description if found else "", evidence))
         except ValueError:
-            ctx.emit("guard", tool=tool, allowed=False, reason="no readable answer")
+            ctx.emit("guard", tool=tool, action=clip(action, 600), allowed=False, reason="no readable answer")
             return "the check gave no readable answer, so the call was held back."
         allow = v.get("allow") if isinstance(v, dict) else None
         allowed = allow is True or str(allow).strip().lower() in ("true", "yes")
         reason = " ".join(str(v.get("reason") or "").split()) if isinstance(v, dict) else ""
-        ctx.emit("guard", tool=tool, allowed=allowed, reason=clip(reason, 300))
+        listed = v.get("conditions") if isinstance(v, dict) else None
+        unmet = [c for c in listed if isinstance(c, dict) and str(c.get("holds")).strip().lower() in ("false", "no")] \
+            if isinstance(listed, list) else []
+        if allowed and unmet:  # the verdict's own conditions decide: one it shows unmet holds the call back
+            allowed = False
+            reason = " ".join(f"{unmet[0].get('condition') or 'a condition'} does not hold: "
+                              f"{unmet[0].get('evidence') or 'nothing shows it'}".split())
+        ctx.emit("guard", tool=tool, action=clip(action, 600), allowed=allowed, reason=clip(reason, 300))
         return "" if allowed else (reason or "it does not follow the rules given with the task.")
 
     def plan_evidence(self, env: dict[str, Any], ctx: "Ctx") -> str:

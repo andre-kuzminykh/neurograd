@@ -557,8 +557,12 @@ LiteLLM's price table.
   (24 and 35), booking a flight (45). The other three were changes it left undone: two of five downgrades (18),
   none of three changes (22), the cancellation before a new booking (29). τ²'s agent made an unwanted or wrong
   change in all seven of its failures. A check before each such call is now in the engine (`harness.guard`,
-  `--guard` here; `neuronium/CHANGELOG.md`); it can stop the first kind, not the second, and has not been run on a
-  pilot yet.
+  `--guard` here; `neuronium/CHANGELOG.md`); it can stop the first kind, not the second. On its first smoke run
+  (task 2, label `ab-gpt-4.1-mini-guard`), it checked one call and let it through: reward 0, as before. Neuronium
+  cost $0.0293 for the agent in 32 calls, τ²'s agent $0.0066 in 9 (the conversations differ from run to run; the
+  check itself was one of the 32). That run kept the
+  check's count, not its reason; the rows keep both now. Before a pilot, the check is being measured on recorded
+  calls (`tau2_guard_replay`).
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
 

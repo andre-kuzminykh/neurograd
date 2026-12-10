@@ -424,6 +424,9 @@ def test_with_the_guard_a_write_its_check_stops_never_reaches_tau2(tmp_path: Pat
     agent.engine.close()
     usage = tau2_agent.engine_usage(home / ".neuronium" / "neuronium.db")
     assert (usage["guard_checks"], usage["guard_blocked"], usage["tool_calls"]) == (1, 1, 0)
+    [held] = usage["guards"]  # the row says what was checked and why it was held, though the engine's db goes
+    assert held["allowed"] is False and held["action"].startswith("send_certificate {")
+    assert held["reason"] == "No certificate without a change or a cancellation."
     rows = [{"id": "2", "reward": 0.0, "passed": False, "guard_checks": 2, "guard_blocked": 1},
             {"id": "16", "reward": 1.0, "passed": True, "guard_checks": 1, "guard_blocked": 0}]
     assert {k: tau2_agent.summary(rows)[k] for k in ("guard_checks", "guard_blocked")} == {

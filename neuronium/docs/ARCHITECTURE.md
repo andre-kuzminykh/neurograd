@@ -199,8 +199,9 @@ sequenceDiagram
   place of a result (in a plan, the step fails with it, and the plan is repaired or replanned). A check whose answer
   cannot be read holds the call back. `true` checks every tool whose risk is not `read`; a list checks the tools it
   names (an integration that knows which of its tools change something passes those). Each check is a `guard`
-  event (`tool`, `allowed`, `reason`). Offline it never runs: there is no model to judge, and the permissions alone
-  decide. In plan mode the check sees what the plan holds so far (its inputs and its earlier steps' results), not
+  event (`tool`, `action`, `allowed`, `reason`). A verdict may list the conditions it checked (`conditions`:
+  `condition`, `holds`, `evidence`); one it shows not to hold holds the call back, whatever its `allow` says.
+  Offline it never runs: there is no model to judge, and the permissions alone decide. In plan mode the check sees what the plan holds so far (its inputs and its earlier steps' results), not
   the steps' arguments.
 * **The fast path** (`harness.fast_path`, on). Where the planner would be asked, a responder first gets the task
   and the context without the skill listing (it can call nothing). It answers after a line `ANSWER:` (`fast.answered`), or
