@@ -187,10 +187,24 @@ def test_tau2_tasks_are_drawn_by_seed_whatever_order_they_are_listed_in() -> Non
         tau2_agent.choose(ids, 0, 0, "8,50")
 
 
+def test_tau2_a_fresh_draw_leaves_out_the_tasks_the_earlier_pilots_ran_on() -> None:
+    ids = [str(i) for i in range(50)]
+    assert tau2_agent.choose(ids, 10, 0) == list(tau2_agent.DEV)  # the dev set is the earlier pilots' draw
+    fresh = tau2_agent.choose(ids, 10, 1, exclude=tau2_agent.DEV)
+    assert len(fresh) == 10 and not set(fresh) & set(tau2_agent.DEV)
+    assert fresh == tau2_agent.choose(ids[::-1], 10, 1, exclude=tau2_agent.DEV)  # the seed decides, not the order
+    assert len(tau2_agent.choose(ids, 99, 1, exclude=tau2_agent.DEV)) == 40
+    test = ["2", "6", "8", "13", "16", "18", "19", "22", "24", "25", "26", "29", "30", "31", "32", "35", "37", "44",
+            "45", "48"]  # τ²'s test split of airline: the A/B pilot's pool, so a model may train on the train split
+    assert tau2_agent.choose(test, 10, 1, exclude=tau2_agent.DEV) == ["2", "16", "18", "19", "22", "24", "25", "29",
+                                                                    "35", "45"]
+
+
 def test_tau2_usage_and_summary_read_the_engine_database_and_the_scored_rows(tmp_path: Path) -> None:
     usage = tau2_agent.engine_usage(_engine_db(tmp_path))
     assert usage["purposes"]["loop"] == 2 and usage["model_calls"] == sum(usage["purposes"].values())
-    assert usage["input_tokens"] > 0 and usage["output_tokens"] > 0
+    assert usage["input_tokens"] > 0 and usage["output_tokens"] > 0 and usage["cached_tokens"] == 0
+    assert sum(u["calls"] for u in usage["by_model"].values()) == usage["model_calls"]  # every call, by its model
     assert {k: usage[k] for k in ("tool_calls", "loop_stops", "context_clipped")} == {
         "tool_calls": 1, "loop_stops": 1, "context_clipped": 1}
     assert tau2_agent.engine_usage(tmp_path / "missing.db") == {}
@@ -200,8 +214,91 @@ def test_tau2_usage_and_summary_read_the_engine_database_and_the_scored_rows(tmp
              "commit": "1111111"},
             {"id": "32", "reward": None, "passed": False, "termination": "agent_error", "input_tokens": 7}]
     assert tau2_agent.summary(rows) == {"tasks": 3, "scored": 2, "passed": 1, "pass_rate": 0.5, "model_calls": 29,
-                                        "input_tokens": 500, "output_tokens": 50, "tool_calls": 3,
+                                        "input_tokens": 500, "cached_tokens": 0, "output_tokens": 50, "tool_calls": 3,
                                         "terminations": {"user_stop": 1, "max_steps": 1}, "commits": {"1111111": 2}}
+
+
+PRICES = {"gpt-x": {"input_cost_per_token": 1e-6, "cache_read_input_token_cost": 1e-7, "output_cost_per_token": 4e-6},
+          "gpt-y": {"input_cost_per_token": 2e-6, "output_cost_per_token": 8e-6}}  # no cache price: the input's
+
+
+def test_tau2_cost_bills_prompt_cache_hits_at_their_price_and_finds_a_dated_or_prefixed_model() -> None:
+    usage: dict[str, dict[str, int]] = {}
+    tau2_agent.tally(usage, "gpt-x-2026-01-01", 1000, 800, 100)  # what a provider answers to "gpt-x"
+    tau2_agent.tally(usage, "gpt-x-2026-01-01", 1000, 0, 0)
+    assert usage == {"gpt-x-2026-01-01": {"calls": 2, "input": 2000, "cached": 800, "output": 100}}
+    assert tau2_agent.price(usage, PRICES) == pytest.approx(1200e-6 + 80e-6 + 400e-6)
+    assert tau2_agent.price({"openai/gpt-y": {"calls": 1, "input": 10, "cached": 10, "output": 1}}, PRICES) \
+        == pytest.approx(20e-6 + 8e-6)
+    assert tau2_agent.price({}, PRICES) == 0.0
+    assert tau2_agent.price({"relay-user": {"calls": 1, "input": 5, "cached": 0, "output": 1}}, PRICES) is None
+
+
+def test_tau2_meter_counts_the_agents_calls_apart_from_the_customers() -> None:
+    def completion(**kwargs: Any) -> Any:
+        usage = types.SimpleNamespace(prompt_tokens=kwargs["n"], completion_tokens=2,
+                                      prompt_tokens_details=types.SimpleNamespace(cached_tokens=kwargs["n"] // 2))
+        return types.SimpleNamespace(model=kwargs["model"] + "-2026-01-01", usage=usage)
+
+    meter = tau2_agent.Meter()
+    metered = meter.wrap(completion)
+    write = meter.agent(lambda message, state: metered(model="gpt-x", n=100))
+    metered(model="gpt-y", n=10)  # the customer opens
+    write("hi", [])
+    metered(model="gpt-y", n=30)
+    with pytest.raises(KeyError):  # a failed agent call leaves the next calls to the customer
+        meter.agent(lambda: metered(model="gpt-x"))()
+    metered(model="gpt-y", n=2)
+    assert meter.usage == {"agent": {"gpt-x-2026-01-01": {"calls": 1, "input": 100, "cached": 50, "output": 2}},
+                           "user": {"gpt-y-2026-01-01": {"calls": 3, "input": 42, "cached": 21, "output": 6}}}
+
+
+def test_tau2_a_rows_error_keeps_no_part_of_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-proj-abcdef123456")
+    text = ("AuthenticationError: Incorrect API key provided: sk-proj-***********3456. You can find your API key "
+            "at ... (sent sk-proj-abcdef123456; relay key rk-live_998877)")
+    assert tau2_agent.redact(text) == ("AuthenticationError: Incorrect API key provided: [key] You can find your API "
+                                       "key at ... (sent [key]; relay key [key])")
+    assert tau2_agent.redact("RateLimitError: slow down") == "RateLimitError: slow down"
+
+
+def test_tau2_budget_stops_before_a_task_that_could_take_the_spending_past_it() -> None:
+    rows = {"neuronium": [{"id": "1", "cost": 0.30}, {"id": "2", "cost": 0.50}],
+            "standard": [{"id": "1", "cost": 0.10}]}
+    assert tau2_agent.fits(rows, ["neuronium", "standard"], None) == (True, "")
+    assert tau2_agent.fits(rows, ["neuronium", "standard"], 1.50)[0]  # 0.90 spent + 0.50 + 0.10 ahead
+    ok, why = tau2_agent.fits(rows, ["neuronium", "standard"], 1.49)
+    assert not ok and "$0.9000 spent and up to $0.6000" in why
+    assert tau2_agent.fits(rows, ["standard"], 1.0)[0]  # only the standard arm is left for this task
+    assert tau2_agent.fits({"neuronium": []}, ["neuronium"], 0.01)[0]  # the first conversation has no price yet
+    failed = {"neuronium": [{"id": "1", "cost": 0.0, "error": "RateLimitError"}], "standard": [{"id": "1"}]}
+    assert tau2_agent.pending(failed, ["neuronium", "standard"], "1") == ["neuronium"]  # Regression: a failed
+    # conversation counted as done, so a rerun never retried it and the task dropped out of the comparison
+    assert tau2_agent.pending(failed, ["neuronium", "standard"], "2") == ["neuronium", "standard"]
+    ok, why = tau2_agent.fits({"standard": [{"id": "1", "cost": None}]}, ["standard"], 5.0)
+    assert not ok and "no price" in why  # an unpriced conversation stops a budgeted run: it cannot be kept
+
+
+def test_tau2_cost_summary_counts_every_conversation_paid_for_and_pairs_the_arms() -> None:
+    a = [{"id": "1", "reward": 1.0, "passed": True, "agent_cost": 0.2, "user_cost": 0.05, "cost": 0.25,
+          "tau2_commit": "abc"},
+         {"id": "2", "reward": 0.0, "passed": False, "agent_cost": 0.3, "user_cost": 0.05, "cost": 0.35,
+          "tau2_commit": "abc"},
+         {"id": "3", "reward": None, "passed": False, "agent_cost": 0.1, "user_cost": 0.0, "cost": 0.1,
+          "tau2_commit": "abc", "error": "boom"}]
+    s = tau2_agent.summary(a)
+    assert (s["agent_cost"], s["user_cost"], s["cost"]) == (0.6, 0.1, 0.7)  # the failed conversation was paid too
+    assert (s["agent_cost_per_pass"], s["cost_per_pass"], s["tau2_commits"]) == (0.6, 0.7, {"abc": 3})
+    assert s["failed_conversations"] == 1
+    again = tau2_agent.summary(a + [{**a[2], "reward": 1.0, "passed": True, "error": ""}])  # the failed one, rerun
+    assert (again["tasks"], again["scored"], again["cost"], again["failed_conversations"]) == (3, 3, 0.8, 1)
+    assert tau2_agent.summary([{**a[0], "cost": None}])["cost_per_pass"] is None
+    b = [{"id": "1", "reward": 0.0, "passed": False}, {"id": "2", "reward": 1.0, "passed": True},
+         {"id": "3", "reward": 1.0, "passed": True}]
+    assert tau2_agent.paired(a, b) == {"tasks": 2, "both": 0, "only_first": ["1"], "only_second": ["2"],
+                                       "neither": 0}
+    assert tau2_agent.public({"llm": "m", "llm_args": {"api_key": "k", "api_base": "u", "temperature": 0}}) == {
+        "llm": "m", "llm_args": {"api_base": "u", "temperature": 0}}
 
 
 class _Message:

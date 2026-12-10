@@ -529,6 +529,7 @@ Links by name (section 1) came from it. What the business pilots found is in sec
 | Benchmark | Measures | Needs |
 |---|---|---|
 | AppWorld, BFCL v3 | tool use end to end, multi-turn function calling | an API model; AppWorld its own environment |
+| τ²-bench A/B: Neuronium against τ²'s standard agent on the same model | what the harness adds, and at what price per solved task | an OpenAI key. The driver is ready (`--arm neuronium,standard`, `--budget`, `--exclude-dev`) and checked offline on τ² itself (`tau2_offline_check`); `benchmarks/vm/tau2_ab.sh` runs the planned pilot on any machine with a key: 10 of τ²'s test-split tasks outside the dev set, two arms on GPT-4.1 mini, the leaderboard's customer, at most $3 |
 | τ²-bench beyond the pilot | all 50 airline tasks, retail and telecom, numbers comparable with published ones | an API model as the agent; the leaderboard's customer, GPT-5.2 (an OpenAI key); four runs of each task; a driver for the other two domains |
 | Business Bench beyond the pilot | the other 177 desk tasks, at the benchmark's own time limits | an API model, and a container for answer isolation |
 | WorkArena, TheAgentCompany, CRMArena-Pro | business workflows | an API model, their environments (a ServiceNow instance, a Docker company) |

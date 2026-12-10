@@ -85,16 +85,34 @@ Neither benchmark is vendored: clone each and install it in a virtual environmen
   workspace, beside the attempt, and the module reads its model and tool calls from there.
 * `tau2_agent` puts Neuronium in τ²-bench's airline conversations. Every customer message is one Neuronium run in
   loop mode: its context is the policy and the conversation so far, and its tools are exactly the airline's,
-  executed by τ²'s orchestrator against the domain's database.
+  executed by τ²'s orchestrator against the domain's database. `--arm neuronium,standard` runs τ²'s own
+  `llm_agent` beside it, on the same model, customer, tasks and seed, task by task. Each row keeps the dollars of
+  the agent and of the customer (prompt-cache hits apart, priced by the LiteLLM table τ² installs), `--budget`
+  stops before a task that could take the label's spending past it, and `--exclude-dev` draws only tasks outside
+  the ten the earlier pilots ran on. The summary pairs the arms task by task.
 
 ```bash
 git clone https://github.com/erphq/business-bench BB && python3.12 -m venv BBV && BBV/bin/pip install -r BB/requirements.txt
 python -m benchmarks.business_bench --bench BB --python BBV/bin/python --config model.json --n 10 --seed 0 --label mine
 
 git clone https://github.com/sierra-research/tau2-bench T2 && python3.12 -m venv T2V && T2V/bin/pip install -e T2
-T2V/bin/python -m benchmarks.tau2_agent --domain airline --n 10 --seed 0 --config model.json \
-    --user-config user.json --label mine    # user.json: {"llm": ..., "llm_args": {...}}, the user simulator
+T2V/bin/python -m benchmarks.tau2_agent --domain airline --n 10 --seed 1 --exclude-dev --arm neuronium,standard \
+    --config model.json --agent-config agent.json --user-config user.json --budget 3 --label ab
+# model.json: Neuronium's {"model": {...}}; agent.json and user.json: {"llm": ..., "llm_args": {...}} for τ²'s
+# standard agent and its user simulator (the leaderboard's: {"llm": "gpt-5.2", "llm_args": {"reasoning_effort": "low"}})
 ```
+
+`benchmarks/vm/tau2_ab.sh` does all of this on a machine of your own, in five steps: `setup` (τ² at the commit
+every row records, in a Python 3.12 venv), `check` (`tau2_offline_check`: the driver on τ² itself with scripted
+models, no network, no key), `smoke` (the pilot's first task, both arms), `pilot` (the rest, stopped before a task
+that could pass `BUDGET`, three dollars by default, the smoke included) and `report`. Its tasks come from τ²'s test
+split (20 of airline's 50; the other 30 are its train split), outside the dev set: a model trained later on the
+train split is then measured on tasks it never saw, against this pilot as the baseline. `--prices` gives the
+budget the price of a model LiteLLM's table lacks, such as one you serve yourself. It reads the key from
+`OPENAI_API_KEY` and writes it nowhere; τ²'s logs stay in `$TAU2_WORK/logs`, out of the repository, and an error a
+row keeps is stripped of anything key-shaped first (a provider that rejects a key echoes its start and end). A
+spending limit on the OpenAI project is a second guard the driver cannot replace: the budget is the driver's
+estimate from list prices. The results go to `results/pilot/tau2-airline-ab-<model>*`.
 
 A relay pilot puts any answerer behind both: one relay per queue (`relay_llm.py serve`), `--config` pointed at its
 `base_url` (and for τ², `--user-config` at another relay's: `{"llm": "openai/relay-user", "llm_args":
