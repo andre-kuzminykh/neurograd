@@ -715,8 +715,12 @@ LiteLLM's price table.
 
   * Ten tasks against five is not beyond chance yet: a two-sided sign test gives p = 0.30. A second run with
     another seed would show whether the gap holds.
-  * The published runs pass 59 of 120 on these tasks (49%), 14.8 tasks of 30 on average. τ²'s agent here is
-    below that and Neuronium a little above it; one run each, with another customer.
+  * The published runs pass 59 of 120 on these tasks (49%), 14.8 tasks of 30 on average; GPT-4.1's pass 63, Claude
+    3.7 Sonnet's 62 and o4-mini's 81, re-scored the same way. They are a rough guide, not a baseline: 14 of these
+    30 tasks have changed since those runs (the customer's instructions in 12, the expected actions in 5, what the
+    agent must say in 1; 27 of the 50 in all, by the task files the runs ship with), and their customer was
+    GPT-4.1. In task 5 the customer is now told not to ask for a transfer, which the published runs passed by
+    making. The two arms here, on the same tasks, customer and seed, are the comparison.
   * Neuronium solved two tasks no published run solves (9, 41). The five it lost to τ²'s agent are tasks the
     published runs pass 18 times in 20; in 3 and 40 its conversation ended after five or six model calls. Those
     conversations have not been read yet, so why they failed is not known.
