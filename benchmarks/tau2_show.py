@@ -110,7 +110,7 @@ def show(label: str, domain: str, arms: list[str], tids: list[str], tau2: Path, 
                        if int(r.get("trial") or 0) == trial}, key=lambda t: (len(t), t))
     lines: list[str] = []
     totals = {arm: {"runs": 0, "passed": 0, "database as expected": 0, "assertions all met": 0,
-                    "checks held back": 0, "checks": 0, "failed turns": 0} for arm in arms}
+                    "checks held back": 0, "checks": 0, "failed turns": 0, "failed calls": 0} for arm in arms}
     for tid in tids:
         run = run_name(tid, trial)
         lines += ["", f"=== task {tid}" + (f", trial {trial}" if trial else "") + " ===", "expected:",
@@ -133,10 +133,14 @@ def show(label: str, domain: str, arms: list[str], tids: list[str], tau2: Path, 
             t["checks"] += len(row.get("guards") or [])
             t["checks held back"] += sum(not g.get("allowed") for g in row.get("guards") or [])
             t["failed turns"] += len(row.get("failed_turns") or [])
+            t["failed calls"] += len(row.get("errors") or [])
             lines += ["", f"--- {arm}: reward {row.get('reward')}, {row.get('termination')}, "
                           f"{row.get('model_calls')} model calls, ${row.get('agent_cost')} agent"]
             if info.get("reward_breakdown"):
                 lines.append(f"  breakdown: {json.dumps(info['reward_breakdown'])}")
+            if brief and row.get("purposes"):
+                lines.append("  model calls by purpose: " + ", ".join(
+                    f"{k} {v}" for k, v in sorted(row["purposes"].items(), key=lambda kv: (-kv[1], kv[0]))))
             db = info.get("db_check") or {}
             if db:
                 lines.append(f"  database as expected: {db.get('db_match')}")
@@ -151,6 +155,11 @@ def show(label: str, domain: str, arms: list[str], tids: list[str], tau2: Path, 
                              f"{clip(g.get('reason'), width)}")
                 if g.get("instead"):
                     lines.append(f"    instead: {clip(g['instead'], width)}")
+                if g.get("error"):
+                    lines.append(f"    error: {clip(g['error'], width)}")
+            for x in row.get("errors") or []:  # a failed tool call, or a check's model call that failed
+                what = f"checklist {x['checklist']}" if x.get("checklist") else f"call {x.get('tool')}"
+                lines.append(f"  failed {what}: {clip(x.get('error'), width)}")
             for f in row.get("failed_turns") or []:
                 lines.append(f"  failed turn: {clip(f, width)}")
             if row.get("error"):

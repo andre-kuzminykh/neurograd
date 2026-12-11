@@ -209,6 +209,33 @@ def test_tau2_a_held_out_draw_leaves_out_the_pilot_the_fixes_were_read_from() ->
     assert set(tau2_agent.PILOT_TASKS.split(",")) <= set(skip)  # the ten whose conversations were read
 
 
+def test_tau2_usage_keeps_the_calls_that_failed_and_why(tmp_path: Path) -> None:
+    """Regression (retail, task 17): a failure inside the check before a write reached the agent as a bare "ERROR"
+    that no row kept, so the cause of the agent's "technical issue" could not be read."""
+    import sqlite3
+    db = tmp_path / "events.db"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE events (id INTEGER PRIMARY KEY, type TEXT, data TEXT)")
+    events = [("guard.checklist", {"key": "k1", "made": False, "error": "ModelError: HTTP 503"}),
+              ("guard", {"action": "x {}", "allowed": False, "reason": "the check could not run",
+                         "error": "ModelError: HTTP 503", "checklist": "k1"}),
+              ("tool.error", {"tool": "x", "error": "the run's budget of tool calls is spent"}),
+              ("tool.result", {"tool": "y", "ok": False, "error": "no such order"}),
+              ("tool.result", {"tool": "y", "ok": True, "chars": 3}),
+              ("guard.checklist", {"key": "k1", "made": False, "error": "no checklist could be read"})]
+    con.executemany("INSERT INTO events (type, data) VALUES (?, ?)", [(k, json.dumps(d)) for k, d in events])
+    con.commit()
+    con.close()
+    usage = tau2_agent.engine_usage(db)
+    assert usage["guards"] == [{"action": "x {}", "allowed": False, "reason": "the check could not run",
+                                "error": "ModelError: HTTP 503"}]
+    assert usage["errors"] == [{"checklist": "k1", "error": "ModelError: HTTP 503"},
+                               {"tool": "x", "error": "the run's budget of tool calls is spent"},
+                               {"tool": "y", "error": "no such order"},
+                               {"checklist": "k1", "error": "no checklist could be read"}]
+    assert "errors" not in tau2_agent.engine_usage(_engine_db(tmp_path))  # a run where nothing failed
+
+
 def test_tau2_usage_and_summary_read_the_engine_database_and_the_scored_rows(tmp_path: Path) -> None:
     usage = tau2_agent.engine_usage(_engine_db(tmp_path))
     assert usage["purposes"]["loop"] == 2 and usage["model_calls"] == sum(usage["purposes"].values())

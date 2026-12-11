@@ -177,6 +177,7 @@ class ToolLoop:
             ctx.emit("tool.denied", tool=call.name, reason="not granted")
             return f"ERROR: {call.name} is not one of the tools this run may use", False
         if not ctx.budget.try_op():  # the run can still answer: the loop stops before its next turn
+            ctx.emit("tool.error", tool=call.name, error="the run's budget of tool calls is spent")
             return "ERROR: the run's budget of tool calls is spent; this call was not made", False
         args = call.arguments if isinstance(call.arguments, dict) else {}
         try:
@@ -196,7 +197,8 @@ class ToolLoop:
             return res.text(), res.ok
         except BudgetExceeded:
             raise
-        except Exception as exc:  # a failing tool is an answer the model can react to
+        except Exception as exc:  # a failing tool is an answer the model can react to; recorded for a reader
+            ctx.emit("tool.error", tool=call.name, error=clip(f"{type(exc).__name__}: {exc}", 300))
             return f"ERROR: {type(exc).__name__}: {exc}", False
 
     def _elide(self, messages: list[Message], limit: int = 24000) -> None:

@@ -480,14 +480,17 @@ def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confir
     Regression: the agent told customers a change of passengers and a change of cabin could not be made, where the
     rules allow both (τ²-bench tasks 40 and 22).
     Regression: the agent upgraded a cabin before telling the customer what it would cost, after a yes to a summary
-    without the price; she would have paid at most $650, and it cost $1,200 (τ²-bench task 12)."""
+    without the price; she would have paid at most $650, and it cost $1,200 (τ²-bench task 12).
+    Regression: after the customer's yes, with a question about payment beside it, the agent asked for the same
+    yes again; the customer ended the conversation and the change was never made (τ²-bench retail, task 40)."""
     delegate = depth < max_depth if delegate is None else delegate
     deleg = ("You may call 'delegate' to hand a self-contained sub-task to a new sub-agent with its own context. "
              if delegate else "Delegation is not available at this depth. " if depth >= max_depth else "")
     ask = (f"Before you call a tool that changes records ({', '.join(confirm)}), tell the person exactly what it will "
            "do: every detail it will change and every amount it will charge or refund, and the conditions the rules "
            "set for it, each checked against what you have read. Ask for their explicit yes, and call the tool "
-           "only after that yes. ") if confirm else ""
+           "only after that yes. One yes to exactly that is enough: then make the call, even if they also ask "
+           "something else, and ask again only if what the call will do has changed. ") if confirm else ""
     return (BASE + "\n\nYou work on the task by calling tools in a loop until it is done. Call several read-only "
             f"tools at once when they are independent, unless your instructions ask for one call at a time. {deleg}"
             "Before you ask the person for a fact, look for it in what you can read: the context, what earlier "

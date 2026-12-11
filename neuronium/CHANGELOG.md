@@ -205,6 +205,16 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **A check before an action whose model call fails holds the call back and says why.** Such a failure reached
+  the agent as a bare `ERROR`, and no event kept it. That is the likeliest cause of a τ²-bench retail agent telling
+  a customer, after her yes, that it had a technical issue and could not make the change (task 17); the run kept
+  nothing that could confirm it. The `guard` event now keeps the cause (`error`), and the agent reads that the
+  check could not run. A rules checklist whose model call fails is recorded the same way (`guard.checklist`, `error`) and the
+  check judges by the rules alone. In loop mode a call that fails outside the tool itself is a `tool.error` event.
+* **One yes is enough before a change** (`harness.confirm_writes`). After a customer's yes with a question beside
+  it, the agent asked for the same yes again, and the customer left before the change was made (τ²-bench retail,
+  task 40). The loop's instructions now say to make the call after one yes to exactly that, and to ask again only
+  if the call changed.
 * **The loop broke the provider's prompt cache on every turn of a conversation.** Its first user message put the
   task before the context, so the context a conversation shares from one turn to the next sat behind the part
   that changes. In a τ²-bench airline run on the same model, 53% of Neuronium's prompt tokens came from OpenAI's

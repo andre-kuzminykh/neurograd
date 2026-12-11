@@ -258,6 +258,42 @@ def test_without_a_readable_checklist_the_check_judges_by_the_rules_alone(make_e
     assert "checklist" not in e.events.of_run(r.run_id, ("guard",))[0]["data"]
 
 
+def _unreachable(_request):
+    from neuronium.models.base import ModelError
+    raise ModelError("HTTP 503 from the provider")
+
+
+def test_a_checklist_whose_reader_cannot_be_reached_leaves_the_check_to_the_rules_and_says_why(make_engine) -> None:
+    """Regression (τ²-bench retail, task 17): a failure inside the check before the write reached the agent as a bare
+    "ERROR", left no guard event, and the agent told the customer it had a technical issue; the write never ran."""
+    sent: list[dict] = []
+    e, model = make_engine({"loop": [CERTIFICATE, "Sent."], "guard.checklist": _unreachable, "guard": YES,
+                            "verify": PASS}, NO_EXPLORE)
+    _tools(e, sent)
+    r = _run(e, guard=True, rules=POLICY)
+    assert sent == [{"user_id": "u1", "amount": 50}]  # the check ran by the rules alone and allowed it
+    [made] = e.events.of_run(r.run_id, ("guard.checklist",))
+    assert made["data"]["made"] is False and made["data"]["error"] == "ModelError: HTTP 503 from the provider"
+    assert e.events.of_run(r.run_id, ("guard",))[0]["data"]["allowed"] is True
+
+
+def test_a_check_whose_model_cannot_be_reached_holds_the_call_and_says_what_to_do(make_engine) -> None:
+    """Regression (τ²-bench retail, task 17): the same failure in the check itself is a held call (a check that
+    cannot run allows nothing) with its cause recorded and said to the agent, not an opaque error."""
+    sent: list[dict] = []
+    e, model = make_engine({"loop": [CERTIFICATE, "Not sent."], "guard": _unreachable, "verify": PASS}, NO_EXPLORE)
+    _tools(e, sent)
+    r = _run(e, guard=True)
+    assert sent == []
+    after = [c for c in model.calls if c.purpose == "loop"][1].messages[-1].content
+    assert after.startswith("NOT DONE: send_certificate was not run.") and "ERROR" not in after
+    assert "could not run (ModelError: HTTP 503 from the provider)" in after
+    assert "What to do instead: tell the person this step cannot be done right now." in after
+    [event] = e.events.of_run(r.run_id, ("guard",))
+    assert event["data"]["allowed"] is False and event["data"]["reason"] == "the check could not run"
+    assert event["data"]["error"] == "ModelError: HTTP 503 from the provider"
+
+
 def test_no_rules_no_checklist(make_engine) -> None:
     e, model = make_engine({"loop": [CERTIFICATE, "Sent."], "guard.checklist": CHECKLIST, "guard": YES,
                             "verify": PASS}, NO_EXPLORE)
@@ -302,6 +338,8 @@ def test_with_confirm_writes_the_loop_names_the_tools_that_act_and_asks_for_a_ye
     assert ("Before you call a tool that changes records (add_note, send_certificate), tell the person exactly what "
             "it will do: every detail it will change and every amount it will charge or refund") in asked
     assert "explicit yes" in asked and "changes records (" not in plain
+    # Regression (retail, task 40): a second request for the same yes, and the customer left before the change
+    assert "One yes to exactly that is enough: then make the call, even if they also ask something else" in asked
     # a list names the tools the yes is asked for, of those granted: a guarded hand-off is checked, not confirmed
     assert "changes records (send_certificate), tell" in listed
     for system in (asked, plain):  # every loop: a person's word about their records is checked where it can be

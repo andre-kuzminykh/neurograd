@@ -889,18 +889,26 @@ class Agent:
                 if made:
                     ctx.emit("guard.checklist", key=key, made=False, items=_count(made))
             if not made:
+                error = "no checklist could be read"
                 try:
                     made = _checklist(ctx.ask_json("guard.checklist", *prompts.rules_checklist(rules, tools),
                                                    role=role, max_tokens=4096), names)
-                except ValueError:  # Truncated is one
+                except ValueError:  # unreadable or cut off (Truncated is one): judge by the rules alone
                     made = None
+                except BudgetExceeded:
+                    raise
+                except Exception as exc:  # the call itself failed: judge by the rules alone, and say why
+                    made, error = None, clip(f"{type(exc).__name__}: {exc}", 300)
                 if made:
-                    where.mkdir(parents=True, exist_ok=True)
-                    path.write_text(json.dumps({"key": key, "tools": names, **made}, ensure_ascii=False, indent=1)
-                                    + "\n", encoding="utf-8")
+                    try:
+                        where.mkdir(parents=True, exist_ok=True)
+                        path.write_text(json.dumps({"key": key, "tools": names, **made}, ensure_ascii=False,
+                                                   indent=1) + "\n", encoding="utf-8")
+                    except OSError as exc:  # not kept: this agent still uses it
+                        ctx.emit("guard.checklist", key=key, kept=False, error=clip(str(exc), 200))
                     ctx.emit("guard.checklist", key=key, made=True, items=_count(made))
                 else:
-                    ctx.emit("guard.checklist", key=key, made=False, error="no checklist could be read")
+                    ctx.emit("guard.checklist", key=key, made=False, error=error)
             self._checklists[key] = made
             return key, made
 
@@ -926,6 +934,14 @@ class Agent:
             ctx.emit("guard", tool=tool, action=clip(action, 600), allowed=False, reason="no readable answer",
                      **({"checklist": key} if made else {}))
             return "the check gave no readable answer, so the call was held back.", ""
+        except BudgetExceeded:
+            raise
+        except Exception as exc:  # the check's model could not be reached: held back, said so, and recorded
+            error = clip(f"{type(exc).__name__}: {exc}", 300)
+            ctx.emit("guard", tool=tool, action=clip(action, 600), allowed=False, reason="the check could not run",
+                     error=error, **({"checklist": key} if made else {}))
+            return (f"the check before this action could not run ({error}), so the call was not made",
+                    "tell the person this step cannot be done right now")
         allow = v.get("allow") if isinstance(v, dict) else None
         allowed = allow is True or str(allow).strip().lower() in ("true", "yes")
         reason = " ".join(str(v.get("reason") or "").split()) if isinstance(v, dict) else ""

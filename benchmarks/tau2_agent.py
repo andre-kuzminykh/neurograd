@@ -205,8 +205,10 @@ class Meter:
 def engine_usage(db: Path) -> dict[str, Any]:
     """Model calls by purpose, the tokens the provider reported (by model, prompt-cache hits apart), tool calls,
     loops stopped, contexts clipped, and the checks before actions with the calls they held back, from the engine's
-    database; ``guards``: each check's action, verdict and reason, kept in the row because the database is not.
-    Regression: only the counts were kept, so a check that let a forbidden write through could not say why."""
+    database; ``guards``: each check's action, verdict and reason, kept in the row because the database is not;
+    ``errors``: the tool calls that failed, and the checks or checklists whose model call failed, with the cause.
+    Regression: only the counts were kept, so a check that let a forbidden write through could not say why; and a
+    failure inside the check before a write reached the agent as a bare "ERROR" that no row kept (retail, task 17)."""
     if not db.exists():
         return {}
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
@@ -218,6 +220,7 @@ def engine_usage(db: Path) -> dict[str, Any]:
     by_model: dict[str, dict[str, int]] = {}
     tools = stops = clipped = checks = held = skipped = 0
     guards: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
     checklists: set[str] = set()
     for kind, raw in events:
         data = json.loads(raw or "{}")
@@ -232,16 +235,20 @@ def engine_usage(db: Path) -> dict[str, Any]:
         if kind == "guard":  # the check before an action (harness.guard), and the calls it held back
             checks += 1
             held += data.get("allowed") is False
-            guards.append({k: data.get(k) for k in ("action", "allowed", "reason", "instead") if k in data})
+            guards.append({k: data.get(k) for k in ("action", "allowed", "reason", "instead", "error") if k in data})
         skipped += kind == "verify.skipped"  # turns the check after a turn left alone (harness.verify_after)
         if kind == "guard.checklist" and data.get("key"):
             checklists.add(str(data["key"]))
+        if kind == "tool.error" or (kind == "tool.result" and data.get("ok") is False):
+            errors.append({"tool": data.get("tool"), "error": str(data.get("error") or "")[:300]})
+        elif kind == "guard.checklist" and data.get("error"):
+            errors.append({"checklist": data.get("key"), "error": str(data["error"])[:300]})
     t = side_totals(by_model)
     return {"model_calls": sum(purposes.values()), "purposes": dict(purposes), "input_tokens": t["input"],
             "cached_tokens": t["cached"], "output_tokens": t["output"], "by_model": by_model, "tool_calls": tools,
             "loop_stops": stops, "context_clipped": clipped, "guard_checks": checks, "guard_blocked": held,
             **({"guards": guards} if guards else {}), **({"checks_skipped": skipped} if skipped else {}),
-            **({"checklists": sorted(checklists)} if checklists else {})}
+            **({"checklists": sorted(checklists)} if checklists else {}), **({"errors": errors} if errors else {})}
 
 
 def agent_class() -> type:

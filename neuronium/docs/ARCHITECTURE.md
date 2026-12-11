@@ -199,7 +199,9 @@ sequenceDiagram
   sees the context and the steps as the check of a result does, then the task and the exact call with its
   arguments. A call it allows runs; one it does not is not run, and the agent reads `NOT DONE` with the reason in
   place of a result (in a plan, the step fails with it, and the plan is repaired or replanned). A check whose answer
-  cannot be read holds the call back. `true` checks every tool whose risk is not `read`; a list checks the tools it
+  cannot be read holds the call back, and so does one whose model call fails: its `guard` event keeps the cause
+  (`error`), and the agent reads that the check could not run and is told to say the step cannot be done now.
+  `true` checks every tool whose risk is not `read`; a list checks the tools it
   names (an integration that knows which of its tools change something passes those). Each check is a `guard`
   event (`tool`, `action`, `allowed`, `reason`). A verdict may list the conditions it checked (`conditions`:
   `condition`, `holds`, `evidence`); one it shows not to hold holds the call back, whatever its `allow` says.
@@ -211,7 +213,8 @@ sequenceDiagram
     states holding only if the records show it. The list is kept as a file named after a hash of the rules, the
     checked tools, the role, the model and the reader's instructions, in `harness.checklist_dir` (default: the
     workspace's `checklists/`), and read again by every run with the same key, in this workspace or another that
-    shares the folder. A list that cannot be read is not kept, and the check judges by the rules alone. Each read
+    shares the folder. A list that cannot be read, or whose model call fails, is not kept, and the check judges by
+    the rules alone; the next check asks again. Each read
     or making is a `guard.checklist` event (`key`, `made`, `items`, or `error`); the `guard` event names the list
     it used (`checklist`). `harness.guard_checklist: false` turns it off.
   * *What to do instead.* A check that holds a call back says what the agent can do instead (`instead`): the agent
@@ -219,7 +222,7 @@ sequenceDiagram
   * *The person's yes* (`harness.confirm_writes`, off). The loop's instructions name the checked tools (`true`) or
     the tools a list names, and tell the agent to say, before calling one, every detail it will change, every
     amount, and the conditions the rules set for it as checked against what it read, and to call it only after the
-    person's explicit yes. An integration whose hand-off to a person is checked but needs no yes passes a list.
+    person's explicit yes; one yes to exactly that is enough, and it asks again only if the call changed. An integration whose hand-off to a person is checked but needs no yes passes a list.
 * **Which turns the check of a result judges** (`harness.verify_after`, `any`). `tools`: only a run that called a
   tool, an agent or a skill; `writes`: only one that called something that acts (a tool the guard checks, or
   without a guard list, one whose risk is not `read`; an agent or a skill counts as acting). A run left alone emits
@@ -1078,7 +1081,7 @@ stream.
 | planning | `plan`, `plan.invalid` (with `fallback` when the task then ran as one step, `part` for a later part), `plan.extended`, `plan.extend_failed`, `plan.unfinished`, `skill.selected`, `skill.skipped`, `skill.judged`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
 | the graph | `graph.start`, `graph.end`, `op.start`, `op.end`, `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed` |
 | recursion | `child.start`, `agent.inline` |
-| models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.truncated`, `input.clipped`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `tool.dry_run`, `mcp.error` |
+| models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.truncated`, `input.clipped`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `tool.error`, `tool.dry_run`, `mcp.error` |
 | loop mode | `loop.compacted`, `loop.stuck`, `loop.turn_limit` |
 | verification and recording | `verify`, `verify.skipped`, `guard`, `guard.checklist`, `checklist`, `checklist.invalid`, `checklist.refined`, `checklist.undecided`, `counted` |
 | improving | `improve.start`, `improve.attempt`, `improve.done` |
@@ -1091,6 +1094,9 @@ stream.
 `llm.call` carries the purpose, the `role`, the model, the tools offered, the parameters the request carried
 (`params`) and, with `trace.full`, the messages. `llm.result` carries the `role`, the model, the tokens (`input`,
 `output`, and `cached` and `cache_write` when a prompt cache was used), the tool calls and the text.
+`tool.error` is a call in loop mode that failed outside the tool itself (`tool`, `error`): the run's budget of
+tool calls was spent, or the check before it, an agent or a skill raised. A tool's own failure is a `tool.result`
+with `ok: false`.
 
 ## Security model
 

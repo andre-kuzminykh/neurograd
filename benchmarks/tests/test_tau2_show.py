@@ -17,7 +17,12 @@ def write_pilot(pilot: Path, tau2: Path) -> None:
     rows = [{"id": "3", "reward": 1.0, "termination": "user_stop"},  # a first try, run again
             {"id": "3", "reward": 0.0, "termination": "user_stop", "model_calls": 6, "agent_cost": 0.01,
              "guards": [{"action": "cancel_reservation({\"reservation_id\": \"AB12\"})", "allowed": False,
-                         "reason": "basic economy, no insurance"}],
+                         "reason": "basic economy, no insurance"},
+                        {"action": "update_reservation_flights({})", "allowed": False,
+                         "reason": "the check could not run", "error": "ModelError: HTTP 503"}],
+             "purposes": {"verify": 1, "loop": 4, "guard": 2},
+             "errors": [{"tool": "get_user_details", "error": "ToolError: no such id"},
+                        {"checklist": "k1", "error": "ModelError: HTTP 503"}],
              "failed_turns": ["verify: reply declines what the rules allow"]}]
     Path(f"{base}-neuronium.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
     sim = {"reward_info": {"reward": 0.0, "reward_breakdown": {"DB": 1.0, "COMMUNICATE": 0.0},
@@ -100,10 +105,15 @@ def test_tau2_show_brief_puts_every_task_of_the_label_on_a_few_lines_and_totals_
                             "--tool-width", "40"]).splitlines()
     assert lines[0] == "=== task 3 ===" and "  [1] user: How many bags can I take?" not in lines
     assert '  call: get_user_details({"user_id": "anya_1"})' in lines  # its result had no error
+    assert "  model calls by purpose: loop 4, guard 2, verify 1" in lines
+    # Regression (retail, task 17): a failure inside the check before a write was kept nowhere
+    assert "    error: ModelError: HTTP 503" in lines
+    assert "  failed call get_user_details: ToolError: no such id" in lines
+    assert "  failed checklist k1: ModelError: HTTP 503" in lines
     assert lines[-3:] == ["=== totals ===",
                           "neuronium: runs 1, passed 0, database as expected 1, assertions all met 0, checks held "
-                          "back 1, checks 1, failed turns 1",
+                          "back 2, checks 2, failed turns 1, failed calls 2",
                           "standard: runs 0, passed 0, database as expected 0, assertions all met 0, checks held "
-                          "back 0, checks 0, failed turns 0"]
+                          "back 0, checks 0, failed turns 0, failed calls 0"]
     with pytest.raises(SystemExit):
         tau2_show.main(["--label", LABEL])

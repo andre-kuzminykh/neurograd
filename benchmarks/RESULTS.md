@@ -747,6 +747,17 @@ LiteLLM's price table.
   none of the changes was read from, with several trials per task (`TRIALS`, pass^k); the replay with
   `CHECKLIST=1` measures the checklist alone on the writes already recorded, for cents.
   * The agent cost 2.1 times τ²'s, 1.4 times per solved task. Less of it came from the prompt cache.
+* **On retail, the second round lost: 1 task of 18 against 12 for τ²'s agent** (gpt-4.1-mini both, check on
+  gpt-5-mini, one trial). Two conversations, read with `tau2_show`, show two ways:
+  * **A change never made after the customer's yes** (17). The agent said it had a technical issue and handed the
+    customer over; no check before the write was recorded, and the write never reached τ². The likeliest cause is
+    a failure inside the check before the write, which reached the agent as a bare `ERROR` and was kept nowhere.
+    A check that cannot run now holds the call back with its cause recorded (`guard`, `error`), and the row keeps
+    every call that failed (`errors`; `tau2_show` prints them).
+  * **The same yes asked twice** (40). The customer said yes with a question beside it; the agent asked again,
+    and the customer ended the conversation before the change. One yes to exactly the change is now enough.
+  Whether retail or the second round is to blame is measured by the same 18 tasks with the first round's settings
+  (`TASKS=…`, no `V2`), then again with both fixes.
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
 

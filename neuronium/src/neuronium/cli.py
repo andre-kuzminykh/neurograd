@@ -223,6 +223,8 @@ class Printer:
             self.write(s.dim(f"  {mark} {_one_line(d.get('preview') or d.get('error') or '', 100)}"), level)
         elif t == "tool.denied":
             self.write(s.red(f"{g('fail')} {d.get('tool')} not allowed ({d.get('risk')})"), level)
+        elif t == "tool.error":
+            self.write(s.red(f"{g('fail')} {d.get('tool')}: {_one_line(d.get('error') or '', 100)}"), level)
         elif t == "tool.dry_run":
             self.write(s.dim(f"{g('tool')} {d.get('tool')} not called (a shadow run never acts)"), level)
         elif t == "integrity.suspect":
