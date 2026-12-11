@@ -33,8 +33,9 @@ Every row keeps its dollars: the agent's and the customer's tokens, prompt-cache
 local price table (the one τ² installs, not downloaded), and the same table prices both arms. ``--budget`` stops
 the driver before a task whose conversations, each at the price of the dearest one of its arm so far, would take the
 label's spending past it. ``--exclude-dev`` draws only tasks outside ``DEV``, the ten the earlier pilots ran on and
-the changes since were tried on. Each row keeps the commit of this code and of τ²'s, and a label runs on one τ²
-commit only.
+the changes since were tried on; ``--exclude-pilot`` also leaves out the A/B pilot's ten (``PILOT_TASKS``), whose
+conversations later fixes were read from, so a run on the rest measures what was not tuned on. Each row keeps the
+commit of this code and of τ²'s, and a label runs on one τ² commit only.
 
 Only the airline domain is offered: its reward is the database check and the information the agent had to give,
 which is matched as substrings (``--communicate substring``, τ-bench's original rule) or by τ²'s default LLM judge
@@ -61,6 +62,7 @@ from typing import Any
 
 from . import ROOT
 from .common import engine_env, environment
+from .tau2_regrade import PILOT_TASKS
 
 PILOT = ROOT / "results" / "pilot"
 WAIT = 900.0  # seconds the bridge waits for a run's next tool call or answer: a guard against a stall, not a τ² limit
@@ -309,6 +311,12 @@ def choose(ids: list[str], n: int, seed: int, tasks: str = "", exclude: tuple[st
     return sorted(random.Random(seed).sample(pool, min(n, len(pool))), key=lambda t: (len(t), t))
 
 
+def excluded(dev: bool, pilot: bool) -> tuple[str, ...]:
+    """The tasks a draw leaves out: the dev set the earlier pilots ran on, and the A/B pilot's ten whose conversations
+    later fixes were read from."""
+    return (DEV if dev else ()) + (tuple(PILOT_TASKS.split(",")) if pilot else ())
+
+
 def tau2_commit() -> str:
     """The commit of the τ² clone the package was installed from (``+dirty`` with changes to tracked files), or
     its version when it is not a clone."""
@@ -495,6 +503,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--n", type=int, default=10)
     ap.add_argument("--seed", type=int, default=0, help="the draw of the tasks")
     ap.add_argument("--exclude-dev", action="store_true", help="draw only tasks outside DEV")
+    ap.add_argument("--exclude-pilot", action="store_true", help="draw only tasks outside the A/B pilot's ten too")
     ap.add_argument("--sim-seed", type=int, default=DEFAULT_SEED, help="the conversations' seed (τ²'s default)")
     ap.add_argument("--config", help="a JSON file merged into Neuronium's config (the model)")
     ap.add_argument("--agent-config", help='the standard agent\'s model, a JSON file: {"llm": ..., "llm_args": {...}}')
@@ -538,7 +547,7 @@ def main(argv: list[str] | None = None) -> int:
     commit = environment()["commit"]  # the code each conversation ran, kept with it: a pilot may span a fix
     stop = ""
     ran = 0
-    for tid in choose(list(tasks), a.n, a.seed, a.tasks, DEV if a.exclude_dev else ()):
+    for tid in choose(list(tasks), a.n, a.seed, a.tasks, excluded(a.exclude_dev, a.exclude_pilot)):
         todo = pending(rows, arms, tid)
         if not todo:
             continue
@@ -570,9 +579,9 @@ def main(argv: list[str] | None = None) -> int:
                                                    "output_cost_per_token")]
               for arm_rows in rows.values() for r in arm_rows for m in (r.get("by_model") or {}) if rates(table, m)}
     report = {"pilot": base, "environment": environment(), "split": a.split, "seed": a.seed,
-              "exclude_dev": a.exclude_dev, "sim_seed": a.sim_seed, "max_steps": a.max_steps,
-              "max_errors": a.max_errors, "communicate": a.communicate, "guard": a.guard, "budget": a.budget,
-              "stopped": stop or None,
+              "exclude_dev": a.exclude_dev, "exclude_pilot": a.exclude_pilot, "sim_seed": a.sim_seed,
+              "max_steps": a.max_steps, "max_errors": a.max_errors, "communicate": a.communicate, "guard": a.guard,
+              "budget": a.budget, "stopped": stop or None,
               "user_simulator": public(user), "standard_agent": public(agent_llm) if agent_llm else None,
               "neuronium_model": {k: v for k, v in (config.get("model") or {}).items() if "key" not in k.lower()},
               "prices_per_token": prices, "arms": {arm: summary(rows[arm]) for arm in arms}}

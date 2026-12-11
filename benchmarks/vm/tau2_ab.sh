@@ -13,6 +13,8 @@
 # script never writes it anywhere. The budget counts the smoke too: both write under one label.
 # GUARD=1: Neuronium checks each call that changes τ²'s database before it runs (label ab-<model>-guard).
 # ARMS=neuronium runs one arm (default: both).
+# HELD_OUT=1: pilot on the 30 tasks of all τ²'s 50 (SPLIT=base) outside the dev set and the pilot's ten, which no fix
+# was read from (label -heldout). τ²'s train split is among them: fine for the harness, not for a model trained on it.
 # replay: each write call in this machine's pilots (REPLAY_PILOTS, default all) and in τ²'s published runs of the same
 # model is checked again by each of VARIANTS, scored against the task's expected actions; no conversation is rerun.
 # VARIANTS other than the default add their names to the replay's labels, so one run does not overwrite another's.
@@ -27,6 +29,8 @@ TAU2_COMMIT="d92229001ad574251e4696545abcae1e74c3edaf"  # the τ² every row of 
 AGENT_MODEL="${AGENT_MODEL:-gpt-4.1-mini}"              # both arms' model
 CUSTOMER_MODEL="${CUSTOMER_MODEL:-gpt-5.2}"             # the leaderboard's customer, at low reasoning effort
 BUDGET="${BUDGET:-3}"                                   # dollars, both arms, customer included
+HELD_OUT="${HELD_OUT:-0}"                               # 1: the tasks no fix was read from (all of τ²'s 50, see below)
+if [ "$HELD_OUT" = 1 ]; then SPLIT="${SPLIT:-base}"; N="${N:-30}"; fi
 SPLIT="${SPLIT:-test}"                                  # τ²'s test split: a model may later train on its train split
 N="${N:-10}"                                            # tasks, drawn with SEED from SPLIT outside the dev set
 SEED="${SEED:-1}"
@@ -37,7 +41,8 @@ TAG="${JUDGE:+-judge-$JUDGE}"
 ARMS="${ARMS:-neuronium,standard}"
 VARIANTS="${VARIANTS:-engine,conditions}"               # the check's instructions the replay compares
 REPLAY_BUDGET="${REPLAY_BUDGET:-0.5}"                   # dollars for each of the replay's three runs
-if [ "$GUARD" = 1 ]; then LABEL="${LABEL:-ab-$AGENT_MODEL-guard$TAG}"; else LABEL="${LABEL:-ab-$AGENT_MODEL}"; fi
+HELD=""; if [ "$HELD_OUT" = 1 ]; then HELD="-heldout"; fi
+if [ "$GUARD" = 1 ]; then LABEL="${LABEL:-ab-$AGENT_MODEL-guard$TAG$HELD}"; else LABEL="${LABEL:-ab-$AGENT_MODEL$HELD}"; fi
 PY="$WORK/venv/bin/python"
 CONF="$WORK/configs"
 LOGS="$WORK/logs"
@@ -78,6 +83,7 @@ drive() {  # the driver, with the key passed to Neuronium by name and τ²'s log
   shift
   local extra=()
   [ "$GUARD" = 1 ] && extra+=(--guard)
+  [ "$HELD_OUT" = 1 ] && extra+=(--exclude-pilot)
   cd "$REPO"
   NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY LITELLM_LOCAL_MODEL_COST_MAP=True \
     "$PY" -m benchmarks.tau2_agent --domain airline --arm "$ARMS" --split "$SPLIT" --n "$N" \
@@ -174,7 +180,7 @@ case "${1:-}" in
     replay "published-held-out$TAG$vtag" --published --trials 2 --held-out
     ;;
   *)
-    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

@@ -46,6 +46,16 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **The agent looks in what it can read before asking.** The tool loop's instructions now tell it to look for a
+  fact in the context, in what earlier steps returned and in tools that only read before asking the person, and to
+  ask only for what is not there or for a choice or confirmation that is theirs. In a τ²-bench conversation it had
+  asked a customer for a date of birth that the profile it had read holds, and nothing was booked.
+
+* **The check of a reply catches a refusal the rules do not support.** A reply that declines something, says it
+  cannot be done, or leaves the person thinking so, where the rules allow it, is now an issue, and the reply is
+  rewritten. A τ²-bench customer ended a conversation after the agent's reply about a basic-economy ticket, though
+  the policy allowed all three changes asked for.
+
 * **A purpose can have a model of its own.** A `roles` entry named after a purpose (such as `guard`) serves that
   purpose alone, in place of its role's entry. The check before an action can then run on a reasoning model while the
   check of the answer, also in the critic's role, stays on the default model.
@@ -63,7 +73,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   certificate. Measured on 114 recorded writes (`benchmarks/tau2_guard_replay.py`), GPT-4.1 mini as the judge held
   back 55% of the writes the tasks expected and 33% of the others: it does not tell them apart. Leave the check off
   with a judge that weak. On the same writes GPT-5 mini as the judge (`roles.guard`) allowed 88% of the expected
-  writes and held back 52% of the others.
+  writes and held back 52% of the others. In a τ²-bench pilot with it, Neuronium passed 5 of ten tasks and τ²'s own agent 4;
+  the one task between them was the one the check was built for. Instructions that make the judge list each
+  condition did not do better on tasks the check was not designed on, so the engine's stay.
 
 * **The decision journal** (`neurograd.journal/1`): every accept, reject, edit, rating, redo, approval, promotion
   and rollback is an append-only entry saying who decided, about what, why, by which checklist and among which

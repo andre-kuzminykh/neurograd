@@ -153,7 +153,8 @@ sequenceDiagram
   shortened past a quarter of that. A call's arguments are shortened past 2,000 characters (`EVIDENCE_ARGS`).
   Templates are not shown. A fact,
   figure or action the evidence does not support is an issue. A confirmation the context's rules require before
-  acting is not, and neither is declining what they forbid, saying why. The evidence leads the request, so across
+  acting is not, and neither is declining what they forbid, saying why. Declining what they allow, or leaving the
+  person thinking it cannot be done, is an issue, and the answer is rewritten. The evidence leads the request, so across
   the turns of a conversation its stable start is a cacheable prefix.
 * **Status.** A run ends `ok`, `failed` or `cancelled`. A run that used up its budget ends `failed`, and the
   error names the budget that was exhausted. `ok` says the run finished, not that its result is good: a finished
@@ -618,6 +619,9 @@ benefits from depth 2 can learn it.
 * Every call goes through the registry, so it gets the policy, approvals and the trace.
 * Independent read-only calls run in parallel.
 * Matching skills are offered as tools, and `delegate` spawns a sub-agent.
+* Before asking the person for a fact, the model is told to look for it in what it can read: the context, what
+  earlier steps returned, and tools that only read. It asks only for what is not there, or for a choice or a
+  confirmation that is the person's to give.
 * The prompt keeps what does not change first: the system prompt is the same for every task at a depth, the
   task and its context are the first user turn, and the tools come in name order, the skills matched for the task
   after them.

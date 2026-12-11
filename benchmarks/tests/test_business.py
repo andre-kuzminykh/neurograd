@@ -200,6 +200,15 @@ def test_tau2_a_fresh_draw_leaves_out_the_tasks_the_earlier_pilots_ran_on() -> N
                                                                     "35", "45"]
 
 
+def test_tau2_a_held_out_draw_leaves_out_the_pilot_the_fixes_were_read_from() -> None:
+    ids = [str(i) for i in range(50)]
+    assert tau2_agent.excluded(True, False) == tau2_agent.DEV and tau2_agent.excluded(False, False) == ()
+    skip = tau2_agent.excluded(True, True)
+    held = tau2_agent.choose(ids, 99, 1, exclude=skip)
+    assert len(held) == 30 and not set(held) & set(skip)
+    assert set(tau2_agent.PILOT_TASKS.split(",")) <= set(skip)  # the ten whose conversations were read
+
+
 def test_tau2_usage_and_summary_read_the_engine_database_and_the_scored_rows(tmp_path: Path) -> None:
     usage = tau2_agent.engine_usage(_engine_db(tmp_path))
     assert usage["purposes"]["loop"] == 2 and usage["model_calls"] == sum(usage["purposes"].values())

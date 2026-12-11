@@ -665,6 +665,27 @@ LiteLLM's price table.
       was never tried, as in the earlier pilot.
     * 24: the booking that ran did not pass the task's check; the one held before it charged $117, against
       the expected $106.
+* **The `conditions` instructions do not do better with GPT-5 mini as the judge, so the engine keeps its own.**
+  The same replay with them (`VARIANTS=conditions`) cost $0.85, nearly three times the engine's, for longer
+  verdicts. The pilots' set now also holds both arms of the pilot with the check on (74 writes).
+
+  | Writes | Expected writes allowed | Unexpected writes held back | Cost |
+  |---|---|---|---|
+  | the pilots' (74) | 26 of 35 | 16 of 25 | $0.25 |
+  | published, ten tasks (74) | 22 of 34 (engine's: 32) | 22 of 32 (engine's: 13) | $0.25 |
+  | published, held out (107) | 29 of 39 (engine's: 32) | 30 of 51 (engine's: 29) | $0.35 |
+
+  On the held-out tasks it held back three more of the expected writes and one more of the others. Asked to list
+  each condition, the judge also listed the policy's instructions to the agent itself ("one tool call at a time")
+  and held a call back when they were "not shown to hold". It also asked for an explicit statement of facts the
+  dates already show ("no flight has been flown"). It still allowed the task-2 certificate in three of the
+  recorded conversations, and other tasks' certificates (27, 38).
+* **Next: two changes to the agent itself, then a pilot on the thirty tasks no fix was read from.** Four of the
+  five failures above are the agent's. The loop now tells it to look in what it can read (the context, what
+  earlier steps returned, tools that only read) before asking the person for a fact (35). The check of a reply
+  now treats a refusal the rules do not support as an issue, so the reply is rewritten (22). Neither names a
+  domain. Both were written from these ten tasks' conversations, so only tasks outside them can measure them:
+  `HELD_OUT=1` runs the thirty of τ²'s fifty outside the dev set and the pilot's ten.
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
 

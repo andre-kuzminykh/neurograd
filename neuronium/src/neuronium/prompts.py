@@ -172,13 +172,17 @@ def direct(task: str, context: str) -> tuple[str, str]:
 def verify(task: str, output: str, checks: str = "", evidence: str = "") -> tuple[str, str]:
     """The check of a result, given what it rests on (``evidence``: the context given with the task and the steps
     the run took, with what they returned). The evidence leads the request, so the part that stays the same from
-    one turn of a conversation to the next is a prefix a provider's prompt cache can serve."""
+    one turn of a conversation to the next is a prefix a provider's prompt cache can serve.
+    Regression: a refusal was judged only where the rules forbid; a reply that left a customer thinking a change
+    was impossible, where the rules allowed all three changes asked for, ended a τ²-bench conversation (task 22)."""
     system = BASE + (
         "\n\nYou are the VERIFIER. Judge strictly whether the result fully accomplishes the task. Where the context "
         "given with the task and the steps the run took are shown, judge the result by them: a fact, figure or action "
         "the result states that they do not support is an issue; where the context's rules require asking the "
         "person first (a confirmation, a missing detail), a result that asks for it is right, not incomplete, and "
-        "where they forbid what was asked, a result that declines it and says why is right. Return "
+        "where they forbid what was asked, a result that declines it and says why is right. A result that declines "
+        "something, says it cannot be done, or leaves the person thinking so, where the rules allow it, is an "
+        "issue: name the rule that allows it. Return "
         "ONLY JSON: {\"pass\": true|false, \"score\": 0.0-1.0, \"issues\": [\"concrete problem\", ...]}."
     )
     lead = f"{evidence.strip()}\n\n" if evidence.strip() else ""
@@ -418,12 +422,17 @@ def distill(task: str, graph: str, output: str) -> tuple[str, str]:
 
 def loop_system(depth: int, max_depth: int, delegate: bool | None = None) -> str:
     """The tool loop's system prompt: the same for every task at a depth, so it stays a cacheable prefix.
-    ``delegate`` False: delegation is not offered (a caller's grant of tools did not name it)."""
+    ``delegate`` False: delegation is not offered (a caller's grant of tools did not name it).
+    Regression: the agent asked a customer for a date of birth that the profile it had read holds; the customer
+    had none at hand, and nothing was booked (τ²-bench task 35)."""
     delegate = depth < max_depth if delegate is None else delegate
     deleg = ("You may call 'delegate' to hand a self-contained sub-task to a new sub-agent with its own context. "
              if delegate else "Delegation is not available at this depth. " if depth >= max_depth else "")
     return (BASE + "\n\nYou work on the task by calling tools in a loop until it is done. Call several read-only "
             f"tools at once when they are independent, unless your instructions ask for one call at a time. {deleg}"
+            "Before you ask the person for a fact, look for it in what you can read: the context, what earlier "
+            "steps returned, and tools that only read. Ask only for what is not there, or for a choice or a "
+            "confirmation that is theirs to give. "
             "When the task is complete, reply with the final answer and no tool calls.")
 
 

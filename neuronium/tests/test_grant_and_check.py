@@ -199,6 +199,43 @@ def test_the_check_reads_a_long_dump_whole_beside_short_steps(make_engine) -> No
     assert "20 rows" in evidence
 
 
+def test_a_reply_that_turns_down_what_the_rules_allow_is_rewritten(make_engine) -> None:
+    """Regression (τ²-bench task 22): the agent's reply left the customer thinking a basic-economy ticket could not
+    be changed, though the rules allow the changes asked for, and the customer ended the conversation. The check
+    judged a refusal only where the rules forbid; one the rules do not support is now an issue, and the reply is
+    rewritten before it goes out."""
+    look = {"tool_calls": [{"name": "lookup", "arguments": {"id": "c7"}}]}
+    no = "Ann, your ticket is basic economy, so it cannot be changed."
+    fixed = "Ann, a basic economy ticket can still change cabin. Shall I upgrade it? Reply yes."
+    issue = {"pass": False, "score": 0.2, "issues": ["The rules let any reservation change cabin."]}
+    e, model = make_engine({"loop": [look, no], "verify": [issue, PASS], "refine": fixed}, NO_EXPLORE)
+    _lookup(e, [])
+    policy = "Basic economy flights cannot be changed. Any reservation, basic economy included, can change cabin."
+    r = e.run("upgrade my ticket, I am c7", mode="loop", context=policy, harness={"_tools": ["lookup"]})
+    assert r.ok and r.output == fixed
+    first, second = [c for c in model.calls if c.purpose == "verify"]
+    assert no in first.messages[-1].content and fixed in second.messages[-1].content
+    system = first.messages[0].content
+    assert "says it cannot be done, or leaves the person thinking so, where the rules allow it, is an issue" in system
+    assert "where they forbid what was asked, a result that declines it and says why is right" in system
+
+
+def test_the_agent_looks_in_what_it_can_read_before_asking_the_person(make_engine) -> None:
+    """Regression (τ²-bench task 35): the agent asked the customer for a date of birth that the profile it had read
+    holds; the customer had none at hand, and nothing was booked. The loop's instructions now send it to what it
+    can read first, and leave it the person's choices and confirmations; they stay the same for every task, so the
+    prefix a provider's cache serves does not change from one turn to the next."""
+    e, model = make_engine({"loop": ["Hello Ann.", "Done."], "verify": PASS}, NO_EXPLORE)
+    _lookup(e, [])
+    e.run("greet the customer", mode="loop", harness={"_tools": ["lookup"]})
+    e.run("book a seat for c7", mode="loop", harness={"_tools": ["lookup"]})
+    first, second = _loop_calls(model)
+    system = first.messages[0].content
+    assert system == second.messages[0].content
+    assert "Before you ask the person for a fact, look for it in what you can read" in system
+    assert "Ask only for what is not there, or for a choice or a confirmation that is theirs to give." in system
+
+
 def test_the_verify_prompt_without_evidence_is_unchanged() -> None:
     system, user = prompts.verify("say hi", "hi")
     assert user == "Task:\nsay hi\n\nResult:\nhi\n"
