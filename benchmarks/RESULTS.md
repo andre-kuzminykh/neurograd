@@ -19,6 +19,7 @@ items (a hash of the id) and the numbers that judge it are from the other four f
 | pilots with a coding agent answering as the model | `ask`, the planner, the probes | the judge never saw what a follow-up query found | bug fixed |
 | Business Bench (desk track, 10 of 187 tasks) and τ²-bench (airline, 10 of 50), a coding agent as the model | the whole agent on business work | 9 of 10 and 10 of 10; the check of an answer saw only the task and the answer, then too little of the steps; plans saw results cut at 600 characters; a scanned page read as empty | ten bugs fixed; the check reads the context and every step |
 | τ²-bench A/B (airline, 10 of 50): Neuronium against τ²'s own agent, both on GPT-4.1 mini | the harness against a bare model loop | 3 of 10 each, the level of τ²'s own GPT-4.1 mini runs re-scored (13 of 40); Neuronium's agent calls cost 1.7 times as much; its check after each turn came after the wrong action it should have stopped | the loop's cache layout fixed (53% → 67% from the cache on one task) |
+| τ²-bench A/B on the 30 tasks no change was read from (airline), GPT-4.1 mini, Neuronium's check before writes on GPT-5 mini | the harness with the check and two changes to the agent | 16 of 30 against 11; ten tasks only Neuronium passed, five only τ²'s; not beyond chance yet (p = 0.30); agent cost 2.1 times, 1.4 times per solved task | the check before writes; the agent looks before it asks; the check of a reply catches unsupported refusals |
 
 ## 1. Retrieval: MuSiQue, 2WikiMultiHopQA, HotpotQA, and PopQA and NQ as controls
 
@@ -680,12 +681,46 @@ LiteLLM's price table.
   and held a call back when they were "not shown to hold". It also asked for an explicit statement of facts the
   dates already show ("no flight has been flown"). It still allowed the task-2 certificate in three of the
   recorded conversations, and other tasks' certificates (27, 38).
-* **Next: two changes to the agent itself, then a pilot on the thirty tasks no fix was read from.** Four of the
+* **Then two changes to the agent itself, and a pilot on the thirty tasks no fix was read from.** Four of the
   five failures above are the agent's. The loop now tells it to look in what it can read (the context, what
   earlier steps returned, tools that only read) before asking the person for a fact (35). The check of a reply
   now treats a refusal the rules do not support as an issue, so the reply is rewritten (22). Neither names a
   domain. Both were written from these ten tasks' conversations, so only tasks outside them can measure them:
   `HELD_OUT=1` runs the thirty of τ²'s fifty outside the dev set and the pilot's ten.
+* **On those thirty tasks Neuronium passed 16 and τ²'s agent 11.** Same customer and seed as above, with the
+  check before writes on GPT-5 mini and both changes (`HELD_OUT=1 GUARD=1 JUDGE=gpt-5-mini`, label
+  `ab-gpt-4.1-mini-guard-judge-gpt-5-mini-heldout`, commit a4ba171). Neuronium's arm is not one model: its agent
+  runs on GPT-4.1 mini, its check before writes on GPT-5 mini. The run measures the check and the two changes
+  together; it cannot tell which of them did what.
+
+  | | Neuronium | τ²'s agent |
+  |---|---|---|
+  | Passed | 16 of 30 (53%; Wilson 36–70%) | 11 of 30 (37%; 22–55%) |
+  | Agent: model calls | 523, 44 of them checks before writes (16 held back) | 324 |
+  | Agent: prompt tokens, from the cache | 2,648,910, 70% | 1,798,585, 91% |
+  | Agent cost | $0.562 | $0.271 |
+  | Agent cost per solved task | $0.035 | $0.025 |
+  | Cost in all, with the customer | $1.048 | $0.812 |
+
+  The same tasks, paired. The last column is how many of τ²'s four published GPT-4.1 mini runs of each task
+  pass, re-scored on the same basis (`tau2_regrade --tasks`); they used GPT-4.1 as the customer, this pilot
+  GPT-5.2.
+
+  | Outcome | Tasks | Published runs passed |
+  |---|---|---|
+  | both passed (6) | 4, 13, 15, 43, 46, 47 | 17 of 24 |
+  | only Neuronium (10) | 6, 9, 11, 20, 27, 28, 34, 41, 48, 49 | 22 of 40 |
+  | only τ²'s agent (5) | 0, 3, 5, 12, 40 | 18 of 20 |
+  | neither (9) | 1, 7, 14, 17, 21, 33, 39, 42, 44 | 2 of 36 |
+
+  * Ten tasks against five is not beyond chance yet: a two-sided sign test gives p = 0.30. A second run with
+    another seed would show whether the gap holds.
+  * The published runs pass 59 of 120 on these tasks (49%), 14.8 tasks of 30 on average. τ²'s agent here is
+    below that and Neuronium a little above it; one run each, with another customer.
+  * Neuronium solved two tasks no published run solves (9, 41). The five it lost to τ²'s agent are tasks the
+    published runs pass 18 times in 20; in 3 and 40 its conversation ended after five or six model calls. Those
+    conversations have not been read yet, so why they failed is not known.
+  * The agent cost 2.1 times τ²'s, 1.4 times per solved task. Less of it came from the prompt cache.
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
 

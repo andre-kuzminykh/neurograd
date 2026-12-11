@@ -73,9 +73,11 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   certificate. Measured on 114 recorded writes (`benchmarks/tau2_guard_replay.py`), GPT-4.1 mini as the judge held
   back 55% of the writes the tasks expected and 33% of the others: it does not tell them apart. Leave the check off
   with a judge that weak. On the same writes GPT-5 mini as the judge (`roles.guard`) allowed 88% of the expected
-  writes and held back 52% of the others. In a τ²-bench pilot with it, Neuronium passed 5 of ten tasks and τ²'s own agent 4;
-  the one task between them was the one the check was built for. Instructions that make the judge list each
-  condition did not do better on tasks the check was not designed on, so the engine's stay.
+  writes and held back 52% of the others. In a τ²-bench pilot with it, Neuronium passed 5 of ten tasks and τ²'s own
+  agent 4; the one task between them was the one the check was built for. On the thirty tasks no change was read
+  from, with the two changes above, Neuronium passed 16 and τ²'s agent 11, not yet beyond chance (sign test,
+  p = 0.30). Instructions that make the judge list each condition did not do better on tasks the check was not
+  designed on, so the engine's stay.
 
 * **The decision journal** (`neurograd.journal/1`): every accept, reject, edit, rating, redo, approval, promotion
   and rollback is an append-only entry saying who decided, about what, why, by which checklist and among which
