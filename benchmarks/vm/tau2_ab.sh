@@ -26,6 +26,7 @@
 # DOMAIN=retail: τ²'s retail tasks, none of which a fix was read from (SPLIT test: 40; base: 114); its reward asks
 # τ²'s judge (gpt-5.4-mini, same key), whose dollars the summary keeps apart and the budget counts.
 # TRIALS=4: each task that many times, a trial at a time over the draw; the report gives pass^k.
+# TASKS=5,9,17: exactly these tasks instead of a draw (to run another setting on the tasks an earlier one ran).
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -97,6 +98,7 @@ drive() {  # the driver, with the key passed to Neuronium by name and τ²'s log
   [ "$GUARD" = 1 ] && extra+=(--guard)
   [ "$V2" = 1 ] && extra+=(--handoff --checklist --confirm-writes --verify-after writes)
   [ "$HELD_OUT" = 1 ] && extra+=(--exclude-pilot)
+  [ -n "${TASKS:-}" ] && extra+=(--tasks "$TASKS")
   cd "$REPO"
   NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY LITELLM_LOCAL_MODEL_COST_MAP=True \
     "$PY" -m benchmarks.tau2_agent --domain "$DOMAIN" --arm "$ARMS" --split "$SPLIT" --n "$N" \
@@ -198,7 +200,7 @@ case "${1:-}" in
     replay "published-held-out$TAG$vtag" --published --trials 2 --held-out
     ;;
   *)
-    sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

@@ -90,3 +90,20 @@ def test_tau2_show_prints_a_later_trial_with_the_judges_verdicts_and_what_the_ch
     assert "  judged 'Agent offers to modify the order': False — it never offered" in lines
     assert "    instead: offer to modify the pending order" in lines
     assert "  [0] user: Swap my lamp." in lines and "  [0] user: first run" not in lines
+
+
+def test_tau2_show_brief_puts_every_task_of_the_label_on_a_few_lines_and_totals_each_arm(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tau2_show, "PILOT", tmp_path / "pilot")
+    write_pilot(tmp_path / "pilot", tmp_path / "tau2")
+    lines = tau2_show.main(["--label", LABEL, "--all", "--brief", "--tau2", str(tmp_path / "tau2"),
+                            "--tool-width", "40"]).splitlines()
+    assert lines[0] == "=== task 3 ===" and "  [1] user: How many bags can I take?" not in lines
+    assert '  call: get_user_details({"user_id": "anya_1"})' in lines  # its result had no error
+    assert lines[-3:] == ["=== totals ===",
+                          "neuronium: runs 1, passed 0, database as expected 1, assertions all met 0, checks held "
+                          "back 1, checks 1, failed turns 1",
+                          "standard: runs 0, passed 0, database as expected 0, assertions all met 0, checks held "
+                          "back 0, checks 0, failed turns 0"]
+    with pytest.raises(SystemExit):
+        tau2_show.main(["--label", LABEL])

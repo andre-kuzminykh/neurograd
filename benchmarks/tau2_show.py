@@ -4,7 +4,8 @@ For each task and arm: the reward and what it was made of, what the task expecte
 to say, its written assertions), the judge's verdict on each assertion (retail), the check before writes' decisions
 with what it said to do instead and the turns that failed (Neuronium's row), and every message, with the tool calls
 and what they returned. ``--trial k`` shows the k-th run of each task (``--trials`` of the driver; 0, the first, by
-default). It reads the pilot's files and τ²'s task file only: no
+default). ``--all`` shows every task the label ran; ``--brief`` puts each tool call on one line in place of the
+messages, and ends with each arm's totals, to see a whole pilot's pattern at once. It reads the pilot's files and τ²'s task file only: no
 model, no network, no τ² install, so the host's own Python 3.10 runs it.
 
     python3 -m benchmarks.tau2_show --label ab-gpt-4.1-mini-guard-judge-gpt-5-mini-heldout --tasks 0,3,5,12,40
@@ -90,12 +91,26 @@ def conversation(sim: dict[str, Any], width: int, tool_width: int) -> list[str]:
     return out
 
 
+def calls(sim: dict[str, Any], width: int) -> list[str]:
+    """Each tool call of the conversation on one line, marked where the tool answered with an error."""
+    failed = {m["id"] for m in messages(sim) if m.get("role") == "tool" and m.get("id")
+              and str(m.get("error")).lower() == "true"}
+    return [f"  call: {c.get('name')}({clip(json.dumps(c.get('arguments'), ensure_ascii=False), width)})"
+            + (" → ERROR" if c.get("id") and c["id"] in failed else "")
+            for m in messages(sim) for c in m.get("tool_calls") or []]
+
+
 def show(label: str, domain: str, arms: list[str], tids: list[str], tau2: Path, width: int,
-         tool_width: int, trial: int = 0) -> str:
+         tool_width: int, trial: int = 0, brief: bool = False) -> str:
     base = f"tau2-{domain}-{label}"
     tasks = load_tasks(tau2, domain)
     rows = {arm: load_rows(PILOT / f"{base}-{arm}.jsonl") for arm in arms}
+    if not tids:  # every task the label ran in this trial, in τ²'s order
+        tids = sorted({str(r.get("id")) for arm_rows in rows.values() for r in arm_rows.values()
+                       if int(r.get("trial") or 0) == trial}, key=lambda t: (len(t), t))
     lines: list[str] = []
+    totals = {arm: {"runs": 0, "passed": 0, "database as expected": 0, "assertions all met": 0,
+                    "checks held back": 0, "checks": 0, "failed turns": 0} for arm in arms}
     for tid in tids:
         run = run_name(tid, trial)
         lines += ["", f"=== task {tid}" + (f", trial {trial}" if trial else "") + " ===", "expected:",
@@ -109,6 +124,15 @@ def show(label: str, domain: str, arms: list[str], tids: list[str], tau2: Path, 
             row = row or {}
             sim = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
             info = sim.get("reward_info") or {}
+            t = totals[arm]
+            t["runs"] += 1
+            t["passed"] += row.get("reward") == 1.0
+            t["database as expected"] += (info.get("db_check") or {}).get("db_match") is True
+            t["assertions all met"] += bool(info.get("nl_assertions")) and all(
+                n.get("met") for n in info["nl_assertions"])
+            t["checks"] += len(row.get("guards") or [])
+            t["checks held back"] += sum(not g.get("allowed") for g in row.get("guards") or [])
+            t["failed turns"] += len(row.get("failed_turns") or [])
             lines += ["", f"--- {arm}: reward {row.get('reward')}, {row.get('termination')}, "
                           f"{row.get('model_calls')} model calls, ${row.get('agent_cost')} agent"]
             if info.get("reward_breakdown"):
@@ -131,14 +155,22 @@ def show(label: str, domain: str, arms: list[str], tids: list[str], tau2: Path, 
                 lines.append(f"  failed turn: {clip(f, width)}")
             if row.get("error"):
                 lines.append(f"  error: {clip(row['error'], width)}")
-            lines += conversation(sim, width, tool_width) if sim else ["  (no conversation file)"]
+            if not sim:
+                lines.append("  (no conversation file)")
+            else:
+                lines += calls(sim, tool_width) if brief else conversation(sim, width, tool_width)
+    if brief:
+        lines += ["", "=== totals ==="] + [f"{arm}: " + ", ".join(f"{k} {v}" for k, v in t.items())
+                                           for arm, t in totals.items()]
     return "\n".join(lines).lstrip("\n") + "\n"
 
 
 def main(argv: list[str] | None = None) -> str:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--label", required=True, help="the pilot's label, as tau2_ab.sh prints it")
-    ap.add_argument("--tasks", required=True, help="task ids, comma-separated")
+    ap.add_argument("--tasks", default="", help="task ids, comma-separated")
+    ap.add_argument("--all", action="store_true", help="every task the label ran")
+    ap.add_argument("--brief", action="store_true", help="tool calls on one line each, no messages; totals at the end")
     ap.add_argument("--arms", default="neuronium,standard")
     ap.add_argument("--domain", default="airline", help="airline or retail")
     ap.add_argument("--trial", type=int, default=0, help="which run of each task (0: the first)")
@@ -147,8 +179,10 @@ def main(argv: list[str] | None = None) -> str:
     ap.add_argument("--width", type=int, default=600, help="characters of a message shown (0: all)")
     ap.add_argument("--tool-width", type=int, default=300, help="characters of a tool's result shown (0: all)")
     a = ap.parse_args(argv)
+    if not a.tasks and not a.all:
+        ap.error("give --tasks or --all")
     text = show(a.label, a.domain, [x for x in a.arms.split(",") if x], [x for x in a.tasks.split(",") if x],
-                Path(a.tau2), a.width, a.tool_width, a.trial)
+                Path(a.tau2), a.width, a.tool_width, a.trial, a.brief)
     print(text, end="")
     return text
 
