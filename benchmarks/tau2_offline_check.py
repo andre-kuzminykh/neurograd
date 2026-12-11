@@ -34,6 +34,7 @@ HOLD = {"allow": False, "reason": "The policy gives no certificate here.",
 CHECKLIST = {"general": ["the user id is known"],
              "tools": {"send_certificate": ["the reservation was changed or cancelled first"]}}
 RETAIL_LOOKUP = {"name": "get_user_details", "arguments": json.dumps({"user_id": "noah_brown_6181"})}
+NO_ACCESS = "gpt-no-access"  # a model the stand-in refuses, as OpenAI refuses one the key may not use
 JUDGE = "gpt-5.4-mini-2026-03-17"  # τ²'s judge of a conversation's assertions (DEFAULT_LLM_NL_ASSERTIONS)
 USAGE = {"prompt_tokens": 3000, "completion_tokens": 30, "prompt_tokens_details": {"cached_tokens": 2048}}
 PASS = {"pass": True, "score": 0.9, "issues": []}
@@ -52,6 +53,15 @@ class FakeOpenAI(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         messages = body.get("messages") or []
+        if body.get("model") == NO_ACCESS:  # as OpenAI answers a model the key may not use
+            out = json.dumps({"error": {"message": f"The model `{NO_ACCESS}` does not exist or you do not have "
+                                                   "access to it.", "code": "model_not_found"}}).encode()
+            self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
         message: dict[str, Any] = {"role": "assistant", "content": "Your profile is on file."}
         if body.get("response_format"):
             system = str((messages[:1] or [{}])[0].get("content"))
@@ -201,6 +211,18 @@ def main() -> int:
         expect(body.get("model") == "gpt-5-mini" and "temperature" not in body and body.get("reasoning_effort") == "low"
                and "max_completion_tokens" in body and "max_tokens" not in body,
                "JUDGE: the check goes to its own reasoning model with that model's parameters")
+        # a check on a model the key may not use: the driver stops before the first conversation, saying why
+        model["roles"]["guard"]["name"] = NO_ACCESS
+        (out / "no-access.json").write_text(json.dumps(model))
+        try:
+            tau2_agent.main(["--arm", "neuronium", "--config", str(out / "no-access.json")] + common[6:]
+                            + ["--tasks", "8", "--guard", "--label", "no-access"])
+            said = ""
+        except SystemExit as exc:
+            said = str(exc)
+        expect("guard (gpt-no-access): ModelError" in said and "do not have access" in said
+               and not (out / "tau2-airline-no-access-neuronium.jsonl").exists(),
+               "a model the key cannot use stops the pilot before any conversation, with the provider's words")
         replay = tau2_guard_replay.main(["--config", str(out / "model.json"), "--pilot", "unchecked", "--budget", "1",
                                          "--checklist", "--label", "checklist"]
                                         + (["--tau2", str(root)] if (root / "data").is_dir() else []))

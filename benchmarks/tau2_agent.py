@@ -251,6 +251,41 @@ def engine_usage(db: Path) -> dict[str, Any]:
             **({"checklists": sorted(checklists)} if checklists else {}), **({"errors": errors} if errors else {})}
 
 
+def preflight(config: dict[str, Any], home: Path, model: Any = None) -> list[str]:
+    """Each model Neuronium's config names (the agent's, and every role's own) asked one short JSON question, with
+    the parameters its role sends, before the first conversation: what the key cannot reach fails here for a
+    fraction of a cent, with the provider's own words, and not inside every check of every conversation.
+    Regression: in two retail pilots (36 conversations) no check before a write ever finished, the cause was kept
+    nowhere, and the agent told customers it had a technical issue; 1 task of 18 passed in each."""
+    from neuronium import Engine
+    from neuronium.models.base import Message, ModelRequest
+
+    engine = Engine(home, config=config, env=engine_env(), model=model)
+    failed: list[str] = []
+    seen: set[str] = set()
+    try:
+        for role in ["worker", *sorted(config.get("roles") or {})]:
+            served = engine.router.for_role(role)
+            params = engine.router.params(role)
+            key = json.dumps([engine.router.role_line(role), sorted(params)], sort_keys=True, default=str)
+            if key in seen or getattr(served, "offline", False):
+                continue
+            seen.add(key)
+            request = ModelRequest(messages=[Message("system", "Answer in JSON."),
+                                             Message("user", 'Return the JSON {"ok": true}.')],
+                                   json=True, max_tokens=max(512, int(params.get("max_tokens") or 0)),
+                                   purpose="preflight", role=role, temperature=params.get("temperature"),
+                                   reasoning_effort=params.get("reasoning_effort"),
+                                   extra=dict(params.get("extra") or {}))
+            try:
+                served.complete(request)
+            except Exception as exc:  # the provider's words: a model the key cannot use, a parameter it refuses
+                failed.append(f"{role} ({getattr(served, 'name', '')}): {type(exc).__name__}: {str(exc)[:400]}")
+    finally:
+        engine.close()
+    return failed
+
+
 def agent_class() -> type:
     """The τ² agent class (τ² is imported only here: the rest of this module and its tests run without it)."""
     from tau2.agent.base_agent import HalfDuplexAgent
@@ -652,6 +687,12 @@ def main(argv: list[str] | None = None) -> int:
                          "a label keeps one τ² commit (use a new label)")
     for arm in arms:
         (PILOT / f"{base}-{arm}").mkdir(parents=True, exist_ok=True)
+    if "neuronium" in arms:  # every model Neuronium will call answers, before a dollar goes on conversations
+        with tempfile.TemporaryDirectory(prefix="tau2-preflight-") as home:
+            failed = preflight(config, Path(home))
+        if failed:
+            raise SystemExit("tau2_agent: a model Neuronium's config names did not answer, so no conversation "
+                             "was run:\n  " + "\n  ".join(failed))
     commit = environment()["commit"]  # the code each conversation ran, kept with it: a pilot may span a fix
     settings = {"confirm_writes": a.confirm_writes, "verify_after": a.verify_after}  # Neuronium's, for each turn
     if a.checklist:  # one checklist for every conversation of the label, made by the first check that needs it

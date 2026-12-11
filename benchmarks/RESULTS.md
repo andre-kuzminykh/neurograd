@@ -756,8 +756,13 @@ LiteLLM's price table.
     every call that failed (`errors`; `tau2_show` prints them).
   * **The same yes asked twice** (40). The customer said yes with a question beside it; the agent asked again,
     and the customer ended the conversation before the change. One yes to exactly the change is now enough.
-  Whether retail or the second round is to blame is measured by the same 18 tasks with the first round's settings
-  (`TASKS=…`, no `V2`), then again with both fixes.
+  * **The first round's settings lost the same way: 1 of 18** (same tasks, `GUARD=1 JUDGE=gpt-5-mini`, no `V2`).
+    In neither run did one check before a write finish: 0 `guard` events in 36 conversations, and in the second
+    round the checklist's model was asked 3 to 6 times a conversation and no checklist was ever kept. So the
+    check's own model call failed, before any verdict, every time; the airline pilots with the same settings
+    finished their checks. The runs kept no cause. The driver now asks each model Neuronium's config names one
+    short question before the first conversation (`preflight`), and stops with the provider's words if one does
+    not answer; the rows keep every failed call. The two retail runs measure a broken check, not the harness.
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
 

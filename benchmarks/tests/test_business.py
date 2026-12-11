@@ -209,6 +209,24 @@ def test_tau2_a_held_out_draw_leaves_out_the_pilot_the_fixes_were_read_from() ->
     assert set(tau2_agent.PILOT_TASKS.split(",")) <= set(skip)  # the ten whose conversations were read
 
 
+def test_tau2_preflight_asks_each_model_once_and_says_which_did_not_answer(tmp_path: Path) -> None:
+    """Regression: in two retail pilots no check before a write ever finished, and nothing said why before 36
+    conversations were paid for."""
+    from neuronium import ScriptedModel
+    from neuronium.models.base import ModelError
+
+    def refused(_request):
+        raise ModelError("api.openai.com answered 404: the model does not exist or you do not have access to it")
+    config = {"model": TEST_MODEL, "roles": {"guard": {"reasoning_effort": "low"}}}
+    model = ScriptedModel({"preflight": {"ok": True}})
+    assert tau2_agent.preflight(config, tmp_path / "a", model=model) == []
+    asked = [c for c in model.calls if c.purpose == "preflight"]
+    assert [c.role for c in asked] == ["worker", "guard"] and all(c.json for c in asked)
+    assert asked[1].reasoning_effort == "low"  # what the role sends, as a run would send it
+    [said] = tau2_agent.preflight({"model": TEST_MODEL}, tmp_path / "b", model=ScriptedModel({"preflight": refused}))
+    assert said.startswith("worker (") and "ModelError: api.openai.com answered 404" in said
+
+
 def test_tau2_usage_keeps_the_calls_that_failed_and_why(tmp_path: Path) -> None:
     """Regression (retail, task 17): a failure inside the check before a write reached the agent as a bare "ERROR"
     that no row kept, so the cause of the agent's "technical issue" could not be read."""
