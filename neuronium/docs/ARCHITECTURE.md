@@ -205,6 +205,29 @@ sequenceDiagram
   `condition`, `holds`, `evidence`); one it shows not to hold holds the call back, whatever its `allow` says.
   Offline it never runs: there is no model to judge, and the permissions alone decide. In plan mode the check sees what the plan holds so far (its inputs and its earlier steps' results), not
   the steps' arguments.
+  * *The rules as a checklist* (`harness.rules`). Given the rules as text, a model in the check's role reads them
+    once into conditions, `general` ones and each checked tool's own (purpose `guard.checklist`, at most 40), and
+    each check then judges the call by the general conditions and its tool's, one by one, a fact the person only
+    states holding only if the records show it. The list is kept as a file named after a hash of the rules, the
+    checked tools, the role, the model and the reader's instructions, in `harness.checklist_dir` (default: the
+    workspace's `checklists/`), and read again by every run with the same key, in this workspace or another that
+    shares the folder. A list that cannot be read is not kept, and the check judges by the rules alone. Each read
+    or making is a `guard.checklist` event (`key`, `made`, `items`, or `error`); the `guard` event names the list
+    it used (`checklist`). `harness.guard_checklist: false` turns it off.
+  * *What to do instead.* A check that holds a call back says what the agent can do instead (`instead`): the agent
+    reads it after the reason, and the `guard` event keeps it. A planned step that is held back fails with it.
+  * *The person's yes* (`harness.confirm_writes`, off). The loop's instructions name the checked tools (`true`) or
+    the tools a list names, and tell the agent to say, before calling one, every detail it will change, every
+    amount, and the conditions the rules set for it as checked against what it read, and to call it only after the
+    person's explicit yes. An integration whose hand-off to a person is checked but needs no yes passes a list.
+* **Which turns the check of a result judges** (`harness.verify_after`, `any`). `tools`: only a run that called a
+  tool, an agent or a skill; `writes`: only one that called something that acts (a tool the guard checks, or
+  without a guard list, one whose risk is not `read`; an agent or a skill counts as acting). A run left alone emits
+  `verify.skipped` with the reason and has no score; a checklist the person gave is judged in any case. A run that
+  only read and answered costs one model call fewer. In every loop, the instructions also say that what the person
+  states about themselves or their records is a claim to check where a tool can read the records, and that
+  something is declined only where a rule or a fact says so for that case. `loosens()` reports a change to a later
+  value of `verify_after` as checking fewer results.
 * **The fast path** (`harness.fast_path`, on). Where the planner would be asked, a responder first gets the task
   and the context without the skill listing (it can call nothing). It answers after a line `ANSWER:` (`fast.answered`), or
   replies `NEEDS_PLAN` and the planner takes over (`fast.escalated`, `needs_plan`). The answer is accepted like
@@ -1057,7 +1080,7 @@ stream.
 | recursion | `child.start`, `agent.inline` |
 | models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.truncated`, `input.clipped`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `tool.dry_run`, `mcp.error` |
 | loop mode | `loop.compacted`, `loop.stuck`, `loop.turn_limit` |
-| verification and recording | `verify`, `guard`, `checklist`, `checklist.invalid`, `checklist.refined`, `checklist.undecided`, `counted` |
+| verification and recording | `verify`, `verify.skipped`, `guard`, `guard.checklist`, `checklist`, `checklist.invalid`, `checklist.refined`, `checklist.undecided`, `counted` |
 | improving | `improve.start`, `improve.attempt`, `improve.done` |
 | memory | `rag.round`, `rag.answer`, `records.answer`, `ingest.file`, `ingest.extract_failed` |
 | learning | `learn.diagnosis`, `learn.gradients`, `learn.backward_skipped`, `learn.proposal`, `learn.done` |
@@ -1116,7 +1139,7 @@ stream.
     but teaches nothing by itself. The scan is a list of patterns: it misses paraphrases and can flag a document
     that discusses injections, which is why it decides only what is learned automatically, never what runs.
   * **The yardstick guard.** A change of settings that loosens what counts as done (verification off, checklists
-    off, a lower improvement target or grounding floor, a higher gate tolerance) cannot win on the critic's own
+    off, fewer results checked by `verify_after`, a lower improvement target or grounding floor, a higher gate tolerance) cannot win on the critic's own
     measures: such an artifact is refused at the gate, and an experiment measured by the critic does not apply
     such a winner.
 
@@ -1129,7 +1152,7 @@ stream.
 | `model` | `provider` (`offline`), `name`, `base_url`, `api_key_env`, `timeout` (120), `retries` (3), `json_mode` (true), `max_tokens` (2048), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
 | `roles` | `{role: {…}}`: any key of `model`, per role; a role on another provider inherits nothing (see [Models and roles](#models-and-roles)) |
 | `embeddings` | `provider` (`hashing`), `dim` (1024), `name`, `base_url`, `api_key_env`, `min_similarity` (0.2 for hashing, 0 for models) |
-| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
+| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
 | `ingest` | `extract` (`auto`), `chunk_chars` (1200), `overlap` (150), `max_llm_chunks` (200), `max_file_bytes` (5 MB) |
 | `memory` | `episodes` (true), `rag_types` (`chunk`, `note`), `links` (true), `link_seeds` (5) |
 | `trace` | `full` (true), `max_chars` (20000) |

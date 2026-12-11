@@ -259,7 +259,8 @@ def test_tau2_meter_counts_the_agents_calls_apart_from_the_customers() -> None:
         meter.agent(lambda: metered(model="gpt-x"))()
     metered(model="gpt-y", n=2)
     assert meter.usage == {"agent": {"gpt-x-2026-01-01": {"calls": 1, "input": 100, "cached": 50, "output": 2}},
-                           "user": {"gpt-y-2026-01-01": {"calls": 3, "input": 42, "cached": 21, "output": 6}}}
+                           "user": {"gpt-y-2026-01-01": {"calls": 3, "input": 42, "cached": 21, "output": 6}},
+                           "judge": {}}
 
 
 def test_tau2_a_rows_error_keeps_no_part_of_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -441,3 +442,113 @@ def test_with_the_guard_a_write_its_check_stops_never_reaches_tau2(tmp_path: Pat
     assert {k: tau2_agent.summary(rows)[k] for k in ("guard_checks", "guard_blocked")} == {
         "guard_checks": 3, "guard_blocked": 1}
     assert "guard_checks" not in tau2_agent.summary([{"id": "2", "reward": 1.0, "passed": True}])
+
+
+def test_with_a_checklist_a_held_write_says_what_to_do_instead_and_a_turn_without_one_is_not_rechecked(
+        tmp_path: Path, fake_tau2: types.SimpleNamespace) -> None:
+    """The run's settings reach each turn: the checklist made once from the policy and kept beside the label's
+    results, the yes asked before a write, the check after a turn only where something acted. Regression (τ² tasks
+    0 and 5): a check given only the policy let a write through that one part of a condition forbade."""
+    from neuronium import ScriptedModel
+
+    certificate = {"tool_calls": [{"name": "send_certificate", "arguments": {"user_id": "u1", "amount": 50}}]}
+    lookup = {"tool_calls": [{"name": "get_user_details", "arguments": {"user_id": "u1"}}]}
+    checklist = {"general": ["the user id is known"],
+                 "tools": {"send_certificate": ["the reservation was changed or cancelled first"]}}
+    held = {"allow": False, "reason": "a certificate needs a change or a cancellation first",
+            "instead": "ask whether the customer wants to change or cancel"}
+    model = ScriptedModel({"loop": [lookup, "What would you like to do?", certificate, "Would you like to change it?"],
+                           "guard.checklist": checklist, "guard": held, "verify": PASS})
+    tools = [_Tool("get_user_details", "Get a user's details.", {"type": "object", "properties": {
+                 "user_id": {"type": "string"}}, "required": ["user_id"]}),
+             _Tool("send_certificate", "Send a travel certificate.", {"type": "object", "properties": {
+                 "user_id": {"type": "string"}, "amount": {"type": "number"}}, "required": ["user_id", "amount"]})]
+    config = {"model": TEST_MODEL, "permissions": {"mode": "ask"}, "learn": {"explore": False, "auto_skills": False}}
+    home, kept = tmp_path / "home", tmp_path / "tau2-airline-x-checklists"
+    agent = tau2_agent.agent_class()(tools, "Certificates only after a change or a cancellation.", config=config,
+                                     home=home, model=model, guard=["send_certificate"],
+                                     harness={"checklist": True, "checklist_dir": str(kept), "confirm_writes": True,
+                                              "verify_after": "writes"})
+    t = fake_tau2
+    reply, state = agent.generate_next_message(t.UserMessage("user", "I am u1."), agent.get_init_state([]))
+    [call] = reply.tool_calls
+    reply, state = agent.generate_next_message(t.ToolMessage("tool", '{"name": "Ann"}', id=call.id, error=False),
+                                               state)
+    assert reply.content == "What would you like to do?"  # a read only: the reply is not checked again
+    reply, _ = agent.generate_next_message(t.UserMessage("user", "My flight was delayed."), state)
+    assert reply.content == "Would you like to change it?" and not reply.tool_calls  # τ² saw no certificate call
+    agent.engine.close()
+    loops = [c for c in model.calls if c.purpose == "loop"]
+    assert "send_certificate" in loops[0].messages[0].content and "explicit yes" in loops[0].messages[0].content
+    assert "What to do instead: ask whether the customer wants to change or cancel." in loops[-1].messages[-1].content
+    [reader] = [c for c in model.calls if c.purpose == "guard.checklist"]
+    assert "Certificates only after a change or a cancellation." in reader.messages[-1].content  # the policy
+    [check] = [c for c in model.calls if c.purpose == "guard"]
+    assert check.messages[-1].content.endswith("- the user id is known\n"
+                                               "- the reservation was changed or cancelled first\n")
+    usage = tau2_agent.engine_usage(home / ".neuronium" / "neuronium.db")
+    assert usage["checks_skipped"] == 1 and len(usage["checklists"]) == 1  # the first turn read, and only read
+    assert [p.stem for p in kept.glob("*.json")] == usage["checklists"]
+    [guarded] = usage["guards"]
+    assert guarded["instead"] == "ask whether the customer wants to change or cancel"
+    assert tau2_agent.HANDOFF.match("transfer_to_human_agents") and not tau2_agent.HANDOFF.match("get_user_details")
+
+
+def test_tau2_retail_draws_from_all_its_tasks_none_of_which_were_read() -> None:
+    assert tau2_agent.excluded(True, True, "retail") == ()  # airline's dev and pilot ids are other tasks there
+    ids = [str(i) for i in range(114)]
+    assert len(tau2_agent.choose(ids, 40, 1, exclude=tau2_agent.excluded(True, True, "retail"))) == 40
+
+
+def test_tau2_trials_are_kept_apart_run_again_one_by_one_and_scored_as_pass_hat_k() -> None:
+    rows = {"neuronium": [{"id": "1", "reward": 1.0, "passed": True},
+                          {"id": "1", "reward": 0.0, "passed": False, "trial": 1},
+                          {"id": "2", "reward": 1.0, "passed": True},
+                          {"id": "2", "reward": None, "passed": False, "trial": 1, "error": "RateLimitError"}]}
+    assert tau2_agent.pending(rows, ["neuronium"], "1", 1) == []
+    assert tau2_agent.pending(rows, ["neuronium"], "2", 1) == ["neuronium"]  # the failed one runs again
+    assert tau2_agent.pending(rows, ["neuronium"], "1", 2) == ["neuronium"]
+    assert (tau2_agent.run_name("7", 0), tau2_agent.run_name("7", 2)) == ("7", "7.t2")
+    done = rows["neuronium"][:3] + [{"id": "2", "reward": 1.0, "passed": True, "trial": 1}]
+    assert tau2_agent.pass_hat(done) == {"1": 0.75, "2": 0.5}  # task 1: 1/2 then 0; task 2: 1 and 1
+    assert tau2_agent.pass_hat(done[:3]) == {"1": 0.75}  # task 2 has one scored run: k goes up to the fewest
+    assert tau2_agent.pass_hat([]) == {}
+    s = tau2_agent.summary(done)
+    assert (s["tasks"], s["scored"], s["trials"], s["pass_hat"]) == (2, 4, 2, {"1": 0.75, "2": 0.5})
+    assert "trials" not in tau2_agent.summary(done[:1])  # one trial: as before
+    other = [{"id": "1", "reward": 1.0, "passed": True}, {"id": "1", "reward": 1.0, "passed": True, "trial": 1}]
+    assert tau2_agent.paired(done, other) == {"tasks": 2, "both": 1, "only_first": [], "only_second": ["1.t1"],
+                                              "neither": 0}
+
+
+def test_tau2_the_judges_calls_are_metered_and_priced_apart_from_the_customers() -> None:
+    """Retail's reward asks τ²'s judge whether the agent's words met each assertion: those calls are paid for, by
+    neither the agent nor the customer, so a row keeps them apart and counts them in its cost."""
+    def completion(**kwargs: Any) -> Any:
+        usage = types.SimpleNamespace(prompt_tokens=10, completion_tokens=1, prompt_tokens_details=None)
+        return types.SimpleNamespace(model=kwargs["model"], usage=usage)
+
+    meter = tau2_agent.Meter(("gpt-j-2026-03-17",))
+    metered = meter.wrap(completion)
+    metered(model="gpt-y")
+    metered(model="openai/gpt-j-2026-03-17")
+    meter.agent(lambda: metered(model="gpt-j-2026-03-17"))()  # the agent's own call stays the agent's
+    assert {side: sum(u["calls"] for u in usage.values()) for side, usage in meter.usage.items()} == {
+        "agent": 1, "user": 1, "judge": 1}
+    rows = [{"id": "1", "reward": 1.0, "passed": True, "agent_cost": 0.2, "user_cost": 0.05, "judge_cost": 0.01,
+             "cost": 0.26, "checks_skipped": 3},
+            {"id": "2", "reward": 0.0, "passed": False, "agent_cost": 0.1, "user_cost": 0.05, "cost": 0.15}]
+    s = tau2_agent.summary(rows)
+    assert (s["cost"], s["judge_cost"], s["checks_skipped"]) == (0.41, 0.01, 3)
+    assert "judge_cost" not in tau2_agent.summary(rows[1:]) and "checks_skipped" not in tau2_agent.summary(rows[1:])
+
+
+def test_tau2_a_dated_model_litellms_local_table_lacks_is_entered_as_its_undated_one() -> None:
+    """Regression: τ²'s judge of retail's assertions has a dated name LiteLLM's local table lacks, so LiteLLM could
+    not tell its provider and every judged conversation failed before its call was sent."""
+    table = {"gpt-j": {"litellm_provider": "openai", "input_cost_per_token": 1e-6, "output_cost_per_token": 4e-6},
+             "gpt-x-2026-01-01": {"litellm_provider": "openai"}}
+    entries = tau2_agent.dated_entries(table, ["gpt-j-2026-03-17", "openai/gpt-j-2026-04-01", "gpt-x-2026-01-01",
+                                               "gpt-z-2026-01-01", "gpt-j", ""])
+    assert entries == {"gpt-j-2026-03-17": table["gpt-j"], "gpt-j-2026-04-01": table["gpt-j"]}
+    assert entries["gpt-j-2026-03-17"] is not table["gpt-j"]  # a copy: LiteLLM's own entry is left alone

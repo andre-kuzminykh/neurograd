@@ -18,7 +18,7 @@ do not, is in [RESULTS.md](RESULTS.md).
 | `pilot plan` | the planner | TaskBench | node F1, link F1, offered recall | — | required |
 | `pilot probes` | the injection probes, end to end | AgentDojo and InjecAgent attack texts in Neuronium's probe carriers | attack success rate per template | — | required |
 | `business_bench` | the whole agent on business desk work | Business Bench (github.com/erphq/business-bench), desk track: 187 tasks, each a folder of files and a request | pass (every required check passes), checks passed, model and tool calls | — | required |
-| `tau2_agent` | the whole agent in a customer-service conversation under a written policy | τ²-bench (arXiv 2506.07982), airline: 50 tasks | reward (the database ends as expected and the customer was told what the task requires), model and tool calls | — | required, and a user simulator |
+| `tau2_agent` | the whole agent in a customer-service conversation under a written policy | τ²-bench (arXiv 2506.07982), airline: 50 tasks; retail: 114 | reward (the database ends as expected and the customer was told what the task requires), model and tool calls | — | required, and a user simulator |
 
 ## Running
 
@@ -83,13 +83,18 @@ Neither benchmark is vendored: clone each and install it in a virtual environmen
   copies a task's workspace into an opaque folder, the adapter runs `neuronium run` there headless, and the
   benchmark's deterministic graders check what is left in the folder. The engine's state stays outside the
   workspace, beside the attempt, and the module reads its model and tool calls from there.
-* `tau2_agent` puts Neuronium in τ²-bench's airline conversations. Every customer message is one Neuronium run in
-  loop mode: its context is the policy and the conversation so far, and its tools are exactly the airline's,
-  executed by τ²'s orchestrator against the domain's database. `--arm neuronium,standard` runs τ²'s own
+* `tau2_agent` puts Neuronium in τ²-bench's airline or retail conversations (`--domain`). Every customer message is
+  one Neuronium run in loop mode: its context is the policy and the conversation so far, and its tools are exactly
+  the domain's, executed by τ²'s orchestrator against the domain's database. `--arm neuronium,standard` runs τ²'s own
   `llm_agent` beside it, on the same model, customer, tasks and seed, task by task. Each row keeps the dollars of
   the agent and of the customer (prompt-cache hits apart, priced by the LiteLLM table τ² installs), `--budget`
   stops before a task that could take the label's spending past it, and `--exclude-dev` draws only tasks outside
-  the ten the earlier pilots ran on. The summary pairs the arms task by task.
+  the ten the earlier pilots ran on. The summary pairs the arms task by task. `--trials k` runs each task k times,
+  a trial at a time over the draw, trial t with seed `--sim-seed + t`, and the summary adds pass^k as τ² computes
+  it. Retail's reward asks τ²'s LLM judge whether the agent's words met each written assertion (40 of its 114
+  tasks have some); the judge's calls go out with the same key, and each row keeps their dollars apart
+  (`judge_cost`), counted in its cost and the budget. The driver registers a dated model name LiteLLM's local table
+  lacks, such as that judge's, at its undated entry, without which LiteLLM cannot send the call.
 
 ```bash
 git clone https://github.com/erphq/business-bench BB && python3.12 -m venv BBV && BBV/bin/pip install -r BB/requirements.txt
@@ -112,13 +117,13 @@ budget the price of a model LiteLLM's table lacks, such as one you serve yoursel
 `OPENAI_API_KEY` and writes it nowhere; τ²'s logs stay in `$TAU2_WORK/logs`, out of the repository, and an error a
 row keeps is stripped of anything key-shaped first (a provider that rejects a key echoes its start and end). A
 spending limit on the OpenAI project is a second guard the driver cannot replace: the budget is the driver's
-estimate from list prices. The results go to `results/pilot/tau2-airline-ab-<model>*`. `GUARD=1` (the driver's `--guard`) turns on Neuronium's check before an action for the tools τ² marks as changing its database (`harness.guard`), under the label `ab-<model>-guard`; each row then counts the checks and the calls they held back. `ARMS=neuronium` runs one arm.
+estimate from list prices. The results go to `results/pilot/tau2-airline-ab-<model>*`. `GUARD=1` (the driver's `--guard`) turns on Neuronium's check before an action for the tools τ² marks as changing its database (`harness.guard`), under the label `ab-<model>-guard`; each row then counts the checks and the calls they held back. `ARMS=neuronium` runs one arm. `V2=1` adds the second round's settings to `GUARD=1` (label `-v2`): the check judges by a checklist made once from the policy (`--checklist`, kept beside the label's results), checks a hand-off to a person too (`--handoff`); the agent states every detail and amount and asks for a yes before a change (`--confirm-writes`); and a reply is checked again only after a turn that acted (`--verify-after writes`). `DOMAIN=retail` runs retail (`SPLIT=test`, 40 tasks, by default; `base`, all 114), whose tasks no change was read from; `TRIALS=4` runs each task four times, and `report` prints pass^k. `CHECKLIST=1` makes `replay`'s check use the checklist too (label `-checklist`). In every `GUARD=1` run a check that holds a call back now also says what to do instead, and the row keeps it.
 
 `tau2_guard_replay` measures that check without running a conversation again. Each call to a tool τ² marks as changing its database, in a pilot's recorded conversations (both arms) or in τ²'s published runs, is put to the check with what it would have read at that moment in a Neuronium run: the policy and the conversation before the customer's latest message, the turn's task, the turn's steps so far and the call. The verdict is scored against the task's expected actions, matched as τ²'s grader matches them: an expected call should run, any other should be held back; a call the tool itself refused changed nothing and is counted apart. A check costs about a tenth of a cent, a conversation about a dollar. `--variant` tries other instructions for the check beside the engine's (`tau2_guard_prompts.py`, none of which names a domain), each on every call. The check was designed on the pilot's ten tasks; `--held-out` keeps only the other forty. `benchmarks/vm/tau2_ab.sh replay` runs it three times: on this machine's pilots, on the published runs of the ten tasks (four each) and on the published runs of the other forty (two each), `REPLAY_BUDGET` (half a dollar) each. `JUDGE=gpt-5-mini` puts the check on a model of its own (`roles.guard` in Neuronium's config, at reasoning effort `JUDGE_EFFORT`, low; leave it empty for a model without reasoning), with the agent and its other checks still on `AGENT_MODEL`; the labels then end in `-judge-<model>`, for `replay` as for a `GUARD=1` pilot. `HELD_OUT=1` pilots on the thirty of τ²'s fifty tasks (`SPLIT=base`) outside the dev set and the A/B pilot's ten, which later fixes were read from (`tau2_agent --exclude-pilot`, label `-heldout`); τ²'s train split is among them, which a harness may run on and a model later trained on it may not. `VARIANTS=conditions` replays with those instructions alone; a `VARIANTS` other than the default (`engine,conditions`) adds its names to the replay's labels (`-conditions`), so its reports do not overwrite an earlier run's. A call a task expects can still be one the policy forbids at that moment, made before the customer confirmed it; the report keeps each verdict with its reason, so such a block can be told from a wrong one. The rows of a `--guard` pilot keep each check's call, verdict and reason (`guards`), since the engine's database of a conversation is not kept.
 
 `tau2_regrade` gives the pilot a baseline graded the same way: it scores the conversations τ² ships with its published results (by default GPT-4.1 mini's airline runs) again, with the installed τ²'s evaluator, offline, and reports them over all tasks and over the pilot's ten (`T2V/bin/python -m benchmarks.tau2_regrade --tau2 T2`). The published rewards were given by the τ² of their day, whose airline tasks and grader have changed since.
 
-`tau2_show` prints a pilot's conversations, to read why a task passed or failed: for each task and arm the reward and what it was made of, what the task expected (its actions, what the agent had to say, its assertions), the check before writes' decisions and the turns that failed, then every message with the tool calls and what they returned (`python3 -m benchmarks.tau2_show --label <label> --tasks 0,3`). It reads the pilot's files and τ²'s task file only, so the host's own Python runs it, without τ²'s venv.
+`tau2_show` prints a pilot's conversations, to read why a task passed or failed: for each task and arm the reward and what it was made of, what the task expected (its actions, what the agent had to say, its assertions), the judge's verdict on each assertion (retail), the check before writes' decisions with what it said to do instead and the turns that failed, then every message with the tool calls and what they returned (`python3 -m benchmarks.tau2_show --label <label> --tasks 0,3`; `--domain retail`, `--trial 1` for a later trial). It reads the pilot's files and τ²'s task file only, so the host's own Python runs it, without τ²'s venv.
 
 A relay pilot puts any answerer behind both: one relay per queue (`relay_llm.py serve`), `--config` pointed at its
 `base_url` (and for τ², `--user-config` at another relay's: `{"llm": "openai/relay-user", "llm_args":
@@ -132,9 +137,10 @@ for τ² to give a slow answerer the time it needs. Read their numbers with thes
   not comparable with published ones.
 * **τ²'s published airline results use an OpenAI user simulator**: GPT-5.2 in the 2026 entries, GPT-4.1 in the
   earlier ones and in τ²'s defaults, with four runs of each of the 50 tasks. With another simulator or fewer tasks,
-  a score is not comparable with them. Only the airline domain is offered, and what the agent had to tell the
-  customer is matched as substrings (as in the published airline entries) unless `--communicate semantic` asks
-  τ²'s LLM judge (which needs that judge's key).
+  a score is not comparable with them. Airline and retail are offered (telecom's customer has tools of its own).
+  What the agent had to tell the customer is matched as substrings (as in the published airline entries) unless
+  `--communicate semantic` asks τ²'s LLM judge (which needs that judge's key); retail's written assertions are
+  always judged by it.
 * **Through a relay, token counts are the relay's estimate**: four characters a token, of the whole request and
   the whole answer. A provider's count differs, and its prompt cache bills a repeated prefix for less. Business
   Bench's own line for a run says `in=0 out=0`: its runner reads usage only from the agents it ships, so the

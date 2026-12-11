@@ -190,34 +190,80 @@ def verify(task: str, output: str, checks: str = "", evidence: str = "") -> tupl
     return system, user
 
 
-def guard(task: str, action: str, description: str = "", evidence: str = "") -> tuple[str, str]:
+def guard(task: str, action: str, description: str = "", evidence: str = "", conditions: list[str] | None = None
+          ) -> tuple[str, str]:
     """The check of one action before it runs (``harness.guard``): whether the rules given with the task allow this
     exact call now. The check after a run judges what the agent says; by then a tool that changes records has
     already run, so an action is judged here, before it happens. What the run knows leads the request, as in the
     verifier's, so the checks of one conversation share a prefix a provider's prompt cache can serve; the action,
-    which changes with each call, comes last."""
+    which changes with each call, comes last. ``conditions``: what the rules set before this tool may run, from the
+    checklist made of them once (``rules_checklist``); the verdict then says, for each one that applies, whether it
+    holds. A call held back says what to do instead.
+    Regression: a judge given only the rules allowed a $200 certificate for a delayed flight the customer did not
+    want to change, and a cancellation after the agent called an upgraded fare refundable, though the rules make
+    a certificate need a change or a cancellation and a refund need one of four cases (τ²-bench tasks 5 and 0).
+    Regression: a call held back said why but not what to do, and the agent went on as before."""
+    listed = (" Where the conditions the rules set for this action are listed, check each one that applies to this "
+              "call against the facts the context and the steps show, and list them in \"conditions\": a "
+              "condition the facts do not show to hold does not hold, and a fact the person only states, where the "
+              "records could show it, holds only if they do. Conditions that are alternatives hold when one of "
+              "them does.") if conditions else ""
+    fields = ("{\"conditions\": [{\"condition\": \"as listed\", \"holds\": true|false, \"evidence\": \"the fact "
+              "that shows it\"}], " if conditions else "{")
     system = BASE + (
         "\n\nYou are the GUARD. An agent is about to take the action below; once it runs, it changes something "
-        "outside the conversation (records, money, messages, files). Decide whether it may run now. Judge it by the "
+        "outside the conversation (records, money, messages, files) or hands the work to someone else. Decide "
+        "whether it may run now. Judge it by the "
         "rules in the context given with the task, by what the person asked for and confirmed, and by the facts "
         "the steps returned. Block it when a rule forbids it, or allows it only under a condition that the context "
         "and the steps do not show to hold; when its arguments differ from what the person asked for or from what "
         "the steps returned; or when the rules require the person's explicit confirmation and the conversation "
-        "does not show it for this action. Otherwise allow it: do not block it for anything the rules and the "
-        "request leave open. Return ONLY JSON: {\"allow\": true|false, \"reason\": \"the rule or fact that "
-        "decides, in one sentence\"}."
+        "does not show it for this action, with its details. Otherwise allow it: do not block it for anything the "
+        f"rules and the request leave open.{listed} Return ONLY JSON: " + fields + "\"allow\": true|false, "
+        "\"reason\": \"the rule or fact that decides, in one sentence\", \"instead\": \"when it may not run, what "
+        "the agent should do now, in one sentence: what to ask the person, what to tell them the rules allow, or "
+        "the call that would be allowed\"}."
     )
     lead = f"{evidence.strip()}\n\n" if evidence.strip() else ""
     user = lead + f"Task:\n{task}\n\nAction about to run:\n{action}\n" + (
-        f"What the tool does: {description}\n" if description.strip() else "")
+        f"What the tool does: {description}\n" if description.strip() else "") + (
+        "\nConditions the rules set for this action (a checklist made from them):\n"
+        + "\n".join(f"- {c}" for c in conditions) + "\n" if conditions else "")
     return system, user
 
 
-def guard_blocked(name: str, reason: str) -> str:
-    """What the agent reads in place of a tool's result when the check before the action stopped it."""
-    reason = reason.strip() if reason.strip().endswith((".", "!", "?")) else reason.strip() + "."
-    return (f"NOT DONE: {name} was not run. The check before actions stopped it: {reason} Do not repeat this "
-            "call unless that changes. Tell the person what you can do instead, or ask for what is missing.")
+def guard_blocked(name: str, reason: str, instead: str = "") -> str:
+    """What the agent reads in place of a tool's result when the check before the action stopped it: why, and what
+    to do instead when the check said."""
+    def sentence(text: str) -> str:
+        text = text.strip()
+        return text if text.endswith((".", "!", "?")) else text + "."
+    head = f"NOT DONE: {name} was not run. The check before actions stopped it: {sentence(reason)}"
+    if instead.strip():
+        return f"{head} What to do instead: {sentence(instead)} Do not repeat this call unless that changes."
+    return (f"{head} Do not repeat this call unless that changes. Tell the person what you can do instead, or ask "
+            "for what is missing.")
+
+
+def rules_checklist(rules: str, tools: list[tuple[str, str]]) -> tuple[str, str]:
+    """The rules a run follows (``harness.rules``) as a checklist, made once and kept: for each tool the check
+    before actions covers, the conditions the rules set before a call of it may run (PolicyGuard, arXiv
+    2606.29225: a judge given such a checklist did better than one given the rules alone). The tools come first,
+    then the rules, so the request names what the list is for before the text it is drawn from."""
+    system = BASE + (
+        "\n\nYou are the RULES READER. An agent acts under the rules below, with the tools listed, each of which "
+        "changes something or hands the work over. For each tool, write the conditions the rules set before a "
+        "call of it may run: what must be true of the records it acts on, who may ask for it, what the person "
+        "must have confirmed and with which details, limits on amounts and counts, and the cases the rules forbid. "
+        "Under \"general\", write the conditions that hold for every one of these tools. Each item is one "
+        "condition, drawn from the rules and specific enough to check against facts: name the field or value it "
+        "depends on. Where the rules allow something in any of several cases, write the cases in one item joined "
+        "by \"or\"; where a case has several parts, keep them together. Leave out how to talk to the person, and "
+        "anything the rules do not state. Return ONLY JSON: {\"general\": [\"condition\", ...], \"tools\": "
+        "{\"tool name\": [\"condition\", ...]}}."
+    )
+    listed = "\n".join(f"- {name}: {desc}" if desc.strip() else f"- {name}" for name, desc in tools)
+    return system, f"Tools:\n{listed}\n\nRules:\n{rules.strip()}\n"
 
 
 def checklist_make(task: str, context: str = "") -> tuple[str, str]:
@@ -420,19 +466,36 @@ def distill(task: str, graph: str, output: str) -> tuple[str, str]:
 
 # --- the tool loop -------------------------------------------------------------------------------------------
 
-def loop_system(depth: int, max_depth: int, delegate: bool | None = None) -> str:
+def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confirm: list[str] | None = None) -> str:
     """The tool loop's system prompt: the same for every task at a depth, so it stays a cacheable prefix.
-    ``delegate`` False: delegation is not offered (a caller's grant of tools did not name it).
+    ``delegate`` False: delegation is not offered (a caller's grant of tools did not name it). ``confirm``: the
+    tools that change records, before which the person's explicit yes is asked for (``harness.confirm_writes``),
+    with every detail and amount the call will change and the conditions the rules set for it (SABER, arXiv
+    2512.07850: asking at that point, with the constraints restated, raised τ-bench airline scores).
     Regression: the agent asked a customer for a date of birth that the profile it had read holds; the customer
-    had none at hand, and nothing was booked (τ²-bench task 35)."""
+    had none at hand, and nothing was booked (τ²-bench task 35).
+    Regression: the agent took a customer's word for her membership tier, did not read the profile that showed
+    another, and gave the wrong allowance (τ²-bench task 3); another read the profile and still repeated the
+    tier the customer claimed (task 5).
+    Regression: the agent told customers a change of passengers and a change of cabin could not be made, where the
+    rules allow both (τ²-bench tasks 40 and 22).
+    Regression: the agent upgraded a cabin before telling the customer what it would cost, after a yes to a summary
+    without the price; she would have paid at most $650, and it cost $1,200 (τ²-bench task 12)."""
     delegate = depth < max_depth if delegate is None else delegate
     deleg = ("You may call 'delegate' to hand a self-contained sub-task to a new sub-agent with its own context. "
              if delegate else "Delegation is not available at this depth. " if depth >= max_depth else "")
+    ask = (f"Before you call a tool that changes records ({', '.join(confirm)}), tell the person exactly what it will "
+           "do: every detail it will change and every amount it will charge or refund, and the conditions the rules "
+           "set for it, each checked against what you have read. Ask for their explicit yes, and call the tool "
+           "only after that yes. ") if confirm else ""
     return (BASE + "\n\nYou work on the task by calling tools in a loop until it is done. Call several read-only "
             f"tools at once when they are independent, unless your instructions ask for one call at a time. {deleg}"
             "Before you ask the person for a fact, look for it in what you can read: the context, what earlier "
             "steps returned, and tools that only read. Ask only for what is not there, or for a choice or a "
-            "confirmation that is theirs to give. "
+            "confirmation that is theirs to give. What the person says about themselves or their records is a "
+            "claim: where a tool can read the records, check it there before you rely on it. Before you tell the "
+            "person that something cannot be done, find the rule or the fact that says so for this exact case; do "
+            f"not decline what the rules allow. {ask}"
             "When the task is complete, reply with the final answer and no tool calls.")
 
 

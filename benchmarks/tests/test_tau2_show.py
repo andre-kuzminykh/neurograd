@@ -63,3 +63,30 @@ def test_tau2_show_prints_what_the_task_expected_beside_what_the_arm_did(tmp_pat
     assert "--- standard: not run" in lines
     assert lines[-7:] == ["=== task 9 ===", "expected:", "  (not in τ²'s task file: see --tau2 and --domain)", "",
                           "--- neuronium: not run", "", "--- standard: not run"]
+
+
+def test_tau2_show_prints_a_later_trial_with_the_judges_verdicts_and_what_the_check_said_to_do_instead(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pilot = tmp_path / "pilot"
+    monkeypatch.setattr(tau2_show, "PILOT", pilot)
+    folder = pilot / f"tau2-retail-{LABEL}-neuronium"
+    folder.mkdir(parents=True)
+    rows = [{"id": "7", "reward": 1.0, "termination": "user_stop"},
+            {"id": "7", "trial": 1, "reward": 0.0, "termination": "user_stop",
+             "guards": [{"action": "exchange_items({})", "allowed": False, "reason": "the order is not delivered",
+                         "instead": "offer to modify the pending order"}]}]
+    (pilot / f"tau2-retail-{LABEL}-neuronium.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows),
+                                                                encoding="utf-8")
+    sim = {"reward_info": {"reward": 0.0, "nl_assertions": [
+        {"nl_assertion": "Agent offers to modify the order", "met": False, "justification": "it never offered"}]},
+        "messages": [{"role": "user", "content": "Swap my lamp."}]}
+    (folder / "7.t1.json").write_text(json.dumps(sim), encoding="utf-8")
+    (folder / "7.json").write_text(json.dumps({"messages": [{"role": "user", "content": "first run"}]}),
+                                   encoding="utf-8")
+    lines = tau2_show.main(["--label", LABEL, "--tasks", "7", "--domain", "retail", "--arms", "neuronium",
+                            "--trial", "1", "--tau2", str(tmp_path / "tau2")]).splitlines()
+    assert lines[0] == "=== task 7, trial 1 ==="
+    assert "--- neuronium: reward 0.0, user_stop, None model calls, $None agent" in lines
+    assert "  judged 'Agent offers to modify the order': False — it never offered" in lines
+    assert "    instead: offer to modify the pending order" in lines
+    assert "  [0] user: Swap my lamp." in lines and "  [0] user: first run" not in lines

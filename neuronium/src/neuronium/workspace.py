@@ -50,6 +50,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # a model checks each call of a tool that changes something against the context's rules before it
         # runs: true for every tool whose risk is not "read", a list for the tools it names, false for none
         "guard": False,
+        # the rules a run follows, as text: the check above then judges each call by a checklist a model makes
+        # of them once (guard_checklist), kept in checklist_dir (default: the workspace's checklists/)
+        "rules": "", "guard_checklist": True, "checklist_dir": "",
+        # the loop names the tools that act (true; or the tools a list names) and asks the person's yes before
+        # them, every detail and amount said
+        "confirm_writes": False,
+        # which results the check after a run judges: "any", "tools" (the run called a tool), "writes" (it called
+        # one that acts: one the guard names, else one whose risk is not "read")
+        "verify_after": "any",
     },
     "ingest": {"extract": "auto", "chunk_chars": 1200, "overlap": 150, "max_llm_chunks": 200,
                "max_file_bytes": 5_000_000},

@@ -722,8 +722,30 @@ LiteLLM's price table.
     GPT-4.1. In task 5 the customer is now told not to ask for a transfer, which the published runs passed by
     making. The two arms here, on the same tasks, customer and seed, are the comparison.
   * Neuronium solved two tasks no published run solves (9, 41). The five it lost to τ²'s agent are tasks the
-    published runs pass 18 times in 20; in 3 and 40 its conversation ended after five or six model calls. Those
-    conversations have not been read yet, so why they failed is not known.
+    published runs pass 18 times in 20. Their conversations, read with `tau2_show`, fail in four ways, and in
+    none did the check before writes hold back a call it should have let through; where it erred, it let one
+    through:
+    * **A claim taken as a fact** (3, 5). The customer said "Gold"; the profile says Silver. In 3 the agent did
+      not read the profile and gave the bag allowance of Gold. In 5 it read the profile and still repeated "Gold",
+      and the check allowed a $200 certificate though the customer changed and cancelled nothing.
+    * **A loophole the check let through** (0). The agent offered to upgrade a basic-economy ticket so that it
+      could be cancelled, and the check allowed both writes, reasoning that the fare was refundable after the
+      upgrade.
+    * **A write before its price** (12). The agent upgraded a cabin, then asked for a yes; the customer would
+      have paid at most $650, and it cost $1,200.
+    * **A refusal the rules do not support** (40). The agent refused a passenger change the policy allows on basic
+      economy, then handed the customer over to a person. The check of the reply ran after both turns and passed
+      them.
+* **The second round answers those four, with nothing named after a domain** (see the CHANGELOG): the check
+  judges by a checklist made once from the policy (`--checklist`, after PolicyGuard, arXiv 2606.29225), a check
+  that holds a call back says what to do instead, the agent restates every detail and amount and asks for a yes
+  before a change (`--confirm-writes`, after SABER, arXiv 2512.07850), the hand-off is checked too (`--handoff`),
+  the reply is checked again only after a turn that acted (`--verify-after writes`), and every loop treats what the
+  person says about their records as a claim to check, and declines only what a rule or a fact rules out.
+  Measured on nothing yet. These thirty airline tasks are no longer unseen for these changes: five of their
+  conversations were read to make them. The next measure is retail (`DOMAIN=retail V2=1`), whose 114 tasks
+  none of the changes was read from, with several trials per task (`TRIALS`, pass^k); the replay with
+  `CHECKLIST=1` measures the checklist alone on the writes already recorded, for cents.
   * The agent cost 2.1 times τ²'s, 1.4 times per solved task. Less of it came from the prompt cache.
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
@@ -756,7 +778,7 @@ Links by name (section 1) came from it. What the business pilots found is in sec
 | Benchmark | Measures | Needs |
 |---|---|---|
 | AppWorld, BFCL v3 | tool use end to end, multi-turn function calling | an API model; AppWorld its own environment |
-| τ²-bench beyond the pilot | all 50 airline tasks, retail and telecom, numbers comparable with published ones | an API model as the agent; the leaderboard's customer, GPT-5.2 (an OpenAI key); four runs of each task; a driver for the other two domains |
+| τ²-bench beyond the pilot | all 50 airline tasks, retail and telecom, numbers comparable with published ones | an API model as the agent; the leaderboard's customer, GPT-5.2 (an OpenAI key); four runs of each task (`--trials 4`); for telecom, a driver that gives the customer its own tools (airline and retail run) |
 | Business Bench beyond the pilot | the other 177 desk tasks, at the benchmark's own time limits | an API model, and a container for answer isolation |
 | WorkArena, TheAgentCompany, CRMArena-Pro | business workflows | an API model, their environments (a ServiceNow instance, a Docker company) |
 | LongMemEval, LoCoMo | long-term memory | an API model for the answers; LoCoMo's retrieval part could run offline next |

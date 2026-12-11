@@ -1,8 +1,10 @@
 """Print the τ²-bench conversations a pilot recorded, to read why a task passed or failed.
 
 For each task and arm: the reward and what it was made of, what the task expected (its actions, what the agent had
-to say, its written assertions), the check before writes' decisions and the turns that failed (Neuronium's row), and
-every message, with the tool calls and what they returned. It reads the pilot's files and τ²'s task file only: no
+to say, its written assertions), the judge's verdict on each assertion (retail), the check before writes' decisions
+with what it said to do instead and the turns that failed (Neuronium's row), and every message, with the tool calls
+and what they returned. ``--trial k`` shows the k-th run of each task (``--trials`` of the driver; 0, the first, by
+default). It reads the pilot's files and τ²'s task file only: no
 model, no network, no τ² install, so the host's own Python 3.10 runs it.
 
     python3 -m benchmarks.tau2_show --label ab-gpt-4.1-mini-guard-judge-gpt-5-mini-heldout --tasks 0,3,5,12,40
@@ -26,14 +28,20 @@ def clip(text: Any, width: int) -> str:
     return s if not width or len(s) <= width else f"{s[:width]} … [+{len(s) - width} chars]"
 
 
+def run_name(tid: str, trial: int) -> str:
+    """A run's name in the driver's files: the task's id, then the trial's number after the first (as
+    ``tau2_agent.run_name``, kept here so this file needs nothing but the standard library)."""
+    return tid if not trial else f"{tid}.t{trial}"
+
+
 def load_rows(path: Path) -> dict[str, dict[str, Any]]:
-    """The arm's rows by task id; a task run again keeps its last row, as the report does."""
+    """The arm's rows by run name; a run made again keeps its last row, as the report does."""
     out: dict[str, dict[str, Any]] = {}
     if path.exists():
         for line in path.read_text(encoding="utf-8").splitlines():
             if line.strip():
                 row = json.loads(line)
-                out[str(row.get("id"))] = row
+                out[run_name(str(row.get("id")), int(row.get("trial") or 0))] = row
     return out
 
 
@@ -83,16 +91,18 @@ def conversation(sim: dict[str, Any], width: int, tool_width: int) -> list[str]:
 
 
 def show(label: str, domain: str, arms: list[str], tids: list[str], tau2: Path, width: int,
-         tool_width: int) -> str:
+         tool_width: int, trial: int = 0) -> str:
     base = f"tau2-{domain}-{label}"
     tasks = load_tasks(tau2, domain)
     rows = {arm: load_rows(PILOT / f"{base}-{arm}.jsonl") for arm in arms}
     lines: list[str] = []
     for tid in tids:
-        lines += ["", f"=== task {tid} ===", "expected:", *expected(tasks.get(tid), width)]
+        run = run_name(tid, trial)
+        lines += ["", f"=== task {tid}" + (f", trial {trial}" if trial else "") + " ===", "expected:",
+                  *expected(tasks.get(tid), width)]
         for arm in arms:
-            row = rows[arm].get(tid)
-            path = PILOT / f"{base}-{arm}" / f"{tid}.json"
+            row = rows[arm].get(run)
+            path = PILOT / f"{base}-{arm}" / f"{run}.json"
             if row is None and not path.exists():
                 lines += ["", f"--- {arm}: not run"]
                 continue
@@ -108,10 +118,15 @@ def show(label: str, domain: str, arms: list[str], tids: list[str], tau2: Path, 
                 lines.append(f"  database as expected: {db.get('db_match')}")
             for c in info.get("communicate_checks") or []:
                 lines.append(f"  said {clip(c.get('info'), width)!r}: {c.get('met')}")
+            for n in info.get("nl_assertions") or []:  # τ²'s judge, on what the agent said (retail)
+                lines.append(f"  judged {clip(n.get('nl_assertion'), width)!r}: {n.get('met')} — "
+                             f"{clip(n.get('justification'), width)}")
             for g in row.get("guards") or []:
                 verdict = "allowed" if g.get("allowed") else "HELD BACK"
                 lines.append(f"  check before write: {verdict} {clip(g.get('action'), width)} — "
                              f"{clip(g.get('reason'), width)}")
+                if g.get("instead"):
+                    lines.append(f"    instead: {clip(g['instead'], width)}")
             for f in row.get("failed_turns") or []:
                 lines.append(f"  failed turn: {clip(f, width)}")
             if row.get("error"):
@@ -125,14 +140,15 @@ def main(argv: list[str] | None = None) -> str:
     ap.add_argument("--label", required=True, help="the pilot's label, as tau2_ab.sh prints it")
     ap.add_argument("--tasks", required=True, help="task ids, comma-separated")
     ap.add_argument("--arms", default="neuronium,standard")
-    ap.add_argument("--domain", default="airline")
+    ap.add_argument("--domain", default="airline", help="airline or retail")
+    ap.add_argument("--trial", type=int, default=0, help="which run of each task (0: the first)")
     ap.add_argument("--tau2", default=os.path.join(os.environ.get("TAU2_WORK", os.path.expanduser("~/tau2-ab")),
                                                    "tau2-bench"), help="τ²'s checkout, for the tasks' expectations")
     ap.add_argument("--width", type=int, default=600, help="characters of a message shown (0: all)")
     ap.add_argument("--tool-width", type=int, default=300, help="characters of a tool's result shown (0: all)")
     a = ap.parse_args(argv)
     text = show(a.label, a.domain, [x for x in a.arms.split(",") if x], [x for x in a.tasks.split(",") if x],
-                Path(a.tau2), a.width, a.tool_width)
+                Path(a.tau2), a.width, a.tool_width, a.trial)
     print(text, end="")
     return text
 

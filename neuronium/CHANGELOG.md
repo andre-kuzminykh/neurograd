@@ -46,6 +46,35 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **The check before an action judges by a checklist of the rules** (`harness.rules`). Given the rules as text, a
+  model in the check's role reads them once into conditions, general ones and each checked tool's own; each check
+  then judges its call by those conditions one by one, and a fact the person only states holds only if the records
+  show it. The list is kept as a file named after the rules, the checked tools and the check's model
+  (`harness.checklist_dir`, default the workspace's `checklists/`), so every run under the same rules reads the same
+  list; one that cannot be read is not kept, and the check judges by the rules alone. Taken from PolicyGuard
+  (arXiv 2606.29225): on τ²-airline its checks of conditions made from the policy raised pass^4 by 6 to 16
+  points on four models, where a judge given the raw policy gained 2. Found in τ²-bench tasks 0 and 5, where Neuronium's check allowed a cancellation and a $200
+  certificate that a two-part condition of the policy forbade. Not yet measured on τ²: the driver's `--checklist`
+  and the replay's `--checklist` measure it.
+* **A check that holds a call back says what to do instead** (`instead`): the agent reads it after the reason
+  ("What to do instead: …"), and the `guard` event keeps it. A small model that is only told no tends to try the
+  same call again or give up.
+* **The agent can be told to ask for the person's yes before a change** (`harness.confirm_writes`, off; true for
+  the checked tools, or a list). The loop's instructions then name those tools and tell the agent to say every
+  detail the call will change, every amount, and the conditions the rules set for it, and to call it only after an
+  explicit yes. In τ²-bench task 12 the agent upgraded a cabin after a yes to a summary with no price; the customer
+  would have paid at most $650, and it cost $1,200.
+* **The check of a result can skip a turn that changed nothing** (`harness.verify_after`: `any`, the default;
+  `tools`; `writes`). A skipped run emits `verify.skipped` and has no score; a checklist the person gave is still
+  judged. In the first τ²-bench pilot the checks after turns were 45 of 167 model calls, most after a reply that
+  asked for an id; once (task 37) such a check corrected a wrong statement of a rule, a catch `writes` gives up on
+  a turn that only read. `loosens()` reports the change.
+* **Every loop says that a person's claim is checked where it can be, and that a refusal needs a reason.** What
+  the person says about themselves or their records is a claim to check where a tool can read the records, and the
+  agent finds the rule or the fact before it tells them something cannot be done. In τ²-bench tasks 3 and 5 the
+  agent repeated a customer's "Gold" status that the profile it read says is Silver; in task 40 it refused a
+  passenger change the policy allows on basic economy, then handed the customer over.
+
 * **The agent looks in what it can read before asking.** The tool loop's instructions now tell it to look for a
   fact in the context, in what earlier steps returned and in tools that only read before asking the person, and to
   ask only for what is not there or for a choice or confirmation that is theirs. In a τ²-bench conversation it had

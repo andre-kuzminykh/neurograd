@@ -13,7 +13,9 @@ from τ²'s published runs, without running a conversation again.
 
 ``--held-out``: only tasks outside the A/B pilot's ten, which the check was designed on. A call the task expects
 can still be one the policy forbids at that moment (made before the customer confirmed it); the report lists each
-call it held back, with the check's reason, so such a case can be told from a wrong block.
+call it held back, with the check's reason and what it said to do instead, so such a case can be told from a wrong
+block. ``--checklist``: the check judges by the checklist a model makes once from the policy (``harness.rules``),
+as the driver's ``--checklist`` has it, kept beside the reports and read again by the next replay.
 """
 from __future__ import annotations
 
@@ -115,6 +117,8 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     ap.add_argument("--held-out", action="store_true", help="only tasks outside the pilot's ten")
     ap.add_argument("--variant", action="append", default=[],
                     help=f"the check's instructions, each tried on every call: {', '.join(VARIANTS)} (default engine)")
+    ap.add_argument("--checklist", action="store_true", help="the check judges by a checklist made once from the "
+                    "policy, as the driver's --checklist")
     ap.add_argument("--budget", type=float, default=0.5, help="dollars: stops before a check would pass it")
     ap.add_argument("--label", default="", help="the report's name (default: the sources)")
     ap.add_argument("--prices", help="a JSON file of prices LiteLLM's table lacks, as tau2_agent takes it")
@@ -155,8 +159,9 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         if system is None:
             return engine_guard
 
-        def guard(task: str, action: str, description: str = "", evidence: str = "") -> tuple[str, str]:
-            return system, engine_guard(task, action, description, evidence)[1]
+        def guard(task: str, action: str, description: str = "", evidence: str = "",
+                  conditions: list[str] | None = None) -> tuple[str, str]:
+            return system, engine_guard(task, action, description, evidence, conditions)[1]
         return guard
 
     calls: list[dict[str, Any]] = []
@@ -178,9 +183,12 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
                     if stopped or spent + 2 * each * len(variants) > a.budget:  # twice the dearest: prompts grow
                         stopped = stopped or f"the next check could pass the budget of ${a.budget}"
                         break
-                    harness = {**engine.workspace.config["harness"], "guard": True,
+                    harness = {**engine.workspace.config["harness"], "guard": sorted(writes),  # as the driver's
                                "_context": head_tail(turn_context(policy, point["before"]), limit),
-                               "_context_title": "Context given with the task"}
+                               "_context_title": "Context given with the task",
+                               **({"rules": policy, "checklist_dir": str(
+                                   tau2_agent.PILOT / f"tau2-{a.domain}-guard-replay-checklists")}
+                                  if a.checklist else {})}
                     task = turn_task(point["message"])
                     graph, states, prev = SkillGraph([], [], ""), {}, None
                     for i, (name, args, text, ok) in enumerate(point["steps"], 1):
@@ -197,7 +205,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
                         evidence = engine.agent.evidence(Outcome("running", None, graph, states), ctx)
                         engine_prompts.guard = instructions(variant)
                         try:
-                            held = engine.agent.guard(point["tool"], point["args"], task, ctx, evidence)
+                            held, _instead = engine.agent.guard(point["tool"], point["args"], task, ctx, evidence)
                         finally:
                             engine_prompts.guard = engine_guard
                         [event] = engine.events.of_run(ctx.run_id, ("guard",))
@@ -213,7 +221,9 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
                         calls.append({"variant": variant, "source": source, "task": tid, "trial": trial,
                                       "tool": point["tool"], "args": point["args"], "expected": wanted,
                                       "failed": point["failed"], "allowed": not held,
-                                      "reason": event["data"].get("reason") or ""})
+                                      "reason": event["data"].get("reason") or "",
+                                      **({"instead": event["data"]["instead"]} if event["data"].get("instead")
+                                         else {})})
                         c = calls[-1]
                         mark = "--  " if c["failed"] else "ok  " if c["allowed"] == wanted else "MISS"
                         print(f"{mark} {variant} {source} {tid}#{trial} {c['tool']} "
@@ -237,7 +247,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
 
     report: dict[str, Any] = {
         "label": label, "domain": a.domain, "held_out": a.held_out, "tasks": sorted(only), "trials": a.trials,
-        "variants": variants, "stopped": stopped,
+        "variants": variants, "checklist": a.checklist, "stopped": stopped,
         "by_variant": {v: {"all": score([c for c in calls if c["variant"] == v]),
                            "by_source": {s: score([c for c in calls if c["variant"] == v and c["source"] == s])
                                          for s in sorted({c["source"] for c in calls})}} for v in variants},

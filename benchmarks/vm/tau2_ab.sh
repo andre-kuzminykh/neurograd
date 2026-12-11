@@ -20,6 +20,12 @@
 # VARIANTS other than the default add their names to the replay's labels, so one run does not overwrite another's.
 # JUDGE=gpt-5-mini: the check before writes runs on that model (roles.guard, reasoning effort JUDGE_EFFORT, low; empty
 # for a model without reasoning), the agent and its other checks stay on AGENT_MODEL; labels get -judge-<model>.
+# V2=1: the second round, on top of GUARD=1: the check judges by a checklist made once from the policy, also checks a
+# hand-off to a human, the agent asks the customer's yes with every detail and amount before a change, and a reply is
+# checked again only after a turn that acted (label -v2). CHECKLIST=1: the replay's check uses that checklist too.
+# DOMAIN=retail: τ²'s retail tasks, none of which a fix was read from (SPLIT test: 40; base: 114); its reward asks
+# τ²'s judge (gpt-5.4-mini, same key), whose dollars the summary keeps apart and the budget counts.
+# TRIALS=4: each task that many times, a trial at a time over the draw; the report gives pass^k.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -35,6 +41,11 @@ SPLIT="${SPLIT:-test}"                                  # τ²'s test split: a m
 N="${N:-10}"                                            # tasks, drawn with SEED from SPLIT outside the dev set
 SEED="${SEED:-1}"
 GUARD="${GUARD:-0}"                                     # 1: Neuronium's check before each write (harness.guard)
+V2="${V2:-0}"                                           # 1: the second round's settings (see above); implies GUARD=1
+if [ "$V2" = 1 ]; then GUARD=1; fi
+DOMAIN="${DOMAIN:-airline}"                             # airline or retail
+TRIALS="${TRIALS:-1}"                                   # conversations per task and arm
+CHECKLIST="${CHECKLIST:-0}"                             # 1: the replay's check judges by the policy's checklist
 JUDGE="${JUDGE:-}"                                      # the check's own model (default: AGENT_MODEL)
 JUDGE_EFFORT="${JUDGE_EFFORT-low}"
 TAG="${JUDGE:+-judge-$JUDGE}"
@@ -42,7 +53,8 @@ ARMS="${ARMS:-neuronium,standard}"
 VARIANTS="${VARIANTS:-engine,conditions}"               # the check's instructions the replay compares
 REPLAY_BUDGET="${REPLAY_BUDGET:-0.5}"                   # dollars for each of the replay's three runs
 HELD=""; if [ "$HELD_OUT" = 1 ]; then HELD="-heldout"; fi
-if [ "$GUARD" = 1 ]; then LABEL="${LABEL:-ab-$AGENT_MODEL-guard$TAG$HELD}"; else LABEL="${LABEL:-ab-$AGENT_MODEL$HELD}"; fi
+V2TAG=""; if [ "$V2" = 1 ]; then V2TAG="-v2"; fi
+if [ "$GUARD" = 1 ]; then LABEL="${LABEL:-ab-$AGENT_MODEL-guard$TAG$V2TAG$HELD}"; else LABEL="${LABEL:-ab-$AGENT_MODEL$HELD}"; fi
 PY="$WORK/venv/bin/python"
 CONF="$WORK/configs"
 LOGS="$WORK/logs"
@@ -83,18 +95,19 @@ drive() {  # the driver, with the key passed to Neuronium by name and τ²'s log
   shift
   local extra=()
   [ "$GUARD" = 1 ] && extra+=(--guard)
+  [ "$V2" = 1 ] && extra+=(--handoff --checklist --confirm-writes --verify-after writes)
   [ "$HELD_OUT" = 1 ] && extra+=(--exclude-pilot)
   cd "$REPO"
   NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY LITELLM_LOCAL_MODEL_COST_MAP=True \
-    "$PY" -m benchmarks.tau2_agent --domain airline --arm "$ARMS" --split "$SPLIT" --n "$N" \
-    --seed "$SEED" --exclude-dev \
+    "$PY" -m benchmarks.tau2_agent --domain "$DOMAIN" --arm "$ARMS" --split "$SPLIT" --n "$N" \
+    --seed "$SEED" --exclude-dev --trials "$TRIALS" \
     --config "$CONF/model.json" --agent-config "$CONF/agent.json" --user-config "$CONF/user.json" \
     --budget "$BUDGET" --label "$LABEL" "${extra[@]}" "$@" 2>>"$log"
   echo "τ²'s log: $log"
 }
 
 report() {
-  local summary="$REPO/benchmarks/results/pilot/tau2-airline-$LABEL.summary.json"
+  local summary="$REPO/benchmarks/results/pilot/tau2-$DOMAIN-$LABEL.summary.json"
   if [ ! -f "$summary" ]; then
     echo "no summary yet: $summary" >&2
     exit 1
@@ -107,7 +120,11 @@ for arm, s in r["arms"].items():
     print(f"  {arm:9} passed {s['passed']}/{s['scored']}  cost ${s.get('cost')}  agent ${s.get('agent_cost')}"
           f"  agent per solved task ${s.get('agent_cost_per_pass')}  calls {s['model_calls']}"
           f"  prompt tokens {s['input_tokens']} ({s['cached_tokens']} cached)"
-          + (f"  checks before writes {s['guard_checks']}, held back {s['guard_blocked']}" if "guard_checks" in s else ""))
+          + (f"  checks before writes {s['guard_checks']}, held back {s['guard_blocked']}" if "guard_checks" in s else "")
+          + (f"  replies not checked again {s['checks_skipped']}" if "checks_skipped" in s else "")
+          + (f"  τ²'s judge ${s['judge_cost']}" if "judge_cost" in s else ""))
+    if s.get("pass_hat"):
+        print(f"  {arm:9} {s['trials']} trials, pass^k " + ", ".join(f"k={k}: {v}" for k, v in s["pass_hat"].items()))
     if s.get("failed_conversations"):
         print(f"  {arm:9} {s['failed_conversations']} conversations failed (τ²'s log says why); the same command "
               "runs them again")
@@ -164,6 +181,7 @@ case "${1:-}" in
     done | paste -sd, -)}"
     variants=(); IFS=, read -ra names <<< "$VARIANTS"; for v in "${names[@]}"; do variants+=(--variant "$v"); done
     vtag=""; [ "$VARIANTS" = engine,conditions ] || vtag="-${VARIANTS//,/-}"  # other instructions: a report of their own
+    if [ "$CHECKLIST" = 1 ]; then variants+=(--checklist); vtag="$vtag-checklist"; fi
     replay() {  # one replay: its label, then where its conversations come from
       local label="$1"; shift
       NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY LITELLM_LOCAL_MODEL_COST_MAP=True \
@@ -180,7 +198,7 @@ case "${1:-}" in
     replay "published-held-out$TAG$vtag" --published --trials 2 --held-out
     ;;
   *)
-    sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

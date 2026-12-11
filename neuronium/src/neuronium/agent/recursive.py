@@ -21,8 +21,11 @@ from __future__ import annotations
 
 import dataclasses
 import difflib
+import json
 import re
+import threading
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .. import prompts
@@ -36,7 +39,7 @@ from ..skills.expr import REF, refs, render
 from ..skills.ir import Op, SkillGraph, needs_inputs
 from ..skills.library import Skill
 from ..skills.runtime import OpError, OpState, Outcome, Runtime, join_part
-from ..util import as_text, canonical_json, clip, head_tail, share, tokenize
+from ..util import as_text, canonical_json, clip, head_tail, share, short_hash, tokenize
 from .loop import WHY, ToolLoop
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -88,6 +91,8 @@ class Agent:
         self.engine = engine
         self.runtime = Runtime(self.execute, self.repair, self.extend)
         self.loop = ToolLoop(self)
+        self._checklists: dict[str, dict[str, Any] | None] = {}  # the rules' checklists read or made, by key
+        self._checklist_lock = threading.Lock()
 
     # == solving ================================================================================================
     def solve(self, task: str, ctx: "Ctx", *, inputs: dict[str, Any] | None = None, skill: str | None = None,
@@ -173,7 +178,8 @@ class Agent:
 
         output, score, issues, verdict = outcome.output, None, [], None
         if outcome.status == "ok":
-            score, issues, output, verdict = self.accept(task, output, ctx, chosen, self.evidence(outcome, ctx))
+            score, issues, output, verdict = self.accept(task, output, ctx, chosen, self.evidence(outcome, ctx),
+                                                         outcome)
             if mode == "direct" and score is not None and score < PASS_SCORE:
                 # the one call was not good enough, even refined: the planner does the task after all
                 ctx.emit("fast.escalated", reason="failed_check", score=score)
@@ -184,7 +190,7 @@ class Agent:
                 output, score, issues, verdict = outcome.output, None, [], None
                 if outcome.status == "ok":
                     score, issues, output, verdict = self.accept(task, output, ctx, chosen,
-                                                                 self.evidence(outcome, ctx))
+                                                                 self.evidence(outcome, ctx), outcome)
         result = Result(ctx.run_id, outcome.status, output, score, task_type, chosen.name if chosen else None,
                         mode or "", outcome.error, issues, checklist=verdict, notes=self.notes(ctx))
         if ctx.record:
@@ -554,9 +560,11 @@ class Agent:
             args = render(op.args, env)
             args = args if isinstance(args, dict) else {}
             if self.guarded(op.tool, ctx):
-                held = self.guard(op.tool, args, str(env.get("task") or ""), ctx, self.plan_evidence(env, ctx))
+                held, instead = self.guard(op.tool, args, str(env.get("task") or ""), ctx,
+                                           self.plan_evidence(env, ctx))
                 if held:
-                    raise OpError(f"{op.tool} was not run: the check before actions stopped it: {held}")
+                    raise OpError(f"{op.tool} was not run: the check before actions stopped it: {held}"
+                                  + (f" Instead: {instead}" if instead else ""))
             res = e.tools.call(op.tool, args, ctx=ctx, approver=e.approver)
             if not res.ok:
                 raise OpError(res.error or f"{op.tool} failed")
@@ -709,12 +717,18 @@ class Agent:
         return None
 
     # == verification ===========================================================================================
-    def accept(self, task: str, output: Any, ctx: "Ctx", chosen: Skill | None, evidence: str = ""
-               ) -> tuple[float | None, list[str], Any, dict[str, Any] | None]:
+    def accept(self, task: str, output: Any, ctx: "Ctx", chosen: Skill | None, evidence: str = "",
+               outcome: Outcome | None = None) -> tuple[float | None, list[str], Any, dict[str, Any] | None]:
         """Judge a finished result: by its checklist, item by item, or, with none, by the verifier; either one
         refines it once against what failed (score, issues, output, checklist verdict). ``evidence``: what the
-        result rests on (``evidence``), which the verifier judges it by and a refinement is written from."""
+        result rests on (``evidence``), which the verifier judges it by and a refinement is written from.
+        ``outcome``: the run's steps, by which ``harness.verify_after`` may leave the result unchecked (``unchecked``);
+        a checklist the person gave is always judged."""
         given = bool(ctx.harness.get("_checklist"))
+        skip = self.unchecked(outcome, ctx) if outcome is not None and not given else ""
+        if skip:
+            ctx.emit("verify.skipped", reason=skip)
+            return None, [], output, None
         cl = self.engine.checker.gather(task, ctx, skill=chosen) if given or ctx.h("verify", True) else None
         if cl is not None and cl.items:  # a checklist decides, item by item, instead of one holistic grade
             return self.accept_check(task, output, cl, ctx, evidence)
@@ -808,15 +822,94 @@ class Agent:
         want = ctx.h("guard", False)
         if not want or ctx.offline("guard"):
             return False
+        return self.acts(tool, ctx)
+
+    def acts(self, tool: str, ctx: "Ctx") -> bool:
+        """Whether a call of ``tool`` changes something or hands the work over: one ``harness.guard`` names, when it
+        is a list, else one whose risk is not "read"."""
+        want = ctx.h("guard", False)
         if isinstance(want, (list, tuple, set)):
             return tool in want
         found = self.engine.tools.get(tool)
         return found is not None and found.risk != "read"
 
-    def guard(self, tool: str, args: dict[str, Any], task: str, ctx: "Ctx", evidence: str = "") -> str:
-        """The check of one call before it runs: "" when it may run, else why not. ``evidence``: what the run knows
-        (``evidence``: the context given with the task and the steps so far). A check whose answer cannot be read
-        holds the call back: an action that should not have run cannot be taken back.
+    def unchecked(self, outcome: Outcome, ctx: "Ctx") -> str:
+        """Why a finished result is not checked, "" when it is (``harness.verify_after``): "any", the default, checks
+        every result; "tools" one whose run called a tool; "writes" one whose run called a tool that acts
+        (``acts``), tried or held back. A sub-agent's or a skill's step counts as both: what it called is not
+        seen here. The check before actions still judges each call that acts, before it runs.
+        Regression: every turn of a conversation was checked after it, one model call each, where the checks
+        that held back wrong actions were the ones before a write; in the first τ²-bench pilot the checks after
+        turns were 45 of its 167 model calls."""
+        when = str(ctx.h("verify_after", "any") or "any").strip().lower()
+        if when not in ("tools", "writes"):
+            return ""
+        steps = [op for op in outcome.graph.ops if op.id != outcome.graph.output and op.kind in ("tool", "agent",
+                                                                                               "skill")]
+        if when == "tools":
+            return "" if steps else "no tool was called"
+        acted = any(op.kind != "tool" or self.acts(str(op.tool or op.name or ""), ctx) for op in steps)
+        return "" if acted else "no tool that acts was called"
+
+    def rules_checklist(self, ctx: "Ctx") -> tuple[str, dict[str, Any] | None]:
+        """The conditions the rules given with a run (``harness.rules``) set before each tool the check before
+        actions covers, as (key, checklist): made by a model once (``prompts.rules_checklist``, on the check's own
+        model) and kept as a file (``harness.checklist_dir``, else the workspace's ``checklists/``), so every check
+        under the same rules, in every run and conversation, judges by the same list. ("", None) without rules or
+        with ``guard_checklist`` off; (key, None) when no list could be made: the check then judges by the rules
+        in the context alone. The key covers the rules, the tools, the check's model and the reader's prompt.
+        Regression: a judge given only the rules allowed a certificate and a cancellation the rules forbid, each
+        under a condition with more than one part (τ²-bench tasks 5 and 0)."""
+        rules = str(ctx.h("rules", "") or "").strip()
+        if not rules or not ctx.h("guard_checklist", True):
+            return "", None
+        grant = self.granted(ctx)
+        names = sorted(n for n in (grant if grant is not None else self.engine.tools.names())
+                       if self.guarded(n, ctx))
+        if not names:
+            return "", None
+        tools = [(n, getattr(self.engine.tools.get(n), "description", "") or "") for n in names]
+        role = ctx.role_for("guard")
+        model = self.engine.router.for_role(role)
+        key = short_hash(canonical_json({"rules": rules, "tools": tools, "role": role,
+                                         "model": str(getattr(model, "name", "") or type(model).__name__),
+                                         "prompt": prompts.rules_checklist("", [])[0]}))
+        with self._checklist_lock:
+            if key in self._checklists:
+                return key, self._checklists[key]
+            where = Path(str(ctx.h("checklist_dir", "") or "")).expanduser() if ctx.h("checklist_dir") \
+                else self.engine.workspace.home / "checklists"
+            path = where / f"{key}.json"
+            made = None
+            if path.exists():
+                try:
+                    made = _checklist(json.loads(path.read_text(encoding="utf-8")), names)
+                except (OSError, ValueError):
+                    made = None
+                if made:
+                    ctx.emit("guard.checklist", key=key, made=False, items=_count(made))
+            if not made:
+                try:
+                    made = _checklist(ctx.ask_json("guard.checklist", *prompts.rules_checklist(rules, tools),
+                                                   role=role, max_tokens=4096), names)
+                except ValueError:  # Truncated is one
+                    made = None
+                if made:
+                    where.mkdir(parents=True, exist_ok=True)
+                    path.write_text(json.dumps({"key": key, "tools": names, **made}, ensure_ascii=False, indent=1)
+                                    + "\n", encoding="utf-8")
+                    ctx.emit("guard.checklist", key=key, made=True, items=_count(made))
+                else:
+                    ctx.emit("guard.checklist", key=key, made=False, error="no checklist could be read")
+            self._checklists[key] = made
+            return key, made
+
+    def guard(self, tool: str, args: dict[str, Any], task: str, ctx: "Ctx", evidence: str = "") -> tuple[str, str]:
+        """The check of one call before it runs: ("", "") when it may run, else why not and what to do instead.
+        ``evidence``: what the run knows (the context given with the task and the steps so far). With rules given
+        (``harness.rules``), the conditions their checklist sets for this tool are checked one by one
+        (``rules_checklist``). A check whose answer cannot be read holds the call back: an action that should
+        not have run cannot be taken back.
         Regression: the only check came after the run's answer, when the tool had already run: in τ²-bench both
         agents sent a $50 certificate the airline's rules did not allow, and the check could only judge the
         reply that followed.
@@ -824,14 +917,19 @@ class Agent:
         one it shows not to hold holds the call back even if the verdict says allow."""
         found = self.engine.tools.get(tool)
         action = f"{tool} {canonical_json(args)}"
+        key, made = self.rules_checklist(ctx)
+        conditions = (made["general"] + made["tools"].get(tool, [])) if made else []
         try:
-            v = ctx.ask_json("guard", *prompts.guard(task, action, found.description if found else "", evidence))
+            v = ctx.ask_json("guard", *prompts.guard(task, action, found.description if found else "", evidence,
+                                                     conditions=conditions))
         except ValueError:
-            ctx.emit("guard", tool=tool, action=clip(action, 600), allowed=False, reason="no readable answer")
-            return "the check gave no readable answer, so the call was held back."
+            ctx.emit("guard", tool=tool, action=clip(action, 600), allowed=False, reason="no readable answer",
+                     **({"checklist": key} if made else {}))
+            return "the check gave no readable answer, so the call was held back.", ""
         allow = v.get("allow") if isinstance(v, dict) else None
         allowed = allow is True or str(allow).strip().lower() in ("true", "yes")
         reason = " ".join(str(v.get("reason") or "").split()) if isinstance(v, dict) else ""
+        instead = " ".join(str(v.get("instead") or "").split()) if isinstance(v, dict) else ""
         listed = v.get("conditions") if isinstance(v, dict) else None
         unmet = [c for c in listed if isinstance(c, dict) and str(c.get("holds")).strip().lower() in ("false", "no")] \
             if isinstance(listed, list) else []
@@ -839,8 +937,12 @@ class Agent:
             allowed = False
             reason = " ".join(f"{unmet[0].get('condition') or 'a condition'} does not hold: "
                               f"{unmet[0].get('evidence') or 'nothing shows it'}".split())
-        ctx.emit("guard", tool=tool, action=clip(action, 600), allowed=allowed, reason=clip(reason, 300))
-        return "" if allowed else (reason or "it does not follow the rules given with the task.")
+        ctx.emit("guard", tool=tool, action=clip(action, 600), allowed=allowed, reason=clip(reason, 300),
+                 **({"instead": clip(instead, 300)} if instead and not allowed else {}),
+                 **({"checklist": key} if made else {}))
+        if allowed:
+            return "", ""
+        return reason or "it does not follow the rules given with the task.", instead
 
     def plan_evidence(self, env: dict[str, Any], ctx: "Ctx") -> str:
         """What a plan's step rests on, for the check before its action: the context given with the task and what
@@ -1087,3 +1189,26 @@ def _loop_template(outcome: Outcome) -> SkillGraph | None:
     if len(tool_steps) < 2:
         return None
     return SkillGraph([Op("s1", "agent", name="procedure", task="{{task}}", meta={"mode": "loop"})], [], "s1")
+
+
+def _checklist(data: Any, names: list[str]) -> dict[str, Any] | None:
+    """A rules checklist as the check reads it, {"general": [...], "tools": {name: [...]}}, from a reader's answer
+    or a kept file: items as one-line strings, only the tools asked about; None when nothing is in it."""
+    if not isinstance(data, dict):
+        return None
+
+    def items(value: Any) -> list[str]:
+        out: list[str] = []
+        for item in value if isinstance(value, list) else []:
+            text = " ".join(str(item.get("condition") if isinstance(item, dict) else item).split())
+            if text and text not in out:
+                out.append(text)
+        return out[:40]
+    tools = data.get("tools") if isinstance(data.get("tools"), dict) else {}
+    made = {"general": items(data.get("general")),
+            "tools": {n: items(tools.get(n)) for n in names if items(tools.get(n))}}
+    return made if _count(made) else None
+
+
+def _count(made: dict[str, Any]) -> int:
+    return len(made["general"]) + sum(len(v) for v in made["tools"].values())

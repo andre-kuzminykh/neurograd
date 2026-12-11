@@ -77,7 +77,14 @@ class ToolLoop:
                                             {"type": "object", "properties": {"task": {"type": "string"}},
                                              "required": ["task"]}))
         specs += sorted(skill_specs, key=lambda t: t.name)
-        messages = [Message("system", prompts.loop_system(ctx.depth, max_depth, delegate=delegate)),
+        # with harness.confirm_writes, the tools that act (or the ones it lists) are named, and the person's yes is
+        # asked for before them
+        want = ctx.h("confirm_writes", False)
+        confirm = sorted(t.name for t in tools if t.name in {str(n) for n in want}) \
+            if isinstance(want, (list, tuple)) else \
+            sorted(t.name for t in tools if self.agent.acts(t.name, ctx)) if want else None
+        messages = [Message("system", prompts.loop_system(ctx.depth, max_depth, delegate=delegate,
+                                                          confirm=confirm or None)),
                     Message("user", prompts.loop_task(task, context))]
         graph = SkillGraph([], [], "")
         states: dict[str, OpState] = {}
@@ -182,9 +189,9 @@ class ToolLoop:
                 out = self.agent.call_skill(skill_tools[call.name], {"task": str(args.get("task") or "")}, ctx)
                 return as_text(out), True
             if self.agent.guarded(call.name, ctx):
-                held = self.agent.guard(call.name, args, task, ctx, steps() if steps else "")
+                held, instead = self.agent.guard(call.name, args, task, ctx, steps() if steps else "")
                 if held:
-                    return prompts.guard_blocked(call.name, held), False
+                    return prompts.guard_blocked(call.name, held, instead), False
             res = e.tools.call(call.name, args, ctx=ctx, approver=e.approver)
             return res.text(), res.ok
         except BudgetExceeded:

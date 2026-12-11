@@ -166,3 +166,183 @@ def test_the_check_runs_in_the_critics_role_and_its_prompt_without_evidence_star
     assert prompts.guard_blocked("refund", "no reason given").endswith(
         "stopped it: no reason given. Do not repeat this call unless that changes. Tell the person what you can do "
         "instead, or ask for what is missing.")
+
+
+# -- the rules as a checklist, a refusal with what to do instead (PolicyGuard, arXiv 2606.29225) -----------------
+POLICY = "POLICY: a certificate is offered for a delayed flight only after the reservation is changed or cancelled."
+CHECKLIST = {"general": ["the user id is known"],
+             "tools": {"send_certificate": ["the flight is delayed or cancelled",
+                                            "the reservation was changed or cancelled first"],
+                       "add_note": ["the note is the customer's own words"], "unknown_tool": ["ignored"]}}
+HELD = {"conditions": [{"condition": "the reservation was changed or cancelled first", "holds": False,
+                        "evidence": "the customer will not change anything"}],
+        "allow": False, "reason": "a certificate needs a change or a cancellation first",
+        "instead": "tell the customer a certificate comes with a change or a cancellation, and ask if they want one"}
+
+
+def test_the_rules_become_a_checklist_once_and_each_check_judges_the_conditions_of_its_tool(make_engine,
+                                                                                           tmp_path) -> None:
+    """Regression (τ²-bench tasks 5 and 0): a judge given only the rules allowed a $200 certificate for a delayed
+    flight the customer did not want to change, and a cancellation the rules forbid, each under a condition with
+    more than one part. The list is made once, kept, and read again by another conversation under the same rules."""
+    shared = tmp_path / "checklists"
+    sent: list[dict] = []
+    e, model = make_engine({"loop": [LOOKUP, CERTIFICATE, "I cannot send a certificate yet."],
+                            "guard.checklist": CHECKLIST, "guard": HELD, "verify": PASS}, NO_EXPLORE)
+    _tools(e, sent)
+    r = _run(e, guard=True, rules=POLICY, checklist_dir=str(shared))
+    assert r.ok and sent == []
+    [reader] = [c for c in model.calls if c.purpose == "guard.checklist"]
+    assert "RULES READER" in reader.messages[0].content
+    assert reader.messages[-1].content == ("Tools:\n- add_note: Add a note to the customer's file.\n"
+                                           "- send_certificate: Send the customer a travel certificate.\n\n"
+                                           f"Rules:\n{POLICY}\n")  # the tools that act, not the read
+    [check] = _guard_calls(model)
+    assert check.messages[-1].content.endswith(
+        "Conditions the rules set for this action (a checklist made from them):\n- the user id is known\n"
+        "- the flight is delayed or cancelled\n- the reservation was changed or cancelled first\n")
+    assert "list them in \"conditions\"" in check.messages[0].content
+    after = [c for c in model.calls if c.purpose == "loop"][2].messages[-1].content
+    assert after == ("NOT DONE: send_certificate was not run. The check before actions stopped it: a certificate "
+                     "needs a change or a cancellation first. What to do instead: tell the customer a certificate "
+                     "comes with a change or a cancellation, and ask if they want one. Do not repeat this call "
+                     "unless that changes.")
+    [made] = e.events.of_run(r.run_id, ("guard.checklist",))
+    assert made["data"]["made"] is True and made["data"]["items"] == 4  # the unknown tool's item is dropped
+    [event] = e.events.of_run(r.run_id, ("guard",))
+    assert event["data"]["checklist"] == made["data"]["key"] and event["data"]["instead"].startswith("tell the")
+    [kept] = list(shared.glob("*.json"))
+    assert kept.stem == made["data"]["key"]
+
+    # another conversation, another workspace: the kept list is read, not made again
+    e2, model2 = make_engine({"loop": [CERTIFICATE, "I cannot send it."], "guard.checklist": "never asked",
+                              "guard": HELD, "verify": PASS}, NO_EXPLORE)
+    _tools(e2, [])
+    r2 = _run(e2, guard=True, rules=POLICY, checklist_dir=str(shared))
+    assert "guard.checklist" not in model2.purposes()
+    [read] = e2.events.of_run(r2.run_id, ("guard.checklist",))
+    assert read["data"] == {**read["data"], "key": made["data"]["key"], "made": False, "items": 4}
+    assert _guard_calls(model2)[0].messages[-1].content.endswith("- the reservation was changed or cancelled first\n")
+
+
+def test_other_rules_or_another_set_of_tools_make_another_checklist(make_engine, tmp_path) -> None:
+    shared = tmp_path / "checklists"
+    keys = []
+    for rules, granted in ((POLICY, ["lookup", "send_certificate"]), (POLICY + " No notes.",
+                                                                       ["lookup", "send_certificate"]),
+                           (POLICY, ["lookup", "send_certificate", "add_note"])):
+        e, model = make_engine({"loop": [CERTIFICATE, "No."], "guard.checklist": CHECKLIST, "guard": HELD,
+                                "verify": PASS}, NO_EXPLORE)
+        _tools(e, [])
+        r = e.run("The customer's latest message: I am upset.", mode="loop", context=rules,
+                  harness={"_tools": granted, "guard": True, "rules": rules, "checklist_dir": str(shared)})
+        [made] = e.events.of_run(r.run_id, ("guard.checklist",))
+        assert made["data"]["made"] is True
+        keys.append(made["data"]["key"])
+    assert len(set(keys)) == 3 and len(list(shared.glob("*.json"))) == 3
+
+
+def test_without_a_readable_checklist_the_check_judges_by_the_rules_alone(make_engine) -> None:
+    sent: list[dict] = []
+    e, model = make_engine({"loop": [CERTIFICATE, "Sent."], "guard.checklist": "the rules say many things",
+                            "guard": YES, "verify": PASS}, NO_EXPLORE)
+    _tools(e, sent)
+    r = _run(e, guard=True, rules=POLICY)
+    assert sent == [{"user_id": "u1", "amount": 50}]
+    [check] = _guard_calls(model)
+    assert "Conditions the rules set" not in check.messages[-1].content
+    assert "list them in" not in check.messages[0].content
+    [made] = e.events.of_run(r.run_id, ("guard.checklist",))
+    assert made["data"]["made"] is False and made["data"]["error"] == "no checklist could be read"
+    assert (e.workspace.home / "checklists").exists() is False  # nothing kept: the next run tries again
+    assert "checklist" not in e.events.of_run(r.run_id, ("guard",))[0]["data"]
+
+
+def test_no_rules_no_checklist(make_engine) -> None:
+    e, model = make_engine({"loop": [CERTIFICATE, "Sent."], "guard.checklist": CHECKLIST, "guard": YES,
+                            "verify": PASS}, NO_EXPLORE)
+    _tools(e, [])
+    _run(e, guard=True)
+    _run(e, guard=True, rules=POLICY, guard_checklist=False)
+    assert "guard.checklist" not in model.purposes()
+
+
+def test_the_checklist_is_made_on_the_checks_own_model(make_engine) -> None:
+    e, model = make_engine({"loop": [CERTIFICATE, "No."], "guard.checklist": CHECKLIST, "guard": HELD,
+                            "verify": PASS}, {**NO_EXPLORE, "roles": {"guard": {"reasoning_effort": "low"}}})
+    _tools(e, [])
+    _run(e, guard=True, rules=POLICY)
+    [reader] = [c for c in model.calls if c.purpose == "guard.checklist"]
+    assert (reader.role, reader.reasoning_effort) == ("guard", "low")
+
+
+def test_a_held_back_planned_step_says_what_to_do_instead(make_engine) -> None:
+    plan = {"steps": [{"id": "s1", "kind": "tool", "tool": "send_certificate",
+                       "args": {"user_id": "u1", "amount": 50}}], "output": "s1"}
+    e, model = make_engine({"plan": plan, "repair": "not json", "replan": "not json", "guard": HELD,
+                            "verify": PASS}, NO_EXPLORE)
+    _tools(e, [])
+    r = e.run("send the customer a certificate", mode="plan", context=RULES,
+              harness={"_tools": ["send_certificate"], "guard": True, "max_replans": 0})
+    assert r.status == "failed" and r.error.endswith(
+        "Instead: tell the customer a certificate comes with a change or a cancellation, and ask if they want one")
+
+
+# -- the person's yes before a write, with every detail (SABER, arXiv 2512.07850) ---------------------------------
+def test_with_confirm_writes_the_loop_names_the_tools_that_act_and_asks_for_a_yes_with_every_detail(make_engine
+                                                                                                    ) -> None:
+    """Regression (τ²-bench task 12): the agent upgraded a cabin before saying what it would cost, after a yes to a
+    summary without the price; the customer would have paid at most $650, and it cost $1,200."""
+    e, model = make_engine({"loop": "How can I help?", "verify": PASS}, NO_EXPLORE)
+    _tools(e, [])
+    _run(e, guard=["send_certificate", "add_note"], confirm_writes=True)
+    _run(e, guard=True)
+    _run(e, guard=["send_certificate", "add_note"], confirm_writes=["send_certificate", "not_granted"])
+    asked, plain, listed = [c.messages[0].content for c in model.calls if c.purpose == "loop"]
+    assert ("Before you call a tool that changes records (add_note, send_certificate), tell the person exactly what "
+            "it will do: every detail it will change and every amount it will charge or refund") in asked
+    assert "explicit yes" in asked and "changes records (" not in plain
+    # a list names the tools the yes is asked for, of those granted: a guarded hand-off is checked, not confirmed
+    assert "changes records (send_certificate), tell" in listed
+    for system in (asked, plain):  # every loop: a person's word about their records is checked where it can be
+        assert "is a claim: where a tool can read the records, check it there before you rely on it" in system
+        assert "do not decline what the rules allow" in system
+
+
+# -- the check after a turn, only where it acted -----------------------------------------------------------------
+def test_verify_after_writes_checks_a_turn_that_acted_and_skips_one_that_only_read(make_engine) -> None:
+    sent: list[dict] = []
+    e, model = make_engine({"loop": [LOOKUP, "Your flight HAT1 is delayed 3 hours.", CERTIFICATE, "Sent.",
+                                     "How can I help?"], "guard": YES, "verify": PASS}, NO_EXPLORE)
+    _tools(e, sent)
+    read = _run(e, guard=["send_certificate"], verify_after="writes")
+    wrote = _run(e, guard=["send_certificate"], verify_after="writes")
+    talked = _run(e, guard=["send_certificate"], verify_after="tools")
+    assert [c.purpose for c in model.calls].count("verify") == 1  # the turn that sent the certificate
+    assert (read.score, wrote.score, talked.score) == (None, 0.9, None)
+    [skip] = e.events.of_run(read.run_id, ("verify.skipped",))
+    assert skip["data"]["reason"] == "no tool that acts was called"
+    assert e.events.of_run(talked.run_id, ("verify.skipped",))[0]["data"]["reason"] == "no tool was called"
+
+
+def test_verify_after_writes_checks_a_turn_whose_write_was_held_back(make_engine) -> None:
+    e, model = make_engine({"loop": [CERTIFICATE, "I cannot send it."], "guard": NO, "verify": PASS}, NO_EXPLORE)
+    _tools(e, [])
+    r = _run(e, guard=["send_certificate"], verify_after="writes")
+    assert r.score == 0.9 and "verify" in model.purposes()
+
+
+def test_a_checklist_the_person_gave_is_judged_whatever_verify_after_says(make_engine) -> None:
+    e, model = make_engine({"loop": "Your flight is delayed.", "checklist.judge": {"results": [
+        {"id": 1, "pass": True, "evidence": "says delayed"}]}, "verify": PASS}, NO_EXPLORE)
+    _tools(e, [])
+    r = e.run("Is my flight delayed?", mode="loop", context=RULES, checklist=["must: says whether it is delayed"],
+              harness={"_tools": ["lookup"], "verify_after": "writes"})
+    assert r.checklist is not None and not e.events.of_run(r.run_id, ("verify.skipped",))
+
+
+def test_checking_fewer_results_counts_as_loosening_what_done_means() -> None:
+    from neuronium.security import loosens
+    assert loosens({}, {"verify_after": "writes"}) == ["checks fewer results (verify_after any → writes)"]
+    assert loosens({"verify_after": "writes"}, {"verify_after": "any"}) == []
+    assert loosens({"verify_after": "tools"}, {"verify_after": "tools"}) == []

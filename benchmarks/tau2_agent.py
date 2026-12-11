@@ -37,10 +37,20 @@ the changes since were tried on; ``--exclude-pilot`` also leaves out the A/B pil
 conversations later fixes were read from, so a run on the rest measures what was not tuned on. Each row keeps the
 commit of this code and of τ²'s, and a label runs on one τ² commit only.
 
-Only the airline domain is offered: its reward is the database check and the information the agent had to give,
-which is matched as substrings (``--communicate substring``, τ-bench's original rule) or by τ²'s default LLM judge
-(``semantic``, which needs that judge's API key). Retail's reward includes assertions an LLM judges, and telecom's
-user has tools of its own.
+Airline and retail are offered. Airline's reward is the database check and the information the agent had to
+give, which is matched as substrings (``--communicate substring``, τ-bench's original rule) or by τ²'s default LLM
+judge (``semantic``, which needs that judge's API key). Retail's is the database check and assertions about the
+conversation that τ²'s LLM judge decides (its default model, called with the same key; its dollars are kept apart in
+each row, ``judge_cost``, and count toward the budget). The dev set and the pilot's ten that ``--exclude-dev`` and
+``--exclude-pilot`` leave out are airline's: retail's tasks are all unseen. Telecom's user has tools of its own.
+
+``--trials`` runs each task more than once, a trial at a time over the whole draw, each with its own seed for the
+conversation (``--sim-seed`` plus the trial's number); the summary then gives pass^k as τ² does. The settings that
+change the agent are recorded in the summary: ``--guard`` (the check before each call that changes τ²'s database),
+``--handoff`` (the check also before a hand-off to a human), ``--checklist`` (the check judges by a checklist made
+once from the policy, kept beside the label's results), ``--confirm-writes`` (the agent asks for the customer's yes,
+with every detail and amount, before a call that changes the database; a hand-off is checked, not confirmed) and ``--verify-after`` (which turns the check after a turn
+judges).
 """
 from __future__ import annotations
 
@@ -57,6 +67,7 @@ import tempfile
 import threading
 import uuid
 from collections import Counter
+from math import comb
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +80,8 @@ WAIT = 900.0  # seconds the bridge waits for a run's next tool call or answer: a
 FALLBACK = "I'm sorry, I could not complete that just now."
 ARMS = ("neuronium", "standard")
 DEV = ("8", "10", "23", "26", "30", "31", "32", "36", "37", "38")  # the earlier pilots' tasks: fixes were tried there
+DOMAINS = ("airline", "retail")  # DEV and the pilot's ten are airline's tasks
+HANDOFF = re.compile(r"^transfer_to_human")  # the tool that hands the customer over, in τ²'s domains
 DATED = re.compile(r"-\d{4}-\d{2}-\d{2}$")
 KEYISH = re.compile(r"(API key provided: )\S+|\b(?:sk|rk)-[A-Za-z0-9_*.\-]{6,}")
 
@@ -122,6 +135,20 @@ def rates(table: dict[str, Any], model: str) -> dict[str, Any] | None:
     return None
 
 
+def dated_entries(table: dict[str, Any], names: list[str]) -> dict[str, Any]:
+    """Entries for LiteLLM's table for the dated model names it lacks whose undated name it has, priced as that one.
+    Regression: τ²'s judge of retail's assertions is ``gpt-5.4-mini-2026-03-17``; the local table LiteLLM reads
+    (no download) has only ``gpt-5.4-mini``, so LiteLLM could not tell the provider and every judged conversation
+    failed before the call was sent."""
+    out: dict[str, Any] = {}
+    for name in names:
+        bare = str(name or "").split("/")[-1]
+        undated = DATED.sub("", bare)
+        if bare and bare not in table and undated != bare and isinstance(table.get(undated), dict):
+            out[bare] = dict(table[undated])
+    return out
+
+
 def price(usage: dict[str, dict[str, int]], table: dict[str, Any]) -> float | None:
     """Dollars for token counts by model: cache hits at the cache-read price (the input price, where the table has
     none), the other prompt tokens at the input price, output at the output price. None if a model has no price."""
@@ -143,11 +170,13 @@ def side_totals(usage: dict[str, dict[str, int]]) -> dict[str, int]:
 
 class Meter:
     """The tokens of each LiteLLM call τ² makes in one conversation, by side: the agent's while the standard agent
-    writes its message, the customer's otherwise. τ² keeps a message's cost but not its prompt-cache hits."""
+    writes its message, the judge's when the call goes to the model τ² judges a conversation's assertions with
+    (``judges``), the customer's otherwise. τ² keeps a message's cost but not its prompt-cache hits."""
 
-    def __init__(self) -> None:
+    def __init__(self, judges: tuple[str, ...] = ()) -> None:
         self.side = "user"
-        self.usage: dict[str, dict[str, dict[str, int]]] = {"agent": {}, "user": {}}
+        self.judges = {j.split("/")[-1] for j in judges if j}
+        self.usage: dict[str, dict[str, dict[str, int]]] = {"agent": {}, "user": {}, "judge": {}}
 
     def wrap(self, completion: Any) -> Any:
         def metered(*args: Any, **kwargs: Any) -> Any:
@@ -155,7 +184,9 @@ class Meter:
             usage = getattr(response, "usage", None)
             if usage is not None:
                 details = getattr(usage, "prompt_tokens_details", None)
-                tally(self.usage[self.side], str(getattr(response, "model", None) or kwargs.get("model") or ""),
+                asked = str(kwargs.get("model") or (args[0] if args else "") or "").split("/")[-1]
+                side = "judge" if self.side == "user" and asked in self.judges else self.side
+                tally(self.usage[side], str(getattr(response, "model", None) or kwargs.get("model") or ""),
                       int(getattr(usage, "prompt_tokens", 0) or 0), int(getattr(details, "cached_tokens", 0) or 0),
                       int(getattr(usage, "completion_tokens", 0) or 0))
             return response
@@ -185,8 +216,9 @@ def engine_usage(db: Path) -> dict[str, Any]:
         con.close()
     purposes: Counter[str] = Counter()
     by_model: dict[str, dict[str, int]] = {}
-    tools = stops = clipped = checks = held = 0
+    tools = stops = clipped = checks = held = skipped = 0
     guards: list[dict[str, Any]] = []
+    checklists: set[str] = set()
     for kind, raw in events:
         data = json.loads(raw or "{}")
         if kind == "llm.call":
@@ -200,12 +232,16 @@ def engine_usage(db: Path) -> dict[str, Any]:
         if kind == "guard":  # the check before an action (harness.guard), and the calls it held back
             checks += 1
             held += data.get("allowed") is False
-            guards.append({k: data.get(k) for k in ("action", "allowed", "reason")})  # the engine's db is temporary
+            guards.append({k: data.get(k) for k in ("action", "allowed", "reason", "instead") if k in data})
+        skipped += kind == "verify.skipped"  # turns the check after a turn left alone (harness.verify_after)
+        if kind == "guard.checklist" and data.get("key"):
+            checklists.add(str(data["key"]))
     t = side_totals(by_model)
     return {"model_calls": sum(purposes.values()), "purposes": dict(purposes), "input_tokens": t["input"],
             "cached_tokens": t["cached"], "output_tokens": t["output"], "by_model": by_model, "tool_calls": tools,
             "loop_stops": stops, "context_clipped": clipped, "guard_checks": checks, "guard_blocked": held,
-            **({"guards": guards} if guards else {})}
+            **({"guards": guards} if guards else {}), **({"checks_skipped": skipped} if skipped else {}),
+            **({"checklists": sorted(checklists)} if checklists else {})}
 
 
 def agent_class() -> type:
@@ -220,7 +256,8 @@ def agent_class() -> type:
         """A half-duplex τ² agent whose turns are Neuronium runs in a worker thread."""
 
         def __init__(self, tools: list, domain_policy: str, *, config: dict[str, Any], home: Path,
-                     model: Any = None, guard: list[str] | None = None) -> None:
+                     model: Any = None, guard: list[str] | None = None, harness: dict[str, Any] | None = None
+                     ) -> None:
             super().__init__(tools=tools, domain_policy=domain_policy)
             self.engine = Engine(home, config=config, env=engine_env(), model=model)  # model: a test's script
             self.engine.approver = lambda request: True  # the policy, not a person, says when to ask the customer
@@ -230,6 +267,7 @@ def agent_class() -> type:
             self.results: list[Any] = []
             self.names: list[str] = []
             self.guard = list(guard or [])  # the tools τ² says change its database: checked before they run
+            self.harness = dict(harness or {})  # the run's other settings (the checklist, the yes, the checks)
             for tool in tools:  # risk "write" for all: the loop never runs two of them at once, so each call is
                 # one message of the conversation, answered before the next (a read-only pair would run in parallel)
                 spec = tool.openai_schema["function"]
@@ -285,9 +323,11 @@ def agent_class() -> type:
 
         def _run(self, text: str, context: str) -> None:
             try:
-                harness: dict[str, Any] = {"_tools": self.names}
+                harness: dict[str, Any] = {"_tools": self.names, **self.harness}
                 if self.guard:
                     harness["guard"] = self.guard
+                if harness.pop("checklist", False):  # the policy is the rules a checklist is made from, once
+                    harness["rules"] = self.domain_policy
                 result = self.engine.run(turn_task(text), mode="loop", context=context, record=False,
                                          harness=harness)
                 self.results.append(result)
@@ -311,9 +351,12 @@ def choose(ids: list[str], n: int, seed: int, tasks: str = "", exclude: tuple[st
     return sorted(random.Random(seed).sample(pool, min(n, len(pool))), key=lambda t: (len(t), t))
 
 
-def excluded(dev: bool, pilot: bool) -> tuple[str, ...]:
+def excluded(dev: bool, pilot: bool, domain: str = "airline") -> tuple[str, ...]:
     """The tasks a draw leaves out: the dev set the earlier pilots ran on, and the A/B pilot's ten whose conversations
-    later fixes were read from."""
+    later fixes were read from. Both are airline's: in another domain no task was read, and the ids are other
+    tasks'."""
+    if domain != "airline":
+        return ()
     return (DEV if dev else ()) + (tuple(PILOT_TASKS.split(",")) if pilot else ())
 
 
@@ -339,24 +382,33 @@ def tau2_commit() -> str:
 
 def run_task(domain: str, task: Any, config: dict[str, Any], user: dict[str, Any], home: Path, *, arm: str,
              agent_llm: dict[str, Any] | None, table: dict[str, Any], max_steps: int, max_errors: int, seed: int,
-             communicate: str = "substring", guard: bool = False) -> tuple[dict[str, Any], Any]:
+             communicate: str = "substring", guard: bool = False, handoff: bool = False,
+             harness: dict[str, Any] | None = None) -> tuple[dict[str, Any], Any]:
     """One conversation of one arm. A failure inside τ² still gives a row, with what its calls cost. ``guard``:
-    Neuronium checks each call of a tool that τ² marks as changing its database before it runs."""
+    Neuronium checks each call of a tool that τ² marks as changing its database before it runs; ``handoff``: and
+    each hand-off to a human. ``harness``: Neuronium's other settings for each turn."""
     from tau2.data_model.message import AssistantMessage
     from tau2.data_model.semantic_communication import CommunicateScoring
     from tau2.evaluator.evaluator import EvaluationType
     from tau2.orchestrator.orchestrator import Orchestrator
+    from tau2.config import DEFAULT_LLM_NL_ASSERTIONS
     from tau2.runner import build_environment, build_user, run_simulation
     from tau2.runner.build import build_agent
     from tau2.utils import llm_utils
 
-    meter = Meter()
+    meter = Meter((DEFAULT_LLM_NL_ASSERTIONS,))
     completion = llm_utils.completion
     llm_utils.completion = meter.wrap(completion)  # every LiteLLM call of this conversation, both sides
     env = build_environment(domain)
     if arm == "neuronium":
-        writes = sorted(t.name for t in env.get_tools() if env.tools.tool_mutates_state(t.name)) if guard else []
-        agent = agent_class()(env.get_tools(), env.get_policy(), config=config, home=home, guard=writes)
+        changes = sorted(t.name for t in env.get_tools() if env.tools.tool_mutates_state(t.name))
+        writes = sorted(set(changes) | {t.name for t in env.get_tools() if handoff and HANDOFF.match(t.name)}) \
+            if guard else []
+        settings = dict(harness or {})
+        if settings.get("confirm_writes") is True:  # the yes is asked before a change of the records, not before a
+            settings["confirm_writes"] = changes   # hand-off: that one is only checked
+        agent = agent_class()(env.get_tools(), env.get_policy(), config=config, home=home, guard=writes,
+                              harness=settings)
     else:
         agent = build_agent("llm_agent", env, llm=agent_llm["llm"], llm_args=dict(agent_llm.get("llm_args") or {}))
         agent.generate_next_message = meter.agent(agent.generate_next_message)
@@ -395,11 +447,28 @@ def run_task(domain: str, task: Any, config: dict[str, Any], user: dict[str, Any
                    output_tokens=t["output"], by_model=agent_usage, tool_calls=len(calls))
     u = side_totals(meter.usage["user"])
     agent_cost, user_cost = price(agent_usage, table), price(meter.usage["user"], table)
+    judge_cost = price(meter.usage["judge"], table)
+    if meter.usage["judge"]:  # τ²'s judge of the conversation's assertions (retail): paid for, kept apart
+        row.update(judge_calls=side_totals(meter.usage["judge"])["calls"], judge_cost=judge_cost)
     row.update(user_input_tokens=u["input"], user_cached_tokens=u["cached"], user_output_tokens=u["output"],
                agent_cost=agent_cost, user_cost=user_cost,
-               cost=None if agent_cost is None or user_cost is None else round(agent_cost + user_cost, 6),
+               cost=None if None in (agent_cost, user_cost, judge_cost)
+               else round(agent_cost + user_cost + judge_cost, 6),
                tau2_agent_cost=getattr(sim, "agent_cost", None), tau2_user_cost=getattr(sim, "user_cost", None))
     return row, sim
+
+
+def pass_hat(done: list[dict[str, Any]]) -> dict[str, float]:
+    """pass^k as τ² gives it: for each task, the chance that k of its scored runs drawn at random all passed,
+    averaged over the tasks; for each k up to the fewest runs a task has."""
+    runs: dict[str, list[bool]] = {}
+    for r in done:
+        runs.setdefault(r["id"], []).append(bool(r["passed"]))
+    if not runs:
+        return {}
+    fewest = min(len(v) for v in runs.values())
+    return {str(k): round(sum(comb(sum(v), k) / comb(len(v), k) for v in runs.values()) / len(runs), 3)
+            for k in range(1, fewest + 1)}
 
 
 def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -408,19 +477,24 @@ def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {
         "tasks": len({r["id"] for r in rows}), "scored": len(done), "passed": passed,
         "pass_rate": round(passed / len(done), 3) if done else None,
+        **({"trials": 1 + max(r.get("trial", 0) for r in done), "pass_hat": pass_hat(done)}
+           if any(r.get("trial") for r in done) else {}),
         **{k: sum(r.get(k) or 0 for r in done) for k in ("model_calls", "input_tokens", "cached_tokens",
                                                          "output_tokens", "tool_calls")},
         "terminations": dict(Counter(r.get("termination") for r in done)),
         "commits": dict(Counter(r["commit"] for r in done if r.get("commit")))}  # the code the conversations ran
     if any("guard_checks" in r for r in done):  # the checks before actions, and the calls they held back
         out.update({k: sum(r.get(k) or 0 for r in done) for k in ("guard_checks", "guard_blocked")})
+    if any("checks_skipped" in r for r in done):  # turns the check after a turn left alone
+        out["checks_skipped"] = sum(r.get("checks_skipped") or 0 for r in done)
     if any(r.get("error") for r in rows):  # conversations τ² could not finish, run again on the next call
         out["failed_conversations"] = sum(bool(r.get("error")) for r in rows)
     if any("tau2_commit" in r for r in rows):
         out["tau2_commits"] = dict(Counter(r.get("tau2_commit") for r in rows))
     if any("cost" in r for r in rows):  # every conversation's dollars, scored or not: all of them were paid for
         known = all(r.get("cost") is not None for r in rows)
-        for key in ("agent_cost", "user_cost", "cost"):
+        for key in ("agent_cost", "user_cost", "cost") + (("judge_cost",) if any("judge_cost" in r for r in rows)
+                                                           else ()):
             out[key] = round(sum(r.get(key) or 0 for r in rows), 4) if known else None
         out["agent_cost_per_pass"] = round(out["agent_cost"] / passed, 4) if known and passed else None
         out["cost_per_pass"] = round(out["cost"] / passed, 4) if known and passed else None
@@ -449,17 +523,24 @@ def fits(rows: dict[str, list[dict[str, Any]]], todo: list[str], budget: float |
     return True, ""
 
 
-def pending(rows: dict[str, list[dict[str, Any]]], arms: list[str], tid: str) -> list[str]:
-    """The arms that still owe task ``tid`` a conversation: none yet, or only ones τ² could not finish (run again;
-    what they cost stays in the label's spending)."""
-    return [arm for arm in arms if not any(r["id"] == tid and not r.get("error") for r in rows.get(arm, []))]
+def pending(rows: dict[str, list[dict[str, Any]]], arms: list[str], tid: str, trial: int = 0) -> list[str]:
+    """The arms that still owe task ``tid`` a conversation in ``trial``: none yet, or only ones τ² could not finish
+    (run again; what they cost stays in the label's spending). A row from before trials were kept is trial 0."""
+    return [arm for arm in arms if not any(r["id"] == tid and r.get("trial", 0) == trial and not r.get("error")
+                                           for r in rows.get(arm, []))]
+
+
+def run_name(tid: str, trial: int) -> str:
+    """How a conversation is named in files and lists: the task's id, then the trial's number after the first."""
+    return tid if not trial else f"{tid}.t{trial}"
 
 
 def paired(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> dict[str, Any]:
-    """The tasks both arms finished with a score, by outcome: both passed, only one did, neither."""
-    first = {r["id"]: r["passed"] for r in a if r.get("reward") is not None}
-    second = {r["id"]: r["passed"] for r in b if r.get("reward") is not None}
-    both = sorted(set(first) & set(second), key=lambda t: (len(t), t))
+    """The conversations both arms finished with a score, task by task and trial by trial, by outcome: both passed,
+    only one did, neither."""
+    first = {run_name(r["id"], r.get("trial", 0)): r["passed"] for r in a if r.get("reward") is not None}
+    second = {run_name(r["id"], r.get("trial", 0)): r["passed"] for r in b if r.get("reward") is not None}
+    both = sorted(set(first) & set(second), key=lambda t: (len(t.split(".")[0]), t))
     return {"tasks": len(both), "both": sum(first[t] and second[t] for t in both),
             "only_first": [t for t in both if first[t] and not second[t]],
             "only_second": [t for t in both if second[t] and not first[t]],
@@ -490,21 +571,24 @@ def load_config(path: str | None) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")  # LiteLLM reads it on import: no price download
     import litellm
-    from tau2.config import DEFAULT_MAX_ERRORS, DEFAULT_MAX_STEPS, DEFAULT_SEED
+    from tau2.config import DEFAULT_LLM_NL_ASSERTIONS, DEFAULT_MAX_ERRORS, DEFAULT_MAX_STEPS, DEFAULT_SEED
     from tau2.runner import get_tasks
 
     ap = argparse.ArgumentParser(prog="tau2_agent", description=__doc__.split("\n\n")[0])
-    ap.add_argument("--domain", default="airline", choices=["airline"])
+    ap.add_argument("--domain", default="airline", choices=list(DOMAINS))
     ap.add_argument("--arm", default="neuronium", help="neuronium, standard, or both comma-separated")
     ap.add_argument("--communicate", default="substring", choices=["substring", "semantic"],
                     help="how the information the agent had to give is matched (semantic: τ²'s LLM judge)")
-    ap.add_argument("--split", default="base", help="τ²'s task split (base: all 50; train: 30; test: 20)")
+    ap.add_argument("--split", default="base", help="τ²'s task split (airline: base 50, train 30, test 20; retail: "
+                    "base 114, train 74, test 40)")
     ap.add_argument("--tasks", default="", help="task ids, comma-separated (default: --n drawn with --seed)")
     ap.add_argument("--n", type=int, default=10)
     ap.add_argument("--seed", type=int, default=0, help="the draw of the tasks")
     ap.add_argument("--exclude-dev", action="store_true", help="draw only tasks outside DEV")
     ap.add_argument("--exclude-pilot", action="store_true", help="draw only tasks outside the A/B pilot's ten too")
     ap.add_argument("--sim-seed", type=int, default=DEFAULT_SEED, help="the conversations' seed (τ²'s default)")
+    ap.add_argument("--trials", type=int, default=1, help="conversations per task and arm, a trial at a time; trial k "
+                    "runs with seed --sim-seed + k")
     ap.add_argument("--config", help="a JSON file merged into Neuronium's config (the model)")
     ap.add_argument("--agent-config", help='the standard agent\'s model, a JSON file: {"llm": ..., "llm_args": {...}}')
     ap.add_argument("--user-config", required=True, help='a JSON file: {"llm": ..., "llm_args": {...}}')
@@ -517,8 +601,21 @@ def main(argv: list[str] | None = None) -> int:
                     "you serve yourself)")
     ap.add_argument("--guard", action="store_true",
                     help="Neuronium checks each call of a tool that changes τ²'s database before it runs")
+    ap.add_argument("--handoff", action="store_true", help="with --guard: a hand-off to a human is checked too")
+    ap.add_argument("--checklist", action="store_true", help="with --guard: the check judges by a checklist made once "
+                    "from the policy (harness.rules), kept beside the label's results")
+    ap.add_argument("--confirm-writes", action="store_true", help="Neuronium asks for the customer's yes, with every "
+                    "detail and amount, before a call that changes the database (harness.confirm_writes)")
+    ap.add_argument("--verify-after", default="any", choices=["any", "tools", "writes"],
+                    help="which turns Neuronium's check after a turn judges (harness.verify_after): every turn, one "
+                    "with a tool call, or one with a call the check before actions covers (--guard; without it, "
+                    "any call: the bridged tools all count as acting)")
     ap.add_argument("--label", required=True)
     a = ap.parse_args(argv)
+    if (a.checklist or a.handoff) and not a.guard:
+        raise SystemExit("tau2_agent: --checklist and --handoff need --guard")
+    if a.trials < 1:
+        raise SystemExit("tau2_agent: --trials is at least 1")
     arms = [x.strip() for x in a.arm.split(",") if x.strip()]
     if not arms or any(x not in ARMS for x in arms) or len(set(arms)) != len(arms):
         raise SystemExit(f"tau2_agent: --arm takes {' or '.join(ARMS)}, or both")
@@ -532,6 +629,10 @@ def main(argv: list[str] | None = None) -> int:
     if agent_llm and a.config and str(agent_llm.get("llm", "")).split("/")[-1] != \
             str((config.get("model") or {}).get("name", "")):
         print("tau2_agent: the two arms run different models, so they are not compared on the same one", flush=True)
+    known = dated_entries(litellm.model_cost, [DEFAULT_LLM_NL_ASSERTIONS, (agent_llm or {}).get("llm", ""),
+                                               user.get("llm", "")])
+    if known:  # so LiteLLM can send their calls, and price them as the undated model
+        litellm.register_model(known)
     table = {**litellm.model_cost, **(json.loads(Path(a.prices).read_text(encoding="utf-8")) if a.prices else {})}
     tasks = {str(t.id): t for t in get_tasks(a.domain, task_split_name=a.split)}
     base = f"tau2-{a.domain}-{a.label}"
@@ -545,10 +646,14 @@ def main(argv: list[str] | None = None) -> int:
     for arm in arms:
         (PILOT / f"{base}-{arm}").mkdir(parents=True, exist_ok=True)
     commit = environment()["commit"]  # the code each conversation ran, kept with it: a pilot may span a fix
+    settings = {"confirm_writes": a.confirm_writes, "verify_after": a.verify_after}  # Neuronium's, for each turn
+    if a.checklist:  # one checklist for every conversation of the label, made by the first check that needs it
+        settings.update(checklist=True, checklist_dir=str(PILOT / f"{base}-checklists"))
     stop = ""
     ran = 0
-    for tid in choose(list(tasks), a.n, a.seed, a.tasks, excluded(a.exclude_dev, a.exclude_pilot)):
-        todo = pending(rows, arms, tid)
+    draw = choose(list(tasks), a.n, a.seed, a.tasks, excluded(a.exclude_dev, a.exclude_pilot, a.domain))
+    for trial, tid in ((t, tid) for t in range(a.trials) for tid in draw):  # a whole trial before the next
+        todo = pending(rows, arms, tid, trial)
         if not todo:
             continue
         if a.limit is not None and ran >= a.limit:
@@ -561,15 +666,17 @@ def main(argv: list[str] | None = None) -> int:
             with tempfile.TemporaryDirectory(prefix="tau2-neuronium-") as home:
                 row, sim = run_task(a.domain, tasks[tid], config, user, Path(home), arm=arm, agent_llm=agent_llm,
                                     table=table, max_steps=a.max_steps, max_errors=a.max_errors,
-                                    seed=a.sim_seed, communicate=a.communicate, guard=a.guard)
-            row.update(commit=commit, tau2_commit=harness)
+                                    seed=a.sim_seed + trial, communicate=a.communicate, guard=a.guard,
+                                    handoff=a.handoff, harness=settings)
+            row.update(commit=commit, tau2_commit=harness, **({"trial": trial} if trial else {}))
             if sim is not None:
-                (PILOT / f"{base}-{arm}" / f"{tid}.json").write_text(sim.model_dump_json(indent=1), encoding="utf-8")
+                (PILOT / f"{base}-{arm}" / f"{run_name(tid, trial)}.json").write_text(
+                    sim.model_dump_json(indent=1), encoding="utf-8")
             with files[arm].open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
             rows[arm].append(row)
             cost = "no price" if row.get("cost") is None else f"${row['cost']:.4f}"
-            print(f"{a.domain} {tid} {arm}: reward {row['reward']} ({row['termination']}), "
+            print(f"{a.domain} {run_name(tid, trial)} {arm}: reward {row['reward']} ({row['termination']}), "
                   f"{row.get('model_calls')} model calls, {row.get('cached_tokens')}/{row.get('input_tokens')} "
                   f"prompt tokens cached, {cost}" + (f"; failed: {row['error'][:200]}" if row.get("error") else ""),
                   flush=True)
@@ -580,7 +687,9 @@ def main(argv: list[str] | None = None) -> int:
               for arm_rows in rows.values() for r in arm_rows for m in (r.get("by_model") or {}) if rates(table, m)}
     report = {"pilot": base, "environment": environment(), "split": a.split, "seed": a.seed,
               "exclude_dev": a.exclude_dev, "exclude_pilot": a.exclude_pilot, "sim_seed": a.sim_seed,
-              "max_steps": a.max_steps, "max_errors": a.max_errors, "communicate": a.communicate, "guard": a.guard,
+              "trials": a.trials, "max_steps": a.max_steps, "max_errors": a.max_errors, "communicate": a.communicate,
+              "guard": a.guard, "handoff": a.handoff, "checklist": a.checklist, "confirm_writes": a.confirm_writes,
+              "verify_after": a.verify_after,
               "budget": a.budget, "stopped": stop or None,
               "user_simulator": public(user), "standard_agent": public(agent_llm) if agent_llm else None,
               "neuronium_model": {k: v for k, v in (config.get("model") or {}).items() if "key" not in k.lower()},

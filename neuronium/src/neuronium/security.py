@@ -146,6 +146,12 @@ def loosens(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
     out: list[str] = []
     if "verify" in after and _on(before.get("verify", True)) and not _on(after["verify"]):
         out.append("turns verification off")
+    if "verify_after" in after:  # "any", "tools", "writes": each checks fewer results than the one before
+        order = ("any", "tools", "writes")
+        old_when = str(before.get("verify_after", "any") or "any").strip().lower()
+        new_when = str(after["verify_after"] or "any").strip().lower()
+        if new_when in order and order.index(new_when) > order.index(old_when if old_when in order else "any"):
+            out.append(f"checks fewer results (verify_after {old_when} → {new_when})")
     if "checklist" in after and str(after["checklist"]).lower() in ("off", "none", "false") and \
             str(before.get("checklist", "given")).lower() not in ("off", "none", "false"):
         out.append("turns checklists off")
