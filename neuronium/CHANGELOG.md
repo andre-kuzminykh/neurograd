@@ -205,6 +205,13 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **A run a restart cut off no longer stays `running` for ever.** Every run records the process that executes
+  it (a new `owner` column, added to existing databases on open). When an engine opens the workspace, a
+  `running` tree whose process is gone ends with the new status `interrupted`: each run gets a
+  `run.interrupted` event saying why and when, then its `run.end`, and its pending approvals expire. Its
+  `/stream` replays to that `run.end` and ends instead of sending keep-alives without end. Resuming an
+  interrupted run is not part of this.
+
 * **A check before an action whose model call fails holds the call back and says why.** Such a failure reached
   the agent as a bare `ERROR`, and no event kept it. That is the likeliest cause of a τ²-bench retail agent telling
   a customer, after her yes, that it had a technical issue and could not make the change (task 17); the run kept

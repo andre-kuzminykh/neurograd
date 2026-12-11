@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, parent_id TEXT, root_id TEXT, kind TEXT, task TEXT, task_type TEXT,
     skill TEXT, status TEXT, output TEXT, error TEXT, harness TEXT, arm TEXT, score REAL,
     tokens INTEGER DEFAULT 0, calls INTEGER DEFAULT 0, depth INTEGER DEFAULT 0,
-    started TEXT, ended TEXT);
+    started TEXT, ended TEXT, owner TEXT);
 CREATE INDEX IF NOT EXISTS runs_parent ON runs(parent_id);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, ts TEXT, type TEXT, node TEXT, data TEXT);
@@ -85,6 +85,7 @@ class Store:
             self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=OFF")
         self.db.executescript(SCHEMA)
+        self.ensure_columns("runs", {"owner": "TEXT"})  # who executes a run (added in 1.0)
 
     # -- low level -------------------------------------------------------------------------------
     def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:

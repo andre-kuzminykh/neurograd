@@ -78,6 +78,7 @@ class Engine:
         self.runs = Runs(self.store, self.events)
         for listener in listeners:
             self.events.subscribe(listener)
+        self.interrupted = self.runs.interrupt_orphans()  # trees a restart left "running": now "interrupted"
         self.router = Router(cfg, workspace.secret, override=model, roles=models)
         self.embedder = build_embedder(cfg["embeddings"], workspace.secret)
         # the data graph

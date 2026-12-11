@@ -462,6 +462,7 @@ class Api:
                         ev = inbox.get(timeout=15)
                     except queue.Empty:
                         yield b": keep-alive\n\n"
+                        e.runs.interrupt_orphans(root)  # its executor may have died since: then it ends here
                         if (e.runs.get(root) or {}).get("status") != "running":
                             yield b"event: end\ndata: {}\n\n"
                             return

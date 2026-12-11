@@ -98,6 +98,18 @@ The run row exists before the id is returned, so the stream can be opened immedi
 | `GET /v1/runs/{id}/thoughts` | `{thoughts: [{run_id, node, graph}]}` — the reasoning graphs of the `llm` ops in the tree |
 | `POST /v1/runs/{id}/cancel` | `{run_id, cancelling: true}`. Stops the whole tree at its next model call or operation, and the run ends `cancelled`. Returns 409 if the run is not running. Optional body: `{"reason": "…"}` |
 
+A run's `status` is `running` while it executes, then `ok`, `failed`, `cancelled` or `interrupted` (an
+eval case with no model to judge it ends `skipped`). **`interrupted`** means the process executing the
+run stopped (a restart or a crash) before the run ended. Every run records the process that executes it; when an
+engine opens the workspace, each `running` tree whose process is gone moves to `interrupted`, and so does a tree
+whose process dies while its stream is open. Gone means: that process has ended, the process id now belongs to a
+later process, the run was executed on another host (one workspace database is served from one machine), or the
+row was written before executors were recorded. A run that another live process executes is left alone. Each
+run of the tree gets a `run.interrupted` event, `{reason, detail, executor, last_event, detected}` (why, the
+process it had, the time of its last event before the stop, and when the stop was found), then its `run.end`
+with `status: "interrupted"`; the root's `run.end` is the tree's last event. Its pending approvals become
+`expired`. An interrupted run is not resumed: start it again.
+
 An event looks like this:
 
 ```json
@@ -207,6 +219,8 @@ data: {}
 
 * A `: keep-alive` comment arrives every 15 s of silence.
 * `event: end` closes the stream.
+* A run that has already ended (`ok`, `failed`, `cancelled`, `interrupted` …) is replayed up to its last event,
+  its `run.end`, and the stream ends at once; it never idles on keep-alive.
 * To resume after a disconnect, reconnect with `?after=<last id>`.
 * A browser's `EventSource` cannot send an `Authorization` header. With a token, read the stream with
   `fetch()` and a reader, or proxy it through your backend.
