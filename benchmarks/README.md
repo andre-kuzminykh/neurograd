@@ -118,6 +118,8 @@ estimate from list prices. The results go to `results/pilot/tau2-airline-ab-<mod
 
 `tau2_regrade` gives the pilot a baseline graded the same way: it scores the conversations τ² ships with its published results (by default GPT-4.1 mini's airline runs) again, with the installed τ²'s evaluator, offline, and reports them over all tasks and over the pilot's ten (`T2V/bin/python -m benchmarks.tau2_regrade --tau2 T2`). The published rewards were given by the τ² of their day, whose airline tasks and grader have changed since.
 
+`tau2_show` prints a pilot's conversations, to read why a task passed or failed: for each task and arm the reward and what it was made of, what the task expected (its actions, what the agent had to say, its assertions), the check before writes' decisions and the turns that failed, then every message with the tool calls and what they returned (`python3 -m benchmarks.tau2_show --label <label> --tasks 0,3`). It reads the pilot's files and τ²'s task file only, so the host's own Python runs it, without τ²'s venv.
+
 A relay pilot puts any answerer behind both: one relay per queue (`relay_llm.py serve`), `--config` pointed at its
 `base_url` (and for τ², `--user-config` at another relay's: `{"llm": "openai/relay-user", "llm_args":
 {"api_base": URL, "api_key": "relay"}}`), and `--timeout` for Business Bench or the config's `harness.max_seconds`
