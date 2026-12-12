@@ -7,7 +7,7 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
 
 * **Repository:** `andre-kuzminykh/neurograd` (public). Default branch `main`.
 * **Branch:** `claude/cool-feynman-5v6tc7`. Commit and push only there. PRs #1 to #6 from this branch are merged into
-  `main`. Ten commits since #6 are on the branch and in no PR:
+  `main`. Eleven commits since #6 are on the branch and in no PR (and this file's own):
 
   | Commit | What |
   |---|---|
@@ -17,6 +17,7 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
   | 8de1f2f | `tau2_show --all --brief`; `tau2_ab.sh` `TASKS` |
   | a211d39 | a check whose model call fails holds the call back with its cause; `tool.error` events; one yes is enough |
   | 9e2427f | the τ² driver asks every configured model once before the first conversation (`preflight`) |
+  | 8c395eb | a run that stops with a message (the preflight's) prints it on standard output too: `docker logs` shows it |
 
   No PR is open. Do not open one, and never merge, unless the owner asks.
 * **A cloud session that starts in another of the owner's repositories** (a different project, with its own
@@ -97,6 +98,12 @@ Retail must work before any of it (section 6).
   and told customers it had a technical issue. **Those two runs measure a broken check, not the harness.** The runs
   kept no cause. The likeliest one: the key used now comes from a different place than the one the airline runs
   used, and may not have access to GPT-5 mini. Unproven.
+  What the code says (read 2026-12-12, nothing paid): the failure was an exception other than `ValueError` (an
+  unreadable or cut-off answer would have left a `guard` event), most likely `ModelError`, an HTTP answer that was
+  not 2xx; the request's parameters for the check are the same as in the airline runs that worked (no engine or
+  config change between them); the customer (GPT-5.2) and τ²'s judge (GPT-5.4 mini) answered on the same key
+  through LiteLLM, so a project that allows only some models is likelier than a key with no GPT-5 access. The
+  cause of the old runs cannot be recovered: each conversation's engine database lives in a temporary folder.
 * Two real behaviour faults were read from retail conversations and fixed in a211d39: a second request for the same
   yes made the customer leave (task 40); the agent skipped authentication once (task 17, not fixed by itself).
 
@@ -104,9 +111,13 @@ Retail must work before any of it (section 6).
 
 1. **The diagnostic run.** The owner started a 3-task run on their VM: container `tau2-retail-v2fix`, label
    `ab-gpt-4.1-mini-guard-judge-gpt-5-mini-v2-fix`, `TASKS=5,17,40`, `V2=1 GUARD=1 JUDGE=gpt-5-mini`, budget
-   $0.5, on commit 9e2427f. A second start of the same command said the name is in use, so the first one exists:
-   ask for its output (`docker logs --tail 30 tau2-retail-v2fix` and the `tau2_show --brief` of the label). It ends
-   one of two ways:
+   $0.5, on commit 9e2427f. A second start of the same command said the name is in use, so a container of that
+   name exists. Which run it is, is not certain: an earlier message proposed the same name and label for all 18
+   tasks on a211d39 (no preflight, but rows keep `errors`). Either way its cause is readable. **Where:** before
+   8c395eb the driver's standard error, the preflight's words included, went only to `~/tau2-ab/logs/pilot.log`
+   on the VM (`tau2_ab.sh` appends it there), so `docker logs` of that container may show nothing. Ask for
+   `docker ps -a --filter name=tau2-retail-v2fix`, `docker logs --tail 30 tau2-retail-v2fix`,
+   `tail -40 ~/tau2-ab/logs/pilot.log` and the `tau2_show --brief` of the label. It ends one of two ways:
    * **The preflight stopped it** ("a model Neuronium's config names did not answer", with OpenAI's words): no
      money spent. Either the owner enables GPT-5 mini in the key's OpenAI project, or the check runs on the agent's
      model (drop `JUDGE`; the label loses `-judge-gpt-5-mini`).
@@ -143,6 +154,8 @@ python3 -m benchmarks.tau2_show --label <label> --domain retail --all --brief | 
 ```
 
 * A container name in use: read that container's logs; `docker rm <name>` only once it has finished.
+* τ²'s own log and the driver's standard error: `~/tau2-ab/logs/<step>.log` (`pilot.log`). Since 8c395eb a run that
+  stops with a message says it in `docker logs` too.
 * **A new setting gets a new `LABEL`.** The driver skips tasks a label already finished, and a label keeps one τ²
   commit.
 * Do not change `benchmarks/vm/tau2_ab.sh` on the VM, or pull a change to it, while a run uses it: bash reads a
