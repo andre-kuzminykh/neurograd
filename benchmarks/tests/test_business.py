@@ -227,6 +227,35 @@ def test_tau2_preflight_asks_each_model_once_and_says_which_did_not_answer(tmp_p
     assert said.startswith("worker (") and "ModelError: api.openai.com answered 404" in said
 
 
+def test_tau2_a_stopped_run_says_why_where_the_runbook_shows_it(tmp_path: Path) -> None:
+    """Regression (retail diagnostic run): ``tau2_ab.sh`` appends the driver's standard error to τ²'s log, so the
+    preflight's reason for stopping reached only ``$TAU2_WORK/logs/pilot.log``, never ``docker logs``. Run as the
+    runbook runs it, the reason is on standard output too; with both streams on one file it is there once."""
+    said = "tau2_agent: a model Neuronium's config names did not answer, so no conversation was run"
+    code = ("import sys\nfrom benchmarks import tau2_agent\n"
+            "def stop(argv=None):\n    raise SystemExit(sys.argv[1])\n"
+            "tau2_agent.main = stop\nsys.exit(tau2_agent.cli())\n")
+    log = tmp_path / "pilot.log"
+    with log.open("w") as err:
+        run = subprocess.run([sys.executable, "-c", code, said], cwd=ROOT.parent, stdout=subprocess.PIPE, stderr=err,
+                             text=True, timeout=60)
+    assert run.returncode == 1 and said in run.stdout and said in log.read_text()
+    both = tmp_path / "both.log"
+    with both.open("w") as out:
+        run = subprocess.run([sys.executable, "-c", code, said], cwd=ROOT.parent, stdout=out, stderr=out, timeout=60)
+    assert run.returncode == 1 and both.read_text().count(said) == 1
+
+
+def test_tau2_cli_prints_nothing_more_for_a_stop_without_words(monkeypatch, capsys) -> None:
+    """A stop with a status and no message (argparse's own, which says it on standard error) adds nothing."""
+    def stop(argv=None):
+        raise SystemExit(2)
+    monkeypatch.setattr(tau2_agent, "main", stop)
+    with pytest.raises(SystemExit) as exc:
+        tau2_agent.cli([])
+    assert exc.value.code == 2 and capsys.readouterr().out == ""
+
+
 def test_tau2_usage_keeps_the_calls_that_failed_and_why(tmp_path: Path) -> None:
     """Regression (retail, task 17): a failure inside the check before a write reached the agent as a bare "ERROR"
     that no row kept, so the cause of the agent's "technical issue" could not be read."""

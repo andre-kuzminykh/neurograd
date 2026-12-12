@@ -754,5 +754,29 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def cli(argv: list[str] | None = None) -> int:
+    """``main`` from the command line. A run stopped with a message (the preflight's "did not answer", a label on
+    another τ² commit) also prints it on standard output when standard error goes elsewhere.
+    Regression: ``tau2_ab.sh`` appends the driver's standard error to τ²'s log, so the retail diagnostic run's
+    preflight said why it stopped only in ``$TAU2_WORK/logs/pilot.log``, never in ``docker logs``, where the owner
+    reads a run."""
+    try:
+        return main(argv)
+    except SystemExit as exc:
+        if isinstance(exc.code, str) and not same_stream(sys.stdout, sys.stderr):
+            print(exc.code, flush=True)
+        raise
+
+
+def same_stream(a: Any, b: Any) -> bool:
+    """Whether two open streams write to one file (a terminal, or one log), so a message on both would show
+    twice; False when either has no file of its own."""
+    try:
+        x, y = os.fstat(a.fileno()), os.fstat(b.fileno())
+    except (AttributeError, OSError, ValueError):  # io.UnsupportedOperation is both
+        return False
+    return (x.st_dev, x.st_ino) == (y.st_dev, y.st_ino)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cli())
