@@ -803,6 +803,11 @@ LiteLLM's price table.
     the change of address its script wanted if partial cancellation was impossible. 42: the check held the change
     of items after the changes of address (fixed above). The loop now checks a promise as it checks a refusal, asks
     for the yes once, and takes the person's exact request after the details as the yes.
+  * **With every fix: 15 of 18** (label `…-v2-calc-fix`, commit 0233512, `V2=1 COMPUTE=1`, Neuronium's arm only),
+    against 11 of 18 before them and 12 of 18 for τ²'s agent (one run each). These are the tasks the fixes were
+    read from, so this checks the repair; it measures nothing. Newly passed: 5, 12, 18, 36, 42. Still failed: 33
+    and 45. Lost: 38, which passed before. 31 checks before a write, 9 held back. $0.80 in all (agent $0.46,
+    customer $0.32, τ²'s judge $0.02), the agent $0.031 per solved task (was $0.043).
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
 

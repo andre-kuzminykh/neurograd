@@ -137,6 +137,9 @@ Retail must work before any of it (section 6).
      person) and 45 (read its conversation: was the $9.89 said?).
 3. **One run on the 18 read tasks with every fix** (`V2=1 COMPUTE=1 JUDGE=gpt-5.4-mini`, Neuronium arm, label
    `ab-gpt-4.1-mini-guard-judge-gpt-5.4-mini-v2-calc-fix`, about $0.8): it checks the repairs and that nothing broke; it measures nothing.
+   **Done: 15 of 18** (commit 0233512, $0.80; was 11, τ²'s agent 12). Newly passed 5, 12, 18, 36, 42; still failed
+   33, 45; lost 38. Next, free: read 33, 38 and 45 whole (`tau2_show` without `--brief`, this label), fix what is
+   general, then step 4.
 4. **Then the honest retail measure, once,** on the 19 test tasks none of whose conversations was read: 61, 62,
    64, 65, 68, 70, 71, 74, 77, 79, 86, 90, 94, 97, 100, 101, 102, 108, 111 (retail's test split is 40; the other 21
    were read). Both arms, `TRIALS=4`, the settings of step 3, `BUDGET=8` (152 conversations, about $6). Report
