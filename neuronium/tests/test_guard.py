@@ -377,6 +377,28 @@ def test_with_a_calculator_granted_the_loop_works_out_every_figure_with_it(make_
     assert safe_eval_math("min(46.85, 46.66, 50.1)") == 46.66 and "min, max" in e.tools.get("calc").description
 
 
+def test_the_loop_checks_a_promise_as_it_checks_a_refusal_and_takes_an_exact_request_as_the_yes(make_engine
+                                                                                                ) -> None:
+    """Regression (τ²-bench retail, task 33): the agent said part of a pending purchase could be cancelled, which no
+    rule allows and no tool does; the customer said yes, and the conversation ended in a transfer instead of the
+    change the customer wanted if it could not be done. Regression (task 18): the customer chose an option the agent
+    had listed and asked for the exchange; the agent asked for a yes once more, and the customer's "Yes" ended the
+    conversation before the change. The check before the action takes such a request as the confirmation too."""
+    e, model = make_engine({"loop": "How can I help?", "verify": PASS}, NO_EXPLORE)
+    _tools(e, [])
+    _run(e, guard=["send_certificate"], confirm_writes=True)
+    _run(e)
+    asked, plain = [c.messages[0].content for c in model.calls if c.purpose == "loop"]
+    for system in (asked, plain):
+        assert ("Before you tell them that something can be done, find the rule that allows it and the tool that "
+                "does it, for this exact case") in system
+    assert "Ask for it once, when every detail is known." in asked
+    assert "When the person's own message asks for exactly the change you described" in asked
+    assert "Ask for it once" not in plain
+    system, _ = prompts.guard("t", "a")
+    assert "the person's own request for exactly this action, made after its details and amounts were stated" in system
+
+
 # -- the check after a turn, only where it acted -----------------------------------------------------------------
 def test_verify_after_writes_checks_a_turn_that_acted_and_skips_one_that_only_read(make_engine) -> None:
     sent: list[dict] = []

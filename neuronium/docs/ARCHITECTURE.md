@@ -225,7 +225,9 @@ sequenceDiagram
   * *The person's yes* (`harness.confirm_writes`, off). The loop's instructions name the checked tools (`true`) or
     the tools a list names, and tell the agent to say, before calling one, every detail it will change, every
     amount, and the conditions the rules set for it as checked against what it read, and to call it only after the
-    person's explicit yes; one yes to exactly that is enough, and it asks again only if the call changed. An integration whose hand-off to a person is checked but needs no yes passes a list.
+    person's explicit yes; one yes to exactly that is enough, and it asks again only if the call changed. It asks
+    once, when every detail is known; a message of the person's that asks for exactly the change it described, with
+    the details and amounts it stated, is that yes, and the check before the action reads it so. An integration whose hand-off to a person is checked but needs no yes passes a list.
   * *Figures from a tool.* When `calc` is among the loop's tools, its instructions tell the agent to work out every
     figure it gives the person or puts in a call (totals, differences, amounts, the lowest or highest of several)
     with `calc`, and to use what it returns.

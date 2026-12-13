@@ -793,6 +793,16 @@ LiteLLM's price table.
     agent had picked a T-shirt at $46.85 where one at $46.66 was available (the expected total is $1130.85). In 42
     the agent never tried the change of items. Both are the agent's faults; the first is a figure chosen by the
     model (plan item 2).
+  * **Four failed conversations read whole** (5, 18, 33, 42, label `…-gpt-5.4-mini-v2`). τ²'s customer ends a
+    conversation in the same message as its yes (`###STOP###`), so each extra request for a yes is a chance to end
+    it before the change. 5: the customer changed its mind at each request for a yes, as its script says, and its
+    last "yes" ended the conversation before the return; τ² lists task 5 among its retail task issues. 18: the
+    customer chose one of the listed chairs and asked for the exchange, the agent asked for a yes once more, and
+    "Yes." ended it. 33: the agent said part of a pending order could be cancelled, which the policy does not allow;
+    the customer agreed, the check held the whole cancellation back, and the customer asked for a person instead of
+    the change of address its script wanted if partial cancellation was impossible. 42: the check held the change
+    of items after the changes of address (fixed above). The loop now checks a promise as it checks a refusal, asks
+    for the yes once, and takes the person's exact request after the details as the yes.
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
 

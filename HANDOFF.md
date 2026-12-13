@@ -129,11 +129,14 @@ Retail must work before any of it (section 6).
    4, 5, 7), and amazon-agi/tau2-bench-verified corrects tasks whose expected actions break the policy.
    * Done: figures from a tool (`--compute`, `COMPUTE=1`, label `-calc`): `calc` beside τ²'s tools, the loop told
      to work out every figure with it (task 36).
-   * Next: the dropped parts. Read the full conversations of 5, 18, 33 and 42 first (free: `tau2_show` without
-     `--brief`, label `ab-gpt-4.1-mini-guard-judge-gpt-5.4-mini-v2`, `--tasks 5,18,33,42`); then a domain-neutral
-     fix, likely a list of the person's requests kept across turns and checked before each final answer.
-3. **One run on the 18 read tasks with every fix** (`V2=1 COMPUTE=1 JUDGE=gpt-5.4-mini`, Neuronium arm, about
-   $0.8): it checks the repairs and that nothing broke; it measures nothing.
+   * Done: the conversations of 5, 18, 33 and 42 read whole (RESULTS.md): not dropped parts, as guessed, but a
+     promise no rule allows (33), a yes asked once too often while τ²'s customer ends the conversation with its yes
+     (18; 5 is a task τ² lists as flawed) and the count fixed in 630e5c8 (42). The loop checks a promise as a
+     refusal, asks for the yes once, and takes an exact request after the details as the yes; the check agrees.
+   * Open: 12 (the check allowed a refund to PayPal the policy forbids, then a return after the customer asked for a
+     person) and 45 (read its conversation: was the $9.89 said?).
+3. **One run on the 18 read tasks with every fix** (`V2=1 COMPUTE=1 JUDGE=gpt-5.4-mini`, Neuronium arm, label
+   `ab-gpt-4.1-mini-guard-judge-gpt-5.4-mini-v2-calc-fix`, about $0.8): it checks the repairs and that nothing broke; it measures nothing.
 4. **Then the honest retail measure, once,** on the 19 test tasks none of whose conversations was read: 61, 62,
    64, 65, 68, 70, 71, 74, 77, 79, 86, 90, 94, 97, 100, 101, 102, 108, 111 (retail's test split is 40; the other 21
    were read). Both arms, `TRIALS=4`, the settings of step 3, `BUDGET=8` (152 conversations, about $6). Report

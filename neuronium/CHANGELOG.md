@@ -211,6 +211,15 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **A promise is checked as a refusal is, and an exact request is the yes.** The loop told the agent to find the
+  rule or fact before saying something cannot be done, but not before saying it can: a τ²-bench retail agent told a
+  customer part of a pending purchase could be cancelled, which no rule allows and no tool does, and the
+  conversation ended in a transfer instead of the change the customer wanted if it could not be done (task 33).
+  It now finds the rule that allows it and the tool that does it first. With `confirm_writes`, the agent asks for
+  the yes once, when every detail is known, and a message of the person's that asks for exactly the change it
+  described, with the details and amounts it stated, is that yes: a customer chose a listed option and asked for
+  the exchange, the agent asked for a yes again, and the customer's "Yes" ended the conversation before the
+  change (task 18). The check before an action reads such a request as the confirmation too.
 * **The check before an action counts only calls that worked, and each action on its own.** With its model
   working again (GPT-5.4 mini), it held back two changes a τ²-bench retail task expected: the first change of
   a record that would have worked, as "a second change", after a call the tool had refused (task 36); and a change
