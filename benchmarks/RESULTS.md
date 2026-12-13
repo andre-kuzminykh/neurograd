@@ -787,6 +787,12 @@ LiteLLM's price table.
     wrong (36), and a return to PayPal (τ² refused it) and then to the card after the customer asked for a person,
     which the check allowed (12). One failed task left the database as expected (12 matched, 11 passed): likely 45,
     whose exchange was the expected one and whose task also asks the agent to say the $9.89 difference.
+  * **Tasks 36 and 42 again, with that fix: 0 of 2** (label `…-v2-counts`, commit 386d547). The conversations went
+    otherwise, so neither reached the case the fix is for; all 4 holds were right. In 36 the check held back the
+    change because it left the total at $1131.04, above the $1131 the customer had: right, as τ²'s data shows. The
+    agent had picked a T-shirt at $46.85 where one at $46.66 was available (the expected total is $1130.85). In 42
+    the agent never tried the change of items. Both are the agent's faults; the first is a figure chosen by the
+    model (plan item 2).
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
 

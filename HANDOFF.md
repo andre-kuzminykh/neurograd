@@ -116,18 +116,20 @@ Retail must work before any of it (section 6).
 
 ## 6. Open right now, in this order
 
-1. **Tasks 36 and 42 again** (Neuronium arm, new label `ab-gpt-4.1-mini-guard-judge-gpt-5.4-mini-v2-counts`,
-   about $0.12): does the fix of `prompts.COUNTS` let those changes through? It measures nothing (both were read).
+1. Done 2026-12-13: tasks 36 and 42 again (label `…-v2-counts`): 0 of 2; the conversations never reached the case
+   `prompts.COUNTS` fixes; all 4 holds right; both failures the agent's (36: the cheapest variant picked wrong,
+   $1131.04 for $1130.85; 42: the change of items never tried). RESULTS.md, retail.
 2. **The honest retail measure** on the 19 test tasks none of whose conversations was read: 61, 62, 64, 65, 68,
    70, 71, 74, 77, 79, 86, 90, 94, 97, 100, 101, 102, 108, 111 (retail's test split is 40; the other 21 were read).
    Both arms, `TRIALS=4`, `JUDGE=gpt-5.4-mini V2=1`, label `ab-gpt-4.1-mini-guard-judge-gpt-5.4-mini-v2-unseen`,
-   `BUDGET=8` (152 conversations; about $0.044 each for Neuronium, less for τ²'s agent: about $6). Report pass^k
-   and cost per solved task for both. Note: `excluded()` in `tau2_agent.py` leaves out only airline's read tasks;
-   give retail's with `TASKS`.
-3. Read the measure's failures (`tau2_show --brief`) by kind: the check's (wrong hold, wrong allow) or the agent's.
-   On the 18 read tasks the agent's own faults were most of the failures: no change tried, a held call not
-   followed by the right one, a cheapest variant chosen wrong, a figure not said. Plan items 1 and 2 (rules as
-   code, numbers from a tool) aim at those.
+   container `tau2-retail-unseen`, `BUDGET=8` (152 conversations; about $0.044 each for Neuronium, less for τ²'s
+   agent: about $6). Report pass^k and cost per solved task for both. Note: `excluded()` in `tau2_agent.py` leaves
+   out only airline's read tasks; give retail's with `TASKS`.
+3. **Keep those 19 unread.** Read only their totals (pass^k, cost, checks and holds), never a conversation: they
+   are the test set every later version is measured on again. Find faults on τ²'s retail **train** split (74
+   tasks), which no measure uses. On the 18 read tasks most failures were the agent's own: no change tried, a held
+   call not followed by the right one, a cheapest variant chosen wrong, a figure not said. Plan items 1 and 2
+   (rules as code, numbers from a tool) aim at those.
 4. Then the approved plan of section 4, item by item, each measured on tasks it was not read from.
 
 ## 7. How paid runs happen (the owner's VM)
