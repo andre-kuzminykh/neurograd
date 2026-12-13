@@ -107,6 +107,16 @@ def render(entries: list[tuple[str, str]]) -> str:
     return "\n".join(f"{who}: {text}" for who, text in entries)
 
 
+def speaker(role: str, error: bool = False) -> str:
+    """Who said a message of the conversation, as the next run reads it; a tool's answer that is an error is marked
+    as one, a call that changed nothing.
+    Regression (retail, task 36): the check held back the first change that would have worked as "a second change",
+    counting a call τ² had refused; the conversation showed the refusal as a result like any other."""
+    if role == "tool" and error:
+        return "result (an error: the call changed nothing)"
+    return {"user": "customer", "assistant": "agent", "tool": "result"}.get(role, role)
+
+
 def turn_context(policy: str, entries: list[tuple[str, str]]) -> str:
     parts = ["## The policy\n" + policy.strip()]
     if entries:
@@ -336,8 +346,7 @@ def agent_class() -> type:
                     args = json.dumps(call.arguments, ensure_ascii=False)
                     self.entries.append(("agent calls", f"{call.name} {args}"))
                 if getattr(m, "content", None):
-                    who = {"user": "customer", "assistant": "agent", "tool": "result"}.get(str(role), str(role))
-                    self.entries.append((who, str(m.content)))
+                    self.entries.append((speaker(str(role), bool(getattr(m, "error", False))), str(m.content)))
 
         def get_init_state(self, message_history: list | None = None) -> list:
             for message in message_history or []:

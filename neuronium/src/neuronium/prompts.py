@@ -190,6 +190,12 @@ def verify(task: str, output: str, checks: str = "", evidence: str = "") -> tupl
     return system, user
 
 
+# How the check and the reader of the rules count what already ran (``guard``, ``rules_checklist``).
+COUNTS = ("A call that failed (its result is an error) changed nothing: it is not done, and it does not count "
+          "toward a limit on how often an action may run. A limit on how often actions may run counts each action "
+          "it names on its own, unless the rules count them together in so many words (in total, between them).")
+
+
 def guard(task: str, action: str, description: str = "", evidence: str = "", conditions: list[str] | None = None
           ) -> tuple[str, str]:
     """The check of one action before it runs (``harness.guard``): whether the rules given with the task allow this
@@ -202,7 +208,10 @@ def guard(task: str, action: str, description: str = "", evidence: str = "", con
     Regression: a judge given only the rules allowed a $200 certificate for a delayed flight the customer did not
     want to change, and a cancellation after the agent called an upgraded fare refundable, though the rules make
     a certificate need a change or a cancellation and a refund need one of four cases (τ²-bench tasks 5 and 0).
-    Regression: a call held back said why but not what to do, and the agent went on as before."""
+    Regression: a call held back said why but not what to do, and the agent went on as before.
+    Regression: a check held back the first change that would have worked as "a second change", counting a call
+    the tool had refused, and another held back a change of one kind after a change of another kind on the same
+    record, reading "these actions may run once" as once between them (τ²-bench retail, tasks 36 and 42)."""
     listed = (" Where the conditions the rules set for this action are listed, check each one that applies to this "
               "call against the facts the context and the steps show, and list them in \"conditions\": a "
               "condition the facts do not show to hold does not hold, and a fact the person only states, where the "
@@ -219,7 +228,8 @@ def guard(task: str, action: str, description: str = "", evidence: str = "", con
         "and the steps do not show to hold; when its arguments differ from what the person asked for or from what "
         "the steps returned; or when the rules require the person's explicit confirmation and the conversation "
         "does not show it for this action, with its details. Otherwise allow it: do not block it for anything the "
-        f"rules and the request leave open.{listed} Return ONLY JSON: " + fields + "\"allow\": true|false, "
+        "rules and the request leave open. " + COUNTS + f"{listed} Return ONLY JSON: " + fields + "\"allow\": "
+        "true|false, "
         "\"reason\": \"the rule or fact that decides, in one sentence\", \"instead\": \"when it may not run, what "
         "the agent should do now, in one sentence: what to ask the person, what to tell them the rules allow, or "
         "the call that would be allowed\"}."
@@ -259,8 +269,8 @@ def rules_checklist(rules: str, tools: list[tuple[str, str]]) -> tuple[str, str]
         "condition, drawn from the rules and specific enough to check against facts: name the field or value it "
         "depends on. Where the rules allow something in any of several cases, write the cases in one item joined "
         "by \"or\"; where a case has several parts, keep them together. Leave out how to talk to the person, and "
-        "anything the rules do not state. Return ONLY JSON: {\"general\": [\"condition\", ...], \"tools\": "
-        "{\"tool name\": [\"condition\", ...]}}."
+        "anything the rules do not state. " + COUNTS + " Return ONLY JSON: {\"general\": [\"condition\", ...], "
+        "\"tools\": {\"tool name\": [\"condition\", ...]}}."
     )
     listed = "\n".join(f"- {name}: {desc}" if desc.strip() else f"- {name}" for name, desc in tools)
     return system, f"Tools:\n{listed}\n\nRules:\n{rules.strip()}\n"

@@ -205,6 +205,9 @@ sequenceDiagram
   names (an integration that knows which of its tools change something passes those). Each check is a `guard`
   event (`tool`, `action`, `allowed`, `reason`). A verdict may list the conditions it checked (`conditions`:
   `condition`, `holds`, `evidence`); one it shows not to hold holds the call back, whatever its `allow` says.
+  The check, and the reader that makes its checklist, count only calls that worked: a call that failed changed
+  nothing and counts toward no limit; a limit on how often actions may run counts each action it names on its
+  own, unless the rules count them together in so many words (`prompts.COUNTS`).
   Offline it never runs: there is no model to judge, and the permissions alone decide. In plan mode the check sees what the plan holds so far (its inputs and its earlier steps' results), not
   the steps' arguments.
   * *The rules as a checklist* (`harness.rules`). Given the rules as text, a model in the check's role reads them

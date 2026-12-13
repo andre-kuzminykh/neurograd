@@ -177,6 +177,22 @@ def test_each_customer_message_is_a_run_whose_context_is_the_policy_and_the_conv
         'today?\ncustomer: Change my flight.\nagent calls: get_user_details {"user_id": "u1"}\nresult: {"name": "Ann"}')
 
 
+def test_a_tool_answer_that_is_an_error_reads_as_a_call_that_changed_nothing() -> None:
+    """Regression (retail, task 36): the check held back the first change that would have worked as "a second
+    change", counting a call τ² had refused, which the conversation showed as a result like any other. The live
+    bridge and the replay mark it alike."""
+    from benchmarks import tau2_guard_replay
+    assert tau2_agent.speaker("tool") == "result" and tau2_agent.speaker("user") == "customer"
+    failed = tau2_agent.speaker("tool", error=True)
+    assert failed == "result (an error: the call changed nothing)"
+    assert tau2_agent.speaker("user", error=True) == "customer"
+    assert tau2_guard_replay.notes({"role": "tool", "content": "Error: same item", "error": True}) == [
+        (failed, "Error: same item")]
+    assert tau2_guard_replay.notes({"role": "tool", "content": "{}", "error": False}) == [("result", "{}")]
+    assert tau2_agent.turn_context("P", [(failed, "Error: same item")]).endswith(
+        "result (an error: the call changed nothing): Error: same item")
+
+
 def test_tau2_tasks_are_drawn_by_seed_whatever_order_they_are_listed_in() -> None:
     ids = [str(i) for i in range(50)]  # airline's task ids
     assert tau2_agent.choose(ids, 3, 0) == ["8", "30", "32"]  # the smoke run's draw

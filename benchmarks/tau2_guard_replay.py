@@ -41,8 +41,7 @@ def notes(message: dict[str, Any]) -> list[tuple[str, str]]:
     out = [("agent calls", f"{c['name']} {json.dumps(c.get('arguments') or {}, ensure_ascii=False)}")
            for c in message.get("tool_calls") or []]
     if message.get("content"):
-        out.append(({"user": "customer", "assistant": "agent", "tool": "result"}.get(_role(message), _role(message)),
-                    str(message["content"])))
+        out.append((tau2_agent.speaker(_role(message), bool(message.get("error"))), str(message["content"])))
     return out
 
 

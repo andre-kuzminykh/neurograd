@@ -168,6 +168,19 @@ def test_the_check_runs_in_the_critics_role_and_its_prompt_without_evidence_star
         "instead, or ask for what is missing.")
 
 
+def test_the_check_and_the_reader_of_the_rules_count_only_calls_that_worked_and_each_action_on_its_own() -> None:
+    """Regression (τ²-bench retail, tasks 36 and 42): the check held back the first change that would have worked as
+    "a second change", counting a call the tool had refused, and held back a change of one kind after a change of
+    another kind on the same record, reading "these actions may run once" as once between them. Both prompts say
+    how to count, in words that name no domain."""
+    system, _ = prompts.guard("t", "a")
+    reader, _ = prompts.rules_checklist("r", [("t", "")])
+    assert prompts.COUNTS in system and prompts.COUNTS in reader
+    assert "changed nothing" in prompts.COUNTS and "each action it names on its own" in prompts.COUNTS
+    assert not {"order", "flight", "item", "refund", "reservation"} & set(prompts.COUNTS.lower().replace(",", " ")
+                                                                           .replace(".", " ").split())
+
+
 # -- the rules as a checklist, a refusal with what to do instead (PolicyGuard, arXiv 2606.29225) -----------------
 POLICY = "POLICY: a certificate is offered for a delayed flight only after the reservation is changed or cancelled."
 CHECKLIST = {"general": ["the user id is known"],

@@ -770,6 +770,23 @@ LiteLLM's price table.
     check whose model was gone, and the airline results with the check on GPT-5 mini cannot be repeated on it. The
     next runs put the check on GPT-5.4 mini (`JUDGE=gpt-5.4-mini`, the model τ² judges retail's assertions with, on
     the same key), at three times GPT-5 mini's list price.
+  * **With the check on GPT-5.4 mini: 11 of 18** (label `ab-gpt-4.1-mini-guard-judge-gpt-5.4-mini-v2`, commit
+    11797bf, Neuronium's arm only), against 12 of 18 for τ²'s agent on the same tasks (label `…-v2`). These tasks'
+    conversations were read to make changes, so this checks the repair; it measures nothing. 32 checks before a
+    write, 8 held back; the conversations cost $0.80 (agent $0.47, customer $0.31, τ²'s judge $0.02), the agent
+    $0.043 per solved task. Read against each task's expected actions, 5 of the 8 holds were right (a return before
+    the customer's yes, a return after the customer asked for a person, a change before authentication, an exchange
+    to the same item, a cancellation of a whole order the customer wanted kept in part), one is open (a second
+    hand-off in 12, after the check had allowed one; the task expects a hand-off, which changes no record) and 2
+    were wrong: the first change of an order after a call τ² had refused, held as "a second change"
+    (36), and a change of an order's items after a change of its address, held because the policy says "exchange
+    or modify order tools can only be called once per order", which τ²'s tasks read as once for each tool (42).
+    Both are fixed in the check's instructions (`prompts.COUNTS`), and the conversation marks a tool's error as a
+    call that changed nothing. The other failures are the agent's: no change tried (5), no other item looked for
+    after a held exchange (18), the address change the task wanted never made (33), a cheapest variant chosen
+    wrong (36), and a return to PayPal (τ² refused it) and then to the card after the customer asked for a person,
+    which the check allowed (12). One failed task left the database as expected (12 matched, 11 passed): likely 45,
+    whose exchange was the expected one and whose task also asks the agent to say the $9.89 difference.
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
 

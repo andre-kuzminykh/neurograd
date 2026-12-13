@@ -205,6 +205,14 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **The check before an action counts only calls that worked, and each action on its own.** With its model
+  working again (GPT-5.4 mini), it held back two changes a τ²-bench retail task expected: the first change of
+  a record that would have worked, as "a second change", after a call the tool had refused (task 36); and a change
+  of one kind after a change of another kind on the same record, reading "these actions may run once" as once
+  between them (task 42). The check's instructions and the reader that makes its checklist now say that a call
+  that failed changed nothing and counts toward no limit, and that a limit counts each action it names on its own
+  unless the rules count them together in so many words (`prompts.COUNTS`). Read from those two tasks; measured
+  only on tasks no change was read from.
 * **A check before an action whose model call fails holds the call back and says why.** Such a failure reached
   the agent as a bare `ERROR`, and no event kept it. That is the likeliest cause of a τ²-bench retail agent telling
   a customer, after her yes, that it had a technical issue and could not make the change (task 17); the run kept
