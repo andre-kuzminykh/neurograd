@@ -7,7 +7,7 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
 
 * **Repository:** `andre-kuzminykh/neurograd` (public). Default branch `main`.
 * **Branch:** `claude/cool-feynman-5v6tc7`. Commit and push only there. PRs #1 to #6 from this branch are merged into
-  `main`. Twelve commits since #6 are on the branch and in no PR (and this file's own):
+  `main`. Fourteen commits since #6 are on the branch and in no PR (and this file's own):
 
   | Commit | What |
   |---|---|
@@ -19,6 +19,7 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
   | 9e2427f | the τ² driver asks every configured model once before the first conversation (`preflight`) |
   | 8c395eb | a run that stops with a message (the preflight's) prints it on standard output too: `docker logs` shows it |
   | 62fd588 | the cause of the retail failures (GPT-5 mini withdrawn, 404); `JUDGE=gpt-5.4-mini` in the docs |
+  | 630e5c8 | the check counts only calls that worked and each action on its own (`prompts.COUNTS`); errors marked |
 
   No PR is open. Do not open one, and never merge, unless the owner asks.
 * **A cloud session that starts in another of the owner's repositories** (a different project, with its own
@@ -105,21 +106,28 @@ Retail must work before any of it (section 6).
   table prices it (input $0.75, cached $0.075, output $4.50 per million tokens: three times GPT-5 mini), and it
   reasons (`reasoning_effort` low, as `tau2_ab.sh` sends). The preflight (9e2427f) now stops a run on a withdrawn
   model before the first conversation, with OpenAI's words, in `docker logs` too (8c395eb).
+* **Retail, the same 18, check on GPT-5.4 mini (`V2=1`), 2026-12-13: Neuronium 11 of 18** (τ²'s agent 12 of 18),
+  label `ab-gpt-4.1-mini-guard-judge-gpt-5.4-mini-v2`, commit 11797bf. 32 checks, 8 held back: 5 right, 1 open, 2
+  wrong (36: a refused call counted as a change; 42: "modify tools once per order" read as once between them).
+  Both fixed in the check's instructions (`prompts.COUNTS`) and the bridge marks a tool's error in the conversation
+  (`speaker`). The rest are the agent's faults (RESULTS.md, retail). $0.80 for 18 conversations, agent $0.47.
 * Two real behaviour faults were read from retail conversations and fixed in a211d39: a second request for the same
   yes made the customer leave (task 40); the agent skipped authentication once (task 17, not fixed by itself).
 
 ## 6. Open right now, in this order
 
-1. **All 18 tasks with the check on GPT-5.4 mini**, label `ab-gpt-4.1-mini-guard-judge-gpt-5.4-mini-v2`,
-   Neuronium arm only, `V2=1`; compare with τ²'s agent's 12 of 18 (label `…-v2`, same τ² commit). These tasks'
-   conversations were read, so this checks the repair; it measures nothing. Read every held-back check in
-   `tau2_show --brief`: a check that now runs may still hold back calls the task expects.
-2. If the check holds back what the tasks expect, fix that (on these 18, with a regression test naming the task)
-   before any measure.
-3. **An honest retail measure** on test tasks none of whose conversations was read: retail's test split has 40;
-   the 21 of label `…-v2` (and the 18 of `…-v2-fix`, the same tasks) were all seen in `--brief` form (5, 9, 12, 17, 18, 26, 27, 32, 33, 36, 38, 39, 40, 42,
-   45, 49, 51, 53, 56, 60 and one more: list them from that label's rows). Both arms, `TRIALS=4`. Note:
-   `excluded()` in `tau2_agent.py` leaves out only airline's read tasks; give retail's with `TASKS`.
+1. **Tasks 36 and 42 again** (Neuronium arm, new label `ab-gpt-4.1-mini-guard-judge-gpt-5.4-mini-v2-counts`,
+   about $0.12): does the fix of `prompts.COUNTS` let those changes through? It measures nothing (both were read).
+2. **The honest retail measure** on the 19 test tasks none of whose conversations was read: 61, 62, 64, 65, 68,
+   70, 71, 74, 77, 79, 86, 90, 94, 97, 100, 101, 102, 108, 111 (retail's test split is 40; the other 21 were read).
+   Both arms, `TRIALS=4`, `JUDGE=gpt-5.4-mini V2=1`, label `ab-gpt-4.1-mini-guard-judge-gpt-5.4-mini-v2-unseen`,
+   `BUDGET=8` (152 conversations; about $0.044 each for Neuronium, less for τ²'s agent: about $6). Report pass^k
+   and cost per solved task for both. Note: `excluded()` in `tau2_agent.py` leaves out only airline's read tasks;
+   give retail's with `TASKS`.
+3. Read the measure's failures (`tau2_show --brief`) by kind: the check's (wrong hold, wrong allow) or the agent's.
+   On the 18 read tasks the agent's own faults were most of the failures: no change tried, a held call not
+   followed by the right one, a cheapest variant chosen wrong, a figure not said. Plan items 1 and 2 (rules as
+   code, numbers from a tool) aim at those.
 4. Then the approved plan of section 4, item by item, each measured on tasks it was not read from.
 
 ## 7. How paid runs happen (the owner's VM)
