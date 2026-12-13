@@ -94,8 +94,9 @@ def parse_response(data: dict[str, Any], model: str) -> ModelResponse:
         calls.append(ToolCall(id=tc.get("id") or f"call_{i}", name=fn.get("name", ""), arguments=args))
     usage = data.get("usage") or {}
     details = usage.get("prompt_tokens_details") or {}  # OpenAI and vLLM report the prompt-cache hits here
+    cached = details.get("cached_tokens") or usage.get("prompt_cache_hit_tokens") or 0  # DeepSeek: at the top
     return ModelResponse(
         text=strip_think(msg.get("content") or ""), tool_calls=calls, model=data.get("model") or model,
         finish=choice.get("finish_reason") or "",
         usage=Usage(int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0),
-                    cached_tokens=int(details.get("cached_tokens") or 0)))
+                    cached_tokens=int(cached)))

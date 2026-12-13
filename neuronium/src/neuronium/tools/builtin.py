@@ -6,12 +6,18 @@ and ``shell`` are risky by declaration, so in the default ``ask`` mode a person 
 from __future__ import annotations
 
 import ast
+import contextlib
 import html
 import math
 import operator
 import os
 import re
+import secrets
+import signal
+import stat
 import subprocess
+import tempfile
+import time
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -83,8 +89,39 @@ def fs_write(args: dict[str, Any], t: ToolCtx) -> str:
         with path.open("a", encoding="utf-8") as fh:
             fh.write(content)
     else:
-        path.write_text(content, encoding="utf-8")
+        write_atomic(path, content)
     return f"wrote {len(content.encode('utf-8'))} bytes to {args['path']}"
+
+
+def write_atomic(path: Path, content: str) -> None:
+    """Replace a file's text all at once: a temporary file beside it is written and synced, then renamed over
+    it, so a reader sees the old text or the new, never part of it. The file keeps its permissions; a new one gets
+    the usual ones (0o666 less the umask), not a temporary file's 0o600.
+    Regression: ``write_text`` empties the file before it writes, so a process stopped in between left it cut."""
+    try:
+        mode: int | None = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mode = None
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)  # the umask applies, as for a new file
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    with contextlib.suppress(OSError):  # the rename itself is durable once the folder is synced
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
 
 
 def fs_grep(args: dict[str, Any], t: ToolCtx) -> str:
@@ -176,18 +213,101 @@ def http_get(args: dict[str, Any], t: ToolCtx) -> str:
     return head_tail(raw.strip(), int(args.get("max_chars") or 20_000))
 
 
+SAFE_ENV = {"PATH", "HOME", "LANG", "LANGUAGE", "TZ", "TMPDIR", "TERM", "USER", "LOGNAME", "SHELL"}
+SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSW|CREDENTIAL|COOKIE|AUTH", re.I)
+LEFT = "\n[note] processes the command left running in the background were stopped"
+
+
+def child_env(t: ToolCtx) -> dict[str, str]:
+    """The environment of a command or a program the model wrote: a few harmless variables (the path, the home
+    folder, the locale, the time zone…), ``NEURONIUM=1``, and those the harness setting ``shell_env`` names. A
+    name that looks like a secret (KEY, TOKEN, SECRET, PASSWORD…) never passes, even named there; naming one
+    is recorded (``tool.env_refused``).
+    Regression: ``shell`` passed the whole environment and ``python`` inherited it (``-I`` drops only PYTHON*
+    variables), so code a model wrote could read and print the provider's API key."""
+    named = [str(n) for n in ((t.ctx.h("shell_env", []) if t.ctx is not None else []) or [])]
+    refused = sorted(n for n in named if SECRET_NAME.search(n))
+    if refused and t.ctx is not None:
+        t.ctx.emit("tool.env_refused", names=refused)
+    passed = SAFE_ENV | {n for n in named if n not in refused}
+    env = {k: v for k, v in os.environ.items()
+           if (k in passed or k.startswith("LC_")) and not SECRET_NAME.search(k)}
+    env["NEURONIUM"] = "1"
+    return env
+
+
+def _group_alive(pgid: int) -> bool:
+    """Whether a process of the group still runs: a zombie, which no init reaps in some containers, does not."""
+    proc = Path("/proc")
+    if not proc.is_dir():
+        try:
+            os.killpg(pgid, 0)
+            return True
+        except (ProcessLookupError, PermissionError):
+            return False
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        if len(fields) > 2 and fields[2] == str(pgid) and fields[0] not in ("Z", "X"):
+            return True
+    return False
+
+
+def _stop_group(pgid: int, grace: float = 2.0) -> bool:
+    """Stop every process of the group, gently, then by force after ``grace`` seconds; whether any was left."""
+    if not _group_alive(pgid):
+        return False
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, signal.SIGTERM)
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline and _group_alive(pgid):
+        time.sleep(0.05)
+    if _group_alive(pgid):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pgid, signal.SIGKILL)
+    return True
+
+
+def run_process(argv: list[str], cwd: Path, timeout: float, env: dict[str, str]) -> tuple[int, str, str, bool]:
+    """Run a command in a process group of its own, its output going to files rather than pipes, and stop the whole
+    group when the command ends or at the timeout: (exit code, output, errors, whether processes were left).
+    Regression: a command that left a process in the background (``sleep 30 & echo hi``) held the output pipe
+    open, so the call waited for the timeout and said it timed out, and the process lived on; at a timeout, the
+    processes the command had started lived on too."""
+    if os.name != "posix":  # no process groups to stop: the plain run, with the same environment
+        try:
+            done = subprocess.run(argv, cwd=str(cwd), capture_output=True, text=True, timeout=timeout, env=env)
+        except subprocess.TimeoutExpired as exc:
+            raise ToolError(f"timed out after {timeout:.0f}s") from exc
+        return done.returncode, done.stdout or "", done.stderr or "", False
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                start_new_session=True)
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _stop_group(proc.pid)
+            proc.wait()
+            raise ToolError(f"timed out after {timeout:.0f}s; it and the processes it started were stopped"
+                            ) from None
+        left = _stop_group(proc.pid)
+        out.seek(0)
+        err.seek(0)
+        return code, out.read().decode("utf-8", "replace"), err.read().decode("utf-8", "replace"), left
+
+
 def shell(args: dict[str, Any], t: ToolCtx) -> str:
     command = str(args["command"])
     timeout = float(args.get("timeout") or 60)
-    try:
-        proc = subprocess.run(["/bin/sh", "-c", command], cwd=str(t.root), capture_output=True, text=True,
-                              timeout=timeout, env={**os.environ, "NEURONIUM": "1"})
-    except subprocess.TimeoutExpired as exc:
-        raise ToolError(f"timed out after {timeout:.0f}s") from exc
-    out = f"exit {proc.returncode}\n{proc.stdout}"
-    if proc.stderr.strip():
-        out += f"\n[stderr]\n{proc.stderr}"
-    return head_tail(out, 20_000)
+    code, stdout, stderr, left = run_process(["/bin/sh", "-c", command], t.root, timeout, child_env(t))
+    out = f"exit {code}\n{stdout}"
+    if stderr.strip():
+        out += f"\n[stderr]\n{stderr}"
+    return head_tail(out, 20_000) + (LEFT if left else "")
 
 
 FENCED = re.compile(r"```[\w+.-]*[^\n]*\n(.*?)```", re.DOTALL)
@@ -216,13 +336,13 @@ def python_run(args: dict[str, Any], t: ToolCtx) -> str:
     code = str(args["code"])
     inner = unfence(code)
     try:
-        proc = subprocess.run([sys.executable, "-I", "-c", inner if inner is not None else code], cwd=str(t.root),
-                              capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise ToolError(f"python: timed out after {timeout}s") from None
-    out = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
+        status, stdout, stderr, left = run_process([sys.executable, "-I", "-c", inner if inner is not None else code],
+                                                   t.root, timeout, child_env(t))
+    except ToolError as exc:
+        raise ToolError(f"python: {exc}") from None
+    out = stdout + (("\n[stderr]\n" + stderr) if stderr else "")
     note = "\n[note] the code came in a markdown fence; the code inside it was run" if inner is not None else ""
-    return head_tail(f"exit {proc.returncode}\n{out}".strip(), 20_000) + note
+    return head_tail(f"exit {status}\n{out}".strip(), 20_000) + note + (LEFT if left else "")
 
 
 def builtin_tools() -> list[Tool]:

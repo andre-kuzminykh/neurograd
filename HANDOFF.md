@@ -154,6 +154,15 @@ Retail must work before any of it (section 6).
    give retail's with `TASKS`. **Keep those 19 unread:** read only their totals, never a conversation; every later
    version is measured on them again. Find faults on the read 21 or on τ²'s retail **train** split (74 tasks).
 5. Then the approved plan of section 4, item by item, each measured on tasks it was not read from.
+6. **The owner's backlog from DeepSeek Harness** (79 items, NG-001…NG-1112, a file the owner holds; DeepSeek
+   Harness is a coding agent's harness, MIT, TypeScript, with no measure of quality on any benchmark). Done:
+   NG-001 (`shell`/`python` see no secret: `child_env`, `harness.shell_env`), NG-002 (a process group per
+   command, output in files, the group stopped after it and at the timeout), NG-004 (DeepSeek's cache field),
+   NG-006 (atomic `fs_write`), in `tools/builtin.py`, `models/openai_compat.py`, `tests/test_tool_safety.py`.
+   None touches τ²'s path. Hold the rest of wave 1 that changes the loop or its context (NG-003 repeats,
+   NG-401…NG-405 compaction) until the honest measure of step 4 is in, so the version measured is the version
+   checked; then take it, and wave 2 for the product (resume after a crash, a question to a person, Telegram, the
+   sandbox before customers get `shell`). Never take its session-log upload to the provider, on by default there.
 
 ## 7. How paid runs happen (the owner's VM)
 

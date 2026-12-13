@@ -5,6 +5,17 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ## Unreleased
 
+### Security
+
+* **`shell` and `python` no longer see the process's secrets.** `shell` passed its whole environment and
+  `python` inherited it (`-I` drops only PYTHON* variables), so code a model wrote could read and print the
+  provider's API key. They now get a short list of harmless variables, `NEURONIUM=1` and those
+  `harness.shell_env` names; a name that looks like a secret never passes, even named there (`tool.env_refused`).
+* **What a command leaves behind is stopped.** A command that left a process in the background held the output
+  pipe open: the call waited for its timeout, said it timed out, and the process lived on; at a timeout, what the
+  command had started lived on too. Each command now runs in a process group of its own with its output in files,
+  returns when it ends, and the group is stopped after it or at the timeout.
+
 ### Changed
 
 * **The engine is Neuronium**, the first framework of the Neurograd family, in its own folder with its own
@@ -211,6 +222,10 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **`fs_write` is atomic.** It emptied the file before writing, so a process stopped in between left it cut; it
+  now writes a synced temporary file and renames it over the old one, keeping the file's permissions.
+* **DeepSeek's prompt-cache hits are counted.** Only OpenAI's `prompt_tokens_details.cached_tokens` was read;
+  DeepSeek reports `prompt_cache_hit_tokens`, so its cache share read 0 and its cost too high.
 * **The check judges what a call will do, and the amount the person was told.** A customer agreed to cancel two
   items of a pending order, and the check before the action allowed the cancellation of the whole order: its
   arguments named no items, but the tool cancels all of it (τ²-bench retail, task 33). The check now holds back a
