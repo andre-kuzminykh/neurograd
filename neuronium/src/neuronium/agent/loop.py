@@ -83,8 +83,9 @@ class ToolLoop:
         confirm = sorted(t.name for t in tools if t.name in {str(n) for n in want}) \
             if isinstance(want, (list, tuple)) else \
             sorted(t.name for t in tools if self.agent.acts(t.name, ctx)) if want else None
+        compute = "calc" if any(t.name == "calc" for t in tools) else ""  # figures from a tool, not the model
         messages = [Message("system", prompts.loop_system(ctx.depth, max_depth, delegate=delegate,
-                                                          confirm=confirm or None)),
+                                                          confirm=confirm or None, compute=compute)),
                     Message("user", prompts.loop_task(task, context))]
         graph = SkillGraph([], [], "")
         states: dict[str, OpState] = {}

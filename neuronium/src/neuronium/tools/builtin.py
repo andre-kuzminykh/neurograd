@@ -238,7 +238,8 @@ def builtin_tools() -> list[Tool]:
         Tool("fs_write", "Write (or append to) a text file in the project.",
              schema({"path": "string", "content": "string", "mode": {"type": "string", "enum": ["overwrite", "append"]}},
                     ["path", "content"]), fs_write, "write"),
-        Tool("calc", "Evaluate an arithmetic expression exactly (+ - * / // % ** sqrt log sin cos …).",
+        Tool("calc", "Evaluate an arithmetic expression exactly: + - * / // % **, round, min, max, abs, sqrt, log, "
+             "sin, cos … (a total, a difference, the lowest or the highest of several numbers).",
              schema({"expression": "string"}, ["expression"]), calc, "read"),
         Tool("http_get", "Fetch a web page or API over HTTP(S) and return its text.",
              schema({"url": "string", "max_chars": "integer"}, ["url"]), http_get, "network"),

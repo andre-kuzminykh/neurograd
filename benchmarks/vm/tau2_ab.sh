@@ -26,6 +26,8 @@
 # checked again only after a turn that acted (label -v2). CHECKLIST=1: the replay's check uses that checklist too.
 # DOMAIN=retail: τ²'s retail tasks, none of which a fix was read from (SPLIT test: 40; base: 114); its reward asks
 # τ²'s judge (gpt-5.4-mini, same key), whose dollars the summary keeps apart and the budget counts.
+# COMPUTE=1: Neuronium's own calculator (calc: arithmetic, min, max) beside the domain's tools, and the agent works out
+# every figure with it (label -calc).
 # TRIALS=4: each task that many times, a trial at a time over the draw; the report gives pass^k.
 # TASKS=5,9,17: exactly these tasks instead of a draw (to run another setting on the tasks an earlier one ran).
 set -euo pipefail
@@ -47,6 +49,7 @@ V2="${V2:-0}"                                           # 1: the second round's 
 if [ "$V2" = 1 ]; then GUARD=1; fi
 DOMAIN="${DOMAIN:-airline}"                             # airline or retail
 TRIALS="${TRIALS:-1}"                                   # conversations per task and arm
+COMPUTE="${COMPUTE:-0}"                                 # 1: figures from Neuronium's calc (see above)
 CHECKLIST="${CHECKLIST:-0}"                             # 1: the replay's check judges by the policy's checklist
 JUDGE="${JUDGE:-}"                                      # the check's own model (default: AGENT_MODEL)
 JUDGE_EFFORT="${JUDGE_EFFORT-low}"
@@ -56,6 +59,7 @@ VARIANTS="${VARIANTS:-engine,conditions}"               # the check's instructio
 REPLAY_BUDGET="${REPLAY_BUDGET:-0.5}"                   # dollars for each of the replay's three runs
 HELD=""; if [ "$HELD_OUT" = 1 ]; then HELD="-heldout"; fi
 V2TAG=""; if [ "$V2" = 1 ]; then V2TAG="-v2"; fi
+if [ "$COMPUTE" = 1 ]; then V2TAG="$V2TAG-calc"; fi
 if [ "$GUARD" = 1 ]; then LABEL="${LABEL:-ab-$AGENT_MODEL-guard$TAG$V2TAG$HELD}"; else LABEL="${LABEL:-ab-$AGENT_MODEL$HELD}"; fi
 PY="$WORK/venv/bin/python"
 CONF="$WORK/configs"
@@ -100,6 +104,7 @@ drive() {  # the driver, with the key passed to Neuronium by name and τ²'s log
   [ "$V2" = 1 ] && extra+=(--handoff --checklist --confirm-writes --verify-after writes)
   [ "$HELD_OUT" = 1 ] && extra+=(--exclude-pilot)
   [ -n "${TASKS:-}" ] && extra+=(--tasks "$TASKS")
+  [ "$COMPUTE" = 1 ] && extra+=(--compute)
   cd "$REPO"
   NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY LITELLM_LOCAL_MODEL_COST_MAP=True \
     "$PY" -m benchmarks.tau2_agent --domain "$DOMAIN" --arm "$ARMS" --split "$SPLIT" --n "$N" \

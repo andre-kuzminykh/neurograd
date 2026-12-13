@@ -285,6 +285,21 @@ def main() -> int:
         report = json.loads((out / "tau2-retail-retail.summary.json").read_text())
         expect(report["arms"]["neuronium"].get("judge_cost") == round(r["judge_cost"], 4),
                "retail: the summary keeps the judge's dollars")
+        # --compute: Neuronium's calculator beside the domain's tools; its calls stay inside Neuronium
+        FakeOpenAI.FIRST = {"name": "calc", "arguments": json.dumps({"expression": "min(46.85, 46.66)"})}
+        FakeOpenAI.LOOPS.clear()
+        tau2_agent.main(["--arm", "neuronium", "--domain", "retail"] + common[2:] + ["--tasks", "2", "--budget", "1",
+                                                                                     "--compute", "--label", "calc"])
+        [c] = tau2_agent.read_rows(out / "tau2-retail-calc-neuronium.jsonl")
+        sim = json.loads((out / "tau2-retail-calc-neuronium" / "2.json").read_text())
+        sent = [t.get("name") for m in sim.get("messages") or [] for t in m.get("tool_calls") or []]
+        offered = [t["function"]["name"] for t in FakeOpenAI.LOOPS[0].get("tools") or []]
+        system = str(FakeOpenAI.LOOPS[0]["messages"][0].get("content"))
+        answered = [m for m in FakeOpenAI.LOOPS[1:] for m in m.get("messages") or [] if m.get("role") == "tool"]
+        expect("calc" in offered and "calculate" in offered and "with calc, not in your head" in system
+               and "calc" not in sent and not c.get("error") and any(m.get("content") == "46.66" for m in answered)
+               and json.loads((out / "tau2-retail-calc.summary.json").read_text()).get("compute") is True,
+               "--compute: calc is offered beside τ²'s tools, answers inside Neuronium, and τ² never sees it")
         try:  # the calls above were scripted: a real one needs LiteLLM to know the judge's provider
             provider = litellm.get_llm_provider(JUDGE)[1]
         except Exception as exc:  # noqa: BLE001 - LiteLLM's own error, reported

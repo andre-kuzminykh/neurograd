@@ -360,6 +360,23 @@ def test_with_confirm_writes_the_loop_names_the_tools_that_act_and_asks_for_a_ye
         assert "do not decline what the rules allow" in system
 
 
+def test_with_a_calculator_granted_the_loop_works_out_every_figure_with_it(make_engine) -> None:
+    """Regression (τ²-bench retail, task 36): asked for the cheapest option of each item to bring a total to $1131 at
+    most, the agent picked a $46.85 variant where one at $46.66 was in what it had read; the total came to $1131.04.
+    With ``calc`` among the run's tools the loop is told to compute every figure with it, and it computes the
+    lowest of several."""
+    from neuronium.tools.builtin import safe_eval_math
+    e, model = make_engine({"loop": "How can I help?", "verify": PASS}, NO_EXPLORE)
+    _tools(e, [])
+    e.run("The customer's latest message: what is the cheapest?", mode="loop", context=RULES,
+          harness={"_tools": ["lookup", "calc"]})
+    _run(e)
+    told, plain = [c.messages[0].content for c in model.calls if c.purpose == "loop"]
+    assert "Work out every figure you give the person or put in a call" in told and "with calc, not in your " in told
+    assert "Work out every figure" not in plain
+    assert safe_eval_math("min(46.85, 46.66, 50.1)") == 46.66 and "min, max" in e.tools.get("calc").description
+
+
 # -- the check after a turn, only where it acted -----------------------------------------------------------------
 def test_verify_after_writes_checks_a_turn_that_acted_and_skips_one_that_only_read(make_engine) -> None:
     sent: list[dict] = []

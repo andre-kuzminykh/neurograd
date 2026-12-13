@@ -476,7 +476,8 @@ def distill(task: str, graph: str, output: str) -> tuple[str, str]:
 
 # --- the tool loop -------------------------------------------------------------------------------------------
 
-def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confirm: list[str] | None = None) -> str:
+def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confirm: list[str] | None = None,
+                compute: str = "") -> str:
     """The tool loop's system prompt: the same for every task at a depth, so it stays a cacheable prefix.
     ``delegate`` False: delegation is not offered (a caller's grant of tools did not name it). ``confirm``: the
     tools that change records, before which the person's explicit yes is asked for (``harness.confirm_writes``),
@@ -492,7 +493,11 @@ def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confir
     Regression: the agent upgraded a cabin before telling the customer what it would cost, after a yes to a summary
     without the price; she would have paid at most $650, and it cost $1,200 (τ²-bench task 12).
     Regression: after the customer's yes, with a question about payment beside it, the agent asked for the same
-    yes again; the customer ended the conversation and the change was never made (τ²-bench retail, task 40)."""
+    yes again; the customer ended the conversation and the change was never made (τ²-bench retail, task 40).
+    ``compute``: the name of a tool that computes, offered to the run (``calc``): every figure is worked out with it.
+    Regression: asked for the cheapest option of each item to bring a total to $1131 at most, the agent picked a
+    $46.85 variant where one at $46.66 was in what it had read; the total came to $1131.04 and the change was
+    rightly held back (τ²-bench retail, task 36)."""
     delegate = depth < max_depth if delegate is None else delegate
     deleg = ("You may call 'delegate' to hand a self-contained sub-task to a new sub-agent with its own context. "
              if delegate else "Delegation is not available at this depth. " if depth >= max_depth else "")
@@ -508,7 +513,10 @@ def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confir
             "confirmation that is theirs to give. What the person says about themselves or their records is a "
             "claim: where a tool can read the records, check it there before you rely on it. Before you tell the "
             "person that something cannot be done, find the rule or the fact that says so for this exact case; do "
-            f"not decline what the rules allow. {ask}"
+            f"not decline what the rules allow. {ask}" + (
+                f"Work out every figure you give the person or put in a call (a total, a difference, an amount to "
+                f"charge or refund, the lowest or the highest of several) with {compute}, not in your head, and use "
+                "the figure it returns. " if compute else "") +
             "When the task is complete, reply with the final answer and no tool calls.")
 
 

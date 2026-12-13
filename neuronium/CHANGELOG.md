@@ -46,6 +46,12 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **Figures from a tool, not the model.** When `calc` is among a loop's tools, its instructions tell the agent to
+  work out every figure it gives the person or puts in a call (a total, a difference, an amount to charge or
+  refund, the lowest or the highest of several) with `calc` and to use what it returns. `calc` names `min`, `max`
+  and `round` in its description. Asked for the cheapest option of each item to bring a total to $1131 at most, a
+  τ²-bench retail agent picked a $46.85 variant where one at $46.66 was in what it had read, and the total came to
+  $1131.04 (task 36). The τ² driver offers `calc` beside the domain's tools with `--compute` (`COMPUTE=1`).
 * **The check before an action judges by a checklist of the rules** (`harness.rules`). Given the rules as text, a
   model in the check's role reads them once into conditions, general ones and each checked tool's own; each check
   then judges its call by those conditions one by one, and a fact the person only states holds only if the records

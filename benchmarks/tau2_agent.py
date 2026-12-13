@@ -375,6 +375,8 @@ def agent_class() -> type:
         def _run(self, text: str, context: str) -> None:
             try:
                 harness: dict[str, Any] = {"_tools": self.names, **self.harness}
+                if harness.pop("compute", False):  # Neuronium's own calculator beside the domain's tools
+                    harness["_tools"] = [*self.names, "calc"]
                 if self.guard:
                     harness["guard"] = self.guard
                 if harness.pop("checklist", False):  # the policy is the rules a checklist is made from, once
@@ -657,6 +659,8 @@ def main(argv: list[str] | None = None) -> int:
                     "from the policy (harness.rules), kept beside the label's results")
     ap.add_argument("--confirm-writes", action="store_true", help="Neuronium asks for the customer's yes, with every "
                     "detail and amount, before a call that changes the database (harness.confirm_writes)")
+    ap.add_argument("--compute", action="store_true", help="Neuronium's own calculator (calc: arithmetic, min, max, "
+                    "round) is offered beside the domain's tools, and the agent works out every figure with it")
     ap.add_argument("--verify-after", default="any", choices=["any", "tools", "writes"],
                     help="which turns Neuronium's check after a turn judges (harness.verify_after): every turn, one "
                     "with a tool call, or one with a call the check before actions covers (--guard; without it, "
@@ -703,7 +707,8 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("tau2_agent: a model Neuronium's config names did not answer, so no conversation "
                              "was run:\n  " + "\n  ".join(failed))
     commit = environment()["commit"]  # the code each conversation ran, kept with it: a pilot may span a fix
-    settings = {"confirm_writes": a.confirm_writes, "verify_after": a.verify_after}  # Neuronium's, for each turn
+    settings = {"confirm_writes": a.confirm_writes, "verify_after": a.verify_after,  # Neuronium's, for each turn
+                "compute": a.compute}
     if a.checklist:  # one checklist for every conversation of the label, made by the first check that needs it
         settings.update(checklist=True, checklist_dir=str(PILOT / f"{base}-checklists"))
     stop = ""
@@ -746,7 +751,7 @@ def main(argv: list[str] | None = None) -> int:
               "exclude_dev": a.exclude_dev, "exclude_pilot": a.exclude_pilot, "sim_seed": a.sim_seed,
               "trials": a.trials, "max_steps": a.max_steps, "max_errors": a.max_errors, "communicate": a.communicate,
               "guard": a.guard, "handoff": a.handoff, "checklist": a.checklist, "confirm_writes": a.confirm_writes,
-              "verify_after": a.verify_after,
+              "verify_after": a.verify_after, "compute": a.compute,
               "budget": a.budget, "stopped": stop or None,
               "user_simulator": public(user), "standard_agent": public(agent_llm) if agent_llm else None,
               "neuronium_model": {k: v for k, v in (config.get("model") or {}).items() if "key" not in k.lower()},

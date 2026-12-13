@@ -226,6 +226,9 @@ sequenceDiagram
     the tools a list names, and tell the agent to say, before calling one, every detail it will change, every
     amount, and the conditions the rules set for it as checked against what it read, and to call it only after the
     person's explicit yes; one yes to exactly that is enough, and it asks again only if the call changed. An integration whose hand-off to a person is checked but needs no yes passes a list.
+  * *Figures from a tool.* When `calc` is among the loop's tools, its instructions tell the agent to work out every
+    figure it gives the person or puts in a call (totals, differences, amounts, the lowest or highest of several)
+    with `calc`, and to use what it returns.
 * **Which turns the check of a result judges** (`harness.verify_after`, `any`). `tools`: only a run that called a
   tool, an agent or a skill; `writes`: only one that called something that acts (a tool the guard checks, or
   without a guard list, one whose risk is not `read`; an agent or a skill counts as acting). A run left alone emits

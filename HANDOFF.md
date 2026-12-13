@@ -119,18 +119,28 @@ Retail must work before any of it (section 6).
 1. Done 2026-12-13: tasks 36 and 42 again (label `…-v2-counts`): 0 of 2; the conversations never reached the case
    `prompts.COUNTS` fixes; all 4 holds right; both failures the agent's (36: the cheapest variant picked wrong,
    $1131.04 for $1130.85; 42: the change of items never tried). RESULTS.md, retail.
-2. **The honest retail measure** on the 19 test tasks none of whose conversations was read: 61, 62, 64, 65, 68,
-   70, 71, 74, 77, 79, 86, 90, 94, 97, 100, 101, 102, 108, 111 (retail's test split is 40; the other 21 were read).
-   Both arms, `TRIALS=4`, `JUDGE=gpt-5.4-mini V2=1`, label `ab-gpt-4.1-mini-guard-judge-gpt-5.4-mini-v2-unseen`,
-   container `tau2-retail-unseen`, `BUDGET=8` (152 conversations; about $0.044 each for Neuronium, less for τ²'s
-   agent: about $6). Report pass^k and cost per solved task for both. Note: `excluded()` in `tau2_agent.py` leaves
-   out only airline's read tasks; give retail's with `TASKS`.
-3. **Keep those 19 unread.** Read only their totals (pass^k, cost, checks and holds), never a conversation: they
-   are the test set every later version is measured on again. Find faults on τ²'s retail **train** split (74
-   tasks), which no measure uses. On the 18 read tasks most failures were the agent's own: no change tried, a held
-   call not followed by the right one, a cheapest variant chosen wrong, a figure not said. Plan items 1 and 2
-   (rules as code, numbers from a tool) aim at those.
-4. Then the approved plan of section 4, item by item, each measured on tasks it was not read from.
+2. **Fix before any paid measure** (the owner, 2026-12-13: "сначала чинить, потом мерить, чтобы деньги не
+   тратить"). On the 18 read tasks the 7 failures were: parts of a request dropped (5, 18, 33, 42: no change
+   tried, no other option offered after a held exchange, the address or items change never made), figures by eye
+   (36; 45 likely a figure not said) and a check that allowed what the rules forbid (12). Prior work agrees:
+   τ-bench (arXiv 2406.12045) found partial handling of compound requests among the main retail failures, and
+   Evo-Harness (arXiv 2608.15071) found "list every requested operation and check that each is covered" in all of
+   its improved retail runs. τ² keeps its own notes on broken retail tasks (`data/tau2/domains/retail/task_issues`:
+   4, 5, 7), and amazon-agi/tau2-bench-verified corrects tasks whose expected actions break the policy.
+   * Done: figures from a tool (`--compute`, `COMPUTE=1`, label `-calc`): `calc` beside τ²'s tools, the loop told
+     to work out every figure with it (task 36).
+   * Next: the dropped parts. Read the full conversations of 5, 18, 33 and 42 first (free: `tau2_show` without
+     `--brief`, label `ab-gpt-4.1-mini-guard-judge-gpt-5.4-mini-v2`, `--tasks 5,18,33,42`); then a domain-neutral
+     fix, likely a list of the person's requests kept across turns and checked before each final answer.
+3. **One run on the 18 read tasks with every fix** (`V2=1 COMPUTE=1 JUDGE=gpt-5.4-mini`, Neuronium arm, about
+   $0.8): it checks the repairs and that nothing broke; it measures nothing.
+4. **Then the honest retail measure, once,** on the 19 test tasks none of whose conversations was read: 61, 62,
+   64, 65, 68, 70, 71, 74, 77, 79, 86, 90, 94, 97, 100, 101, 102, 108, 111 (retail's test split is 40; the other 21
+   were read). Both arms, `TRIALS=4`, the settings of step 3, `BUDGET=8` (152 conversations, about $6). Report
+   pass^k and cost per solved task for both. `excluded()` in `tau2_agent.py` leaves out only airline's read tasks:
+   give retail's with `TASKS`. **Keep those 19 unread:** read only their totals, never a conversation; every later
+   version is measured on them again. Find faults on the read 21 or on τ²'s retail **train** split (74 tasks).
+5. Then the approved plan of section 4, item by item, each measured on tasks it was not read from.
 
 ## 7. How paid runs happen (the owner's VM)
 
