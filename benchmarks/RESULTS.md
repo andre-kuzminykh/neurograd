@@ -808,6 +808,16 @@ LiteLLM's price table.
     read from, so this checks the repair; it measures nothing. Newly passed: 5, 12, 18, 36, 42. Still failed: 33
     and 45. Lost: 38, which passed before. 31 checks before a write, 9 held back. $0.80 in all (agent $0.46,
     customer $0.32, τ²'s judge $0.02), the agent $0.031 per solved task (was $0.043).
+  * **The three failures, read whole, end the same way:** the agent asked for the yes, and the customer's "Yes"
+    ended the conversation (`###STOP###`) before the call. τ²'s guidelines for a customer in text tell it to stop
+    when its goal is satisfied; the rule "agreeing to an action is not the same as the action being completed" is
+    only in its guidelines for voice. Beside that: 33, the agent offered a change of items as a way to remove
+    items, which that tool does not do (it swaps an item for another variant); 38, the cancellation the customer
+    had asked for if no cheaper total was possible, with a cheapest T-shirt picked wrong again and a sum off by $1
+    (neither changed the answer); 45, the customer asked for the price difference and was never told it, and the
+    yes was asked for twice, the first time before the payment was settled. The request for a yes now says that
+    nothing has changed yet and that the change is made on the yes, and comes only after the person's questions
+    are answered; the loop says a tool does only what its description says.
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
 

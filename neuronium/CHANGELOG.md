@@ -211,6 +211,13 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **A request for a yes says that nothing has changed yet.** In each of three failed τ²-bench retail
+  conversations of one run (tasks 33, 38, 45), the customer's "Yes" ended the conversation before the call: it
+  took the change it had agreed to as made. With `confirm_writes`, the agent now says, when it asks, that nothing
+  has been changed yet and that it will make the change on the yes and then say it is done; it asks only once it
+  has answered each question the person asked, with every figure they asked for (task 45: a price difference asked
+  for and never given). The loop also says a tool does only what its description says (task 33: a swap of items
+  offered as a way to remove them).
 * **A promise is checked as a refusal is, and an exact request is the yes.** The loop told the agent to find the
   rule or fact before saying something cannot be done, but not before saying it can: a τ²-bench retail agent told a
   customer part of a pending purchase could be cancelled, which no rule allows and no tool does, and the

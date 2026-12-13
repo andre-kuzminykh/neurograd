@@ -507,7 +507,15 @@ def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confir
     instead of the change of address the customer wanted if it could not be done (τ²-bench retail, task 33).
     Regression: the customer chose one of the options the agent had listed, with the payment already agreed, and
     asked for the exchange; the agent asked for a yes once more, and the customer's "Yes" ended the conversation
-    before the change was made (τ²-bench retail, task 18)."""
+    before the change was made (τ²-bench retail, task 18).
+    Regression: the agent asked for the yes and the customer's "Yes" ended the conversation before the call, in
+    each of three failed retail conversations of one run (τ²-bench retail, tasks 33, 38 and 45): the customer took
+    the change it had agreed to as made. The request for the yes now says nothing has changed yet and that the
+    change is made on the yes and then reported.
+    Regression: the customer asked what the price difference of an exchange would be; the agent asked for the yes
+    without it (τ²-bench retail, task 45).
+    Regression: the agent said a change of a pending order's items could remove some of them, which the tool it
+    named does not do: it swaps an item for another variant (τ²-bench retail, task 33)."""
     delegate = depth < max_depth if delegate is None else delegate
     deleg = ("You may call 'delegate' to hand a self-contained sub-task to a new sub-agent with its own context. "
              if delegate else "Delegation is not available at this depth. " if depth >= max_depth else "")
@@ -516,8 +524,10 @@ def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confir
            "set for it, each checked against what you have read. Ask for their explicit yes, and call the tool "
            "only after that yes. One yes to exactly that is enough: then make the call, even if they also ask "
            "something else, and ask again only if what the call will do has changed. Ask for it once, when every "
-           "detail is known. When the person's own message asks for exactly the change you described, with the "
-           "details and amounts you stated, that is their yes: make the call. ") if confirm else ""
+           "detail is known and you have answered each question they asked, with every figure they asked for. "
+           "When you ask, say that nothing has been changed yet, and that you will make the change as soon as they "
+           "say yes and then tell them it is done. When the person's own message asks for exactly the change you "
+           "described, with the details and amounts you stated, that is their yes: make the call. ") if confirm else ""
     return (BASE + "\n\nYou work on the task by calling tools in a loop until it is done. Call several read-only "
             f"tools at once when they are independent, unless your instructions ask for one call at a time. {deleg}"
             "Before you ask the person for a fact, look for it in what you can read: the context, what earlier "
@@ -526,8 +536,8 @@ def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confir
             "claim: where a tool can read the records, check it there before you rely on it. Before you tell the "
             "person that something cannot be done, find the rule or the fact that says so for this exact case; do "
             "not decline what the rules allow. Before you tell them that something can be done, find the rule "
-            "that allows it and the tool that does it, for this exact case; do not offer what no rule allows or no "
-            f"tool can do. {ask}" + (
+            "that allows it and the tool that does it, for this exact case; a tool does only what its description "
+            f"says. Do not offer what no rule allows or no tool can do. {ask}" + (
                 f"Work out every figure you give the person or put in a call (a total, a difference, an amount to "
                 f"charge or refund, the lowest or the highest of several) with {compute}, not in your head, and use "
                 "the figure it returns. " if compute else "") +

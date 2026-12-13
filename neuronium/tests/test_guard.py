@@ -392,11 +392,31 @@ def test_the_loop_checks_a_promise_as_it_checks_a_refusal_and_takes_an_exact_req
     for system in (asked, plain):
         assert ("Before you tell them that something can be done, find the rule that allows it and the tool that "
                 "does it, for this exact case") in system
-    assert "Ask for it once, when every detail is known." in asked
+    assert "Ask for it once, when every detail is known" in asked
     assert "When the person's own message asks for exactly the change you described" in asked
     assert "Ask for it once" not in plain
     system, _ = prompts.guard("t", "a")
     assert "the person's own request for exactly this action, made after its details and amounts were stated" in system
+
+
+
+def test_the_request_for_a_yes_says_nothing_changed_yet_and_answers_the_person_first(make_engine) -> None:
+    """Regression (τ²-bench retail, tasks 33, 38 and 45): the agent asked for the yes, and the customer's "Yes" ended
+    the conversation before the call: the customer took the change it had agreed to as made. Regression (task 45):
+    the customer asked what an exchange's price difference would be, and the agent asked for the yes without it.
+    Regression (task 33): the agent said a tool could remove items from an order, which its description does not
+    say: it swaps an item for another variant."""
+    e, model = make_engine({"loop": "How can I help?", "verify": PASS}, NO_EXPLORE)
+    _tools(e, [])
+    _run(e, guard=["send_certificate"], confirm_writes=True)
+    _run(e)
+    asked, plain = [c.messages[0].content for c in model.calls if c.purpose == "loop"]
+    assert ("say that nothing has been changed yet, and that you will make the change as soon as they say yes and "
+            "then tell them it is done") in asked
+    assert "you have answered each question they asked, with every figure they asked for" in asked
+    assert "nothing has been changed yet" not in plain
+    for system in (asked, plain):
+        assert "a tool does only what its description says. Do not offer what no rule allows" in system
 
 
 # -- the check after a turn, only where it acted -----------------------------------------------------------------
