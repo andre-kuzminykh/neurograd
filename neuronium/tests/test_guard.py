@@ -419,6 +419,31 @@ def test_the_request_for_a_yes_says_nothing_changed_yet_and_answers_the_person_f
         assert "a tool does only what its description says. Do not offer what no rule allows" in system
 
 
+
+def test_the_check_judges_what_a_call_will_do_and_the_amount_the_person_was_told(make_engine) -> None:
+    """Regression (τ²-bench retail, task 33): the customer agreed to cancel two items of a pending order, and the
+    check allowed the cancellation of the whole order: its arguments named no items, but the tool cancels all of
+    it. Regression (task 45): the check allowed an exchange whose price difference the customer was never told."""
+    system, _ = prompts.guard("t", "a")
+    assert ("when what it will do, as the tool's description says, is more than or other than what the person "
+            "agreed to (all of something where they agreed to a part") in system
+    assert "with its details, including any amount it will charge or refund" in system
+
+
+def test_the_loop_leaves_a_choice_to_the_person_and_reports_what_a_call_did(make_engine) -> None:
+    """Regression (τ²-bench retail, task 45): asked for another kind of an item from the same line, the agent picked
+    one itself, an item already in the order, instead of letting the customer choose among the line's options.
+    Regression (task 33): the agent cancelled a whole order and told the customer only the two agreed items were,
+    though the tool's result showed the whole order cancelled."""
+    e, model = make_engine({"loop": "How can I help?", "verify": PASS}, NO_EXPLORE)
+    _tools(e, [])
+    _run(e, guard=["send_certificate"], confirm_writes=True)
+    _run(e)
+    for system in [c.messages[0].content for c in model.calls if c.purpose == "loop"]:
+        assert "fits more than one option, read the options and let them choose; do not choose for them" in system
+        assert "tell the person what its result shows, not what you meant it to do" in system
+
+
 # -- the check after a turn, only where it acted -----------------------------------------------------------------
 def test_verify_after_writes_checks_a_turn_that_acted_and_skips_one_that_only_read(make_engine) -> None:
     sent: list[dict] = []

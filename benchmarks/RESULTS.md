@@ -818,6 +818,20 @@ LiteLLM's price table.
     yes was asked for twice, the first time before the payment was settled. The request for a yes now says that
     nothing has changed yet and that the change is made on the yes, and comes only after the person's questions
     are answered; the loop says a tool does only what its description says.
+  * **33, 38 and 45 again with that fix, twice each: 3 of 6** (label `…-v2-calc-yes`, commit 18eedab, $0.32), each
+    solved once and failed once (pass^2 = 0). 33 passed for the first time. The three failures, read whole: 38 did
+    everything the task asks and cancelled with the reason the customer gave, "ordered by mistake", where the task
+    expects "no longer needed" and its customer's script names no reason. 33: the agent said again that part of a
+    pending order could be cancelled; the check rightly held a change of items with no new items, then allowed the
+    cancellation of the whole order, whose arguments name no items, though the customer had agreed to two; the
+    agent told the customer the two items were cancelled; the change of address was asked for, and the customer's
+    yes ended the conversation. 45: the agent picked the new item itself, the other vacuum already in the order,
+    instead of letting the customer choose among the line's options (its script chooses only among several), never
+    said the difference, and the check allowed the exchange. Fixed in the check (what a call will do, by its tool's
+    description, against what was agreed; the amount part of a confirmation) and the loop (a choice left to the
+    person; the result reported as it is). The agent's model again skipped rules it was given (the promise in 33,
+    "nothing has changed yet" in two requests for a yes, the amount in 45): the check, on a stronger model and at
+    the moment of the call, is where a rule holds.
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
 

@@ -211,6 +211,14 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **The check judges what a call will do, and the amount the person was told.** A customer agreed to cancel two
+  items of a pending order, and the check before the action allowed the cancellation of the whole order: its
+  arguments named no items, but the tool cancels all of it (τ²-bench retail, task 33). The check now holds back a
+  call that will do more than or other than what the person agreed to, as its tool's description says, and counts
+  a confirmation only with the call's details, including any amount it will charge or refund (task 45: an exchange
+  allowed whose price difference was never said). In the loop, a request that fits more than one option is the
+  person's to choose (task 45: the agent picked an item itself), and after a call that changes something the agent
+  says what its result shows (task 33: a whole order cancelled, reported as two items).
 * **A request for a yes says that nothing has changed yet.** In each of three failed τ²-bench retail
   conversations of one run (tasks 33, 38, 45), the customer's "Yes" ended the conversation before the call: it
   took the change it had agreed to as made. With `confirm_writes`, the agent now says, when it asks, that nothing

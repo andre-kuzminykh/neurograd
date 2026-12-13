@@ -208,6 +208,9 @@ sequenceDiagram
   The check, and the reader that makes its checklist, count only calls that worked: a call that failed changed
   nothing and counts toward no limit; a limit on how often actions may run counts each action it names on its
   own, unless the rules count them together in so many words (`prompts.COUNTS`).
+  The check judges what a call will do, as its tool's description says, not its arguments alone: a call that does
+  more than or other than what the person agreed to (all of something where they agreed to a part) is held back,
+  and a confirmation counts only with the call's details, including any amount it will charge or refund.
   Offline it never runs: there is no model to judge, and the permissions alone decide. In plan mode the check sees what the plan holds so far (its inputs and its earlier steps' results), not
   the steps' arguments.
   * *The rules as a checklist* (`harness.rules`). Given the rules as text, a model in the check's role reads them
@@ -229,7 +232,9 @@ sequenceDiagram
     once, when every detail is known; a message of the person's that asks for exactly the change it described, with
     the details and amounts it stated, is that yes, and the check before the action reads it so. It asks only once
     it has answered each of the person's questions, with the figures asked for, and says that nothing has changed
-    yet and that it will make the change on the yes and then say it is done. An integration whose hand-off to a person is checked but needs no yes passes a list.
+    yet and that it will make the change on the yes and then say it is done. Where a request fits more than one
+    option, the agent lets the person choose; after a call that changes something, it tells them what the result
+    shows, not what it meant to do. An integration whose hand-off to a person is checked but needs no yes passes a list.
   * *Figures from a tool.* When `calc` is among the loop's tools, its instructions tell the agent to work out every
     figure it gives the person or puts in a call (totals, differences, amounts, the lowest or highest of several)
     with `calc`, and to use what it returns.

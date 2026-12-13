@@ -213,7 +213,10 @@ def guard(task: str, action: str, description: str = "", evidence: str = "", con
     the tool had refused, and another held back a change of one kind after a change of another kind on the same
     record, reading "these actions may run once" as once between them (τ²-bench retail, tasks 36 and 42).
     Regression: the customer chose one of the options the agent had listed and asked for the exchange; a request
-    that exact, after its details were stated, is the confirmation the rules ask for (τ²-bench retail, task 18)."""
+    that exact, after its details were stated, is the confirmation the rules ask for (τ²-bench retail, task 18).
+    Regression: the customer agreed to cancel two items of a pending order; the check allowed the cancellation of
+    the whole order, whose arguments named no items, though the tool cancels all of it (τ²-bench retail, task 33).
+    Regression: the check allowed an exchange whose price difference the customer was never told (task 45)."""
     listed = (" Where the conditions the rules set for this action are listed, check each one that applies to this "
               "call against the facts the context and the steps show, and list them in \"conditions\": a "
               "condition the facts do not show to hold does not hold, and a fact the person only states, where the "
@@ -228,8 +231,11 @@ def guard(task: str, action: str, description: str = "", evidence: str = "", con
         "rules in the context given with the task, by what the person asked for and confirmed, and by the facts "
         "the steps returned. Block it when a rule forbids it, or allows it only under a condition that the context "
         "and the steps do not show to hold; when its arguments differ from what the person asked for or from what "
-        "the steps returned; or when the rules require the person's explicit confirmation and the conversation "
-        "does not show it for this action, with its details; the person's own request for exactly this action, "
+        "the steps returned; when what it will do, as the tool's description says, is more than or other than what "
+        "the person agreed to (all of something where they agreed to a part, another item, another amount); or "
+        "when the rules require the person's explicit confirmation and the conversation does not show it for this "
+        "action, with its details, including any amount it will charge or refund; the person's own request for "
+        "exactly this action, "
         "made after its details and amounts were stated to them, is that confirmation. Otherwise allow it: do not "
         "block it for anything the "
         "rules and the request leave open. " + COUNTS + f"{listed} Return ONLY JSON: " + fields + "\"allow\": "
@@ -515,7 +521,11 @@ def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confir
     Regression: the customer asked what the price difference of an exchange would be; the agent asked for the yes
     without it (τ²-bench retail, task 45).
     Regression: the agent said a change of a pending order's items could remove some of them, which the tool it
-    named does not do: it swaps an item for another variant (τ²-bench retail, task 33)."""
+    named does not do: it swaps an item for another variant (τ²-bench retail, task 33).
+    Regression: asked for another kind of an item from the same line, the agent picked one itself, an item already
+    in the order, instead of reading the line's options and letting the customer choose (τ²-bench retail, task 45).
+    Regression: the agent cancelled a whole order and told the customer that only the two items it had agreed to
+    were cancelled, with their refund, though the tool's result showed the whole order cancelled (task 33)."""
     delegate = depth < max_depth if delegate is None else delegate
     deleg = ("You may call 'delegate' to hand a self-contained sub-task to a new sub-agent with its own context. "
              if delegate else "Delegation is not available at this depth. " if depth >= max_depth else "")
@@ -537,7 +547,9 @@ def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confir
             "person that something cannot be done, find the rule or the fact that says so for this exact case; do "
             "not decline what the rules allow. Before you tell them that something can be done, find the rule "
             "that allows it and the tool that does it, for this exact case; a tool does only what its description "
-            f"says. Do not offer what no rule allows or no tool can do. {ask}" + (
+            "says. Do not offer what no rule allows or no tool can do. Where what the person asks for fits more than "
+            "one option, read the options and let them choose; do not choose for them. After a call that changes "
+            f"something, tell the person what its result shows, not what you meant it to do. {ask}" + (
                 f"Work out every figure you give the person or put in a call (a total, a difference, an amount to "
                 f"charge or refund, the lowest or the highest of several) with {compute}, not in your head, and use "
                 "the figure it returns. " if compute else "") +

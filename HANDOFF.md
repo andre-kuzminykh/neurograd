@@ -140,8 +140,13 @@ Retail must work before any of it (section 6).
    **Done: 15 of 18** (commit 0233512, $0.80; was 11, τ²'s agent 12). Newly passed 5, 12, 18, 36, 42; still failed
    33, 45; lost 38. Read whole (RESULTS.md): in all three the customer's "Yes" ended the conversation before the
    call. Fixed in the loop's request for a yes (says nothing has changed yet; asked after the person's questions are
-   answered) and its reading of tools (a tool does only what its description says). Next: a small check of that,
-   33, 38 and 45 twice each (`TRIALS=2`, new label, about $0.2), then step 4.
+   answered) and its reading of tools (a tool does only what its description says). Checked on 33, 38 and 45
+   twice each (label `…-v2-calc-yes`, 18eedab): 3 of 6. The failures, read: 38 a reason the task does not give
+   the customer; 33 the check allowed a whole order cancelled where two items were agreed; 45 the agent chose the
+   item itself and never said the difference. Fixed in the check (a call's effect against what was agreed; the
+   amount part of a confirmation) and the loop (a choice left to the person; the result reported as it is).
+   Next: the 18 read tasks once more with every fix (`…-v2-calc-fix2`, about $0.8), to see nothing broke; then
+   step 4. Stop fixing from the read tasks after that: what is left there is noise or the agent model's limits.
 4. **Then the honest retail measure, once,** on the 19 test tasks none of whose conversations was read: 61, 62,
    64, 65, 68, 70, 71, 74, 77, 79, 86, 90, 94, 97, 100, 101, 102, 108, 111 (retail's test split is 40; the other 21
    were read). Both arms, `TRIALS=4`, the settings of step 3, `BUDGET=8` (152 conversations, about $6). Report
