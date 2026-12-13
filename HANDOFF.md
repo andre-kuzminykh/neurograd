@@ -7,7 +7,7 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
 
 * **Repository:** `andre-kuzminykh/neurograd` (public). Default branch `main`.
 * **Branch:** `claude/cool-feynman-5v6tc7`. Commit and push only there. PRs #1 to #6 from this branch are merged into
-  `main`. Eleven commits since #6 are on the branch and in no PR (and this file's own):
+  `main`. Twelve commits since #6 are on the branch and in no PR (and this file's own):
 
   | Commit | What |
   |---|---|
@@ -18,6 +18,7 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
   | a211d39 | a check whose model call fails holds the call back with its cause; `tool.error` events; one yes is enough |
   | 9e2427f | the τ² driver asks every configured model once before the first conversation (`preflight`) |
   | 8c395eb | a run that stops with a message (the preflight's) prints it on standard output too: `docker logs` shows it |
+  | 62fd588 | the cause of the retail failures (GPT-5 mini withdrawn, 404); `JUDGE=gpt-5.4-mini` in the docs |
 
   No PR is open. Do not open one, and never merge, unless the owner asks.
 * **A cloud session that starts in another of the owner's repositories** (a different project, with its own
