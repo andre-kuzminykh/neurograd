@@ -92,41 +92,31 @@ Retail must work before any of it (section 6).
 * **Retail, 18 test tasks, second-round settings (`V2=1`):** Neuronium 1 of 18, τ²'s agent 12 of 18 (14 of 21
   with the label's later tasks).
 * **Retail, the same 18, first-round settings (no `V2`):** Neuronium 1 of 18 again.
-* **In those 36 retail conversations not one check before a write finished** (0 `guard` events). In the second
-  round the checklist's model was asked 3 to 6 times a conversation and no checklist file was ever written. The
-  check's own model call (GPT-5 mini, `roles.guard`) failed every time, the agent got a bare `ERROR`, made no change
-  and told customers it had a technical issue. **Those two runs measure a broken check, not the harness.** The runs
-  kept no cause. The likeliest one: the key used now comes from a different place than the one the airline runs
-  used, and may not have access to GPT-5 mini. Unproven.
-  What the code says (read 2026-12-12, nothing paid): the failure was an exception other than `ValueError` (an
-  unreadable or cut-off answer would have left a `guard` event), most likely `ModelError`, an HTTP answer that was
-  not 2xx; the request's parameters for the check are the same as in the airline runs that worked (no engine or
-  config change between them); the customer (GPT-5.2) and τ²'s judge (GPT-5.4 mini) answered on the same key
-  through LiteLLM, so a project that allows only some models is likelier than a key with no GPT-5 access. The
-  cause of the old runs cannot be recovered: each conversation's engine database lives in a temporary folder.
+* **In those 36 retail conversations not one check before a write finished** (0 `guard` events): the check's
+  model call failed every time, the agent got a bare `ERROR`, made no change and told customers it had a technical
+  issue.
+* **The cause, found 2026-12-13: OpenAI withdrew GPT-5 mini.** A third run of the same 18 tasks (label
+  `ab-gpt-4.1-mini-guard-judge-gpt-5-mini-v2-fix`, commit a211d39) kept it in its rows: every call to `gpt-5-mini`
+  was answered 404, "The model `gpt-5-mini` has been deprecated" (`model_not_found`). 28 checks, all held back;
+  1 of 18 passed. **The three retail runs measure a check whose model was gone, not the harness.** The airline
+  pilots ran before the withdrawal; their results with the check on GPT-5 mini cannot be repeated on it.
+  The replacement: GPT-5.4 mini (`JUDGE=gpt-5.4-mini`). τ² already judges retail with it on the same key, LiteLLM's
+  table prices it (input $0.75, cached $0.075, output $4.50 per million tokens: three times GPT-5 mini), and it
+  reasons (`reasoning_effort` low, as `tau2_ab.sh` sends). The preflight (9e2427f) now stops a run on a withdrawn
+  model before the first conversation, with OpenAI's words, in `docker logs` too (8c395eb).
 * Two real behaviour faults were read from retail conversations and fixed in a211d39: a second request for the same
   yes made the customer leave (task 40); the agent skipped authentication once (task 17, not fixed by itself).
 
 ## 6. Open right now, in this order
 
-1. **The diagnostic run.** The owner started a 3-task run on their VM: container `tau2-retail-v2fix`, label
-   `ab-gpt-4.1-mini-guard-judge-gpt-5-mini-v2-fix`, `TASKS=5,17,40`, `V2=1 GUARD=1 JUDGE=gpt-5-mini`, budget
-   $0.5, on commit 9e2427f. A second start of the same command said the name is in use, so a container of that
-   name exists. Which run it is, is not certain: an earlier message proposed the same name and label for all 18
-   tasks on a211d39 (no preflight, but rows keep `errors`). Either way its cause is readable. **Where:** before
-   8c395eb the driver's standard error, the preflight's words included, went only to `~/tau2-ab/logs/pilot.log`
-   on the VM (`tau2_ab.sh` appends it there), so `docker logs` of that container may show nothing. Ask for
-   `docker ps -a --filter name=tau2-retail-v2fix`, `docker logs --tail 30 tau2-retail-v2fix`,
-   `tail -40 ~/tau2-ab/logs/pilot.log` and the `tau2_show --brief` of the label. It ends one of two ways:
-   * **The preflight stopped it** ("a model Neuronium's config names did not answer", with OpenAI's words): no
-     money spent. Either the owner enables GPT-5 mini in the key's OpenAI project, or the check runs on the agent's
-     model (drop `JUDGE`; the label loses `-judge-gpt-5-mini`).
-   * **It ran:** read `failed call …` and `error:` lines in `tau2_show --brief` (rows keep `errors`; a held check
-     keeps `error`). Fix the cause with a regression test that names the task.
-2. **All 18 tasks with the fix**, new label, Neuronium arm only; compare with τ²'s agent's 12 of 18. These tasks'
-   conversations were read, so this checks the repair; it measures nothing.
+1. **All 18 tasks with the check on GPT-5.4 mini**, label `ab-gpt-4.1-mini-guard-judge-gpt-5.4-mini-v2`,
+   Neuronium arm only, `V2=1`; compare with τ²'s agent's 12 of 18 (label `…-v2`, same τ² commit). These tasks'
+   conversations were read, so this checks the repair; it measures nothing. Read every held-back check in
+   `tau2_show --brief`: a check that now runs may still hold back calls the task expects.
+2. If the check holds back what the tasks expect, fix that (on these 18, with a regression test naming the task)
+   before any measure.
 3. **An honest retail measure** on test tasks none of whose conversations was read: retail's test split has 40;
-   the 21 of label `…-v2` were all seen in `--brief` form (5, 9, 12, 17, 18, 26, 27, 32, 33, 36, 38, 39, 40, 42,
+   the 21 of label `…-v2` (and the 18 of `…-v2-fix`, the same tasks) were all seen in `--brief` form (5, 9, 12, 17, 18, 26, 27, 32, 33, 36, 38, 39, 40, 42,
    45, 49, 51, 53, 56, 60 and one more: list them from that label's rows). Both arms, `TRIALS=4`. Note:
    `excluded()` in `tau2_agent.py` leaves out only airline's read tasks; give retail's with `TASKS`.
 4. Then the approved plan of section 4, item by item, each measured on tasks it was not read from.

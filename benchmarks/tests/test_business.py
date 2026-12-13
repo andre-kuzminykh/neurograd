@@ -226,6 +226,13 @@ def test_tau2_preflight_asks_each_model_once_and_says_which_did_not_answer(tmp_p
     [said] = tau2_agent.preflight({"model": TEST_MODEL}, tmp_path / "b", model=ScriptedModel({"preflight": refused}))
     assert said.startswith("worker (") and "ModelError: api.openai.com answered 404" in said
 
+    def withdrawn(_request):  # OpenAI's own answer in the retail run (label …-v2-fix), every check of 18 conversations
+        raise ModelError('api.openai.com answered 404: { "error": { "message": "The model `gpt-5-mini` has been '
+                         'deprecated, learn more here: https://platform.openai.com/docs/deprecations", "type": '
+                         '"invalid_request_error", "param": null, "code": "model_not_found" } }')
+    [said] = tau2_agent.preflight({"model": TEST_MODEL}, tmp_path / "c", model=ScriptedModel({"preflight": withdrawn}))
+    assert "The model `gpt-5-mini` has been deprecated" in said and "model_not_found" in said
+
 
 def test_tau2_a_stopped_run_says_why_where_the_runbook_shows_it(tmp_path: Path) -> None:
     """Regression (retail diagnostic run): ``tau2_ab.sh`` appends the driver's standard error to τ²'s log, so the

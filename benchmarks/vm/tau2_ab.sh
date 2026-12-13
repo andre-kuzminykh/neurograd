@@ -18,8 +18,9 @@
 # replay: each write call in this machine's pilots (REPLAY_PILOTS, default all) and in τ²'s published runs of the same
 # model is checked again by each of VARIANTS, scored against the task's expected actions; no conversation is rerun.
 # VARIANTS other than the default add their names to the replay's labels, so one run does not overwrite another's.
-# JUDGE=gpt-5-mini: the check before writes runs on that model (roles.guard, reasoning effort JUDGE_EFFORT, low; empty
-# for a model without reasoning), the agent and its other checks stay on AGENT_MODEL; labels get -judge-<model>.
+# JUDGE=gpt-5.4-mini: the check before writes runs on that model (roles.guard, reasoning effort JUDGE_EFFORT, low;
+# empty for a model without reasoning), the agent and its other checks stay on AGENT_MODEL; labels get -judge-<model>.
+# OpenAI has withdrawn gpt-5-mini, which the airline pilots' check ran on: it answers 404, and the preflight stops.
 # V2=1: the second round, on top of GUARD=1: the check judges by a checklist made once from the policy, also checks a
 # hand-off to a human, the agent asks the customer's yes with every detail and amount before a change, and a reply is
 # checked again only after a turn that acted (label -v2). CHECKLIST=1: the replay's check uses that checklist too.

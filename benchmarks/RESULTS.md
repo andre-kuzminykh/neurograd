@@ -763,6 +763,13 @@ LiteLLM's price table.
     finished their checks. The runs kept no cause. The driver now asks each model Neuronium's config names one
     short question before the first conversation (`preflight`), and stops with the provider's words if one does
     not answer; the rows keep every failed call. The two retail runs measure a broken check, not the harness.
+  * **The cause: OpenAI withdrew GPT-5 mini.** A third run of the same 18 tasks (label `…-v2-fix`, commit a211d39,
+    whose rows keep failed calls) recorded it: every call to `gpt-5-mini` was answered 404, "The model `gpt-5-mini`
+    has been deprecated" (`model_not_found`). All 28 checks before a write could not run and held their call back,
+    and 1 of 18 passed again. The airline pilots ran before the withdrawal. So the three retail runs measure a
+    check whose model was gone, and the airline results with the check on GPT-5 mini cannot be repeated on it. The
+    next runs put the check on GPT-5.4 mini (`JUDGE=gpt-5.4-mini`, the model τ² judges retail's assertions with, on
+    the same key), at three times GPT-5 mini's list price.
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
 
