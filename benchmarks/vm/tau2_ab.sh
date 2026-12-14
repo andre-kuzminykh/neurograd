@@ -6,6 +6,7 @@
 #   benchmarks/vm/tau2_ab.sh check     the driver on τ² itself with scripted models, no network          (free)
 #   benchmarks/vm/tau2_ab.sh smoke     the pilot's first task, both arms                                 (cents)
 #   benchmarks/vm/tau2_ab.sh pilot     the other tasks; stops before a task that could pass $BUDGET      (≤ $BUDGET)
+#   benchmarks/vm/tau2_ab.sh rules     RULES_CODE=1: the policy's tests, written from the train split and pruned (cents)
 #   benchmarks/vm/tau2_ab.sh report    both arms' summaries and the paired comparison
 #   benchmarks/vm/tau2_ab.sh replay    the check before writes, put again to recorded writes          (≤ 3 × $REPLAY_BUDGET)
 #
@@ -207,6 +208,12 @@ case "${1:-}" in
     need_setup; need_key; configs; rules
     drive pilot
     report
+    ;;
+  rules)
+    if [ "$RULES_CODE" != 1 ]; then echo "set RULES_CODE=1 (with V2=1), as the pilot that will read the tests" >&2; exit 1; fi
+    need_setup; need_key; configs; rules
+    echo "the tests: $REPO/benchmarks/results/pilot/tau2-$DOMAIN-$LABEL-checklists; the report beside them" \
+      "(…-rules-check.json); τ²'s log: $LOGS/rules.log"
     ;;
   report)
     need_setup

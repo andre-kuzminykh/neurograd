@@ -126,11 +126,12 @@ def check(domain: str, split: str, tests: dict[str, list[dict[str, Any]]], reads
             "false_holds": false}
 
 
-def write(domain: str, split: str, config: dict[str, Any], folder: Path, handoff: bool) -> dict[str, int]:
+def write(domain: str, split: str, config: dict[str, Any], folder: Path, handoff: bool
+          ) -> tuple[dict[str, int], list[str]]:
     """The policy's checklist and each checked tool's tests, made by Neuronium as a conversation's first check
     would make them (the same tools, guard list, rules, models and folder: the same keys), from the records of the
     first task of ``split`` that calls the tool, played up to that call; a tool no task calls gets the records of
-    the task with the most. Returns the tests written, by tool."""
+    the task with the most. Returns the tests written, by tool, and why any could not be (the model's words)."""
     from neuronium import Engine
     from neuronium.tools.base import Tool
     from neuronium.util import canonical_json
@@ -148,6 +149,7 @@ def write(domain: str, split: str, config: dict[str, Any], folder: Path, handoff
             if len(records) > len(most):
                 most = records
     written: dict[str, int] = {}
+    errors: list[str] = []
     with tempfile.TemporaryDirectory(prefix="tau2-rules-") as home:
         engine = Engine(Path(home), config=config, env=engine_env())
         try:
@@ -170,11 +172,15 @@ def write(domain: str, split: str, config: dict[str, Any], folder: Path, handoff
                         f"{name} (no task of this split calls it)"
                     tests = engine.agent.rule_tests(name, action, key, conditions, ctx) if conditions else None
                     written[name] = sum(1 for t in tests or [] if t.get("test"))
+                    for ev in engine.events.of_run(ctx.run_id, ("guard.checklist", "guard.code")):
+                        why = ev["data"].get("error")
+                        if why and f"{name}: {why}" not in errors:
+                            errors.append(f"{ev['data'].get('tool') or 'checklist'}: {why}")
                 finally:
                     engine.close_run(ctx, "ok")
         finally:
             engine.close()
-    return written
+    return written, sorted(set(errors))
 
 
 def prune(folder: Path, false: list[dict[str, Any]]) -> int:
@@ -213,8 +219,11 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     folder = tau2_agent.PILOT / f"{base}-checklists"
     report: dict[str, Any] = {"domain": a.domain, "label": a.label, "split": a.split, "reads": a.reads}
     if a.write:
-        report["written"] = write(a.domain, a.split, tau2_agent.load_config(a.config), folder, a.handoff)
+        report["written"], report["errors"] = write(a.domain, a.split, tau2_agent.load_config(a.config), folder,
+                                                    a.handoff)
         print(f"tests written, by tool: {report['written']}", flush=True)
+        for e in report["errors"][:5]:
+            print(f"  could not write: {e}", flush=True)
     tests = kept_tests(folder)
     if not tests:
         raise SystemExit(f"tau2_rules_check: no tests in {folder}: write them with --write, or run --rules-code")
