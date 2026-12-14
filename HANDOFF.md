@@ -145,8 +145,11 @@ Retail must work before any of it (section 6).
    the customer; 33 the check allowed a whole order cancelled where two items were agreed; 45 the agent chose the
    item itself and never said the difference. Fixed in the check (a call's effect against what was agreed; the
    amount part of a confirmation) and the loop (a choice left to the person; the result reported as it is).
-   Next: the 18 read tasks once more with every fix (`…-v2-calc-fix2`, about $0.8), to see nothing broke; then
-   step 4. Stop fixing from the read tasks after that: what is left there is noise or the agent model's limits.
+   Then all 18 with every fix (`…-v2-calc-fix2`, 483654b): 8 of 18. Read from calls and checks only: 12 of 13
+   holds right, the failures the agent's (RESULTS.md). One run of 18 tasks cannot tell versions apart (11, 15 and
+   8 on the same tasks this round, a 63% mean). Stop fixing from the read tasks: what is left is noise or the
+   agent model's limits (wrong item, order of changes, names it was not given), which plan item 3 (a stronger
+   model for writes) is for. Next is step 4 on 483654b.
 4. **Then the honest retail measure, once,** on the 19 test tasks none of whose conversations was read: 61, 62,
    64, 65, 68, 70, 71, 74, 77, 79, 86, 90, 94, 97, 100, 101, 102, 108, 111 (retail's test split is 40; the other 21
    were read). Both arms, `TRIALS=4`, the settings of step 3, `BUDGET=8` (152 conversations, about $6). Report

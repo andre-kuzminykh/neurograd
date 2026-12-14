@@ -832,6 +832,19 @@ LiteLLM's price table.
     person; the result reported as it is). The agent's model again skipped rules it was given (the promise in 33,
     "nothing has changed yet" in two requests for a yes, the amount in 45): the check, on a stronger model and at
     the moment of the call, is where a rule holds.
+  * **All 18 again with every fix: 8 of 18** (label `…-v2-calc-fix2`, commit 483654b, $0.80), after 15 of 18 two
+    commits earlier. Read from each task's calls and checks (no conversation read): of the 13 holds, 12 were right
+    (an exchange to the same item, a change of a delivered order's items, an exchange after a return had changed
+    the order's status, a change of address after a change of items had, a cancellation of a whole order where
+    part was asked, writes before a yes or before authentication), and one is doubtful (42: a change of an
+    order's address held as not the one asked for, allowed later). The failures are the agent's: no change tried
+    (5, 49), a refund to a card where the task expects a hand-off (12), an exchange to the same item (18), a return
+    made first, which made the exchange asked for impossible (27), an extra return (32), a change of five items
+    where three were asked (36), the reason again (38), authentication tried with names the customer did not give
+    (39), a change of items made first, which made a change of address impossible (42). **One run of these 18
+    tasks cannot tell two versions apart:** with a true pass rate of 65%, 15 or more passes come one run in 13 and
+    8 or fewer one in 17; the three runs of this round (11, 15, 8) average 63%, and 33, 38 and 45 run twice each
+    passed once each. A version is told from another only with several trials per task (`TRIALS`).
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
 
