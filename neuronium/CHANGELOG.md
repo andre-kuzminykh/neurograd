@@ -57,6 +57,13 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **A stronger model for the turns that change something** (`harness.write_model`, off, with a `writer` entry in
+  `roles`). A loop turn whose calls include one that acts is asked again of the writer's model, with the same
+  messages and tools, and its answer is the turn; the turns that only read or talk stay on the cheaper model, and
+  the check before the action judges the writer's calls. A writer that cannot be reached leaves the first answer
+  (`loop.escalated`, `error`). In one τ²-bench retail run, most failures were the agent model's own mistakes in
+  the turn that changed records: an exchange to the item it replaced, five items changed where three were asked,
+  a return or an item change made first that then barred the exchange or the address change asked for.
 * **Figures from a tool, not the model.** When `calc` is among a loop's tools, its instructions tell the agent to
   work out every figure it gives the person or puts in a call (a total, a difference, an amount to charge or
   refund, the lowest or the highest of several) with `calc` and to use what it returns. `calc` names `min`, `max`

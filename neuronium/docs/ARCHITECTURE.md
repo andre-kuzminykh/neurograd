@@ -238,6 +238,14 @@ sequenceDiagram
   * *Figures from a tool.* When `calc` is among the loop's tools, its instructions tell the agent to work out every
     figure it gives the person or puts in a call (totals, differences, amounts, the lowest or highest of several)
     with `calc`, and to use what it returns.
+* **A stronger model for the turns that change something** (`harness.write_model`, off). With a `writer` entry in
+  `roles` (see [Models and roles](#models-and-roles)), a loop turn whose calls include one that acts (a tool the
+  guard checks, or without a guard list, one whose risk is not `read`) is asked again, with the same messages and
+  tools, of the writer's model, and its answer is the turn: its calls run, or its words end the loop (an answer it
+  cut off goes on on its model). The turns that only read or talk stay on the loop's model. The check before the
+  action judges the writer's calls like any other. A `loop.escalated` event names the acting tools of the first
+  answer and the writer's calls (`tools`, `calls`); a writer whose call fails leaves the first answer, which the
+  check still judges, and the event keeps the cause (`error`). Without a `writer` entry the setting does nothing.
 * **Which turns the check of a result judges** (`harness.verify_after`, `any`). `tools`: only a run that called a
   tool, an agent or a skill; `writes`: only one that called something that acts (a tool the guard checks, or
   without a guard list, one whose risk is not `read`; an agent or a skill counts as acting). A run left alone emits
@@ -976,7 +984,9 @@ learner are the yardstick: no plug-in adapts their requests. The fast path's `di
 starts from the `model` section and overrides what it sets; a role on another provider inherits nothing, since
 one provider's endpoint, key variable or parameters would be wrong for the other. An entry named after a purpose
 (`guard`, `verify`, …) serves that purpose alone, in place of its role's entry, and is built the same way: the check
-before an action can run on a reasoning model while the rest of the critic's work stays where it is.
+before an action can run on a reasoning model while the rest of the critic's work stays where it is. A `writer`
+entry is the model `harness.write_model` asks again for a loop turn that changes something (`writer` is a purpose
+of its own, not in the table above: its calls are made in the `writer` role).
 
 | Key | Sets |
 |---|---|
@@ -1183,7 +1193,7 @@ with `ok: false`.
 | `model` | `provider` (`offline`), `name`, `base_url`, `api_key_env`, `timeout` (120), `retries` (3), `json_mode` (true), `max_tokens` (2048), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
 | `roles` | `{role: {…}}`: any key of `model`, per role; a role on another provider inherits nothing (see [Models and roles](#models-and-roles)) |
 | `embeddings` | `provider` (`hashing`), `dim` (1024), `name`, `base_url`, `api_key_env`, `min_similarity` (0.2 for hashing, 0 for models) |
-| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
+| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
 | `ingest` | `extract` (`auto`), `chunk_chars` (1200), `overlap` (150), `max_llm_chunks` (200), `max_file_bytes` (5 MB) |
 | `memory` | `episodes` (true), `rag_types` (`chunk`, `note`), `links` (true), `link_seeds` (5) |
 | `trace` | `full` (true), `max_chars` (20000) |

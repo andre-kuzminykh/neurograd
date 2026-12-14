@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 AGENT, CUSTOMER = "gpt-4.1-mini", "gpt-5.2"
+WRITER = "gpt-4.1"  # --write-model: the model asked again for a turn that changes the database
 DATED = {AGENT: "gpt-4.1-mini-2025-04-14", CUSTOMER: "gpt-5.2-2025-12-11"}  # as the provider answers
 LOOKUP = {"name": "get_user_details", "arguments": json.dumps({"user_id": "mia_li_3668"})}
 CERTIFICATE = {"name": "send_certificate", "arguments": json.dumps({"user_id": "mia_li_3668", "amount": 50})}
@@ -300,6 +301,28 @@ def main() -> int:
                and "calc" not in sent and not c.get("error") and any(m.get("content") == "46.66" for m in answered)
                and json.loads((out / "tau2-retail-calc.summary.json").read_text()).get("compute") is True,
                "--compute: calc is offered beside τ²'s tools, answers inside Neuronium, and τ² never sees it")
+        # --write-model: a turn whose call changes the database is asked again of roles.writer's model
+        FakeOpenAI.FIRST = CERTIFICATE
+        FakeOpenAI.LOOPS.clear()
+        (out / "writer.json").write_text(json.dumps({**json.loads((out / "model.json").read_text()),
+                                                     "roles": {"writer": {"name": WRITER}}}))
+        mixed = ["--arm", "neuronium", "--config", str(out / "writer.json"), "--user-config", str(out / "user.json"),
+                 "--tasks", "8", "--budget", "1", "--guard"]
+        tau2_agent.main(mixed + ["--write-model", "--label", "writer"])
+        [w] = tau2_agent.read_rows(out / "tau2-airline-writer-neuronium.jsonl")
+        report = json.loads((out / "tau2-airline-writer.summary.json").read_text())
+        asked = [(b.get("model"), [t["function"]["name"] for t in b.get("tools") or []]) for b in FakeOpenAI.LOOPS]
+        expect(len(asked) >= 2 and [m for m, _ in asked[:2]] == [AGENT, WRITER] and asked[0][1] == asked[1][1]
+               and w.get("guard_blocked") == 1 and not w.get("error") and report.get("write_model") is True
+               and report.get("neuronium_roles") == {"writer": {"name": WRITER}},
+               "--write-model: the turn that sends a certificate is asked again of the writer's model, with the "
+               "same tools, and its call is the one the check judges")
+        try:
+            tau2_agent.main(["--arm", "neuronium"] + common[2:] + ["--tasks", "8", "--write-model", "--label", "nw"])
+            refused = ""
+        except SystemExit as exc:
+            refused = str(exc)
+        expect("needs a writer role" in refused, "--write-model with no writer role in the config stops at once")
         try:  # the calls above were scripted: a real one needs LiteLLM to know the judge's provider
             provider = litellm.get_llm_provider(JUDGE)[1]
         except Exception as exc:  # noqa: BLE001 - LiteLLM's own error, reported

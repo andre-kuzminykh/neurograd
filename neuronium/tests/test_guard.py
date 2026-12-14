@@ -481,3 +481,84 @@ def test_checking_fewer_results_counts_as_loosening_what_done_means() -> None:
     assert loosens({}, {"verify_after": "writes"}) == ["checks fewer results (verify_after any → writes)"]
     assert loosens({"verify_after": "writes"}, {"verify_after": "any"}) == []
     assert loosens({"verify_after": "tools"}, {"verify_after": "tools"}) == []
+
+
+# -- the stronger model for the turns that change something (harness.write_model, roles.writer) ---------------------
+WRITER = {"roles": {"writer": {"name": "strong-model"}}, **NO_EXPLORE}
+NOTE = {"tool_calls": [{"name": "add_note", "arguments": {"text": "upset about the delay"}}]}
+
+
+def _writer_calls(model):
+    return [c for c in model.calls if c.purpose == "writer"]
+
+
+def test_a_turn_that_changes_something_is_the_writers_answer(make_engine) -> None:
+    """Regression (τ²-bench retail, one run's failures were the agent model's own, all in the turn that changed
+    records: tasks 18, 27, 36, 42): that turn is asked again of the stronger model, and its answer is the one run;
+    the cheaper model's call never reaches the service."""
+    sent: list[dict] = []
+    e, model = make_engine({"loop": [LOOKUP, CERTIFICATE, "A note is on your file."], "writer": NOTE,
+                            "verify": PASS}, WRITER)
+    _tools(e, sent)
+    r = _run(e, write_model=True)
+    assert r.ok and sent == [{"text": "upset about the delay"}]  # the writer's call ran; the certificate did not
+    [strong] = _writer_calls(model)
+    assert strong.role == "writer" and sorted(t.name for t in strong.tools) == ["add_note", "lookup", "send_certificate"]
+    first = [c for c in model.calls if c.purpose == "loop"][1]
+    assert [m.content for m in strong.messages] == [m.content for m in first.messages]  # the same turn, asked again
+    [event] = e.events.of_run(r.run_id, ("loop.escalated",))
+    assert (event["data"]["tools"], event["data"]["calls"]) == (["send_certificate"], ["add_note"])
+    results = [ev["data"] for ev in e.events.of_run(r.run_id, ("llm.result",)) if ev["data"]["purpose"] == "writer"]
+    assert results[0]["role"] == "writer"
+
+
+def test_a_turn_that_only_reads_or_answers_stays_on_the_cheaper_model(make_engine) -> None:
+    e, model = make_engine({"loop": [LOOKUP, "Your flight is delayed 3 hours."], "writer": CERTIFICATE,
+                            "verify": PASS}, WRITER)
+    _tools(e, [])
+    r = _run(e, write_model=True)
+    assert r.ok and not _writer_calls(model) and not e.events.of_run(r.run_id, ("loop.escalated",))
+
+
+def test_the_writer_is_asked_only_when_turned_on_and_given_a_model(make_engine) -> None:
+    off, off_model = make_engine({"loop": [CERTIFICATE, "Sent."], "writer": NOTE, "verify": PASS}, WRITER)
+    _tools(off, [])
+    _run(off)
+    alone, alone_model = make_engine({"loop": [CERTIFICATE, "Sent."], "writer": NOTE, "verify": PASS}, NO_EXPLORE)
+    sent: list[dict] = []
+    _tools(alone, sent)
+    _run(alone, write_model=True)  # no roles.writer: no model to ask
+    assert not _writer_calls(off_model) and not _writer_calls(alone_model)
+    assert sent == [{"user_id": "u1", "amount": 50}]
+
+
+def test_the_check_before_the_action_judges_the_writers_call(make_engine) -> None:
+    sent: list[dict] = []
+    e, model = make_engine({"loop": [NOTE, "I cannot send it."], "writer": CERTIFICATE, "guard": NO,
+                            "verify": PASS}, WRITER)
+    _tools(e, sent)
+    r = _run(e, guard=True, write_model=True)
+    assert sent == [] and len(_guard_calls(model)) == 1  # the writer's certificate, held; the note never ran
+    assert e.events.of_run(r.run_id, ("guard",))[0]["data"]["tool"] == "send_certificate"
+
+
+def test_a_writer_that_cannot_be_reached_leaves_the_first_answer_and_says_why(make_engine) -> None:
+    sent: list[dict] = []
+    e, model = make_engine({"loop": [CERTIFICATE, "Sent."], "writer": _unreachable, "verify": PASS}, WRITER)
+    _tools(e, sent)
+    r = _run(e, write_model=True)
+    assert r.ok and sent == [{"user_id": "u1", "amount": 50}]
+    [event] = e.events.of_run(r.run_id, ("loop.escalated",))
+    assert (event["data"]["tools"], event["data"]["error"]) == (["send_certificate"], "HTTP 503 from the provider")
+
+
+def test_the_writers_answer_in_words_ends_the_turn_and_goes_on_on_its_model(make_engine) -> None:
+    from neuronium.models.base import ModelResponse
+    cut = ModelResponse(text="I will not send a certificate: the rules give one only after", finish="length")
+    e, model = make_engine({"loop": [CERTIFICATE], "writer": [cut, " a change or a cancellation."],
+                            "verify": PASS}, WRITER)
+    sent: list[dict] = []
+    _tools(e, sent)
+    r = _run(e, write_model=True)
+    assert sent == [] and str(r.output).endswith("only after a change or a cancellation.")
+    assert [c.role for c in _writer_calls(model)] == ["writer", "writer"]

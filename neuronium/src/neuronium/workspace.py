@@ -59,6 +59,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # which results the check after a run judges: "any", "tools" (the run called a tool), "writes" (it called
         # one that acts: one the guard names, else one whose risk is not "read")
         "verify_after": "any",
+        # a loop turn whose calls change something is asked again of the ``writer`` role's model (roles.writer),
+        # and its answer is the turn: the stronger model where an error costs most, the cheaper one elsewhere
+        "write_model": False,
     },
     "ingest": {"extract": "auto", "chunk_chars": 1200, "overlap": 150, "max_llm_chunks": 200,
                "max_file_bytes": 5_000_000},

@@ -28,6 +28,10 @@
 # τ²'s judge (gpt-5.4-mini, same key), whose dollars the summary keeps apart and the budget counts.
 # COMPUTE=1: Neuronium's own calculator (calc: arithmetic, min, max) beside the domain's tools, and the agent works out
 # every figure with it (label -calc).
+# WRITER=gpt-5.4-mini: a turn in which Neuronium's agent calls a tool that changes the database is asked again of
+# that model (roles.writer, reasoning effort WRITER_EFFORT, low; empty for a model without reasoning, then run at
+# temperature 0), and its answer is the turn; the other turns stay on AGENT_MODEL. Labels get -writer-<model>. The
+# standard arm stays on AGENT_MODEL alone: the arms then differ in model as well as in harness.
 # TRIALS=4: each task that many times, a trial at a time over the draw; the report gives pass^k.
 # TASKS=5,9,17: exactly these tasks instead of a draw (to run another setting on the tasks an earlier one ran).
 set -euo pipefail
@@ -54,13 +58,17 @@ CHECKLIST="${CHECKLIST:-0}"                             # 1: the replay's check 
 JUDGE="${JUDGE:-}"                                      # the check's own model (default: AGENT_MODEL)
 JUDGE_EFFORT="${JUDGE_EFFORT-low}"
 TAG="${JUDGE:+-judge-$JUDGE}"
+WRITER="${WRITER:-}"                                    # the model of the turns that change the database (see above)
+WRITER_EFFORT="${WRITER_EFFORT-low}"
+WTAG="${WRITER:+-writer-$WRITER}"
 ARMS="${ARMS:-neuronium,standard}"
 VARIANTS="${VARIANTS:-engine,conditions}"               # the check's instructions the replay compares
 REPLAY_BUDGET="${REPLAY_BUDGET:-0.5}"                   # dollars for each of the replay's three runs
 HELD=""; if [ "$HELD_OUT" = 1 ]; then HELD="-heldout"; fi
 V2TAG=""; if [ "$V2" = 1 ]; then V2TAG="-v2"; fi
 if [ "$COMPUTE" = 1 ]; then V2TAG="$V2TAG-calc"; fi
-if [ "$GUARD" = 1 ]; then LABEL="${LABEL:-ab-$AGENT_MODEL-guard$TAG$V2TAG$HELD}"; else LABEL="${LABEL:-ab-$AGENT_MODEL$HELD}"; fi
+if [ "$GUARD" = 1 ]; then LABEL="${LABEL:-ab-$AGENT_MODEL-guard$TAG$WTAG$V2TAG$HELD}"
+else LABEL="${LABEL:-ab-$AGENT_MODEL$WTAG$HELD}"; fi
 PY="$WORK/venv/bin/python"
 CONF="$WORK/configs"
 LOGS="$WORK/logs"
@@ -85,13 +93,21 @@ need_setup() {
 
 configs() {
   mkdir -p "$CONF" "$LOGS"
+  local roles=""
   if [ -n "$JUDGE" ]; then  # a reasoning model takes no temperature and counts its output as max_completion_tokens
-    printf '{"model": {"provider": "openai", "name": "%s", "temperature": 0}, "roles": {"guard": {"name": "%s", %s%s}}}\n' \
-      "$AGENT_MODEL" "$JUDGE" '"temperature": null, "token_param": "max_completion_tokens"' \
-      "${JUDGE_EFFORT:+, \"reasoning_effort\": \"$JUDGE_EFFORT\"}" > "$CONF/model.json"
-  else
-    printf '{"model": {"provider": "openai", "name": "%s", "temperature": 0}}\n' "$AGENT_MODEL" > "$CONF/model.json"
+    roles="$(printf '"guard": {"name": "%s", %s%s}' "$JUDGE" '"temperature": null, "token_param": "max_completion_tokens"' \
+      "${JUDGE_EFFORT:+, \"reasoning_effort\": \"$JUDGE_EFFORT\"}")"
   fi
+  if [ -n "$WRITER" ]; then  # with an effort, a reasoning model as above; without one, a model run at temperature 0
+    if [ -n "$WRITER_EFFORT" ]; then
+      roles="${roles:+$roles, }$(printf '"writer": {"name": "%s", %s, "reasoning_effort": "%s"}' "$WRITER" \
+        '"temperature": null, "token_param": "max_completion_tokens"' "$WRITER_EFFORT")"
+    else
+      roles="${roles:+$roles, }$(printf '"writer": {"name": "%s", "temperature": 0}' "$WRITER")"
+    fi
+  fi
+  printf '{"model": {"provider": "openai", "name": "%s", "temperature": 0}%s}\n' "$AGENT_MODEL" \
+    "${roles:+, \"roles\": {$roles\}}" > "$CONF/model.json"
   printf '{"llm": "%s", "llm_args": {"temperature": 0}}\n' "$AGENT_MODEL" > "$CONF/agent.json"
   printf '{"llm": "%s", "llm_args": {"reasoning_effort": "low"}}\n' "$CUSTOMER_MODEL" > "$CONF/user.json"
 }
@@ -105,6 +121,7 @@ drive() {  # the driver, with the key passed to Neuronium by name and τ²'s log
   [ "$HELD_OUT" = 1 ] && extra+=(--exclude-pilot)
   [ -n "${TASKS:-}" ] && extra+=(--tasks "$TASKS")
   [ "$COMPUTE" = 1 ] && extra+=(--compute)
+  [ -n "$WRITER" ] && extra+=(--write-model)
   cd "$REPO"
   NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY LITELLM_LOCAL_MODEL_COST_MAP=True \
     "$PY" -m benchmarks.tau2_agent --domain "$DOMAIN" --arm "$ARMS" --split "$SPLIT" --n "$N" \

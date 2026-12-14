@@ -78,6 +78,8 @@ The owner approved this plan on 2026-12-11 ("связка лучших приё�
    new has to be measured, not claimed.
 2. Numbers computed by a tool, never by the model (totals, refunds, price differences).
 3. Risk-tiered models: a stronger model only for the check before a write and for the write itself.
+   The check has had one since the pilots (`JUDGE=`, `roles.guard`). The write: done in code 2026-12-14
+   (`harness.write_model`, `roles.writer`; the driver's `--write-model`, the runbook's `WRITER=`), not measured.
 4. Telecom in the driver (its customer has tools of their own: dual control).
 5. Self-improvement from failed conversations of τ²'s **train** split (lessons as examples in the prompt),
    measured on the **test** split.
@@ -149,10 +151,13 @@ Retail must work before any of it (section 6).
    holds right, the failures the agent's (RESULTS.md). One run of 18 tasks cannot tell versions apart (11, 15 and
    8 on the same tasks this round, a 63% mean). Stop fixing from the read tasks: what is left is noise or the
    agent model's limits (wrong item, order of changes, names it was not given), which plan item 3 (a stronger
-   model for writes) is for. Next is step 4 on 483654b.
+   model for writes) is for. Done in code 2026-12-14 (`WRITER=gpt-5.4-mini`, label `-writer-<model>`): a turn that
+   calls a write is asked again of the writer's model, and its answer is the turn. Not run yet.
 4. **Then the honest retail measure, once,** on the 19 test tasks none of whose conversations was read: 61, 62,
    64, 65, 68, 70, 71, 74, 77, 79, 86, 90, 94, 97, 100, 101, 102, 108, 111 (retail's test split is 40; the other 21
-   were read). Both arms, `TRIALS=4`, the settings of step 3, `BUDGET=8` (152 conversations, about $6). Report
+   were read). Both arms, `TRIALS=4`, the settings of step 3, `BUDGET=8` (152 conversations, about $6); the owner
+   said no to $6 now (2026-12-14: "6 баксов дорого, я не буду деньгами распыляться"), so it waits for their yes,
+   and the cheapest that still means something is `TRIALS=2` (about $3), with `WRITER=` if step 3's writer goes in. Report
    pass^k and cost per solved task for both. `excluded()` in `tau2_agent.py` leaves out only airline's read tasks:
    give retail's with `TASKS`. **Keep those 19 unread:** read only their totals, never a conversation; every later
    version is measured on them again. Find faults on the read 21 or on τ²'s retail **train** split (74 tasks).

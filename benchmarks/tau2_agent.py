@@ -661,6 +661,9 @@ def main(argv: list[str] | None = None) -> int:
                     "detail and amount, before a call that changes the database (harness.confirm_writes)")
     ap.add_argument("--compute", action="store_true", help="Neuronium's own calculator (calc: arithmetic, min, max, "
                     "round) is offered beside the domain's tools, and the agent works out every figure with it")
+    ap.add_argument("--write-model", action="store_true", help="a turn whose calls change τ²'s database is asked "
+                    "again of the writer role's model (roles.writer in --config; harness.write_model), and its "
+                    "answer is the turn")
     ap.add_argument("--verify-after", default="any", choices=["any", "tools", "writes"],
                     help="which turns Neuronium's check after a turn judges (harness.verify_after): every turn, one "
                     "with a tool call, or one with a call the check before actions covers (--guard; without it, "
@@ -679,6 +682,8 @@ def main(argv: list[str] | None = None) -> int:
     if "standard" in arms and not a.agent_config:
         raise SystemExit("tau2_agent: the standard arm needs --agent-config")
     config = load_config(a.config)
+    if a.write_model and not isinstance((config.get("roles") or {}).get("writer"), dict):
+        raise SystemExit("tau2_agent: --write-model needs a writer role in --config (roles.writer)")
     agent_llm = json.loads(Path(a.agent_config).read_text(encoding="utf-8")) if a.agent_config else None
     user = json.loads(Path(a.user_config).read_text(encoding="utf-8"))
     if agent_llm and a.config and str(agent_llm.get("llm", "")).split("/")[-1] != \
@@ -708,7 +713,7 @@ def main(argv: list[str] | None = None) -> int:
                              "was run:\n  " + "\n  ".join(failed))
     commit = environment()["commit"]  # the code each conversation ran, kept with it: a pilot may span a fix
     settings = {"confirm_writes": a.confirm_writes, "verify_after": a.verify_after,  # Neuronium's, for each turn
-                "compute": a.compute}
+                "compute": a.compute, "write_model": a.write_model}
     if a.checklist:  # one checklist for every conversation of the label, made by the first check that needs it
         settings.update(checklist=True, checklist_dir=str(PILOT / f"{base}-checklists"))
     stop = ""
@@ -751,10 +756,12 @@ def main(argv: list[str] | None = None) -> int:
               "exclude_dev": a.exclude_dev, "exclude_pilot": a.exclude_pilot, "sim_seed": a.sim_seed,
               "trials": a.trials, "max_steps": a.max_steps, "max_errors": a.max_errors, "communicate": a.communicate,
               "guard": a.guard, "handoff": a.handoff, "checklist": a.checklist, "confirm_writes": a.confirm_writes,
-              "verify_after": a.verify_after, "compute": a.compute,
+              "verify_after": a.verify_after, "compute": a.compute, "write_model": a.write_model,
               "budget": a.budget, "stopped": stop or None,
               "user_simulator": public(user), "standard_agent": public(agent_llm) if agent_llm else None,
               "neuronium_model": {k: v for k, v in (config.get("model") or {}).items() if "key" not in k.lower()},
+              "neuronium_roles": {role: {k: v for k, v in cfg.items() if "key" not in k.lower()}
+                                  for role, cfg in (config.get("roles") or {}).items() if isinstance(cfg, dict)},
               "prices_per_token": prices, "arms": {arm: summary(rows[arm]) for arm in arms}}
     if len(arms) == 2:
         report["paired"] = {"first": arms[0], "second": arms[1], **paired(rows[arms[0]], rows[arms[1]])}
