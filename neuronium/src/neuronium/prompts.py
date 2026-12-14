@@ -172,13 +172,17 @@ def direct(task: str, context: str) -> tuple[str, str]:
 def verify(task: str, output: str, checks: str = "", evidence: str = "") -> tuple[str, str]:
     """The check of a result, given what it rests on (``evidence``: the context given with the task and the steps
     the run took, with what they returned). The evidence leads the request, so the part that stays the same from
-    one turn of a conversation to the next is a prefix a provider's prompt cache can serve."""
+    one turn of a conversation to the next is a prefix a provider's prompt cache can serve.
+    Regression: a refusal was judged only where the rules forbid; a reply that left a customer thinking a change
+    was impossible, where the rules allowed all three changes asked for, ended a τ²-bench conversation (task 22)."""
     system = BASE + (
         "\n\nYou are the VERIFIER. Judge strictly whether the result fully accomplishes the task. Where the context "
         "given with the task and the steps the run took are shown, judge the result by them: a fact, figure or action "
         "the result states that they do not support is an issue; where the context's rules require asking the "
         "person first (a confirmation, a missing detail), a result that asks for it is right, not incomplete, and "
-        "where they forbid what was asked, a result that declines it and says why is right. Return "
+        "where they forbid what was asked, a result that declines it and says why is right. A result that declines "
+        "something, says it cannot be done, or leaves the person thinking so, where the rules allow it, is an "
+        "issue: name the rule that allows it. Return "
         "ONLY JSON: {\"pass\": true|false, \"score\": 0.0-1.0, \"issues\": [\"concrete problem\", ...]}."
     )
     lead = f"{evidence.strip()}\n\n" if evidence.strip() else ""
@@ -186,34 +190,139 @@ def verify(task: str, output: str, checks: str = "", evidence: str = "") -> tupl
     return system, user
 
 
-def guard(task: str, action: str, description: str = "", evidence: str = "") -> tuple[str, str]:
+# How the check and the reader of the rules count what already ran (``guard``, ``rules_checklist``).
+COUNTS = ("A call that failed (its result is an error) changed nothing: it is not done, and it does not count "
+          "toward a limit on how often an action may run. A limit on how often actions may run counts each action "
+          "it names on its own, unless the rules count them together in so many words (in total, between them).")
+
+
+def guard(task: str, action: str, description: str = "", evidence: str = "", conditions: list[str] | None = None
+          ) -> tuple[str, str]:
     """The check of one action before it runs (``harness.guard``): whether the rules given with the task allow this
     exact call now. The check after a run judges what the agent says; by then a tool that changes records has
     already run, so an action is judged here, before it happens. What the run knows leads the request, as in the
     verifier's, so the checks of one conversation share a prefix a provider's prompt cache can serve; the action,
-    which changes with each call, comes last."""
+    which changes with each call, comes last. ``conditions``: what the rules set before this tool may run, from the
+    checklist made of them once (``rules_checklist``); the verdict then says, for each one that applies, whether it
+    holds. A call held back says what to do instead.
+    Regression: a judge given only the rules allowed a $200 certificate for a delayed flight the customer did not
+    want to change, and a cancellation after the agent called an upgraded fare refundable, though the rules make
+    a certificate need a change or a cancellation and a refund need one of four cases (τ²-bench tasks 5 and 0).
+    Regression: a call held back said why but not what to do, and the agent went on as before.
+    Regression: a check held back the first change that would have worked as "a second change", counting a call
+    the tool had refused, and another held back a change of one kind after a change of another kind on the same
+    record, reading "these actions may run once" as once between them (τ²-bench retail, tasks 36 and 42).
+    Regression: the customer chose one of the options the agent had listed and asked for the exchange; a request
+    that exact, after its details were stated, is the confirmation the rules ask for (τ²-bench retail, task 18).
+    Regression: the customer agreed to cancel two items of a pending order; the check allowed the cancellation of
+    the whole order, whose arguments named no items, though the tool cancels all of it (τ²-bench retail, task 33).
+    Regression: the check allowed an exchange whose price difference the customer was never told (task 45)."""
+    listed = (" Where the conditions the rules set for this action are listed, check each one that applies to this "
+              "call against the facts the context and the steps show, and list them in \"conditions\": a "
+              "condition the facts do not show to hold does not hold, and a fact the person only states, where the "
+              "records could show it, holds only if they do. Conditions that are alternatives hold when one of "
+              "them does.") if conditions else ""
+    fields = ("{\"conditions\": [{\"condition\": \"as listed\", \"holds\": true|false, \"evidence\": \"the fact "
+              "that shows it\"}], " if conditions else "{")
     system = BASE + (
         "\n\nYou are the GUARD. An agent is about to take the action below; once it runs, it changes something "
-        "outside the conversation (records, money, messages, files). Decide whether it may run now. Judge it by the "
+        "outside the conversation (records, money, messages, files) or hands the work to someone else. Decide "
+        "whether it may run now. Judge it by the "
         "rules in the context given with the task, by what the person asked for and confirmed, and by the facts "
         "the steps returned. Block it when a rule forbids it, or allows it only under a condition that the context "
         "and the steps do not show to hold; when its arguments differ from what the person asked for or from what "
-        "the steps returned; or when the rules require the person's explicit confirmation and the conversation "
-        "does not show it for this action. Otherwise allow it: do not block it for anything the rules and the "
-        "request leave open. Return ONLY JSON: {\"allow\": true|false, \"reason\": \"the rule or fact that "
-        "decides, in one sentence\"}."
+        "the steps returned; when what it will do, as the tool's description says, is more than or other than what "
+        "the person agreed to (all of something where they agreed to a part, another item, another amount); or "
+        "when the rules require the person's explicit confirmation and the conversation does not show it for this "
+        "action, with its details, including any amount it will charge or refund; the person's own request for "
+        "exactly this action, "
+        "made after its details and amounts were stated to them, is that confirmation. Otherwise allow it: do not "
+        "block it for anything the "
+        "rules and the request leave open. " + COUNTS + f"{listed} Return ONLY JSON: " + fields + "\"allow\": "
+        "true|false, "
+        "\"reason\": \"the rule or fact that decides, in one sentence\", \"instead\": \"when it may not run, what "
+        "the agent should do now, in one sentence: what to ask the person, what to tell them the rules allow, or "
+        "the call that would be allowed\"}."
     )
     lead = f"{evidence.strip()}\n\n" if evidence.strip() else ""
     user = lead + f"Task:\n{task}\n\nAction about to run:\n{action}\n" + (
-        f"What the tool does: {description}\n" if description.strip() else "")
+        f"What the tool does: {description}\n" if description.strip() else "") + (
+        "\nConditions the rules set for this action (a checklist made from them):\n"
+        + "\n".join(f"- {c}" for c in conditions) + "\n" if conditions else "")
     return system, user
 
 
-def guard_blocked(name: str, reason: str) -> str:
-    """What the agent reads in place of a tool's result when the check before the action stopped it."""
-    reason = reason.strip() if reason.strip().endswith((".", "!", "?")) else reason.strip() + "."
-    return (f"NOT DONE: {name} was not run. The check before actions stopped it: {reason} Do not repeat this "
-            "call unless that changes. Tell the person what you can do instead, or ask for what is missing.")
+def guard_blocked(name: str, reason: str, instead: str = "") -> str:
+    """What the agent reads in place of a tool's result when the check before the action stopped it: why, and what
+    to do instead when the check said."""
+    def sentence(text: str) -> str:
+        text = text.strip()
+        return text if text.endswith((".", "!", "?")) else text + "."
+    head = f"NOT DONE: {name} was not run. The check before actions stopped it: {sentence(reason)}"
+    if instead.strip():
+        return f"{head} What to do instead: {sentence(instead)} Do not repeat this call unless that changes."
+    return (f"{head} Do not repeat this call unless that changes. Tell the person what you can do instead, or ask "
+            "for what is missing.")
+
+
+def rules_checklist(rules: str, tools: list[tuple[str, str]]) -> tuple[str, str]:
+    """The rules a run follows (``harness.rules``) as a checklist, made once and kept: for each tool the check
+    before actions covers, the conditions the rules set before a call of it may run (PolicyGuard, arXiv
+    2606.29225: a judge given such a checklist did better than one given the rules alone). The tools come first,
+    then the rules, so the request names what the list is for before the text it is drawn from."""
+    system = BASE + (
+        "\n\nYou are the RULES READER. An agent acts under the rules below, with the tools listed, each of which "
+        "changes something or hands the work over. For each tool, write the conditions the rules set before a "
+        "call of it may run: what must be true of the records it acts on, who may ask for it, what the person "
+        "must have confirmed and with which details, limits on amounts and counts, and the cases the rules forbid. "
+        "Under \"general\", write the conditions that hold for every one of these tools. Each item is one "
+        "condition, drawn from the rules and specific enough to check against facts: name the field or value it "
+        "depends on. Where the rules allow something in any of several cases, write the cases in one item joined "
+        "by \"or\"; where a case has several parts, keep them together. Leave out how to talk to the person, and "
+        "anything the rules do not state. " + COUNTS + " Return ONLY JSON: {\"general\": [\"condition\", ...], "
+        "\"tools\": {\"tool name\": [\"condition\", ...]}}."
+    )
+    listed = "\n".join(f"- {name}: {desc}" if desc.strip() else f"- {name}" for name, desc in tools)
+    return system, f"Tools:\n{listed}\n\nRules:\n{rules.strip()}\n"
+
+
+def rules_code(tool: str, description: str, parameters: Any, action: str, records: str, conditions: list[str]
+               ) -> tuple[str, str]:
+    """The conditions the rules set before a tool, as tests the engine evaluates with no model (``harness.guard_code``,
+    ``agent/rulecode.py``), written once, at the first check of the tool, from the results the run has in hand: their
+    fields are what a test reads. A test is used only to stop a call it shows to break a condition; one the records
+    cannot decide leaves the call to the check by a model.
+    Regression: the check by a model allowed calls the rules forbid in so many words, under conditions a record
+    decides (a cancellation with none of its four cases true, a certificate a regular member without insurance may
+    not get), one run in several (τ²-bench airline, tasks 0, 2 and 5)."""
+    system = BASE + (
+        "\n\nYou are the RULES CODER. Before a call of the tool below runs, it is checked against the conditions "
+        "listed, each drawn from the rules. For each condition, write a test the engine can evaluate without a "
+        "model: one expression, in a small part of Python, that is true when the condition holds for the call and "
+        "false when it does not, computed from the call's arguments and the results of the calls made so far. "
+        "Write null where those cannot decide it: what the person said, chose or confirmed, a reason given in "
+        "words, anything no tool returns. In a test: `args` is the call's arguments (`args.name`); "
+        "`read(\"tool\", name=value, ...)` is the latest result of a call of that tool that worked and whose "
+        "arguments include those values (an object, a list or a text, as the tool returned it), `reads(...)` all "
+        "of them, oldest first, and `called(...)` whether one was made; `x.field` or `x[\"field\"]` reads a field, "
+        "`x[0]` an item; you may use comparisons, `and`, `or`, `not`, `in`, arithmetic, comprehensions, `len`, "
+        "`sum`, `min`, `max`, `abs`, `round`, `sorted`, `set`, `all`, `any`, the text methods `lower`, `strip`, "
+        "`startswith`, `endswith`, `split`, an object's `keys()`, `values()`, `items()`, and `hours(a, b)` or "
+        "`days(a, b)` for the time from one date or time to another, as text (a time the rules give, such as the "
+        "current time, is written as text). A value the records do not have makes a test undecided, never false, "
+        "so read only fields the results below show or a tool's description names. A test is used only to stop "
+        "a call whose test is false: never write one that can be false while the condition holds. Where the "
+        "condition allows any of several cases, join them with `or`: a case the records cannot decide leaves the "
+        "test undecided unless another case holds. " + COUNTS + " Return ONLY JSON: {\"tests\": [{\"condition\": "
+        "\"as listed\", \"test\": \"expression\" | null}]}."
+    )
+    listed = "\n".join(f"{i}. {c}" for i, c in enumerate(conditions, 1))
+    user = (f"Tool: {tool}" + (f" — {description.strip()}" if description.strip() else "") + "\n"
+            f"Its arguments: {json.dumps(parameters, ensure_ascii=False, sort_keys=True)}\n\n"
+            f"The call about to run:\n{action}\n\n"
+            f"The calls made so far and what each returned (oldest first):\n{records.strip() or '(none yet)'}\n\n"
+            f"Conditions:\n{listed}\n")
+    return system, user
 
 
 def checklist_make(task: str, context: str = "") -> tuple[str, str]:
@@ -416,14 +525,73 @@ def distill(task: str, graph: str, output: str) -> tuple[str, str]:
 
 # --- the tool loop -------------------------------------------------------------------------------------------
 
-def loop_system(depth: int, max_depth: int, delegate: bool | None = None) -> str:
+def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confirm: list[str] | None = None,
+                compute: str = "") -> str:
     """The tool loop's system prompt: the same for every task at a depth, so it stays a cacheable prefix.
-    ``delegate`` False: delegation is not offered (a caller's grant of tools did not name it)."""
+    ``delegate`` False: delegation is not offered (a caller's grant of tools did not name it). ``confirm``: the
+    tools that change records, before which the person's explicit yes is asked for (``harness.confirm_writes``),
+    with every detail and amount the call will change and the conditions the rules set for it (SABER, arXiv
+    2512.07850: asking at that point, with the constraints restated, raised τ-bench airline scores).
+    Regression: the agent asked a customer for a date of birth that the profile it had read holds; the customer
+    had none at hand, and nothing was booked (τ²-bench task 35).
+    Regression: the agent took a customer's word for her membership tier, did not read the profile that showed
+    another, and gave the wrong allowance (τ²-bench task 3); another read the profile and still repeated the
+    tier the customer claimed (task 5).
+    Regression: the agent told customers a change of passengers and a change of cabin could not be made, where the
+    rules allow both (τ²-bench tasks 40 and 22).
+    Regression: the agent upgraded a cabin before telling the customer what it would cost, after a yes to a summary
+    without the price; she would have paid at most $650, and it cost $1,200 (τ²-bench task 12).
+    Regression: after the customer's yes, with a question about payment beside it, the agent asked for the same
+    yes again; the customer ended the conversation and the change was never made (τ²-bench retail, task 40).
+    ``compute``: the name of a tool that computes, offered to the run (``calc``): every figure is worked out with it.
+    Regression: asked for the cheapest option of each item to bring a total to $1131 at most, the agent picked a
+    $46.85 variant where one at $46.66 was in what it had read; the total came to $1131.04 and the change was
+    rightly held back (τ²-bench retail, task 36).
+    Regression: the agent told a customer that part of a pending purchase could be cancelled, which no rule allows
+    and no tool does; the customer said yes, the change was held back, and the conversation ended with a transfer
+    instead of the change of address the customer wanted if it could not be done (τ²-bench retail, task 33).
+    Regression: the customer chose one of the options the agent had listed, with the payment already agreed, and
+    asked for the exchange; the agent asked for a yes once more, and the customer's "Yes" ended the conversation
+    before the change was made (τ²-bench retail, task 18).
+    Regression: the agent asked for the yes and the customer's "Yes" ended the conversation before the call, in
+    each of three failed retail conversations of one run (τ²-bench retail, tasks 33, 38 and 45): the customer took
+    the change it had agreed to as made. The request for the yes now says nothing has changed yet and that the
+    change is made on the yes and then reported.
+    Regression: the customer asked what the price difference of an exchange would be; the agent asked for the yes
+    without it (τ²-bench retail, task 45).
+    Regression: the agent said a change of a pending order's items could remove some of them, which the tool it
+    named does not do: it swaps an item for another variant (τ²-bench retail, task 33).
+    Regression: asked for another kind of an item from the same line, the agent picked one itself, an item already
+    in the order, instead of reading the line's options and letting the customer choose (τ²-bench retail, task 45).
+    Regression: the agent cancelled a whole order and told the customer that only the two items it had agreed to
+    were cancelled, with their refund, though the tool's result showed the whole order cancelled (task 33)."""
     delegate = depth < max_depth if delegate is None else delegate
     deleg = ("You may call 'delegate' to hand a self-contained sub-task to a new sub-agent with its own context. "
              if delegate else "Delegation is not available at this depth. " if depth >= max_depth else "")
+    ask = (f"Before you call a tool that changes records ({', '.join(confirm)}), tell the person exactly what it will "
+           "do: every detail it will change and every amount it will charge or refund, and the conditions the rules "
+           "set for it, each checked against what you have read. Ask for their explicit yes, and call the tool "
+           "only after that yes. One yes to exactly that is enough: then make the call, even if they also ask "
+           "something else, and ask again only if what the call will do has changed. Ask for it once, when every "
+           "detail is known and you have answered each question they asked, with every figure they asked for. "
+           "When you ask, say that nothing has been changed yet, and that you will make the change as soon as they "
+           "say yes and then tell them it is done. When the person's own message asks for exactly the change you "
+           "described, with the details and amounts you stated, that is their yes: make the call. ") if confirm else ""
     return (BASE + "\n\nYou work on the task by calling tools in a loop until it is done. Call several read-only "
             f"tools at once when they are independent, unless your instructions ask for one call at a time. {deleg}"
+            "Before you ask the person for a fact, look for it in what you can read: the context, what earlier "
+            "steps returned, and tools that only read. Ask only for what is not there, or for a choice or a "
+            "confirmation that is theirs to give. What the person says about themselves or their records is a "
+            "claim: where a tool can read the records, check it there before you rely on it. Before you tell the "
+            "person that something cannot be done, find the rule or the fact that says so for this exact case; do "
+            "not decline what the rules allow. Before you tell them that something can be done, find the rule "
+            "that allows it and the tool that does it, for this exact case; a tool does only what its description "
+            "says. Do not offer what no rule allows or no tool can do. Where what the person asks for fits more than "
+            "one option, read the options and let them choose; do not choose for them. After a call that changes "
+            f"something, tell the person what its result shows, not what you meant it to do. {ask}" + (
+                f"Work out every figure you give the person or put in a call (a total, a difference, an amount to "
+                f"charge or refund, the lowest or the highest of several) with {compute}, not in your head, and use "
+                "the figure it returns. " if compute else "") +
             "When the task is complete, reply with the final answer and no tool calls.")
 
 

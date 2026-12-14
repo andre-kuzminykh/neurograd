@@ -227,6 +227,13 @@ def test_printer_shows_a_tree() -> None:
     assert len(sub) - len(sub.lstrip()) == 2 and len(done) - len(done.lstrip()) == 4
 
 
+def test_printer_shows_a_call_that_failed_outside_its_tool() -> None:
+    buf = io.StringIO()
+    p = Printer(buf, style=Style(buf, color=False))
+    p({"type": "tool.error", "run_id": "r1", "data": {"tool": "send", "error": "ModelError: HTTP 503"}})
+    assert "send: ModelError: HTTP 503" in buf.getvalue()
+
+
 def test_learning_lines_name_the_step_and_count_the_gradients(engine) -> None:
     """Regression: the printer read fields the backward pass never wrote, so every `feedback` and `accept` printed
     "diagnosis: step s1 — null" and "None textual gradient(s)"."""

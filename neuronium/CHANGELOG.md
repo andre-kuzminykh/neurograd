@@ -5,6 +5,17 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ## Unreleased
 
+### Security
+
+* **`shell` and `python` no longer see the process's secrets.** `shell` passed its whole environment and
+  `python` inherited it (`-I` drops only PYTHON* variables), so code a model wrote could read and print the
+  provider's API key. They now get a short list of harmless variables, `NEURONIUM=1` and those
+  `harness.shell_env` names; a name that looks like a secret never passes, even named there (`tool.env_refused`).
+* **What a command leaves behind is stopped.** A command that left a process in the background held the output
+  pipe open: the call waited for its timeout, said it timed out, and the process lived on; at a timeout, what the
+  command had started lived on too. Each command now runs in a process group of its own with its output in files,
+  returns when it ends, and the group is stopped after it or at the timeout.
+
 ### Changed
 
 * **The engine is Neuronium**, the first framework of the Neurograd family, in its own folder with its own
@@ -46,6 +57,90 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **Install and set up in one command.** `install.sh` (`curl … | sh`, Linux and macOS) installs Neuronium in its
+  own virtual environment and runs `neuronium setup`: a model by questions (OpenAI, Anthropic, OpenRouter,
+  DeepSeek, Gemini, any OpenAI-compatible service, or Ollama and LM Studio on the computer), picked from the
+  service's own list and checked by one request; web search; voice; the Telegram bot, checked with Telegram, and
+  on Linux a user service that starts it at boot. Keys are asked without echo and kept in the workspace's
+  `secrets.env` (mode 600, ignored by git), which the engine reads as environment variables; never in the config.
+  A `Dockerfile` and `docker-compose.yml` run the bot in a container, as a user other than root.
+* **Web search** (`web_search`; `search.provider` `tavily`, `brave` or `searxng`): the top results with their
+  addresses and snippets, for research that a page address cannot start. Off until a provider is set; its risk is
+  `network`.
+* **Telegram: what a task is doing, voice and files.** A task's status message is edited as it works (what it is
+  doing now, what it did, the time, the actions) and goes when the answer comes. Voice messages are turned into
+  text by an OpenAI-compatible speech model (`speech`) and run. Documents, photos and albums are kept in the
+  agent's folder under `telegram-files/` for 30 days and named in the task; `send_file` sends the files the agent
+  makes back to the chat; `/files` lists them. *Always* is saved in the config.
+* **Your agent in Telegram** (`neuronium telegram check | pair | run`). A bot of your own, created with
+  @BotFather, runs the engine from a chat: a message is a task, the answer comes back as formatted text, and an
+  action that changes something waits for a person's *Allow* pressed under it. It reads its messages by long
+  polling, so it runs on a computer with no public address, with no dependency beyond Python. Only the Telegram
+  ids the config allows reach the engine (`neuronium telegram pair` prints a one-time code that adds one); the
+  token stays in `TELEGRAM_BOT_TOKEN`, and the values of secrets never leave in what the bot sends. Messages and
+  answers are kept in `telegram.db` before they move on, so a crash loses none and sends none twice. `/new`,
+  `/stop`, `/status` and `/mode` never reach a model. Settings: `channels.telegram`; see
+  [Channels](docs/ARCHITECTURE.md#channels-telegram).
+* **The rules as code** (`harness.guard_code`, off, with `harness.rules`). The conditions of the rules' checklist
+  are written once by a model as tests over a call's arguments and what the run's tools returned (`read`,
+  `reads`, `called`), kept beside the checklist, and evaluated by the engine with no model
+  (`agent/rulecode.py`: a small part of Python walked node by node, never `eval`; three-valued, so a value the
+  records lack decides nothing). A test the records show false holds the call back with no model call; one that
+  holds or is undecided leaves the call to the check by a model. Code can stop a call, never let one through.
+  On τ²-bench airline the tools check none of the policy's conditions for a cancellation, a certificate or a
+  change of flights, and the check by a model let such calls through one run in several.
+* **A stronger model for the turns that change something** (`harness.write_model`, off, with a `writer` entry in
+  `roles`). A loop turn whose calls include one that acts is asked again of the writer's model, with the same
+  messages and tools, and its answer is the turn; the turns that only read or talk stay on the cheaper model, and
+  the check before the action judges the writer's calls. A writer that cannot be reached leaves the first answer
+  (`loop.escalated`, `error`). In one τ²-bench retail run, most failures were the agent model's own mistakes in
+  the turn that changed records: an exchange to the item it replaced, five items changed where three were asked,
+  a return or an item change made first that then barred the exchange or the address change asked for.
+* **Figures from a tool, not the model.** When `calc` is among a loop's tools, its instructions tell the agent to
+  work out every figure it gives the person or puts in a call (a total, a difference, an amount to charge or
+  refund, the lowest or the highest of several) with `calc` and to use what it returns. `calc` names `min`, `max`
+  and `round` in its description. Asked for the cheapest option of each item to bring a total to $1131 at most, a
+  τ²-bench retail agent picked a $46.85 variant where one at $46.66 was in what it had read, and the total came to
+  $1131.04 (task 36). The τ² driver offers `calc` beside the domain's tools with `--compute` (`COMPUTE=1`).
+* **The check before an action judges by a checklist of the rules** (`harness.rules`). Given the rules as text, a
+  model in the check's role reads them once into conditions, general ones and each checked tool's own; each check
+  then judges its call by those conditions one by one, and a fact the person only states holds only if the records
+  show it. The list is kept as a file named after the rules, the checked tools and the check's model
+  (`harness.checklist_dir`, default the workspace's `checklists/`), so every run under the same rules reads the same
+  list; one that cannot be read is not kept, and the check judges by the rules alone. Taken from PolicyGuard
+  (arXiv 2606.29225): on τ²-airline its checks of conditions made from the policy raised pass^4 by 6 to 16
+  points on four models, where a judge given the raw policy gained 2. Found in τ²-bench tasks 0 and 5, where Neuronium's check allowed a cancellation and a $200
+  certificate that a two-part condition of the policy forbade. Not yet measured on τ²: the driver's `--checklist`
+  and the replay's `--checklist` measure it.
+* **A check that holds a call back says what to do instead** (`instead`): the agent reads it after the reason
+  ("What to do instead: …"), and the `guard` event keeps it. A small model that is only told no tends to try the
+  same call again or give up.
+* **The agent can be told to ask for the person's yes before a change** (`harness.confirm_writes`, off; true for
+  the checked tools, or a list). The loop's instructions then name those tools and tell the agent to say every
+  detail the call will change, every amount, and the conditions the rules set for it, and to call it only after an
+  explicit yes. In τ²-bench task 12 the agent upgraded a cabin after a yes to a summary with no price; the customer
+  would have paid at most $650, and it cost $1,200.
+* **The check of a result can skip a turn that changed nothing** (`harness.verify_after`: `any`, the default;
+  `tools`; `writes`). A skipped run emits `verify.skipped` and has no score; a checklist the person gave is still
+  judged. In the first τ²-bench pilot the checks after turns were 45 of 167 model calls, most after a reply that
+  asked for an id; once (task 37) such a check corrected a wrong statement of a rule, a catch `writes` gives up on
+  a turn that only read. `loosens()` reports the change.
+* **Every loop says that a person's claim is checked where it can be, and that a refusal needs a reason.** What
+  the person says about themselves or their records is a claim to check where a tool can read the records, and the
+  agent finds the rule or the fact before it tells them something cannot be done. In τ²-bench tasks 3 and 5 the
+  agent repeated a customer's "Gold" status that the profile it read says is Silver; in task 40 it refused a
+  passenger change the policy allows on basic economy, then handed the customer over.
+
+* **The agent looks in what it can read before asking.** The tool loop's instructions now tell it to look for a
+  fact in the context, in what earlier steps returned and in tools that only read before asking the person, and to
+  ask only for what is not there or for a choice or confirmation that is theirs. In a τ²-bench conversation it had
+  asked a customer for a date of birth that the profile it had read holds, and nothing was booked.
+
+* **The check of a reply catches a refusal the rules do not support.** A reply that declines something, says it
+  cannot be done, or leaves the person thinking so, where the rules allow it, is now an issue, and the reply is
+  rewritten. A τ²-bench customer ended a conversation after the agent's reply about a basic-economy ticket, though
+  the policy allowed all three changes asked for.
+
 * **A purpose can have a model of its own.** A `roles` entry named after a purpose (such as `guard`) serves that
   purpose alone, in place of its role's entry. The check before an action can then run on a reasoning model while the
   check of the answer, also in the critic's role, stays on the default model.
@@ -63,7 +158,11 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   certificate. Measured on 114 recorded writes (`benchmarks/tau2_guard_replay.py`), GPT-4.1 mini as the judge held
   back 55% of the writes the tasks expected and 33% of the others: it does not tell them apart. Leave the check off
   with a judge that weak. On the same writes GPT-5 mini as the judge (`roles.guard`) allowed 88% of the expected
-  writes and held back 52% of the others.
+  writes and held back 52% of the others. In a τ²-bench pilot with it, Neuronium passed 5 of ten tasks and τ²'s own
+  agent 4; the one task between them was the one the check was built for. On the thirty tasks no change was read
+  from, with the two changes above, Neuronium passed 16 and τ²'s agent 11, not yet beyond chance (sign test,
+  p = 0.30). Instructions that make the judge list each condition did not do better on tasks the check was not
+  designed on, so the engine's stay.
 
 * **The decision journal** (`neurograd.journal/1`): every accept, reject, edit, rating, redo, approval, promotion
   and rollback is an append-only entry saying who decided, about what, why, by which checklist and among which
@@ -162,6 +261,56 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **Reading a file again after changing it is not a repeat.** The tool loop counted each call's every use in the
+  run, so "read, write, read the same file again" was taken for a loop on the third read, and the agent was told
+  to stop repeating itself; three identical calls in one batch were too. Only the same call made turn after turn,
+  with no other call between, counts now.
+* **`fs_write` is atomic.** It emptied the file before writing, so a process stopped in between left it cut; it
+  now writes a synced temporary file and renames it over the old one, keeping the file's permissions.
+* **DeepSeek's prompt-cache hits are counted.** Only OpenAI's `prompt_tokens_details.cached_tokens` was read;
+  DeepSeek reports `prompt_cache_hit_tokens`, so its cache share read 0 and its cost too high.
+* **The check judges what a call will do, and the amount the person was told.** A customer agreed to cancel two
+  items of a pending order, and the check before the action allowed the cancellation of the whole order: its
+  arguments named no items, but the tool cancels all of it (τ²-bench retail, task 33). The check now holds back a
+  call that will do more than or other than what the person agreed to, as its tool's description says, and counts
+  a confirmation only with the call's details, including any amount it will charge or refund (task 45: an exchange
+  allowed whose price difference was never said). In the loop, a request that fits more than one option is the
+  person's to choose (task 45: the agent picked an item itself), and after a call that changes something the agent
+  says what its result shows (task 33: a whole order cancelled, reported as two items).
+* **A request for a yes says that nothing has changed yet.** In each of three failed τ²-bench retail
+  conversations of one run (tasks 33, 38, 45), the customer's "Yes" ended the conversation before the call: it
+  took the change it had agreed to as made. With `confirm_writes`, the agent now says, when it asks, that nothing
+  has been changed yet and that it will make the change on the yes and then say it is done; it asks only once it
+  has answered each question the person asked, with every figure they asked for (task 45: a price difference asked
+  for and never given). The loop also says a tool does only what its description says (task 33: a swap of items
+  offered as a way to remove them).
+* **A promise is checked as a refusal is, and an exact request is the yes.** The loop told the agent to find the
+  rule or fact before saying something cannot be done, but not before saying it can: a τ²-bench retail agent told a
+  customer part of a pending purchase could be cancelled, which no rule allows and no tool does, and the
+  conversation ended in a transfer instead of the change the customer wanted if it could not be done (task 33).
+  It now finds the rule that allows it and the tool that does it first. With `confirm_writes`, the agent asks for
+  the yes once, when every detail is known, and a message of the person's that asks for exactly the change it
+  described, with the details and amounts it stated, is that yes: a customer chose a listed option and asked for
+  the exchange, the agent asked for a yes again, and the customer's "Yes" ended the conversation before the
+  change (task 18). The check before an action reads such a request as the confirmation too.
+* **The check before an action counts only calls that worked, and each action on its own.** With its model
+  working again (GPT-5.4 mini), it held back two changes a τ²-bench retail task expected: the first change of
+  a record that would have worked, as "a second change", after a call the tool had refused (task 36); and a change
+  of one kind after a change of another kind on the same record, reading "these actions may run once" as once
+  between them (task 42). The check's instructions and the reader that makes its checklist now say that a call
+  that failed changed nothing and counts toward no limit, and that a limit counts each action it names on its own
+  unless the rules count them together in so many words (`prompts.COUNTS`). Read from those two tasks; measured
+  only on tasks no change was read from.
+* **A check before an action whose model call fails holds the call back and says why.** Such a failure reached
+  the agent as a bare `ERROR`, and no event kept it. That is the likeliest cause of a τ²-bench retail agent telling
+  a customer, after her yes, that it had a technical issue and could not make the change (task 17); the run kept
+  nothing that could confirm it. The `guard` event now keeps the cause (`error`), and the agent reads that the
+  check could not run. A rules checklist whose model call fails is recorded the same way (`guard.checklist`, `error`) and the
+  check judges by the rules alone. In loop mode a call that fails outside the tool itself is a `tool.error` event.
+* **One yes is enough before a change** (`harness.confirm_writes`). After a customer's yes with a question beside
+  it, the agent asked for the same yes again, and the customer left before the change was made (τ²-bench retail,
+  task 40). The loop's instructions now say to make the call after one yes to exactly that, and to ask again only
+  if the call changed.
 * **The loop broke the provider's prompt cache on every turn of a conversation.** Its first user message put the
   task before the context, so the context a conversation shares from one turn to the next sat behind the part
   that changes. In a τ²-bench airline run on the same model, 53% of Neuronium's prompt tokens came from OpenAI's

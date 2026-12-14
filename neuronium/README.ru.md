@@ -50,8 +50,17 @@ Neuronium — первый фреймворк [семейства Neurograd](../
 
 ## Установка
 
+Нужен только Python 3.10 или новее. В Linux и macOS одна команда ставит и настраивает всё (см.
+[Ваш агент в Telegram](#ваш-агент-в-telegram)):
+
 ```bash
-git clone <этот репозиторий> neurograd && cd neurograd/neuronium
+curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/main/install.sh | sh
+```
+
+Или из клона:
+
+```bash
+git clone https://github.com/andre-kuzminykh/neurograd.git && cd neurograd/neuronium
 pip install .            # или pip install -e '.[dev]', чтобы запускать тесты
 neuronium --version      # короткое имя: nrn
 ```
@@ -113,6 +122,10 @@ neuronium doctor                              # вызовет модель и �
 "apis": {"crm_clients": {"method": "GET", "url": "https://crm.example.internal/api/clients?q={query}",
                           "headers": {"Authorization": "Bearer ${CRM_TOKEN}"}, "params": {"query": "имя или ИНН"}}}
 ```
+
+**Поиск в интернете** — инструмент `web_search` через Tavily (`TAVILY_API_KEY`), Brave Search (`BRAVE_API_KEY`)
+или свой сервер SearXNG: `neuronium config set search.provider tavily` (или `neuronium setup`). Он возвращает
+первые результаты с адресами и фрагментами; нужные страницы агент открывает через `http_get`.
 
 У каждого инструмента объявлен риск: `read`, `internal`, `write`, `network` или `exec`.
 
@@ -288,6 +301,93 @@ curl -s localhost:8765/v1/runs -H "Authorization: Bearer $NEURONIUM_API_TOKEN" \
 Инструменты MCP-сервера: `neuronium_run`, `neuronium_ask`, `neuronium_remember`, `neuronium_ingest_text`,
 `neuronium_feedback`, `neuronium_skills`, `neuronium_think`.
 
+## Ваш агент в Telegram
+
+Агент работает на вашем компьютере, а задачи вы даёте ему из Telegram: текстом, голосом и файлами. Бот сам
+забирает сообщения у Telegram (long polling), поэтому компьютеру не нужны ни внешний адрес, ни открытый порт.
+
+**Установка и настройка** (Linux или macOS, Python 3.10 или новее):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/main/install.sh | sh
+```
+
+Команда ставит программу в `~/.neuronium-app`, создаёт папку агента `~/neuronium` и задаёт несколько вопросов
+(`neuronium setup`, по-русски или по-английски; запустить его снова можно в любой момент):
+
+1. **Модель.** OpenAI, Anthropic, OpenRouter (сотни моделей по одному ключу), DeepSeek, Google Gemini, любой
+   другой сервис, совместимый с OpenAI, или модель на этом компьютере через Ollama или LM Studio (бесплатно, без
+   ключа). Мастер показывает список моделей сервиса и проверяет выбранную одним маленьким запросом.
+2. **Поиск в интернете** для исследований: Tavily, Brave Search или свой сервер SearXNG.
+3. **Голосовые сообщения**: их превращает в текст модель распознавания речи OpenAI или Groq.
+4. **Ваш бот.** Напишите в Telegram [@BotFather](https://t.me/BotFather), отправьте `/newbot` и вставьте токен,
+   который он даст. В Linux бот может запуститься как служба — сразу и при каждом включении компьютера. Затем
+   отправьте боту `/start <код>`, который напечатает мастер: с этого момента пользоваться им можете только вы.
+   Чтобы пустить кого-то ещё, запустите `neuronium telegram pair` и передайте ему новый код (действует десять
+   минут, один раз).
+
+Ключи вводятся скрыто и хранятся в `.neuronium/secrets.env`, который можете читать только вы и который git
+игнорирует, а не в `config.json`. Переменная, заданная в окружении, важнее файла. Если репозиторий уже скачан:
+`pip install .` в папке `neuronium/`, затем `neuronium setup` в папке, где агент будет работать.
+
+**В чате.** Сообщение — это задача. Пока она выполняется, одно сообщение показывает, что агент делает (ищет,
+читает файл, выполняет команду), сколько прошло времени и сколько было действий; когда приходит ответ, это
+сообщение исчезает. Бот помнит три последних обмена в чате.
+
+* **Голос:** голосовое распознаётся, показывается в статусе и выполняется как задача.
+* **Файлы:** пришлите документ, таблицу или фото — с подписью, что сделать, или отдельно, а задачу следующим
+  сообщением. Они хранятся в папке агента в `telegram-files/` 30 дней (`channels.telegram.keep_files_days`);
+  агент читает текст, PDF, Word, Excel и PowerPoint. Фото сохраняется, но изображения модель пока не видит. Файлы,
+  которые агент сделал (отчёт, таблицу), он присылает вам.
+* **Длинные ответы** приходят несколькими сообщениями или файлом, если частей больше трёх.
+
+| В чате | |
+|---|---|
+| `/new` | забыть разговор |
+| `/stop` | остановить идущую задачу |
+| `/status` | что выполняется, что ждёт, режим и модель |
+| `/files` · `/files clear` | присланные файлы · удалить их |
+| `/mode ask` · `auto` · `read-only` | как в этом чате разрешаются действия |
+
+**Ваше «да».** Агент действует на том компьютере, где запущен. Вызов инструмента, который что-то меняет (запись
+файла, команда оболочки, Python, запрос в интернет), ждёт кнопку под своим сообщением: **Разрешить**, **Всегда**
+(этот инструмент и дальше, сохраняется в настройках) или **Запретить**; нет ответа пять минут — значит нет. Чтобы
+инструмент был недоступен совсем: `neuronium config set permissions.deny '["shell", "python"]'`. Значения секретов
+из окружения бот не отправляет никогда, а посторонний получает только свой id в Telegram. Все настройки — в
+`channels.telegram` ([список](docs/ARCHITECTURE.md#channels-telegram)).
+
+**В контейнере** (любая система с Docker, в том числе Windows; команды агента тогда выполняются внутри него):
+
+```bash
+cd neurograd/neuronium
+docker compose run --rm neuronium neuronium setup    # один раз: вопросы
+docker compose up -d                                 # бот, перезапускается вместе с компьютером
+```
+
+**Вручную в Linux** служба мастера — это такой файл (`~/.config/systemd/user/neuronium-telegram.service`):
+
+```ini
+[Unit]
+Description=Neuronium in Telegram
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/neuronium
+ExecStart=%h/.neuronium-app/bin/python -m neuronium telegram run
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload && systemctl --user enable --now neuronium-telegram
+loginctl enable-linger "$USER"      # чтобы работал и после выхода из системы
+```
+
+На macOS держите `neuronium telegram run` открытым в терминале или используйте контейнер. Один бот — одна
+запущенная копия: вторая получит отказ.
+
 ## Open core
 
 Движок — это всё в этой папке: CLI, HTTP API, MCP-сервер, цикл обучения, оба графа, записи, журнал и гейты. Он
@@ -301,7 +401,7 @@ API из [docs/API.md](docs/API.md): чат, деревья запусков, о
 
 | | |
 |---|---|
-| `init` · `info` · `doctor` · `config` | рабочее пространство, модель, настройка |
+| `setup` · `init` · `info` · `doctor` · `config` | настройка вопросами · рабочее пространство, модель, настройка |
 | `run` · `chat` · `think` | решить задачу (`--must`/`--want` задают её чек-лист) · интерактивная сессия · один граф рассуждений |
 | `checklist` · `redo` · `auto` · `accept` | чек-лист результата · ещё попытка · довести до цели · принять |
 | `ingest` · `ask` · `remember` · `graph` | граф данных: добавить, спросить со ссылками, запомнить факт, посмотреть |
@@ -313,6 +413,7 @@ API из [docs/API.md](docs/API.md): чат, деревья запусков, о
 | `bench` · `experiment` · `security` | варианты харнесса с интервалами · медленные метрики по вердиктам людей · пробы injection и сканер |
 | `runs` · `trace` · `harness` · `tools` · `export` | история, трассы, руки харнесса, инструменты, траектории (JSONL) |
 | `serve` · `mcp serve` · `mcp list` | HTTP API · neuronium как MCP-сервер · подключённые MCP-клиенты |
+| `telegram check` · `pair` · `run` | ваш агент в Telegram: проверить токен · одноразовый код, чтобы пустить человека · сам бот |
 
 Общие флаги: `-w PATH` — рабочее пространство, `-v`/`-vv` — подробнее трасса, `-q` — только ответ, `--json` —
 машиночитаемый вывод.

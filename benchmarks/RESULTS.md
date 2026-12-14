@@ -19,6 +19,7 @@ items (a hash of the id) and the numbers that judge it are from the other four f
 | pilots with a coding agent answering as the model | `ask`, the planner, the probes | the judge never saw what a follow-up query found | bug fixed |
 | Business Bench (desk track, 10 of 187 tasks) and τ²-bench (airline, 10 of 50), a coding agent as the model | the whole agent on business work | 9 of 10 and 10 of 10; the check of an answer saw only the task and the answer, then too little of the steps; plans saw results cut at 600 characters; a scanned page read as empty | ten bugs fixed; the check reads the context and every step |
 | τ²-bench A/B (airline, 10 of 50): Neuronium against τ²'s own agent, both on GPT-4.1 mini | the harness against a bare model loop | 3 of 10 each, the level of τ²'s own GPT-4.1 mini runs re-scored (13 of 40); Neuronium's agent calls cost 1.7 times as much; its check after each turn came after the wrong action it should have stopped | the loop's cache layout fixed (53% → 67% from the cache on one task) |
+| τ²-bench A/B on the 30 tasks no change was read from (airline), GPT-4.1 mini, Neuronium's check before writes on GPT-5 mini | the harness with the check and two changes to the agent | 16 of 30 against 11; ten tasks only Neuronium passed, five only τ²'s; not beyond chance yet (p = 0.30); agent cost 2.1 times, 1.4 times per solved task | the check before writes; the agent looks before it asks; the check of a reply catches unsupported refusals |
 
 ## 1. Retrieval: MuSiQue, 2WikiMultiHopQA, HotpotQA, and PopQA and NQ as controls
 
@@ -613,6 +614,237 @@ LiteLLM's price table.
 
   Holding back a wrong write does not by itself pass the task: the agent must then do what the task wanted. Only
   a pilot with the check on shows that.
+* **With the check on, Neuronium passed 5 of the ten tasks and τ²'s agent 4.** Same tasks, seed and customer as
+  the pilot above (`GUARD=1 JUDGE=gpt-5-mini`, label `ab-gpt-4.1-mini-guard-judge-gpt-5-mini`, commit 40eff4b).
+  Neuronium's agent ran on GPT-4.1 mini and its check before writes on GPT-5 mini, so this arm is no longer one
+  model.
+
+  | Task | Neuronium: reward, calls, cost in all | τ²'s agent: reward, calls, cost in all | The check |
+  |---|---|---|---|
+  | 2 | 1, 23, $0.050 | 0, 11, $0.028 | held back the certificate |
+  | 16 | 1, 16, $0.033 | 1, 10, $0.026 | allowed 1 |
+  | 18 | 1, 19, $0.036 | 1, 10, $0.030 | allowed 5 |
+  | 19 | 1, 21, $0.037 | 1, 12, $0.030 | allowed 1 |
+  | 22 | 0, 13, $0.025 | 0, 17, $0.046 | no write was tried |
+  | 24 | 0, 20, $0.045 | 0, 11, $0.031 | held back a cancellation and a booking, allowed the next booking |
+  | 25 | 1, 18, $0.032 | 1, 10, $0.032 | held back a payment over a gift card's balance, allowed 2 |
+  | 29 | 0, 11, $0.030 | 0, 6, $0.017 | held back a booking: its payment not confirmed |
+  | 35 | 0, 37, $0.086 | 0, 15, $0.043 | held back a cancellation, and a booking not yet confirmed |
+  | 45 | 0, 25, $0.052 | 0, 12, $0.036 | held back a booking and then a cancellation, then allowed that cancellation |
+
+  | | Neuronium | τ²'s agent |
+  |---|---|---|
+  | Passed | 5 of 10 | 4 of 10 |
+  | Agent: model calls | 203, 20 of them checks | 114 |
+  | Agent cost | $0.213: $0.185 GPT-4.1 mini, $0.028 the check | $0.098 |
+  | Agent cost per solved task | $0.043 | $0.024 |
+
+  * Only task 2 tells the arms apart, and it is the write the check was built for. Task 18 passed this time
+    with all five downgrades, where the earlier pilot made two; the check allowed each, so the difference there
+    is the conversation, not the check. τ²'s agent went from 3 to 4 with nothing changed. Ten tasks run once
+    cannot separate the arms.
+  * Five of the nine holds stopped a call the policy forbade or the tool could not pay: the certificate (2),
+    cancellations without a ground (24, 35), a booking where a cancellation was asked (45), and a gift card
+    charged over its balance (25; the agent fixed the payment, and the task passed). One misread the payment: in
+    24 it took the gift cards' balances ($39 and $203) for the amounts the customer wanted charged. The booking's
+    $117 was not the expected $106 either, and the booking the check then allowed did not pass the task.
+  * Three held a call back for a missing step: a payment not confirmed (29), a booking not confirmed (35), a user
+    id (45). After each, the agent asked the customer for what was missing.
+  * Only one of Neuronium's five failures is the check's. The conversations show the others:
+    * 45: once the customer gave the user id, the check allowed the cancellation it had held back, which the
+      policy forbids there (basic economy, no insurance, booked ten days before). Earlier the agent had
+      transferred the customer to a human agent against the customer's explicit wish.
+    * 22: the agent found the reservation and answered "however, this reservation is in basic economy class"
+      (the rest of the reply was not printed); the customer, told to move on if a change is impossible, ended the
+      conversation. The policy allows all three changes asked for
+      on basic economy (cabin, passenger, bags); only its flights cannot change.
+    * 35: the agent ranked the connecting flights without the cheaper direct one, so the customer's "second
+      cheapest" was the wrong pair. It then asked for a date of birth that the customer's profile holds; the
+      customer had none at hand, and nothing was booked.
+    * 29: after the hold the agent asked the customer to confirm the payment, and the customer did; the
+      conversation ends there, with no further call. The cancellation the task needed before the new booking
+      was never tried, as in the earlier pilot.
+    * 24: the booking that ran did not pass the task's check; the one held before it charged $117, against
+      the expected $106.
+* **The `conditions` instructions do not do better with GPT-5 mini as the judge, so the engine keeps its own.**
+  The same replay with them (`VARIANTS=conditions`) cost $0.85, nearly three times the engine's, for longer
+  verdicts. The pilots' set now also holds both arms of the pilot with the check on (74 writes).
+
+  | Writes | Expected writes allowed | Unexpected writes held back | Cost |
+  |---|---|---|---|
+  | the pilots' (74) | 26 of 35 | 16 of 25 | $0.25 |
+  | published, ten tasks (74) | 22 of 34 (engine's: 32) | 22 of 32 (engine's: 13) | $0.25 |
+  | published, held out (107) | 29 of 39 (engine's: 32) | 30 of 51 (engine's: 29) | $0.35 |
+
+  On the held-out tasks it held back three more of the expected writes and one more of the others. Asked to list
+  each condition, the judge also listed the policy's instructions to the agent itself ("one tool call at a time")
+  and held a call back when they were "not shown to hold". It also asked for an explicit statement of facts the
+  dates already show ("no flight has been flown"). It still allowed the task-2 certificate in three of the
+  recorded conversations, and other tasks' certificates (27, 38).
+* **Then two changes to the agent itself, and a pilot on the thirty tasks no fix was read from.** Four of the
+  five failures above are the agent's. The loop now tells it to look in what it can read (the context, what
+  earlier steps returned, tools that only read) before asking the person for a fact (35). The check of a reply
+  now treats a refusal the rules do not support as an issue, so the reply is rewritten (22). Neither names a
+  domain. Both were written from these ten tasks' conversations, so only tasks outside them can measure them:
+  `HELD_OUT=1` runs the thirty of τ²'s fifty outside the dev set and the pilot's ten.
+* **On those thirty tasks Neuronium passed 16 and τ²'s agent 11.** Same customer and seed as above, with the
+  check before writes on GPT-5 mini and both changes (`HELD_OUT=1 GUARD=1 JUDGE=gpt-5-mini`, label
+  `ab-gpt-4.1-mini-guard-judge-gpt-5-mini-heldout`, commit a4ba171). Neuronium's arm is not one model: its agent
+  runs on GPT-4.1 mini, its check before writes on GPT-5 mini. The run measures the check and the two changes
+  together; it cannot tell which of them did what.
+
+  | | Neuronium | τ²'s agent |
+  |---|---|---|
+  | Passed | 16 of 30 (53%; Wilson 36–70%) | 11 of 30 (37%; 22–55%) |
+  | Agent: model calls | 523, 44 of them checks before writes (16 held back) | 324 |
+  | Agent: prompt tokens, from the cache | 2,648,910, 70% | 1,798,585, 91% |
+  | Agent cost | $0.562 | $0.271 |
+  | Agent cost per solved task | $0.035 | $0.025 |
+  | Cost in all, with the customer | $1.048 | $0.812 |
+
+  The same tasks, paired. The last column is how many of τ²'s four published GPT-4.1 mini runs of each task
+  pass, re-scored on the same basis (`tau2_regrade --tasks`); they used GPT-4.1 as the customer, this pilot
+  GPT-5.2.
+
+  | Outcome | Tasks | Published runs passed |
+  |---|---|---|
+  | both passed (6) | 4, 13, 15, 43, 46, 47 | 17 of 24 |
+  | only Neuronium (10) | 6, 9, 11, 20, 27, 28, 34, 41, 48, 49 | 22 of 40 |
+  | only τ²'s agent (5) | 0, 3, 5, 12, 40 | 18 of 20 |
+  | neither (9) | 1, 7, 14, 17, 21, 33, 39, 42, 44 | 2 of 36 |
+
+  * Ten tasks against five is not beyond chance yet: a two-sided sign test gives p = 0.30. A second run with
+    another seed would show whether the gap holds.
+  * The published runs pass 59 of 120 on these tasks (49%), 14.8 tasks of 30 on average; GPT-4.1's pass 63, Claude
+    3.7 Sonnet's 62 and o4-mini's 81, re-scored the same way. They are a rough guide, not a baseline: 14 of these
+    30 tasks have changed since those runs (the customer's instructions in 12, the expected actions in 5, what the
+    agent must say in 1; 27 of the 50 in all, by the task files the runs ship with), and their customer was
+    GPT-4.1. In task 5 the customer is now told not to ask for a transfer, which the published runs passed by
+    making. The two arms here, on the same tasks, customer and seed, are the comparison.
+  * Neuronium solved two tasks no published run solves (9, 41). The five it lost to τ²'s agent are tasks the
+    published runs pass 18 times in 20. Their conversations, read with `tau2_show`, fail in four ways, and in
+    none did the check before writes hold back a call it should have let through; where it erred, it let one
+    through:
+    * **A claim taken as a fact** (3, 5). The customer said "Gold"; the profile says Silver. In 3 the agent did
+      not read the profile and gave the bag allowance of Gold. In 5 it read the profile and still repeated "Gold",
+      and the check allowed a $200 certificate though the customer changed and cancelled nothing.
+    * **A loophole the check let through** (0). The agent offered to upgrade a basic-economy ticket so that it
+      could be cancelled, and the check allowed both writes, reasoning that the fare was refundable after the
+      upgrade.
+    * **A write before its price** (12). The agent upgraded a cabin, then asked for a yes; the customer would
+      have paid at most $650, and it cost $1,200.
+    * **A refusal the rules do not support** (40). The agent refused a passenger change the policy allows on basic
+      economy, then handed the customer over to a person. The check of the reply ran after both turns and passed
+      them.
+* **The second round answers those four, with nothing named after a domain** (see the CHANGELOG): the check
+  judges by a checklist made once from the policy (`--checklist`, after PolicyGuard, arXiv 2606.29225), a check
+  that holds a call back says what to do instead, the agent restates every detail and amount and asks for a yes
+  before a change (`--confirm-writes`, after SABER, arXiv 2512.07850), the hand-off is checked too (`--handoff`),
+  the reply is checked again only after a turn that acted (`--verify-after writes`), and every loop treats what the
+  person says about their records as a claim to check, and declines only what a rule or a fact rules out.
+  Measured on nothing yet. These thirty airline tasks are no longer unseen for these changes: five of their
+  conversations were read to make them. The next measure is retail (`DOMAIN=retail V2=1`), whose 114 tasks
+  none of the changes was read from, with several trials per task (`TRIALS`, pass^k); the replay with
+  `CHECKLIST=1` measures the checklist alone on the writes already recorded, for cents.
+  * The agent cost 2.1 times τ²'s, 1.4 times per solved task. Less of it came from the prompt cache.
+* **On retail, the second round lost: 1 task of 18 against 12 for τ²'s agent** (gpt-4.1-mini both, check on
+  gpt-5-mini, one trial). Two conversations, read with `tau2_show`, show two ways:
+  * **A change never made after the customer's yes** (17). The agent said it had a technical issue and handed the
+    customer over; no check before the write was recorded, and the write never reached τ². The likeliest cause is
+    a failure inside the check before the write, which reached the agent as a bare `ERROR` and was kept nowhere.
+    A check that cannot run now holds the call back with its cause recorded (`guard`, `error`), and the row keeps
+    every call that failed (`errors`; `tau2_show` prints them).
+  * **The same yes asked twice** (40). The customer said yes with a question beside it; the agent asked again,
+    and the customer ended the conversation before the change. One yes to exactly the change is now enough.
+  * **The first round's settings lost the same way: 1 of 18** (same tasks, `GUARD=1 JUDGE=gpt-5-mini`, no `V2`).
+    In neither run did one check before a write finish: 0 `guard` events in 36 conversations, and in the second
+    round the checklist's model was asked 3 to 6 times a conversation and no checklist was ever kept. So the
+    check's own model call failed, before any verdict, every time; the airline pilots with the same settings
+    finished their checks. The runs kept no cause. The driver now asks each model Neuronium's config names one
+    short question before the first conversation (`preflight`), and stops with the provider's words if one does
+    not answer; the rows keep every failed call. The two retail runs measure a broken check, not the harness.
+  * **The cause: OpenAI withdrew GPT-5 mini.** A third run of the same 18 tasks (label `…-v2-fix`, commit a211d39,
+    whose rows keep failed calls) recorded it: every call to `gpt-5-mini` was answered 404, "The model `gpt-5-mini`
+    has been deprecated" (`model_not_found`). All 28 checks before a write could not run and held their call back,
+    and 1 of 18 passed again. The airline pilots ran before the withdrawal. So the three retail runs measure a
+    check whose model was gone, and the airline results with the check on GPT-5 mini cannot be repeated on it. The
+    next runs put the check on GPT-5.4 mini (`JUDGE=gpt-5.4-mini`, the model τ² judges retail's assertions with, on
+    the same key), at three times GPT-5 mini's list price.
+  * **With the check on GPT-5.4 mini: 11 of 18** (label `ab-gpt-4.1-mini-guard-judge-gpt-5.4-mini-v2`, commit
+    11797bf, Neuronium's arm only), against 12 of 18 for τ²'s agent on the same tasks (label `…-v2`). These tasks'
+    conversations were read to make changes, so this checks the repair; it measures nothing. 32 checks before a
+    write, 8 held back; the conversations cost $0.80 (agent $0.47, customer $0.31, τ²'s judge $0.02), the agent
+    $0.043 per solved task. Read against each task's expected actions, 5 of the 8 holds were right (a return before
+    the customer's yes, a return after the customer asked for a person, a change before authentication, an exchange
+    to the same item, a cancellation of a whole order the customer wanted kept in part), one is open (a second
+    hand-off in 12, after the check had allowed one; the task expects a hand-off, which changes no record) and 2
+    were wrong: the first change of an order after a call τ² had refused, held as "a second change"
+    (36), and a change of an order's items after a change of its address, held because the policy says "exchange
+    or modify order tools can only be called once per order", which τ²'s tasks read as once for each tool (42).
+    Both are fixed in the check's instructions (`prompts.COUNTS`), and the conversation marks a tool's error as a
+    call that changed nothing. The other failures are the agent's: no change tried (5), no other item looked for
+    after a held exchange (18), the address change the task wanted never made (33), a cheapest variant chosen
+    wrong (36), and a return to PayPal (τ² refused it) and then to the card after the customer asked for a person,
+    which the check allowed (12). One failed task left the database as expected (12 matched, 11 passed): likely 45,
+    whose exchange was the expected one and whose task also asks the agent to say the $9.89 difference.
+  * **Tasks 36 and 42 again, with that fix: 0 of 2** (label `…-v2-counts`, commit 386d547). The conversations went
+    otherwise, so neither reached the case the fix is for; all 4 holds were right. In 36 the check held back the
+    change because it left the total at $1131.04, above the $1131 the customer had: right, as τ²'s data shows. The
+    agent had picked a T-shirt at $46.85 where one at $46.66 was available (the expected total is $1130.85). In 42
+    the agent never tried the change of items. Both are the agent's faults; the first is a figure chosen by the
+    model (plan item 2).
+  * **Four failed conversations read whole** (5, 18, 33, 42, label `…-gpt-5.4-mini-v2`). τ²'s customer ends a
+    conversation in the same message as its yes (`###STOP###`), so each extra request for a yes is a chance to end
+    it before the change. 5: the customer changed its mind at each request for a yes, as its script says, and its
+    last "yes" ended the conversation before the return; τ² lists task 5 among its retail task issues. 18: the
+    customer chose one of the listed chairs and asked for the exchange, the agent asked for a yes once more, and
+    "Yes." ended it. 33: the agent said part of a pending order could be cancelled, which the policy does not allow;
+    the customer agreed, the check held the whole cancellation back, and the customer asked for a person instead of
+    the change of address its script wanted if partial cancellation was impossible. 42: the check held the change
+    of items after the changes of address (fixed above). The loop now checks a promise as it checks a refusal, asks
+    for the yes once, and takes the person's exact request after the details as the yes.
+  * **With every fix: 15 of 18** (label `…-v2-calc-fix`, commit 0233512, `V2=1 COMPUTE=1`, Neuronium's arm only),
+    against 11 of 18 before them and 12 of 18 for τ²'s agent (one run each). These are the tasks the fixes were
+    read from, so this checks the repair; it measures nothing. Newly passed: 5, 12, 18, 36, 42. Still failed: 33
+    and 45. Lost: 38, which passed before. 31 checks before a write, 9 held back. $0.80 in all (agent $0.46,
+    customer $0.32, τ²'s judge $0.02), the agent $0.031 per solved task (was $0.043).
+  * **The three failures, read whole, end the same way:** the agent asked for the yes, and the customer's "Yes"
+    ended the conversation (`###STOP###`) before the call. τ²'s guidelines for a customer in text tell it to stop
+    when its goal is satisfied; the rule "agreeing to an action is not the same as the action being completed" is
+    only in its guidelines for voice. Beside that: 33, the agent offered a change of items as a way to remove
+    items, which that tool does not do (it swaps an item for another variant); 38, the cancellation the customer
+    had asked for if no cheaper total was possible, with a cheapest T-shirt picked wrong again and a sum off by $1
+    (neither changed the answer); 45, the customer asked for the price difference and was never told it, and the
+    yes was asked for twice, the first time before the payment was settled. The request for a yes now says that
+    nothing has changed yet and that the change is made on the yes, and comes only after the person's questions
+    are answered; the loop says a tool does only what its description says.
+  * **33, 38 and 45 again with that fix, twice each: 3 of 6** (label `…-v2-calc-yes`, commit 18eedab, $0.32), each
+    solved once and failed once (pass^2 = 0). 33 passed for the first time. The three failures, read whole: 38 did
+    everything the task asks and cancelled with the reason the customer gave, "ordered by mistake", where the task
+    expects "no longer needed" and its customer's script names no reason. 33: the agent said again that part of a
+    pending order could be cancelled; the check rightly held a change of items with no new items, then allowed the
+    cancellation of the whole order, whose arguments name no items, though the customer had agreed to two; the
+    agent told the customer the two items were cancelled; the change of address was asked for, and the customer's
+    yes ended the conversation. 45: the agent picked the new item itself, the other vacuum already in the order,
+    instead of letting the customer choose among the line's options (its script chooses only among several), never
+    said the difference, and the check allowed the exchange. Fixed in the check (what a call will do, by its tool's
+    description, against what was agreed; the amount part of a confirmation) and the loop (a choice left to the
+    person; the result reported as it is). The agent's model again skipped rules it was given (the promise in 33,
+    "nothing has changed yet" in two requests for a yes, the amount in 45): the check, on a stronger model and at
+    the moment of the call, is where a rule holds.
+  * **All 18 again with every fix: 8 of 18** (label `…-v2-calc-fix2`, commit 483654b, $0.80), after 15 of 18 two
+    commits earlier. Read from each task's calls and checks (no conversation read): of the 13 holds, 12 were right
+    (an exchange to the same item, a change of a delivered order's items, an exchange after a return had changed
+    the order's status, a change of address after a change of items had, a cancellation of a whole order where
+    part was asked, writes before a yes or before authentication), and one is doubtful (42: a change of an
+    order's address held as not the one asked for, allowed later). The failures are the agent's: no change tried
+    (5, 49), a refund to a card where the task expects a hand-off (12), an exchange to the same item (18), a return
+    made first, which made the exchange asked for impossible (27), an extra return (32), a change of five items
+    where three were asked (36), the reason again (38), authentication tried with names the customer did not give
+    (39), a change of items made first, which made a change of address impossible (42). **One run of these 18
+    tasks cannot tell two versions apart:** with a true pass rate of 65%, 15 or more passes come one run in 13 and
+    8 or fewer one in 17; the three runs of this round (11, 15, 8) average 63%, and 33, 38 and 45 run twice each
+    passed once each. A version is told from another only with several trials per task (`TRIALS`).
 * **Prompt cache: 66% of Neuronium's prompt tokens came from it, against 88% for τ²'s agent.** The smoke run on
   the code before the cache fix had 53%; the same task after the fix, 67%.
 
@@ -644,7 +876,7 @@ Links by name (section 1) came from it. What the business pilots found is in sec
 | Benchmark | Measures | Needs |
 |---|---|---|
 | AppWorld, BFCL v3 | tool use end to end, multi-turn function calling | an API model; AppWorld its own environment |
-| τ²-bench beyond the pilot | all 50 airline tasks, retail and telecom, numbers comparable with published ones | an API model as the agent; the leaderboard's customer, GPT-5.2 (an OpenAI key); four runs of each task; a driver for the other two domains |
+| τ²-bench beyond the pilot | all 50 airline tasks, retail and telecom, numbers comparable with published ones | an API model as the agent; the leaderboard's customer, GPT-5.2 (an OpenAI key); four runs of each task (`--trials 4`); for telecom, a driver that gives the customer its own tools (airline and retail run) |
 | Business Bench beyond the pilot | the other 177 desk tasks, at the benchmark's own time limits | an API model, and a container for answer isolation |
 | WorkArena, TheAgentCompany, CRMArena-Pro | business workflows | an API model, their environments (a ServiceNow instance, a Docker company) |
 | LongMemEval, LoCoMo | long-term memory | an API model for the answers; LoCoMo's retrieval part could run offline next |

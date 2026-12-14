@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -50,6 +51,21 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # a model checks each call of a tool that changes something against the context's rules before it
         # runs: true for every tool whose risk is not "read", a list for the tools it names, false for none
         "guard": False,
+        # the rules a run follows, as text: the check above then judges each call by a checklist a model makes
+        # of them once (guard_checklist), kept in checklist_dir (default: the workspace's checklists/)
+        "rules": "", "guard_checklist": True, "checklist_dir": "",
+        # the checklist's conditions as tests a model writes once and the engine evaluates with no model, over the
+        # call's arguments and what the tools returned: a test the records show false holds the call back
+        "guard_code": False,
+        # the loop names the tools that act (true; or the tools a list names) and asks the person's yes before
+        # them, every detail and amount said
+        "confirm_writes": False,
+        # which results the check after a run judges: "any", "tools" (the run called a tool), "writes" (it called
+        # one that acts: one the guard names, else one whose risk is not "read")
+        "verify_after": "any",
+        # a loop turn whose calls change something is asked again of the ``writer`` role's model (roles.writer),
+        # and its answer is the turn: the stronger model where an error costs most, the cheaper one elsewhere
+        "write_model": False,
     },
     "ingest": {"extract": "auto", "chunk_chars": 1200, "overlap": 150, "max_llm_chunks": 200,
                "max_file_bytes": 5_000_000},
@@ -59,6 +75,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "permissions": {"mode": "ask", "allow": [], "deny": []},
     "mcp_servers": {},
     "apis": {},
+    # web_search: provider "tavily" (TAVILY_API_KEY), "brave" (BRAVE_API_KEY) or "searxng" (a server of your own at
+    # base_url); none: no web_search tool. api_key_env names another variable; k: results a search returns
+    "search": {"provider": "", "api_key_env": "", "base_url": "", "k": 5, "timeout": 20},
     "learn": {"gate": "eval", "no_eval": "low-risk", "promote_after": 2, "retire_after": 3,
               "promote_by": "count", "promote_target": 0.6, "holdout": 0.0, "noise_runs": 0, "window": 0,
               "cost_weight": 0.0,
@@ -69,6 +88,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
               "baseline_cache": True, "baseline_cache_hours": 24},
     "server": {"host": "127.0.0.1", "port": 8765, "token_env": "NEURONIUM_API_TOKEN",
                "approval_timeout": 300},
+    # the agent from a chat (`neuronium telegram`): the bot's token stays in the variable token_env names; only
+    # the Telegram user ids in allow_users may use it (none: nobody; `neuronium telegram pair` adds one); admins
+    # may change a chat's mode (none: every allowed user); mode "ask" asks before an action with buttons,
+    # "auto" allows it, "read-only" refuses it (asked only when permissions.mode is "ask"); history: the exchanges
+    # a run reads; engine: "auto", "plan" or "loop" (as `neuronium run --engine`); language: "en" or "ru";
+    # api_url: Telegram's Bot API, or a Bot API server of your own; status_every: seconds between updates of the
+    # message that says what a task is doing (0: none, "typing…" alone)
+    "channels": {"telegram": {"token_env": "TELEGRAM_BOT_TOKEN", "allow_users": [], "admins": [], "mode": "ask",
+                              "history": 3, "max_runs_per_hour": 30, "approval_timeout": 300,
+                              "deny_reply": True, "engine": "auto", "language": "en", "status_every": 3,
+                              "api_url": "https://api.telegram.org"}},
     # who decides in this workspace: opaque ids only (never a name or an e-mail address)
     "identity": {"person": "local", "team": "", "company": ""},
     # plug-ins from other frameworks of the family: {name: {"use": "module:attr", "options": {...}}}
@@ -111,6 +141,8 @@ class Workspace:
         self.home = Path(home)
         self.project_root = Path(project_root)
         self.env = dict(os.environ if env is None else env)
+        for name, value in read_env_file(self.home / SECRETS_FILE).items():
+            self.env.setdefault(name, value)  # a variable set in the environment wins over the file
         file_cfg = {}
         cfg_path = self.home / "config.json"
         if config is None and cfg_path.exists():
@@ -179,8 +211,34 @@ class Workspace:
         ignore = home / ".gitignore"
         if not ignore.exists():
             ignore.write_text("# the memory database holds what you paste — keep it out of git\n"
-                              "neuronium.db*\n", encoding="utf-8")
+                              f"neuronium.db*\n{SECRETS_FILE}\n", encoding="utf-8")
         return cls(home, root, env=env)
+
+    def save_secret(self, name: str, value: str) -> Path:
+        """A key into the workspace's own secrets file (``secrets.env``, readable by its owner alone, kept out of
+        git), never into the config: the engine reads it as environment variables, under any set in the
+        environment itself."""
+        if not ENV_NAME.fullmatch(name or ""):
+            raise ValueError(f"not a variable name: {name!r}")
+        value = (value or "").strip()
+        if not value or any(c in value for c in "\r\n\0"):
+            raise ValueError(f"{name}: an empty value, or one with a line break")
+        path = self.home / SECRETS_FILE
+        self.home.mkdir(parents=True, exist_ok=True)
+        current = read_env_file(path)
+        current[name] = value
+        text = "# keys for this workspace, read as environment variables; never share or commit this file\n" + \
+            "".join(f"{k}={v}\n" for k, v in current.items())
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(path, 0o600)
+        ignore = self.home / ".gitignore"
+        lines = ignore.read_text(encoding="utf-8").splitlines() if ignore.exists() else []
+        if SECRETS_FILE not in lines:
+            ignore.write_text("\n".join([*lines, SECRETS_FILE]) + "\n", encoding="utf-8")
+        self.env[name] = value
+        return path
 
     # -- config editing ------------------------------------------------------------------------------
     def get(self, dotted: str, default: Any = None) -> Any:
@@ -209,9 +267,31 @@ class Workspace:
 
     def expand(self, value: str) -> str:
         """Replace ``${NAME}`` with environment values (for MCP env and API headers)."""
-        import re
-
         return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: self.env.get(m.group(1), ""), value)
+
+
+SECRETS_FILE = "secrets.env"
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+    """``NAME=value`` lines (a ``#`` line is a comment; quotes around a value are dropped); none when absent."""
+    out: dict[str, str] = {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return out
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, value = line.removeprefix("export ").split("=", 1)
+        name, value = name.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if ENV_NAME.fullmatch(name) and value:
+            out[name] = value
+    return out
 
 
 def env_value(env: Mapping[str, str], name: str) -> str:

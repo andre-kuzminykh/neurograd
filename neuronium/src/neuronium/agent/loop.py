@@ -13,13 +13,12 @@ check after it. ``max_turns`` caps it further when set (0, the default: no cap o
 """
 from __future__ import annotations
 
-from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from .. import prompts
 from ..events import BudgetExceeded
-from ..models.base import Message, ToolCall, ToolSpec
+from ..models.base import Message, ModelError, ToolCall, ToolSpec
 from ..skills.ir import Edge, Op, SkillGraph
 from ..skills.runtime import OpState, Outcome
 from ..util import as_text, canonical_json, clip, estimate_tokens, head_tail
@@ -77,20 +76,35 @@ class ToolLoop:
                                             {"type": "object", "properties": {"task": {"type": "string"}},
                                              "required": ["task"]}))
         specs += sorted(skill_specs, key=lambda t: t.name)
-        messages = [Message("system", prompts.loop_system(ctx.depth, max_depth, delegate=delegate)),
+        # with harness.confirm_writes, the tools that act (or the ones it lists) are named, and the person's yes is
+        # asked for before them
+        want = ctx.h("confirm_writes", False)
+        confirm = sorted(t.name for t in tools if t.name in {str(n) for n in want}) \
+            if isinstance(want, (list, tuple)) else \
+            sorted(t.name for t in tools if self.agent.acts(t.name, ctx)) if want else None
+        compute = "calc" if any(t.name == "calc" for t in tools) else ""  # figures from a tool, not the model
+        # harness.write_model, with a ``writer`` role in the models' config: a turn whose calls change records is
+        # asked again of the writer's model, and its answer is the turn (risk-tiered models)
+        writer = bool(ctx.h("write_model", False)) and e.router.role_for("writer") == "writer"
+        messages = [Message("system", prompts.loop_system(ctx.depth, max_depth, delegate=delegate,
+                                                          confirm=confirm or None, compute=compute)),
                     Message("user", prompts.loop_task(task, context))]
         graph = SkillGraph([], [], "")
         states: dict[str, OpState] = {}
-        seen: Counter[str] = Counter()
+        last_sig, streak, streak_turn = "", 0, 0  # the same call made turn after turn, with no other between
         prev: str | None = None
         turns, cap, repeats = 0, int(ctx.h("max_turns", 0) or 0), 0
         while not (why := self._stop_reason(ctx, turns, cap)):
             turns += 1
             self._elide(messages, int(ctx.h("context_tokens", 24000)))
             self._compact(messages, ctx)
-            resp = ctx.call("loop", messages=messages, tools=specs)
+            first = resp = ctx.call("loop", messages=messages, tools=specs)
+            if writer and resp.tool_calls:
+                resp = self._escalate(resp, messages, specs, ctx)
             if not resp.tool_calls:  # an answer cut off at the output limit is asked to go on (Ctx.continued)
-                return self._finish(graph, states, prev, ctx.continued("loop", messages, resp).strip(),
+                more = {} if resp is first else {"role": "writer"}  # the writer's words go on on its model
+                return self._finish(graph, states, prev,
+                                    ctx.continued("writer" if more else "loop", messages, resp, **more).strip(),
                                     "final answer")
             messages.append(Message("assistant", resp.text, tool_calls=resp.tool_calls))
             results = self._call_all(resp.tool_calls, ctx, skill_tools, task,
@@ -106,8 +120,11 @@ class ToolLoop:
                                       attempts=1)
                 prev = oid
                 sig = call.name + canonical_json(call.arguments)
-                seen[sig] += 1
-                stuck = stuck or seen[sig] >= 3
+                if sig != last_sig:
+                    last_sig, streak, streak_turn = sig, 1, turns
+                elif streak_turn != turns:  # identical calls in one batch count once
+                    streak, streak_turn = streak + 1, turns
+                stuck = stuck or streak >= 3
             if stuck:
                 ctx.emit("loop.stuck")
                 repeats += 1
@@ -125,6 +142,27 @@ class ToolLoop:
                             "answer at the turn limit")
 
     # -- helpers ---------------------------------------------------------------------------------------------
+    def _escalate(self, resp: Any, messages: list[Message], specs: list[ToolSpec], ctx: "Ctx") -> Any:
+        """A turn whose calls change records, asked again of the writer's model (``harness.write_model``): its
+        answer, calls or words, is the turn. The step where an error costs most gets the stronger model, and the
+        turns that only read or talk stay on the cheaper one. A writer that cannot answer leaves the first answer,
+        which the check before the action still judges (``loop.escalated``, ``error``).
+        Regression: on τ²-bench retail most failures of one run were the agent model's own, made in the turn that
+        changed records: an exchange to the item it replaced, a change of items made before a change of address
+        it then barred, a return made before the exchange it then barred, five items changed where three were
+        asked (tasks 18, 42, 27, 36)."""
+        acting = sorted({c.name for c in resp.tool_calls if self.agent.acts(c.name, ctx)})
+        if not acting:
+            return resp
+        try:
+            strong = ctx.call("writer", messages=messages, tools=specs, role="writer")
+        except ModelError as exc:
+            ctx.emit("loop.escalated", tools=acting, error=clip(str(exc), 300))
+            return resp
+        ctx.emit("loop.escalated", tools=acting,
+                 calls=sorted({c.name for c in strong.tool_calls}))
+        return strong
+
     @staticmethod
     def _stop_reason(ctx: "Ctx", turns: int, cap: int) -> str:
         """Why the loop must stop before another turn ("" while it may go on): its own cap, or a budget with no
@@ -170,6 +208,7 @@ class ToolLoop:
             ctx.emit("tool.denied", tool=call.name, reason="not granted")
             return f"ERROR: {call.name} is not one of the tools this run may use", False
         if not ctx.budget.try_op():  # the run can still answer: the loop stops before its next turn
+            ctx.emit("tool.error", tool=call.name, error="the run's budget of tool calls is spent")
             return "ERROR: the run's budget of tool calls is spent; this call was not made", False
         args = call.arguments if isinstance(call.arguments, dict) else {}
         try:
@@ -182,14 +221,15 @@ class ToolLoop:
                 out = self.agent.call_skill(skill_tools[call.name], {"task": str(args.get("task") or "")}, ctx)
                 return as_text(out), True
             if self.agent.guarded(call.name, ctx):
-                held = self.agent.guard(call.name, args, task, ctx, steps() if steps else "")
+                held, instead = self.agent.guard(call.name, args, task, ctx, steps() if steps else "")
                 if held:
-                    return prompts.guard_blocked(call.name, held), False
+                    return prompts.guard_blocked(call.name, held, instead), False
             res = e.tools.call(call.name, args, ctx=ctx, approver=e.approver)
             return res.text(), res.ok
         except BudgetExceeded:
             raise
-        except Exception as exc:  # a failing tool is an answer the model can react to
+        except Exception as exc:  # a failing tool is an answer the model can react to; recorded for a reader
+            ctx.emit("tool.error", tool=call.name, error=clip(f"{type(exc).__name__}: {exc}", 300))
             return f"ERROR: {type(exc).__name__}: {exc}", False
 
     def _elide(self, messages: list[Message], limit: int = 24000) -> None:

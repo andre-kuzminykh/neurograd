@@ -14,6 +14,8 @@ published and moved out on its own. They work together only through shared **con
 Read the framework's own `AGENTS.md` before changing it. Neuronium's is
 [neuronium/AGENTS.md](neuronium/AGENTS.md).
 
+Picking up the work in progress? [HANDOFF.md](HANDOFF.md) says where it stands, on which branch, and what comes next.
+
 ## Rules for the whole family
 
 1. **No framework imports another.** Integration goes through [`contracts/`](contracts/): versioned data formats

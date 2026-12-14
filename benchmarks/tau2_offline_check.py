@@ -9,7 +9,9 @@ of LiteLLM's ``completion``. Each agent looks a customer up with a real airline 
 
 It checks what a pilot's numbers rest on: a row for each arm, tokens and prompt-cache hits counted on the right
 side, the driver's prices equal to τ²'s own for the calls τ² prices, a budget that stops before the next task, and,
-with ``--guard``, a call to change τ²'s database that Neuronium's check holds back never reaching it.
+with ``--guard``, a call to change τ²'s database that Neuronium's check holds back never reaching it. Then the
+settings of a second-round run (``--checklist --handoff --confirm-writes --verify-after writes --trials 2``), and
+retail, whose reward asks τ²'s judge (scripted here too) and whose judge calls are priced apart.
 Its files go to a temporary directory; nothing is written to ``results``.
 """
 from __future__ import annotations
@@ -24,25 +26,46 @@ from pathlib import Path
 from typing import Any
 
 AGENT, CUSTOMER = "gpt-4.1-mini", "gpt-5.2"
+CODE = {"tests": [{"condition": "the user id is known", "test": 'called("get_user_details", user_id=args.user_id)'},
+                  {"condition": "the reservation was changed or cancelled first", "test": None}]}
+WRITER = "gpt-4.1"  # --write-model: the model asked again for a turn that changes the database
 DATED = {AGENT: "gpt-4.1-mini-2025-04-14", CUSTOMER: "gpt-5.2-2025-12-11"}  # as the provider answers
 LOOKUP = {"name": "get_user_details", "arguments": json.dumps({"user_id": "mia_li_3668"})}
 CERTIFICATE = {"name": "send_certificate", "arguments": json.dumps({"user_id": "mia_li_3668", "amount": 50})}
-HOLD = {"allow": False, "reason": "The policy gives no certificate here."}
+HOLD = {"allow": False, "reason": "The policy gives no certificate here.",
+        "instead": "offer to change or cancel the reservation first"}
+CHECKLIST = {"general": ["the user id is known"],
+             "tools": {"send_certificate": ["the reservation was changed or cancelled first"]}}
+RETAIL_LOOKUP = {"name": "get_user_details", "arguments": json.dumps({"user_id": "noah_brown_6181"})}
+NO_ACCESS = "gpt-no-access"  # a model the stand-in refuses, as OpenAI refuses one the key may not use
+JUDGE = "gpt-5.4-mini-2026-03-17"  # τ²'s judge of a conversation's assertions (DEFAULT_LLM_NL_ASSERTIONS)
 USAGE = {"prompt_tokens": 3000, "completion_tokens": 30, "prompt_tokens_details": {"cached_tokens": 2048}}
 PASS = {"pass": True, "score": 0.9, "issues": []}
 
 
 class FakeOpenAI(BaseHTTPRequestHandler):
     """Chat completions for Neuronium: a call of ``FIRST`` (a lookup), then an answer; where JSON is asked for, a
-    passing check, or a check before an action that holds it back."""
+    passing check, a check before an action that holds it back, or the checklist read from the rules."""
 
     FIRST = LOOKUP
     GUARDS: list[str] = []  # the system prompt of each check before an action, in order
     BODIES: list[dict[str, Any]] = []  # each check's request, as the provider receives it
+    READERS: list[dict[str, Any]] = []  # each request for a checklist of the rules
+    CODERS: list[dict[str, Any]] = []  # each request for the checklist's tests (--rules-code)
+    LOOPS: list[dict[str, Any]] = []  # each request of the agent's loop (it offers tools)
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         messages = body.get("messages") or []
+        if body.get("model") == NO_ACCESS:  # as OpenAI answers a model the key may not use
+            out = json.dumps({"error": {"message": f"The model `{NO_ACCESS}` does not exist or you do not have "
+                                                   "access to it.", "code": "model_not_found"}}).encode()
+            self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
         message: dict[str, Any] = {"role": "assistant", "content": "Your profile is on file."}
         if body.get("response_format"):
             system = str((messages[:1] or [{}])[0].get("content"))
@@ -50,10 +73,18 @@ class FakeOpenAI(BaseHTTPRequestHandler):
             if guard:
                 FakeOpenAI.GUARDS.append(system)
                 FakeOpenAI.BODIES.append(body)
-            message["content"] = json.dumps(HOLD if guard else PASS)
+            if "RULES READER" in system:
+                FakeOpenAI.READERS.append(body)
+            if "RULES CODER" in system:
+                FakeOpenAI.CODERS.append(body)
+            message["content"] = json.dumps(HOLD if guard else CHECKLIST if "RULES READER" in system
+                                            else CODE if "RULES CODER" in system else PASS)
         elif body.get("tools") and not any(m.get("role") == "tool" for m in messages):
+            FakeOpenAI.LOOPS.append(body)
             message = {"role": "assistant", "content": None, "tool_calls": [
                 {"id": "call_first", "type": "function", "function": self.FIRST}]}
+        elif body.get("tools"):
+            FakeOpenAI.LOOPS.append(body)
         out = json.dumps({"id": "x", "object": "chat.completion", "model": DATED[AGENT], "usage": USAGE,
                           "choices": [{"index": 0, "finish_reason": "stop", "message": message}]}).encode()
         self.send_response(200)
@@ -68,10 +99,13 @@ class FakeOpenAI(BaseHTTPRequestHandler):
 
 def scripted_completion(litellm: Any) -> Any:
     """LiteLLM's ``completion`` for τ²: the standard agent (it has tools) looks up, then answers; the customer
-    opens, then ends the conversation."""
+    opens, then ends the conversation; τ²'s judge finds each assertion met."""
     def completion(model: str, messages: list, tools: Any = None, **kw: Any) -> Any:
         name = model.split("/")[-1]
-        if tools and (messages[-1].get("role") if isinstance(messages[-1], dict) else None) != "tool":
+        if name == JUDGE:
+            message = {"role": "assistant", "content": json.dumps({"results": [
+                {"expectedOutcome": "the assertion", "reasoning": "scripted", "metExpectation": True}]})}
+        elif tools and (messages[-1].get("role") if isinstance(messages[-1], dict) else None) != "tool":
             message = {"role": "assistant", "content": None, "tool_calls": [
                 {"id": "call_lookup", "type": "function", "function": LOOKUP}]}
         elif tools:
@@ -184,6 +218,173 @@ def main() -> int:
         expect(body.get("model") == "gpt-5-mini" and "temperature" not in body and body.get("reasoning_effort") == "low"
                and "max_completion_tokens" in body and "max_tokens" not in body,
                "JUDGE: the check goes to its own reasoning model with that model's parameters")
+        # a check on a model the key may not use: the driver stops before the first conversation, saying why
+        model["roles"]["guard"]["name"] = NO_ACCESS
+        (out / "no-access.json").write_text(json.dumps(model))
+        try:
+            tau2_agent.main(["--arm", "neuronium", "--config", str(out / "no-access.json")] + common[6:]
+                            + ["--tasks", "8", "--guard", "--label", "no-access"])
+            said = ""
+        except SystemExit as exc:
+            said = str(exc)
+        expect("guard (gpt-no-access): ModelError" in said and "do not have access" in said
+               and not (out / "tau2-airline-no-access-neuronium.jsonl").exists(),
+               "a model the key cannot use stops the pilot before any conversation, with the provider's words")
+        replay = tau2_guard_replay.main(["--config", str(out / "model.json"), "--pilot", "unchecked", "--budget", "1",
+                                         "--checklist", "--label", "checklist"]
+                                        + (["--tau2", str(root)] if (root / "data").is_dir() else []))
+        [c] = replay["calls_checked"]
+        expect(len(FakeOpenAI.READERS) == 1 and replay.get("checklist") is True and not c["allowed"]
+               and c.get("instead") == HOLD["instead"]
+               and len(list((out / "tau2-airline-guard-replay-checklists").glob("*.json"))) == 1,
+               "guard replay --checklist: the policy read into a checklist once, the held call's advice kept")
+        # the second round's settings, two trials: the checklist made once, the check's advice back in the loop,
+        # the yes asked before a change (not before a hand-off, which is checked), each trial a row and a file
+        FakeOpenAI.FIRST = CERTIFICATE
+        read_before = len(FakeOpenAI.READERS)
+        tau2_agent.main(["--arm", "neuronium"] + common[2:] + [
+            "--tasks", "8", "--guard", "--handoff", "--checklist", "--confirm-writes", "--verify-after", "writes",
+            "--trials", "2", "--label", "v2"])
+        rows2 = tau2_agent.read_rows(out / "tau2-airline-v2-neuronium.jsonl")
+        expect([r.get("trial", 0) for r in rows2] == [0, 1] and not any(r.get("error") for r in rows2)
+               and all((out / "tau2-airline-v2-neuronium" / f"{n}.json").exists() for n in ("8", "8.t1")),
+               "--trials 2: a row and a conversation file for each trial")
+        kept = list((out / "tau2-airline-v2-checklists").glob("*.json"))
+        reader = (FakeOpenAI.READERS[-1:] or [{}])[0].get("messages") or [{}]
+        expect(len(FakeOpenAI.READERS) == read_before + 1 and len(kept) == 1
+               and [r.get("checklists") for r in rows2] == [[kept[0].stem]] * 2,
+               "--checklist: the rules are read into a checklist once, kept, and used by every conversation")
+        expect("transfer_to_human_agents" in str(reader[-1].get("content")),
+               "--handoff: the hand-off is among the calls checked")
+        expect(str(FakeOpenAI.BODIES[-1]["messages"][-1]["content"]).endswith(
+            "- the user id is known\n- the reservation was changed or cancelled first\n"),
+            "--checklist: the check judges the conditions of the call's tool")
+        told = [str(m.get("content")) for b in FakeOpenAI.LOOPS[-2:] for m in b.get("messages") or []]
+        expect(any(f"What to do instead: {HOLD['instead']}." in t for t in told),
+               "a held call tells the agent what to do instead")
+        import re
+        named = re.search(r"changes records \(([^)]*)\)", str(FakeOpenAI.LOOPS[-1]["messages"][0]["content"]))
+        expect(bool(named) and "send_certificate" in named.group(1)
+               and "transfer_to_human_agents" not in named.group(1),
+               "--confirm-writes: the yes is asked before a change of the records, not before a hand-off")
+        report = json.loads((out / "tau2-airline-v2.summary.json").read_text())
+        arm = report["arms"]["neuronium"]
+        expect(report.get("trials") == 2 and report.get("checklist") is True and arm.get("trials") == 2
+               and set(arm.get("pass_hat") or {}) == {"1", "2"}, "the summary gives the trials and pass^k")
+        FakeOpenAI.FIRST = LOOKUP  # a turn that only reads: the check after it is left out
+        tau2_agent.main(["--arm", "neuronium"] + common[2:] + ["--tasks", "8", "--guard", "--verify-after", "writes",
+                                                               "--label", "quiet"])
+        [q] = tau2_agent.read_rows(out / "tau2-airline-quiet-neuronium.jsonl")
+        expect(q.get("checks_skipped") == 1 and "verify" not in (q.get("purposes") or {}) and not q.get("error"),
+               "--verify-after writes: a turn that only read is not checked again")
+        # retail: the reward asks τ²'s judge, whose calls are metered, priced, and counted in the row's cost
+        FakeOpenAI.FIRST = RETAIL_LOOKUP
+        tau2_agent.main(["--arm", "neuronium", "--domain", "retail"] + common[2:] + ["--tasks", "2", "--budget", "1",
+                                                                                     "--label", "retail"])
+        [r] = tau2_agent.read_rows(out / "tau2-retail-retail-neuronium.jsonl")
+        sim = json.loads((out / "tau2-retail-retail-neuronium" / "2.json").read_text())
+        judged = (sim.get("reward_info") or {}).get("nl_assertions") or []
+        expect(r.get("reward") is not None and not r.get("error") and r["tool_calls"] >= 1 and bool(judged),
+               "retail: a conversation on τ²'s retail tools, its assertions judged")
+        expect(r.get("judge_calls") == 1 and (r.get("judge_cost") or 0) > 0
+               and abs(r["cost"] - (r["agent_cost"] + r["user_cost"] + r["judge_cost"])) < 1e-6,
+               f"retail: the judge's call is priced apart and counted in the cost ({r.get('judge_cost')})")
+        report = json.loads((out / "tau2-retail-retail.summary.json").read_text())
+        expect(report["arms"]["neuronium"].get("judge_cost") == round(r["judge_cost"], 4),
+               "retail: the summary keeps the judge's dollars")
+        # --compute: Neuronium's calculator beside the domain's tools; its calls stay inside Neuronium
+        FakeOpenAI.FIRST = {"name": "calc", "arguments": json.dumps({"expression": "min(46.85, 46.66)"})}
+        FakeOpenAI.LOOPS.clear()
+        tau2_agent.main(["--arm", "neuronium", "--domain", "retail"] + common[2:] + ["--tasks", "2", "--budget", "1",
+                                                                                     "--compute", "--label", "calc"])
+        [c] = tau2_agent.read_rows(out / "tau2-retail-calc-neuronium.jsonl")
+        sim = json.loads((out / "tau2-retail-calc-neuronium" / "2.json").read_text())
+        sent = [t.get("name") for m in sim.get("messages") or [] for t in m.get("tool_calls") or []]
+        offered = [t["function"]["name"] for t in FakeOpenAI.LOOPS[0].get("tools") or []]
+        system = str(FakeOpenAI.LOOPS[0]["messages"][0].get("content"))
+        answered = [m for m in FakeOpenAI.LOOPS[1:] for m in m.get("messages") or [] if m.get("role") == "tool"]
+        expect("calc" in offered and "calculate" in offered and "with calc, not in your head" in system
+               and "calc" not in sent and not c.get("error") and any(m.get("content") == "46.66" for m in answered)
+               and json.loads((out / "tau2-retail-calc.summary.json").read_text()).get("compute") is True,
+               "--compute: calc is offered beside τ²'s tools, answers inside Neuronium, and τ² never sees it")
+        # --write-model: a turn whose call changes the database is asked again of roles.writer's model
+        FakeOpenAI.FIRST = CERTIFICATE
+        FakeOpenAI.LOOPS.clear()
+        (out / "writer.json").write_text(json.dumps({**json.loads((out / "model.json").read_text()),
+                                                     "roles": {"writer": {"name": WRITER}}}))
+        mixed = ["--arm", "neuronium", "--config", str(out / "writer.json"), "--user-config", str(out / "user.json"),
+                 "--tasks", "8", "--budget", "1", "--guard"]
+        tau2_agent.main(mixed + ["--write-model", "--label", "writer"])
+        [w] = tau2_agent.read_rows(out / "tau2-airline-writer-neuronium.jsonl")
+        report = json.loads((out / "tau2-airline-writer.summary.json").read_text())
+        asked = [(b.get("model"), [t["function"]["name"] for t in b.get("tools") or []]) for b in FakeOpenAI.LOOPS]
+        expect(len(asked) >= 2 and [m for m, _ in asked[:2]] == [AGENT, WRITER] and asked[0][1] == asked[1][1]
+               and w.get("guard_blocked") == 1 and not w.get("error") and report.get("write_model") is True
+               and report.get("neuronium_roles") == {"writer": {"name": WRITER}},
+               "--write-model: the turn that sends a certificate is asked again of the writer's model, with the "
+               "same tools, and its call is the one the check judges")
+        try:
+            tau2_agent.main(["--arm", "neuronium"] + common[2:] + ["--tasks", "8", "--write-model", "--label", "nw"])
+            refused = ""
+        except SystemExit as exc:
+            refused = str(exc)
+        expect("needs a writer role" in refused, "--write-model with no writer role in the config stops at once")
+        # --rules-code: the checklist's tests, written once, hold a certificate for a user nobody looked up
+        FakeOpenAI.FIRST = CERTIFICATE
+        guards = len(FakeOpenAI.GUARDS)
+        tau2_agent.main(["--arm", "neuronium"] + common[2:] + ["--tasks", "8", "--budget", "1", "--guard",
+                                                               "--checklist", "--rules-code", "--label", "code"])
+        [k] = tau2_agent.read_rows(out / "tau2-airline-code-neuronium.jsonl")
+        sim = json.loads((out / "tau2-airline-code-neuronium" / "8.json").read_text())
+        sent = [c["name"] for m in sim.get("messages") or [] for c in m.get("tool_calls") or []]
+        kept = list((out / "tau2-airline-code-checklists").glob("*.code.*.json"))
+        report = json.loads((out / "tau2-airline-code.summary.json").read_text())
+        expect(k.get("code_blocked") == 1 and len(FakeOpenAI.GUARDS) == guards and "send_certificate" not in sent
+               and len(FakeOpenAI.CODERS) == 1 and len(kept) == 1 and not k.get("error")
+               and [g.get("by") for g in k.get("guards") or []] == ["code"]
+               and report.get("rules_code") is True and report["arms"]["neuronium"].get("code_blocked") == 1,
+               "--rules-code: the tests are written once and kept, and one the records show false holds the "
+               "certificate with no model's check")
+        try:
+            tau2_agent.main(["--arm", "neuronium"] + common[2:] + ["--tasks", "8", "--rules-code", "--label", "nc"])
+            refused = ""
+        except SystemExit as exc:
+            refused = str(exc)
+        expect("needs --checklist" in refused, "--rules-code with no checklist stops at once")
+        # tau2_rules_check: the tests written before a run from the train split, then put to its expected actions
+        from benchmarks import tau2_rules_check
+        coders = len(FakeOpenAI.CODERS)
+        made = tau2_rules_check.main(["--domain", "airline", "--label", "vet", "--config", str(out / "model.json"),
+                                      "--handoff", "--write"])
+        folder = out / "tau2-airline-vet-checklists"
+        files = sorted(folder.glob("*.code.*.json"))
+        expect(len(FakeOpenAI.CODERS) - coders == len(made["written"]) == len(files) >= 5
+               and made["verdicts"]["held"] > 0 and made["verdicts"]["false"] == 0,
+               f"rules check --write: each checked tool's tests written once from the train split's results "
+               f"({made['written']}) and none false on its expected calls ({made['verdicts']})")
+        booked = next(f for f in files if json.loads(f.read_text())["tool"] == "book_reservation")
+        data = json.loads(booked.read_text())
+        data["tests"].append({"condition": "a wrong test", "test": 'args.user_id == "nobody"'})
+        booked.write_text(json.dumps(data))
+        again = tau2_rules_check.main(["--domain", "airline", "--label", "vet", "--prune"])
+        kept = json.loads(booked.read_text())["tests"][-1]
+        expect(again["before_pruning"]["calls_held_back"] > 0 and again["pruned"] == 1 and kept["test"] is None
+               and kept["was"] == 'args.user_id == "nobody"' and kept["pruned"].startswith("false on train task")
+               and again["verdicts"]["false"] == 0 and len(FakeOpenAI.CODERS) - coders == len(made["written"]),
+               "rules check --prune: a test false on an expected call is set to null in its file, with the case")
+        readers, coders = len(FakeOpenAI.READERS), len(FakeOpenAI.CODERS)
+        FakeOpenAI.FIRST = CERTIFICATE
+        tau2_agent.main(["--arm", "neuronium"] + common[2:] + ["--tasks", "8", "--budget", "1", "--guard", "--handoff",
+                                                               "--checklist", "--rules-code", "--label", "vet"])
+        [v] = tau2_agent.read_rows(out / "tau2-airline-vet-neuronium.jsonl")
+        expect(len(FakeOpenAI.READERS) == readers and len(FakeOpenAI.CODERS) == coders and v.get("code_blocked") == 1
+               and not v.get("error"), "a conversation reads the checklist and the tests written before it, and "
+               "they hold the certificate: no reader, no coder, no model's check")
+        try:  # the calls above were scripted: a real one needs LiteLLM to know the judge's provider
+            provider = litellm.get_llm_provider(JUDGE)[1]
+        except Exception as exc:  # noqa: BLE001 - LiteLLM's own error, reported
+            provider = f"{type(exc).__name__}"
+        expect(provider == "openai", f"retail: LiteLLM can send τ²'s judge its calls ({provider})")
     server.shutdown()
     print("all checks passed" if not failures else f"{len(failures)} checks failed", flush=True)
     return 1 if failures else 0

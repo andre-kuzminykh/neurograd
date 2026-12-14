@@ -37,5 +37,16 @@ retrieval, tool and skill retrieval, injection detection, the learning gate) and
 live model, business work included (Business Bench, τ²-bench); what the numbers show, and what they do not, is in
 [benchmarks/RESULTS.md](benchmarks/RESULTS.md).
 
+**Your own agent in Telegram, on your own computer** (Linux or macOS with Python 3.10 or later; any system
+with Docker):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/main/install.sh | sh
+```
+
+It installs Neuronium and asks a few questions: a model (a service by its key, or a free one on your computer),
+web search, voice messages and your bot's token from @BotFather. Then you give it tasks from Telegram, by text,
+voice or files. The details are in [Your agent in Telegram](neuronium/README.md#your-agent-in-telegram).
+
 Start with [neuronium/README.md](neuronium/README.md). The working contract for the whole family is
 [AGENTS.md](AGENTS.md). Licensed under Apache-2.0.

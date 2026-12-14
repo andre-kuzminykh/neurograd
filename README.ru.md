@@ -24,5 +24,15 @@
 с живой моделью, в том числе на бизнес-задачах (Business Bench, τ²-bench); что показывают числа и чего они не
 показывают — в [benchmarks/RESULTS.md](benchmarks/RESULTS.md).
 
+**Свой агент в Telegram на своём компьютере** (Linux или macOS с Python 3.10 или новее; любая система с Docker):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/main/install.sh | sh
+```
+
+Команда ставит Нейроний и задаёт несколько вопросов: модель (сервис по ключу или бесплатная на вашем компьютере),
+поиск в интернете, голосовые сообщения и токен вашего бота от @BotFather. Дальше вы даёте ему задачи из Telegram —
+текстом, голосом или файлами. Подробности — в [Ваш агент в Telegram](neuronium/README.ru.md#ваш-агент-в-telegram).
+
 Начните с [neuronium/README.ru.md](neuronium/README.ru.md). Общие правила работы — [AGENTS.md](AGENTS.md).
 Лицензия Apache-2.0.

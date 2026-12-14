@@ -51,6 +51,7 @@ from .store import Store
 from .tools.base import Tool, ToolCtx, ToolError, ToolRegistry, schema
 from .tools.builtin import builtin_tools
 from .tools.http_api import api_tools
+from .tools.search import search_tools
 from .tools.mcp import McpClient, mcp_loader
 from .tools.policy import Policy
 from .util import as_text, clip, head_tail
@@ -130,7 +131,8 @@ class Engine:
         perms = cfg["permissions"]
         self.tools = ToolRegistry(Policy(perms.get("mode", "ask"), perms.get("allow", []), perms.get("deny", [])),
                                   root=workspace.project_root)
-        for tool in builtin_tools() + self._engine_tools() + api_tools(cfg.get("apis") or {}, workspace.expand):
+        for tool in builtin_tools() + self._engine_tools() + api_tools(cfg.get("apis") or {}, workspace.expand) + \
+                search_tools(cfg.get("search") or {}, workspace.secret):
             self.tools.add(tool)
         self.mcp_clients: dict[str, McpClient] = {}
         self.mcp_errors: dict[str, str] = {}
