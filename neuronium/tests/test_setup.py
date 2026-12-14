@@ -157,3 +157,16 @@ def test_telegram_run_keeps_a_pairing_code_setup_printed(tmp_path: Path, capsys,
     store = Store(tmp_path / ".neuronium" / "telegram.db")
     assert store.get("pair") == before
     store.close()
+
+
+def test_a_key_kept_from_the_shell_is_saved_for_the_service(tmp_path: Path) -> None:
+    """Regression: a key set with ``export`` and kept with Enter was used by the check but never saved, so the bot's
+    systemd service, which does not see the shell's variables, started without it."""
+    ws = Workspace.init(tmp_path, env={"OPENAI_API_KEY": "sk-from-shell-123456"})
+    wizard = Wizard(ws, ask=Script(), ask_secret=Script(""), say=lambda text: None)
+    assert wizard.secret("OPENAI_API_KEY") == "sk-from-shell-123456"
+    assert Workspace(ws.home, tmp_path, env={}).secret("OPENAI_API_KEY") == "sk-from-shell-123456"
+    ws.save_secret("OPENAI_API_KEY", "sk-in-the-file-123456")
+    before = (ws.home / "secrets.env").read_text()
+    assert Wizard(ws, ask=Script(), ask_secret=Script(""), say=lambda text: None).secret("OPENAI_API_KEY")
+    assert (ws.home / "secrets.env").read_text() == before  # one already in the file is left as it is
