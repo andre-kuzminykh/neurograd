@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .workspace import Workspace
+from .workspace import SECRETS_FILE, Workspace, read_env_file
 
 Http = Callable[[str, "dict[str, str]"], "tuple[int, bytes]"]
 
@@ -221,16 +221,19 @@ class Wizard:
         return default if not answer else answer[0] in "yд"
 
     def secret(self, var: str, where: str = "") -> str:
-        """A key for ``var``: asked without echo and saved; Enter keeps the one already set."""
+        """A key for ``var``: asked without echo and saved; Enter keeps the one already set (and saves one set
+        in the shell alone)."""
         if where:
             self.say(self.t("get_key", where=where))
         try:
             value = self._secret(f"{self.t('key', var=var)}: ").strip()
         except EOFError:
             value = ""
-        if value:
-            self.ws.save_secret(var, value)
-        return value or self.ws.secret(var)
+        kept = self.ws.secret(var)
+        if value or (kept and var not in read_env_file(self.ws.home / SECRETS_FILE)):
+            # one kept from the shell goes to the file too: the bot's service never sees the shell's variables
+            self.ws.save_secret(var, value or kept)
+        return value or kept
 
     # -- the steps ------------------------------------------------------------------------------------------------
     def run(self) -> int:
