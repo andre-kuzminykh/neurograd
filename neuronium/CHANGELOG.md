@@ -57,6 +57,15 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **Your agent in Telegram** (`neuronium telegram check | pair | run`). A bot of your own, created with
+  @BotFather, runs the engine from a chat: a message is a task, the answer comes back as formatted text, and an
+  action that changes something waits for a person's *Allow* pressed under it. It reads its messages by long
+  polling, so it runs on a computer with no public address, with no dependency beyond Python. Only the Telegram
+  ids the config allows reach the engine (`neuronium telegram pair` prints a one-time code that adds one); the
+  token stays in `TELEGRAM_BOT_TOKEN`, and the values of secrets never leave in what the bot sends. Messages and
+  answers are kept in `telegram.db` before they move on, so a crash loses none and sends none twice. `/new`,
+  `/stop`, `/status` and `/mode` never reach a model. Settings: `channels.telegram`; see
+  [Channels](docs/ARCHITECTURE.md#channels-telegram).
 * **The rules as code** (`harness.guard_code`, off, with `harness.rules`). The conditions of the rules' checklist
   are written once by a model as tests over a call's arguments and what the run's tools returned (`read`,
   `reads`, `called`), kept beside the checklist, and evaluated by the engine with no model

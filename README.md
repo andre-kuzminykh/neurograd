@@ -37,5 +37,18 @@ retrieval, tool and skill retrieval, injection detection, the learning gate) and
 live model, business work included (Business Bench, τ²-bench); what the numbers show, and what they do not, is in
 [benchmarks/RESULTS.md](benchmarks/RESULTS.md).
 
+**Your own agent in Telegram, on your own computer** (Python 3.10 or later, nothing else):
+
+```bash
+git clone https://github.com/andre-kuzminykh/neurograd.git && cd neurograd/neuronium && pip install .
+mkdir ~/my-agent && cd ~/my-agent && neuronium init
+neuronium config set model.provider openai && neuronium config set model.name <model>   # or ollama, anthropic
+export OPENAI_API_KEY=...  TELEGRAM_BOT_TOKEN=...     # the bot's token from @BotFather
+neuronium telegram run                                 # then send your bot the /start code it prints
+```
+
+The details, a local model and keeping it running are in
+[Your agent in Telegram](neuronium/README.md#your-agent-in-telegram).
+
 Start with [neuronium/README.md](neuronium/README.md). The working contract for the whole family is
 [AGENTS.md](AGENTS.md). Licensed under Apache-2.0.

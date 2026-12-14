@@ -84,6 +84,16 @@ DEFAULT_CONFIG: dict[str, Any] = {
               "baseline_cache": True, "baseline_cache_hours": 24},
     "server": {"host": "127.0.0.1", "port": 8765, "token_env": "NEURONIUM_API_TOKEN",
                "approval_timeout": 300},
+    # the agent from a chat (`neuronium telegram`): the bot's token stays in the variable token_env names; only
+    # the Telegram user ids in allow_users may use it (none: nobody; `neuronium telegram pair` adds one); admins
+    # may change a chat's mode (none: every allowed user); mode "ask" asks before an action with buttons,
+    # "auto" allows it, "read-only" refuses it (asked only when permissions.mode is "ask"); history: the exchanges
+    # a run reads; engine: "auto", "plan" or "loop" (as `neuronium run --engine`); language: "en" or "ru";
+    # api_url: Telegram's Bot API, or a Bot API server of your own
+    "channels": {"telegram": {"token_env": "TELEGRAM_BOT_TOKEN", "allow_users": [], "admins": [], "mode": "ask",
+                              "history": 3, "max_runs_per_hour": 30, "approval_timeout": 300,
+                              "deny_reply": True, "engine": "auto", "language": "en",
+                              "api_url": "https://api.telegram.org"}},
     # who decides in this workspace: opaque ids only (never a name or an e-mail address)
     "identity": {"person": "local", "team": "", "company": ""},
     # plug-ins from other frameworks of the family: {name: {"use": "module:attr", "options": {...}}}

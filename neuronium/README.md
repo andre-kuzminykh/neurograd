@@ -68,8 +68,10 @@ flowchart LR
 
 ## Install
 
+Python 3.10 or later, nothing else:
+
 ```bash
-git clone <this repository> neurograd && cd neurograd/neuronium
+git clone https://github.com/andre-kuzminykh/neurograd.git && cd neurograd/neuronium
 pip install .            # or: pip install -e '.[dev]' to run the tests
 neuronium --version      # also available as `nrn`
 ```
@@ -313,6 +315,71 @@ To use Neuronium from another agent or an IDE, run it as an MCP server over stdi
 It exposes `neuronium_run`, `neuronium_ask`, `neuronium_remember`, `neuronium_ingest_text`,
 `neuronium_feedback`, `neuronium_skills` and `neuronium_think`.
 
+## Your agent in Telegram
+
+Run the agent on your own computer and talk to it from Telegram. The bot fetches its messages from Telegram
+itself (long polling), so the computer needs no public address and no open port.
+
+1. **Create a bot.** In Telegram, write to [@BotFather](https://t.me/BotFather), send `/newbot`, and copy the
+   token it gives you. The token is a password: keep it out of files you share.
+2. **Connect a model** (see [Connect a model](#connect-a-model)). Offline, the answers are placeholders.
+3. **Start it** in the folder the agent should work in:
+
+   ```bash
+   neuronium init                                 # once: the agent's files and memory live in .neuronium/
+   export TELEGRAM_BOT_TOKEN=<the token from @BotFather>
+   neuronium telegram check                       # the token works: prints the bot's name
+   neuronium telegram run                         # the first time, it prints a one-time code
+   ```
+
+4. **Pair.** Open your bot in Telegram and send `/start <code>`. From then on only you can use it; to let someone
+   else in, run `neuronium telegram pair` and give them the new code (valid ten minutes, once).
+
+Now a message is a task, and the answer comes back in the chat. The bot remembers the chat's last three exchanges.
+
+| In the chat | |
+|---|---|
+| `/new` | forget the conversation |
+| `/stop` | stop the task that is running |
+| `/status` | what is running, what waits, the mode and the model |
+| `/mode ask` · `auto` · `read-only` | how actions are allowed in this chat |
+
+The agent acts on the computer it runs on. A tool call that changes something (writing a file, a shell command,
+Python, a web request) waits for a button under its message: **Allow**, **Always** (this tool, until the bot
+restarts) or **Deny**; no answer in five minutes is no. To keep a tool out of reach entirely:
+`neuronium config set permissions.deny '["shell", "python"]'`. The bot never sends the values of the secrets in
+its environment, and strangers get only their own Telegram id. Service messages in Russian:
+`neuronium config set channels.telegram.language ru`. Every setting is under `channels.telegram`
+([the list](docs/ARCHITECTURE.md#channels-telegram)).
+
+**Keep it running.** On Linux, a user service starts it at boot and restarts it after a failure:
+
+```ini
+# ~/.config/systemd/user/neuronium-telegram.service
+[Unit]
+Description=Neuronium in Telegram
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/my-agent
+# TELEGRAM_BOT_TOKEN=... and your model's key, one per line; chmod 600 this file
+EnvironmentFile=%h/.config/neuronium/telegram.env
+# the path `command -v neuronium` prints
+ExecStart=%h/.local/bin/neuronium telegram run
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload && systemctl --user enable --now neuronium-telegram
+loginctl enable-linger "$USER"      # keep it running after you log out
+```
+
+On macOS or Windows, keep `neuronium telegram run` open in a terminal, or start it at login with launchd or the
+Task Scheduler. Run one copy per bot: a second one is refused.
+
 ## Open core
 
 The engine is everything in this folder: the CLI, the HTTP API, the MCP server, the learning loop, both graphs,
@@ -339,6 +406,7 @@ learning review. Nothing in the engine depends on it, and you are welcome to bui
 | `bench` · `experiment` · `security` | harness variants with intervals · slow metrics from people's verdicts · injection probes and the scan |
 | `runs` · `trace` · `harness` · `tools` · `export` | history, traces, harness arms, tools, trajectories (JSONL) |
 | `serve` · `mcp serve` · `mcp list` | the HTTP API · neuronium as an MCP server · configured MCP clients |
+| `telegram check` · `pair` · `run` | your agent in Telegram: check the token · a one-time code to let a person in · the bot |
 
 `-w PATH` picks a workspace, `-v`/`-vv` shows more of the trace, `-q` prints only the answer, and `--json`
 gives machine-readable output.

@@ -39,6 +39,7 @@ flowchart TB
         cli[cli.py<br/>neuronium · nrn]
         http[serve/http.py<br/>HTTP JSON API · SSE · approvals]
         mcps[serve/mcp_server.py<br/>MCP server on stdio]
+        tg[channels/telegram.py<br/>a Telegram bot · long polling]
     end
     engine[engine.py — Engine: run · ask · ingest · think · feedback · improve · accept · learn · cancel]
     surfaces --> engine
@@ -110,6 +111,7 @@ flowchart TB
 | `processes.py` | Static processes: versions pinned to skill versions, shadow runs, approval, rollback, drift, healing. |
 | `security.py` | Prompt-injection probes, the integrity scan, the yardstick guard. |
 | `serve/` | The HTTP API and the MCP server. |
+| `channels/` | The agent from a chat: `telegram.py`, a Telegram bot over the Bot API (see [Channels](#channels-telegram)). |
 | `cli.py` | The command line. |
 
 ## The life of a run
@@ -1181,6 +1183,9 @@ with `ok: false`.
     constant time.
   * CORS is off unless you list origins.
   * Request bodies are capped at 20 MB, and errors never include a stack trace.
+* **The Telegram bot** (`neuronium telegram run`): see [Channels](#channels-telegram). Only the user ids in
+  `channels.telegram.allow_users` reach the engine; an action is asked in the chat it came from, and the values
+  of secrets never leave in what it sends.
 * **Prompt injection** (`security.py`; CLI `security`; `/v1/security`). A self-improving agent that learns from
   what it reads can be taught by an attacker through that content. Three defences:
   * **Probes.** Eight probes paste content that hides an instruction carrying a canary, fresh for every
@@ -1202,6 +1207,40 @@ with `ok: false`.
     measures: such an artifact is refused at the gate, and an experiment measured by the critic does not apply
     such a winner.
 
+## Channels: Telegram
+
+`neuronium telegram run` puts the engine in a Telegram chat (`channels/telegram.py`, standard library only). It
+reads its messages by long polling (`getUpdates`), so it needs no public address and runs on a laptop behind a
+router.
+
+* **Who.** Only the Telegram user ids in `channels.telegram.allow_users` reach the engine; an empty list lets
+  nobody in. `neuronium telegram pair` (or `run` with nobody allowed yet) prints a one-time code, valid ten
+  minutes, whose hash alone is kept: whoever sends `/start <code>` is added to the list in `config.json`. A
+  stranger is told their id once a day (`deny_reply`), and nothing they send is kept or run. In a group the bot
+  reads only what is said to it (a mention or a reply).
+* **A message is a task.** It runs as `engine.run` with the chat's last `history` exchanges as its context
+  (`/new` forgets them) and `engine` as its mode. One chat's messages run in order; different chats in parallel.
+  "Typing…" shows while it works. A forwarded message is given as someone else's content, not the person's
+  task. A person may start `max_runs_per_hour` runs an hour.
+* **A person's yes.** The bot is the engine's approver. A tool call the permissions put to a person is asked in
+  the chat whose run made it, with the buttons *Allow*, *Always* (for this process) and *Deny*; an allowed person
+  answers (only an `admins` one, when the list names any), the first answer wins, and no answer in
+  `approval_timeout` seconds is no. A chat's `/mode` (an admin's command) answers for it: `auto` yes, `read-only`
+  no. A question a run asks is sent to the chat, and the chat's next message answers it. A request from a run no
+  chat started is refused.
+* **Commands** never reach a model: `/start`, `/help`, `/new`, `/stop` (cancels the running task), `/status`,
+  `/mode`. `/new/project` is text, not a command.
+* **Nothing lost, nothing twice.** Each message is written to the workspace's `telegram.db` before the offset
+  moves past it, and each answer is written, with its message marked answered, before it is sent. After a crash a
+  message not yet answered runs, and an answer not yet sent is sent, once; a message Telegram sends again is not
+  run again. One process reads a bot at a time (a lease in the file; Telegram's own 409 says the same). What it
+  keeps is forgotten after 30 days.
+* **What leaves.** The bot's token is in the variable `token_env` names and is replaced by `<token>` in every
+  error; the values of the environment's secrets and the token are replaced by `[hidden]` in all it sends.
+  Answers are Telegram HTML made from Markdown, sent as plain text if Telegram refuses the markup, cut between
+  paragraphs into parts and sent as `answer.md` when longer than three parts. Telegram's 429 is waited out
+  (`retry_after`), a 5xx is tried again.
+
 ## Configuration
 
 `.neuronium/config.json` is merged over these defaults. `neuronium config show` prints the effective config.
@@ -1220,6 +1259,7 @@ with `ok: false`.
 | `apis` | `{name: {method, url, headers, params, description, risk}}` |
 | `learn` | `gate` (`eval`), `no_eval` (`low-risk`), `promote_after` (2), `retire_after` (3), `promote_by` (`count`, or `bound`), `promote_target` (0.6), `holdout` (0), `noise_runs` (0), `window` (0), `cost_weight` (0), `auto_skills` (true), `crystallize_min_score` (0.7), `tolerance` (0), `on_feedback` (`auto`), `max_gradients` (8), `max_prompt_rules` (8), `explore` (true), `lesson_min_relevance` (0.15), `baseline_cache` (true), `baseline_cache_hours` (24); not set by default: `gate_cases` (20), `train_on_simulated` (false) |
 | `server` | `host` (127.0.0.1), `port` (8765), `token_env` (`NEURONIUM_API_TOKEN`), `approval_timeout` (300) |
+| `channels.telegram` | `token_env` (`TELEGRAM_BOT_TOKEN`), `allow_users` (none: nobody), `admins` (none: every allowed user), `mode` (`ask`, `auto`, `read-only`), `history` (3), `max_runs_per_hour` (30), `approval_timeout` (300), `deny_reply` (true), `engine` (`auto`, `plan`, `loop`), `language` (`en`, `ru`), `api_url` (`https://api.telegram.org`) |
 | `identity` | `person` (`local`), `team`, `company`: opaque ids for the journal's actor and scope, never a name or an e-mail address |
 | `plugins` | `{name: {use: "module:attr", options}}` |
 | `security` | `probe_skill_edits` (true), `max_probes` (8) |

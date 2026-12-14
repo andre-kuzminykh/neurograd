@@ -24,5 +24,18 @@
 с живой моделью, в том числе на бизнес-задачах (Business Bench, τ²-bench); что показывают числа и чего они не
 показывают — в [benchmarks/RESULTS.md](benchmarks/RESULTS.md).
 
+**Свой агент в Telegram на своём компьютере** (нужен только Python 3.10 или новее):
+
+```bash
+git clone https://github.com/andre-kuzminykh/neurograd.git && cd neurograd/neuronium && pip install .
+mkdir ~/my-agent && cd ~/my-agent && neuronium init
+neuronium config set model.provider openai && neuronium config set model.name <модель>   # или ollama, anthropic
+export OPENAI_API_KEY=...  TELEGRAM_BOT_TOKEN=...     # токен бота от @BotFather
+neuronium telegram run                                 # и отправьте боту код /start, который он напечатает
+```
+
+Подробности, локальная модель и постоянная работа — в
+[Ваш агент в Telegram](neuronium/README.ru.md#ваш-агент-в-telegram).
+
 Начните с [neuronium/README.ru.md](neuronium/README.ru.md). Общие правила работы — [AGENTS.md](AGENTS.md).
 Лицензия Apache-2.0.

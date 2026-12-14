@@ -50,8 +50,10 @@ Neuronium — первый фреймворк [семейства Neurograd](../
 
 ## Установка
 
+Нужен только Python 3.10 или новее:
+
 ```bash
-git clone <этот репозиторий> neurograd && cd neurograd/neuronium
+git clone https://github.com/andre-kuzminykh/neurograd.git && cd neurograd/neuronium
 pip install .            # или pip install -e '.[dev]', чтобы запускать тесты
 neuronium --version      # короткое имя: nrn
 ```
@@ -288,6 +290,72 @@ curl -s localhost:8765/v1/runs -H "Authorization: Bearer $NEURONIUM_API_TOKEN" \
 Инструменты MCP-сервера: `neuronium_run`, `neuronium_ask`, `neuronium_remember`, `neuronium_ingest_text`,
 `neuronium_feedback`, `neuronium_skills`, `neuronium_think`.
 
+## Ваш агент в Telegram
+
+Агент работает на вашем компьютере, а пишете вы ему из Telegram. Бот сам забирает сообщения у Telegram (long
+polling), поэтому компьютеру не нужны ни внешний адрес, ни открытый порт.
+
+1. **Создайте бота.** Напишите в Telegram [@BotFather](https://t.me/BotFather), отправьте `/newbot` и скопируйте
+   токен, который он даст. Токен — это пароль: не кладите его в файлы, которыми делитесь.
+2. **Подключите модель** (см. [Подключение модели](#подключение-модели)). Офлайн ответы — заглушки.
+3. **Запустите** в папке, где агент будет работать:
+
+   ```bash
+   neuronium init                                 # один раз: файлы и память агента — в .neuronium/
+   export TELEGRAM_BOT_TOKEN=<токен от @BotFather>
+   neuronium config set channels.telegram.language ru
+   neuronium telegram check                       # токен работает: печатает имя бота
+   neuronium telegram run                         # при первом запуске печатает одноразовый код
+   ```
+
+4. **Привяжите себя.** Откройте бота в Telegram и отправьте `/start <код>`. С этого момента пользоваться им
+   можете только вы; чтобы пустить кого-то ещё, запустите `neuronium telegram pair` и передайте ему новый код
+   (действует десять минут, один раз).
+
+Теперь сообщение — это задача, ответ приходит в чат. Бот помнит три последних обмена в чате.
+
+| В чате | |
+|---|---|
+| `/new` | забыть разговор |
+| `/stop` | остановить идущую задачу |
+| `/status` | что выполняется, что ждёт, режим и модель |
+| `/mode ask` · `auto` · `read-only` | как в этом чате разрешаются действия |
+
+Агент действует на том компьютере, где запущен. Вызов инструмента, который что-то меняет (запись файла, команда
+оболочки, Python, запрос в интернет), ждёт кнопку под своим сообщением: **Разрешить**, **Всегда** (этот
+инструмент, до перезапуска бота) или **Запретить**; нет ответа пять минут — значит нет. Чтобы инструмент был
+недоступен совсем: `neuronium config set permissions.deny '["shell", "python"]'`. Значения секретов из окружения
+бот не отправляет никогда, а посторонний получает только свой id в Telegram. Все настройки — в
+`channels.telegram` ([список](docs/ARCHITECTURE.md#channels-telegram)).
+
+**Чтобы работал постоянно.** В Linux пользовательская служба запускает бота при старте и перезапускает после сбоя:
+
+```ini
+# ~/.config/systemd/user/neuronium-telegram.service
+[Unit]
+Description=Neuronium in Telegram
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/my-agent
+# TELEGRAM_BOT_TOKEN=... и ключ модели, по одному в строке; chmod 600 на этот файл
+EnvironmentFile=%h/.config/neuronium/telegram.env
+# путь, который печатает `command -v neuronium`
+ExecStart=%h/.local/bin/neuronium telegram run
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload && systemctl --user enable --now neuronium-telegram
+loginctl enable-linger "$USER"      # чтобы работал и после выхода из системы
+```
+
+На macOS и Windows держите `neuronium telegram run` открытым в терминале или запускайте при входе через launchd
+или Планировщик заданий. Один бот — одна запущенная копия: вторая получит отказ.
+
 ## Open core
 
 Движок — это всё в этой папке: CLI, HTTP API, MCP-сервер, цикл обучения, оба графа, записи, журнал и гейты. Он
@@ -313,6 +381,7 @@ API из [docs/API.md](docs/API.md): чат, деревья запусков, о
 | `bench` · `experiment` · `security` | варианты харнесса с интервалами · медленные метрики по вердиктам людей · пробы injection и сканер |
 | `runs` · `trace` · `harness` · `tools` · `export` | история, трассы, руки харнесса, инструменты, траектории (JSONL) |
 | `serve` · `mcp serve` · `mcp list` | HTTP API · neuronium как MCP-сервер · подключённые MCP-клиенты |
+| `telegram check` · `pair` · `run` | ваш агент в Telegram: проверить токен · одноразовый код, чтобы пустить человека · сам бот |
 
 Общие флаги: `-w PATH` — рабочее пространство, `-v`/`-vv` — подробнее трасса, `-q` — только ответ, `--json` —
 машиночитаемый вывод.
