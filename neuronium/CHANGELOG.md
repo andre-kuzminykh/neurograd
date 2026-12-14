@@ -57,6 +57,19 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **Claude Code and Codex as tools.** The config's `agents` section (or `neuronium setup`, when they are installed)
+  adds `claude_code` and `codex`: a programming task in a folder of the workspace goes to the program, which works
+  with the person's own login to it, and the answer is its last message and the files it created, changed or
+  deleted. The level (`read`, `edit`, `full`) is the person's setting, never the model's; the risk is `exec`, so a
+  person is asked before each task. `/stop`, a time limit and the run's own time stop the program and every process
+  it started. The Telegram status says "Claude Code is working on the code".
+* **A model of your own on any server.** Tool calls a server left in the text (vLLM without its tool-call parser,
+  llama.cpp without `--jinja`) are read from there: the `<tool_call>` JSON of Qwen, Hermes and many open models,
+  Qwen3-Coder's `<function=…>` form, or an answer that is only such a call; only the request's tools are taken.
+  Reasoning before a lone `</think>` (Qwen3's template opens it in the prompt) and reasoning cut off before it
+  closed are dropped from the answer. `sglang` and `llamacpp` are providers with their usual local addresses, and
+  the setup lists "your own model server". `neuronium export trajectories` now gives each call the tools it was
+  offered and each trajectory those tools' descriptions, for training a model to call them.
 * **Install and set up in one command.** `install.sh` (`curl … | sh`, Linux and macOS) installs Neuronium in its
   own virtual environment and runs `neuronium setup`: a model by questions (OpenAI, Anthropic, OpenRouter,
   DeepSeek, Gemini, any OpenAI-compatible service, or Ollama and LM Studio on the computer), picked from the

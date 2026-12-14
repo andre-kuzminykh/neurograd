@@ -51,6 +51,7 @@ from .store import Store
 from .tools.base import Tool, ToolCtx, ToolError, ToolRegistry, schema
 from .tools.builtin import builtin_tools
 from .tools.http_api import api_tools
+from .tools.agents import agent_tools
 from .tools.search import search_tools
 from .tools.mcp import McpClient, mcp_loader
 from .tools.policy import Policy
@@ -132,7 +133,8 @@ class Engine:
         self.tools = ToolRegistry(Policy(perms.get("mode", "ask"), perms.get("allow", []), perms.get("deny", [])),
                                   root=workspace.project_root)
         for tool in builtin_tools() + self._engine_tools() + api_tools(cfg.get("apis") or {}, workspace.expand) + \
-                search_tools(cfg.get("search") or {}, workspace.secret):
+                search_tools(cfg.get("search") or {}, workspace.secret) + \
+                agent_tools(cfg.get("agents") or {}, workspace.secret):
             self.tools.add(tool)
         self.mcp_clients: dict[str, McpClient] = {}
         self.mcp_errors: dict[str, str] = {}
@@ -653,7 +655,8 @@ class Engine:
                 "permissions": self.tools.policy.mode, "graph": self.graph.stats(), "counts": counts}
 
     def trajectories(self, *, min_score: float = 0.8, limit: int = 1000) -> Iterator[dict[str, Any]]:
-        """Verified or positively rated runs with every model call they made: training data, kept local."""
+        """Verified or positively rated runs with every model call they made (its messages, the tools it was
+        offered, its answer and its tool calls) and those tools' descriptions: training data, kept local."""
         rows = self.store.query(
             "SELECT * FROM runs WHERE parent_id IS NULL AND kind='agent' AND status='ok' ORDER BY started DESC LIMIT ?",
             [limit])
@@ -669,14 +672,20 @@ class Engine:
                     if ev["type"] == "llm.call":
                         pending = {"run": sub["id"], "node": ev.get("node"), "purpose": ev["data"].get("purpose"),
                                    "messages": ev["data"].get("messages") or [{"role": "user",
-                                                                               "content": ev["data"].get("prompt")}]}
+                                                                               "content": ev["data"].get("prompt")}],
+                                   "tools": list(ev["data"].get("tools") or [])}
                     elif pending is not None:
                         pending["response"] = ev["data"].get("text")
                         pending["tool_calls"] = ev["data"].get("tool_calls") or []
                         calls.append(pending)
                         pending = None
+            specs = {}  # what each tool offered to a call was, for training a model to call them
+            for name in sorted({n for c in calls for n in c["tools"]}):
+                tool = self.tools.get(name)
+                if tool is not None:
+                    specs[name] = {"description": tool.description, "parameters": tool.parameters}
             yield {"id": run["id"], "task": run["task"], "task_type": run["task_type"], "score": score,
-                   "output": run["output"], "graph": self.runs.graph(run["id"]), "calls": calls}
+                   "output": run["output"], "graph": self.runs.graph(run["id"]), "calls": calls, "tools": specs}
 
     def doctor(self, *, check_mcp: bool = False, call: bool = True) -> list[tuple[str, bool, str]]:
         """Check the setup. With ``call``, every configured model (each distinct role) and the embedder answer one

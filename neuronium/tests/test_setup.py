@@ -61,13 +61,15 @@ def test_the_whole_setup_by_questions_with_keys_kept_out_of_the_config(tmp_path:
                                    "2",            # acme/smart
                                    "1",            # Tavily
                                    "",             # let it search without asking: yes
+                                   "д",            # hand code tasks to Claude Code (found here; Codex is not)
                                    "3",            # voice: skip
                                    "д",            # connect Telegram
                                    "д"),           # start the service
                     ask_secret=Script("or-key-123456", "tvly-key-123456", TOKEN),
                     say=said.append, http=models, check_model=check, telegram_transport=telegram,
                     search_transport=search, run=lambda cmd, **kw: ran.append(cmd) or type("R", (), {"returncode": 0}),
-                    platform="linux", executable="/opt/venv/bin/python", unit_dir=tmp_path / "units", systemd=True)
+                    platform="linux", executable="/opt/venv/bin/python", unit_dir=tmp_path / "units", systemd=True,
+                    which=lambda name: "/usr/local/bin/claude" if name == "claude" else None)
     assert wizard.run() == 0
     config = json.loads((ws.home / "config.json").read_text())
     assert config["model"] == {"provider": "openai-compatible", "base_url": "https://openrouter.ai/api/v1",
@@ -75,6 +77,8 @@ def test_the_whole_setup_by_questions_with_keys_kept_out_of_the_config(tmp_path:
     assert checked == [config["model"]]  # checked by one real call, as saved
     assert config["search"]["provider"] == "tavily"
     assert config["permissions"]["allow"] == ["web_search", "http_get"]
+    assert config["agents"] == {"claude": {"command": "claude"}}  # what it found and the person took
+    assert config["harness"]["max_seconds"] == 3600  # time for a coding agent's task
     assert config["channels"]["telegram"]["language"] == "ru" and "speech" not in config
     raw = json.dumps(config)
     assert "or-key" not in raw and "tvly-key" not in raw and TOKEN not in raw  # no key in the config
@@ -113,7 +117,8 @@ def test_a_model_on_this_computer_needs_no_key_and_a_failed_check_offers_another
         return 200, json.dumps({"data": [{"id": "local-a"}, {"id": "local-b"}]}).encode()
     said: list[str] = []
     wizard = Wizard(ws, ask=Script("1", "6", "1", "", "6", "2", "4", "3", "n"), ask_secret=Script(),
-                    say=said.append, http=ollama, check_model=lambda w: next(answers), systemd=False)
+                    say=said.append, http=ollama, check_model=lambda w: next(answers), systemd=False,
+                    which=lambda name: None)
     assert wizard.run() == 0
     assert json.loads((ws.home / "config.json").read_text())["model"] == {"provider": "ollama", "name": "local-b"}
     assert any("connection refused" in s for s in said) and not (ws.home / "secrets.env").exists()
