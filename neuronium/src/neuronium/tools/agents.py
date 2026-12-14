@@ -15,8 +15,9 @@ asking and runs no command; Codex edits and runs commands in its sandbox, writin
 permissions ask a person before each task, unless they allow the tool.
 
 Each program runs with the person's own login to it (a subscription, or a key the program keeps), never with
-Neuronium's keys: it sees the harmless variables a command sees and the ones its entry's ``env`` names (a key
-named there is passed on purpose, from the environment or the secrets file). A task stops at ``/stop``, at its
+Neuronium's keys: it sees the harmless variables a command sees, its own login variable (``CLAUDE_CODE_OAUTH_TOKEN``,
+``CODEX_API_KEY``) and the ones its entry's ``env`` names (a key named there is passed on purpose, from the
+environment or the secrets file). A task stops at ``/stop``, at its
 ``timeout`` and before the run's own time is up, and the program and every process it started are stopped.
 The answer is the agent's last message and the files it created, changed or deleted in the folder.
 """
@@ -39,6 +40,10 @@ AGENTS = {  # config entry → (tool name, the name a person knows, the program)
     "claude": ("claude_code", "Claude Code", "claude"),
     "codex": ("codex", "Codex", "codex"),
 }
+# the program's own login, set for it alone (``claude setup-token`` on a computer with no browser; a Codex key):
+# passed on; a provider key such as ANTHROPIC_API_KEY, which Neuronium itself may use, is not
+LOGIN_ENV = {"claude": ("CLAUDE_CODE_OAUTH_TOKEN",), "codex": ("CODEX_API_KEY",)}
+NOISE = ("Reading additional input from stdin",)  # what a program says that tells a person nothing
 LEVELS = ("read", "edit", "full")
 PASS_ENV = SAFE_ENV | {"CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
                        "XDG_STATE_HOME", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "HTTP_PROXY",
@@ -163,7 +168,7 @@ def _tool(key: str, entry: dict[str, Any], secret: Callable[[str], str],
     model = str(entry.get("model") or "")
     extra = [str(a) for a in entry.get("args") or []]
     limit = float(entry.get("timeout") or 1500)
-    named = [str(n) for n in entry.get("env") or []]
+    named = [*LOGIN_ENV[key], *(str(n) for n in entry.get("env") or [])]
 
     def environment() -> dict[str, str]:
         env = {k: v for k, v in os.environ.items()
@@ -213,7 +218,8 @@ def _tool(key: str, entry: dict[str, Any], secret: Callable[[str], str],
         if why:
             raise ToolError(f"{title} was stopped ({why}) after {took:.0f}s; {files}")
         if code != 0 or failed:
-            detail = (err.strip() or answer or out.strip() or f"exit {code}")[-1500:]
+            said = "\n".join(line for line in err.splitlines() if line.strip() and not line.startswith(NOISE))
+            detail = (said or answer or out.strip() or f"exit {code}")[-1500:]
             raise ToolError(f"{title} failed (exit {code}): {detail}; {files}")
         head = f"{title} finished in {took:.0f}s" + (f" ({note})" if note else "") + f" in {folder.name or '.'}"
         return f"{head}; {files}\n\n{head_tail(answer or '(no answer)', ANSWER_LIMIT)}"

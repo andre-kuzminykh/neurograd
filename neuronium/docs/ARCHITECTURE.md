@@ -1191,8 +1191,9 @@ with `ok: false`.
   permissions ask before it, unless they allow it. Its key is read at each call and never shown.
 * **Coding agents** (`claude_code`, `codex`) run their own program with its own login, in a folder of the
   workspace, at the level the config sets (`read`, `edit`, `full`; never the model's choice). Their risk is
-  `exec`: the permissions ask before each task. The program sees the harmless variables a command sees and those
-  `agents.<name>.env` names, never Neuronium's keys (a key in the environment would bill an API instead of the
+  `exec`: the permissions ask before each task. The program sees the harmless variables a command sees, its own
+  login variable (`CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`) and those `agents.<name>.env` names, never
+  Neuronium's keys (a key in the environment would bill an API instead of the
   login). `/stop`, the entry's `timeout` and the run's own time stop it and every process it started.
 * **The Telegram bot** (`neuronium telegram run`): see [Channels](#channels-telegram). Only the user ids in
   `channels.telegram.allow_users` reach the engine; an action is asked in the chat it came from, and the values

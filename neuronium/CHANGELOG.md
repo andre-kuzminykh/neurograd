@@ -62,7 +62,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   with the person's own login to it, and the answer is its last message and the files it created, changed or
   deleted. The level (`read`, `edit`, `full`) is the person's setting, never the model's; the risk is `exec`, so a
   person is asked before each task. `/stop`, a time limit and the run's own time stop the program and every process
-  it started. The Telegram status says "Claude Code is working on the code".
+  it started. The Telegram status says "Claude Code is working on the code". The program's own login variable
+  (`CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, `CODEX_API_KEY`) is passed to it; Neuronium's provider
+  keys are not. The flags were checked against Claude Code 2.1 and Codex 0.177.
 * **A model of your own on any server.** Tool calls a server left in the text (vLLM without its tool-call parser,
   llama.cpp without `--jinja`) are read from there: the `<tool_call>` JSON of Qwen, Hermes and many open models,
   Qwen3-Coder's `<function=…>` form, or an answer that is only such a call; only the request's tools are taken.

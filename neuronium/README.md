@@ -175,7 +175,8 @@ top results with their addresses and snippets; the agent opens the pages that ma
 **Coding agents** are tools too: Claude Code (`claude_code`) and Codex (`codex`) take a programming task in a
 folder of the workspace, write and run the code there, and answer with what they did and the files they changed.
 Neuronium plans and asks; they code. Each runs with your own login to it (a subscription, or a key the program
-keeps), never with Neuronium's keys, and stops at `/stop` or its time limit. `neuronium setup` offers them when they
+keeps; on a server with no browser, `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, or `CODEX_API_KEY`),
+never with Neuronium's keys, and stops at `/stop` or its time limit. `neuronium setup` offers them when they
 are installed; or set them by hand:
 
 ```jsonc

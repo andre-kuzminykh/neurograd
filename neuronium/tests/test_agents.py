@@ -35,6 +35,7 @@ if "sleep" in task:
 if "slowly" in task:  # long enough for a status message to show it
     time.sleep(0.5)
 if "fail" in task:
+    print("Reading additional input from stdin...", file=sys.stderr)  # what the real Codex says first
     print("boom: not logged in", file=sys.stderr)
     sys.exit(1)
 (folder / "hello.py").write_text("print('hello')\n")
@@ -123,6 +124,21 @@ def test_a_key_named_for_the_agent_is_passed_on_purpose(tmp_path: Path, fake) ->
     t = tool({"claude": {"command": command, "env": ["ANTHROPIC_API_KEY"]}}, {"ANTHROPIC_API_KEY": "sk-ant-own"})
     call(t, tmp_path, task="hi")
     assert last()["env"]["ANTHROPIC_API_KEY"] == "sk-ant-own"
+
+
+def test_the_programs_own_login_variable_is_passed(tmp_path: Path, fake, monkeypatch) -> None:
+    """Regression: on a computer with no browser Claude Code logs in with ``claude setup-token``, whose token is in
+    CLAUDE_CODE_OAUTH_TOKEN, and Codex can use CODEX_API_KEY; both were stripped as secrets, so the program said it
+    was not logged in."""
+    command, last = fake
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-own-123456")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api-123456")
+    call(tool({"claude": {"command": command}}), tmp_path, task="hi")
+    assert last()["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat-own-123456"
+    assert "ANTHROPIC_API_KEY" not in last()["env"]  # Neuronium's own provider key stays out
+    monkeypatch.setenv("CODEX_API_KEY", "codex-own-123456")
+    call(tool({"codex": {"command": command}}), tmp_path, task="hi")
+    assert last()["env"]["CODEX_API_KEY"] == "codex-own-123456" and "CLAUDE_CODE_OAUTH_TOKEN" not in last()["env"]
 
 
 def test_stop_ends_the_agent_and_every_process_it_started(tmp_path: Path, fake) -> None:
