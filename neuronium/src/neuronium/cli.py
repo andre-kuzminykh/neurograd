@@ -1341,7 +1341,8 @@ def cmd_serve(app: App) -> int:
 def cmd_telegram(app: App) -> int:
     """`telegram check` (the token, the bot's name, who may write), `telegram pair` (a one-time code that adds
     whoever sends `/start <code>`), `telegram run` (the bot, until Ctrl-C)."""
-    from .channels.telegram import API, Store, TelegramApi, TelegramBot, TelegramError, new_pairing_code
+    from .channels.telegram import (API, Store, TelegramApi, TelegramBot, TelegramError, new_pairing_code,
+                                    pairing_pending)
     from .workspace import Workspace
 
     a = app.args
@@ -1376,7 +1377,10 @@ def cmd_telegram(app: App) -> int:
     e = app.open(trace=a.verbose > 0)
     app.offline_hint()
     bot = TelegramBot(e, api)
-    if not users:
+    if not users and pairing_pending(bot.store):  # a code `setup` or `pair` printed: a new one would undo it
+        _err("nobody may write to the bot yet: send it the /start code you were given (or run `neuronium telegram "
+             "pair` for a new one)")
+    elif not users:
         code = new_pairing_code(bot.store)
         _err(f"nobody may write to the bot yet: send it  /start {code}  in Telegram within 10 minutes")
     _err(s.dim(f"@{me.get('username')} is listening (Ctrl-C stops it); workspace {workspace.home}"))
@@ -1391,6 +1395,24 @@ def cmd_telegram(app: App) -> int:
         bot.stop()
         bot.store.close()
     return 0
+
+
+def cmd_setup(app: App) -> int:
+    """`setup`: the model, web search, voice and the Telegram bot, by questions (in a folder with no workspace,
+    one is made here first)."""
+    from .wizard import Wizard
+    from .workspace import DIRNAME, LEGACY_DIRNAME, Workspace
+
+    a = app.args
+    if not a.workspace and not any((p / n).is_dir() for p in [Path.cwd(), *Path.cwd().parents]
+                                   for n in (DIRNAME, LEGACY_DIRNAME)):
+        Workspace.init(".")
+    workspace = Workspace.find(None, a.workspace)
+    try:
+        return Wizard(workspace).run()
+    except KeyboardInterrupt:
+        _err("\nstopped: what was set so far is kept")
+        return 130
 
 
 def cmd_mcp(app: App) -> int:
@@ -2323,6 +2345,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--port", type=int)
     sp.add_argument("--cors", help="allowed origin for browsers (e.g. http://localhost:5173)")
     sp.add_argument("--allow-remote", action="store_true", help="bind a non-loopback address (needs a token)")
+
+    add("setup", cmd_setup, "set up the agent by questions: a model, web search, voice messages and a Telegram bot")
 
     sp = add("telegram", cmd_telegram, "the agent in your Telegram: check | pair | run (long polling, no public "
                                        "address; the token from @BotFather in TELEGRAM_BOT_TOKEN)")

@@ -1,0 +1,12 @@
+# The agent and its Telegram bot in a container. Its folder (settings, keys, memory, files) is the volume
+# "agent": it outlives the container and updates.
+services:
+  neuronium:
+    build: .
+    restart: unless-stopped
+    volumes:
+      - agent:/home/agent/work
+    stdin_open: true
+    tty: true
+volumes:
+  agent:

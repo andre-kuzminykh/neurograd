@@ -12,8 +12,8 @@ from typing import Any
 
 import pytest
 
-from neuronium.channels.telegram import (MAX_PARTS, PART, Store, TelegramApi, TelegramBot, TelegramError, command,
-                                         new_pairing_code, split, to_html)
+from neuronium.channels.telegram import (FRAMES, MAX_PARTS, PART, Store, TelegramApi, TelegramBot, TelegramError,
+                                         command, new_pairing_code, phrase, split, to_html)
 from neuronium.cli import main
 from neuronium.tools.base import Tool, schema
 
@@ -31,10 +31,15 @@ class FakeTelegram:
         self.failed: list[tuple[str, dict[str, Any]]] = []
         self.fail: dict[str, list[tuple[int, dict[str, Any]]]] = {}
         self.updates: list[dict[str, Any]] = []
+        self.files: dict[str, bytes] = {}  # file_id → bytes, fetched by getFile and the file address
         self.lock = threading.Lock()
         self.next_id = 100
 
     def __call__(self, url: str, data: bytes | None, headers: dict[str, str], timeout: float) -> tuple[int, bytes]:
+        if url.startswith(f"https://api.telegram.org/file/bot{TOKEN}/"):
+            with self.lock:
+                self.calls.append(("download", {"path": url.rsplit("/", 1)[1]}))
+            return 200, self.files[url.rsplit("/", 1)[1]]
         method = url.rsplit("/", 1)[1]
         assert url.startswith(f"https://api.telegram.org/bot{TOKEN}/")
         params = json.loads(data) if data and headers.get("Content-Type") == "application/json" else {"_raw": data}
@@ -51,13 +56,16 @@ class FakeTelegram:
                 result = {"id": 42, "is_bot": True, "username": "testbot"}
             elif method == "getUpdates":
                 result, self.updates = self.updates, []
+            elif method == "getFile":
+                result = {"file_id": params["file_id"], "file_path": params["file_id"]}
             elif method in ("answerCallbackQuery", "sendChatAction", "setMyCommands", "editMessageText"):
                 result = True
         return 200, json.dumps({"ok": True, "result": result}).encode()
 
-    def sent(self, method: str = "sendMessage") -> list[dict[str, Any]]:
+    def sent(self, method: str = "sendMessage", *, status: bool = False) -> list[dict[str, Any]]:
+        """The calls of a method; without ``status``, not the messages that say what a task is doing."""
         with self.lock:
-            return [p for m, p in self.calls if m == method]
+            return [p for m, p in self.calls if m == method and (status or not is_status(p))]
 
     def texts(self) -> list[str]:
         return [p["text"] for p in self.sent()]
@@ -70,6 +78,11 @@ class FakeTelegram:
                     return p
             time.sleep(0.01)
         raise AssertionError(f"not sent: {self.texts()}")
+
+
+def is_status(params: dict[str, Any]) -> bool:
+    text = str(params.get("text") or "")
+    return bool(text) and text[0] in FRAMES
 
 
 _uid = [1000]
@@ -97,7 +110,7 @@ def make_bot(make_engine):
 
     def make(handlers: dict[str, Any] | None = None, *, telegram: dict[str, Any] | None = None,
              config: dict[str, Any] | None = None, env: dict[str, str] | None = None, start: bool = True):
-        cfg = {"channels": {"telegram": {"allow_users": [ME, OTHER], **(telegram or {})}},
+        cfg = {"channels": {"telegram": {"allow_users": [ME, OTHER], "status_every": 0.02, **(telegram or {})}},
                "harness": {"fast_path": True}, **NO_EXPLORE, **(config or {})}
         e, model = make_engine(handlers or {"*": "fine"}, cfg)
         if env:
@@ -164,6 +177,216 @@ def test_an_empty_allow_list_lets_nobody_in(make_bot) -> None:
     bot, fake, model = make_bot(telegram={"allow_users": []})
     feed(bot, message("hello"))
     assert model.calls == [] and "private" in fake.texts()[0]
+
+
+# -- what a task is doing --------------------------------------------------------------------------------------------
+def test_a_task_shows_what_it_does_and_the_status_goes_once_the_answer_is_there(make_bot) -> None:
+    """The owner, 14.12: a long task shows what it is doing, updated as it goes; then the result, and the
+    statuses before it disappear."""
+    def slow_answer(_req):
+        time.sleep(0.15)  # long enough for the status to be edited
+        return "Three files."
+    script = {"loop": [{"tool_calls": [{"name": "fs_list", "arguments": {}}]}, slow_answer],
+              "verify": {"pass": True, "score": 0.9, "issues": []}}
+    bot, fake, _ = make_bot(script, telegram={"engine": "loop"})
+    feed(bot, message("what is in the folder?"))
+    [first] = fake.sent(status=True)[:1]
+    assert first["text"].startswith(tuple(FRAMES)) and "Working · 0:0" in first["text"]
+    edits = [p["text"] for p in fake.sent("editMessageText", status=True)]
+    assert any("✓ Looking through the files" in t and "→ Thinking" in t and "actions: 1" in t for t in edits)
+    order = [m for m, _ in fake.calls if m in ("sendMessage", "deleteMessage")]
+    assert order[-2:] == ["sendMessage", "deleteMessage"]  # the answer first, then the status goes
+    status_id = int(fake.sent("deleteMessage")[-1]["message_id"])
+    assert fake.texts() == ["Three files."] and status_id
+    assert bot.store.get(f"status.{ME}") == ""
+
+
+def test_a_notice_to_wait_becomes_that_tasks_status(make_bot) -> None:
+    started, release = threading.Event(), threading.Event()
+
+    def answer(req):
+        if "first" in req.messages[-1].content:
+            started.set()
+            release.wait(5)
+        return "done"
+    bot, fake, _ = make_bot({"direct": answer, "*": "fine"})
+    bot.receive(message("first"))
+    assert started.wait(5)
+    bot.receive(message("second"))
+    notice = next(i for m, p in fake.calls for i in [p] if m == "sendMessage" and p["text"].startswith("Got it"))
+    release.set()
+    assert bot.wait_idle()
+    edited = [p for p in fake.sent("editMessageText", status=True) if is_status(p)]
+    deleted = {p["message_id"] for p in fake.sent("deleteMessage")}
+    assert notice and edited and {e["message_id"] for e in edited} <= deleted | {e["message_id"] for e in edited}
+    assert len(deleted) == 2  # both statuses went; the second was the notice, edited in place
+    assert fake.texts().count("done") == 2
+
+
+def test_a_status_a_crash_left_on_screen_is_deleted_at_the_restart(make_bot) -> None:
+    bot, fake, _ = make_bot(start=False)
+    bot.store.put(f"status.{ME}", "55")
+    bot.start()
+    assert {"chat_id": ME, "message_id": 55} in fake.sent("deleteMessage")
+    assert bot.store.get(f"status.{ME}") == ""
+
+
+def test_what_an_event_says_a_task_is_doing() -> None:
+    def said(kind, **data):
+        return phrase({"type": kind, "data": data})
+    assert said("tool.call", tool="web_search", args={"query": "rates  today"}) == ("st_search", {"what": "rates today"})
+    assert said("tool.call", tool="http_get", args={"url": "https://www.example.com/a/b"}) == \
+        ("st_open", {"what": "example.com"})
+    assert said("tool.call", tool="shell", args={"command": "ls -la"}) == ("st_shell", {"what": "ls -la"})
+    assert said("tool.call", tool="crm_lookup", args={}) == ("st_tool", {"what": "crm_lookup"})
+    assert said("llm.call", purpose="verify") == ("st_checking", {})
+    assert said("plan", ops=4) == ("st_planned", {"n": 4})
+    assert said("llm.result", tokens=10) is None
+
+
+# -- files and voice ------------------------------------------------------------------------------------------------
+def document(fake: FakeTelegram, name: str, data: bytes, caption: str = "", **extra: Any) -> dict[str, Any]:
+    fid = f"doc{len(fake.files)}"
+    fake.files[fid] = data
+    u = message(caption, document={"file_id": fid, "file_name": name, "file_size": len(data)}, **extra)
+    if not caption:
+        u["message"].pop("text")
+    else:
+        u["message"]["caption"] = u["message"].pop("text")
+    return u
+
+
+def photo(fake: FakeTelegram, caption: str = "", **extra: Any) -> dict[str, Any]:
+    fid = f"ph{len(fake.files)}"
+    fake.files[fid] = b"\xff\xd8jpeg"
+    u = message("", photo=[{"file_id": "small", "file_size": 10, "width": 90, "height": 90},
+                           {"file_id": fid, "file_size": 6, "width": 1280, "height": 960}], **extra)
+    u["message"].pop("text")
+    if caption:
+        u["message"]["caption"] = caption
+    return u
+
+
+def test_a_file_alone_is_kept_and_the_next_task_reads_it(make_bot) -> None:
+    bot, fake, model = make_bot({"*": "A short report."})
+    feed(bot, document(fake, "report.txt", b"sales grew 5%"))
+    assert model.calls == [] and fake.texts() == ["Saved report.txt. Write what to do with it."]
+    [kept] = (bot.engine.workspace.project_root / "telegram-files" / str(ME)).rglob("report.txt")
+    assert kept.read_bytes() == b"sales grew 5%"
+    feed(bot, message("summarize it"))
+    task = model.calls[0].messages[-1].content
+    rel = kept.relative_to(bot.engine.workspace.project_root).as_posix()
+    assert "summarize it" in task and f"- {rel} (13 B)" in task
+    feed(bot, message("and now?"))
+    assert rel not in model.calls[-1].messages[-1].content  # given once, not to every later task
+
+
+def test_a_file_with_a_caption_is_a_task_at_once_and_a_name_taken_gets_a_number(make_bot) -> None:
+    bot, fake, model = make_bot({"*": "ok"})
+    feed(bot, document(fake, "a.csv", b"1"), document(fake, "a.csv", b"2", caption="compare the two"))
+    task = model.calls[0].messages[-1].content
+    assert "/a.csv (1 B)" in task and "/a-1.csv (1 B)" in task
+
+
+def test_an_album_is_one_task_with_all_its_photos(make_bot) -> None:
+    bot, fake, model = make_bot({"*": "two receipts"})
+    bot.album_wait = 0.3
+    bot.receive(photo(fake, "what are these?", media_group_id="g1"))
+    bot.receive(photo(fake, media_group_id="g1"))
+    assert bot.wait_idle()
+    task = model.calls[0].messages[-1].content
+    assert task.count("a photo: you cannot see images") == 2 and "what are these?" in task
+    assert [m for m, _ in fake.calls].count("download") == 2
+    assert fake.texts() == ["two receipts"]
+
+
+def test_a_file_larger_than_telegram_lets_a_bot_fetch_is_said_not_fetched(make_bot) -> None:
+    bot, fake, model = make_bot()
+    u = document(fake, "big.zip", b"x", caption="unpack")
+    u["message"]["document"]["file_size"] = 30 * 1024 * 1024
+    feed(bot, u)
+    assert fake.texts() == ["big.zip is larger than 20 MB, the most Telegram lets a bot fetch."]
+    assert not fake.sent("getFile") and model.calls == []
+
+
+def voice(fake: FakeTelegram) -> dict[str, Any]:
+    fake.files["v1"] = b"OggS-audio"
+    u = message("", voice={"file_id": "v1", "file_size": 10, "duration": 2})
+    u["message"].pop("text")
+    return u
+
+
+def test_a_voice_message_is_heard_and_run_as_a_task(make_bot) -> None:
+    key = "sk-voice-0123456789"
+    bot, fake, model = make_bot({"*": "It is noon."}, config={"speech": {"provider": "openai", "language": "ru"}},
+                                env={"OPENAI_API_KEY": key})
+    heard: list[tuple[str, bytes, dict[str, str]]] = []
+
+    def stt(url, data, headers, timeout):
+        heard.append((url, data, headers))
+        return 200, json.dumps({"text": "  what time   is it "}).encode()
+    bot.speech_transport = stt
+    feed(bot, voice(fake))
+    [(url, body, headers)] = heard
+    assert url == "https://api.openai.com/v1/audio/transcriptions" and headers["Authorization"] == f"Bearer {key}"
+    assert b'name="model"\r\n\r\nwhisper-1' in body and b'name="language"\r\n\r\nru' in body
+    assert b"OggS-audio" in body
+    assert model.calls[0].messages[-1].content.endswith("Task:\nwhat time is it")
+    assert fake.texts() == ["It is noon."]
+    assert any("🎤 what time is it" in p["text"] for p in fake.sent(status=True))  # the status says what it heard
+    assert not (bot.engine.workspace.project_root / "telegram-files").exists()  # a voice message is not kept
+    [row] = bot.store.q("SELECT question FROM history")
+    assert row["question"] == "what time is it"
+
+
+def test_without_a_speech_model_a_voice_message_says_how_to_turn_it_on(make_bot) -> None:
+    bot, fake, model = make_bot()
+    feed(bot, voice(fake))
+    assert model.calls == []
+    assert fake.texts() == ["Could not make out the voice message: speech to text is off: set speech.provider "
+                            "(see <code>neuronium setup</code>)"]
+
+
+def test_the_agent_sends_a_file_it_made_and_nothing_outside_its_folder(make_bot) -> None:
+    script = {"loop": [{"tool_calls": [{"name": "fs_write", "arguments": {"path": "out/report.md", "content": "# R"}}]},
+                       {"tool_calls": [{"name": "send_file", "arguments": {"path": "out/report.md",
+                                                                          "caption": "the report"}}]},
+                       {"tool_calls": [{"name": "send_file", "arguments": {"path": "../../etc/passwd"}}]},
+                       "Sent."],
+              "verify": {"pass": True, "score": 0.9, "issues": []}}
+    bot, fake, _ = make_bot(script, telegram={"engine": "loop", "mode": "auto"})
+    feed(bot, message("write me a report"))
+    [doc] = fake.sent("sendDocument")
+    assert b'filename="report.md"' in doc["_raw"] and b"# R" in doc["_raw"] and b"the report" in doc["_raw"]
+    results = [e["data"] for e in bot.engine.events.of_run(bot.store.q("SELECT run_id FROM history")[0]["run_id"])
+               if e["type"] == "tool.result" and e["data"].get("tool") == "send_file"]
+    assert fake.texts() == ["Sent."]
+    assert bot.engine.tools.get("send_file").risk == "internal"  # to the person who asked: never asked
+    assert len(fake.sent("sendDocument")) == 1  # the path outside the project was refused
+    del results
+
+
+def test_files_lists_what_was_sent_and_clear_deletes_it(make_bot) -> None:
+    bot, fake, _ = make_bot()
+    feed(bot, message("/files"))
+    assert fake.texts()[-1] == "No files here yet."
+    feed(bot, document(fake, "a.txt", b"12345"), message("/files"))
+    assert fake.texts()[-1].startswith("Files sent here (1, 5 B), newest first:\ntelegram-files/111/")
+    feed(bot, message("/files clear"))
+    assert fake.texts()[-1] == "Deleted 1 files." and not list((bot.engine.workspace.project_root /
+                                                                 "telegram-files").rglob("*.txt"))
+
+
+def test_files_older_than_the_setting_are_deleted_at_the_start(make_bot) -> None:
+    bot, fake, _ = make_bot(start=False, telegram={"keep_files_days": 1})
+    folder = bot.engine.workspace.project_root / "telegram-files" / str(ME) / "2026-01-01"
+    folder.mkdir(parents=True)
+    old, new = folder / "old.txt", folder / "new.txt"
+    old.write_text("x")
+    new.write_text("y")
+    os.utime(old, (time.time() - 3 * 86400, time.time() - 3 * 86400))
+    bot.start()
+    assert not old.exists() and new.exists()
 
 
 # -- pairing --------------------------------------------------------------------------------------------------------
@@ -280,6 +503,26 @@ def test_an_action_waits_for_a_yes_pressed_in_the_chat(make_bot, button, ran, ve
     assert fake.sent("answerCallbackQuery")[-1]["text"] == "Already answered."
 
 
+def test_always_is_kept_in_the_config_and_the_next_call_is_not_asked(make_bot) -> None:
+    script = {"loop": [{"tool_calls": [{"name": "send_invoice", "arguments": {"to": "acme"}}]}, "Done.",
+                       {"tool_calls": [{"name": "send_invoice", "arguments": {"to": "zeta"}}]}, "Done again."],
+              "verify": {"pass": True, "score": 0.9, "issues": []}}
+    bot, fake, _ = make_bot(script, telegram={"engine": "loop"})
+    done: list[dict] = []
+    _tool(bot, done)
+    bot.receive(message("invoice acme"))
+    data = _approval(fake)["reply_markup"]["inline_keyboard"][0][1]["callback_data"]
+    assert data.endswith(":a")
+    bot.receive(press(data))
+    assert bot.wait_idle()
+    saved = json.loads((bot.engine.workspace.home / "config.json").read_text())
+    assert saved["permissions"]["allow"] == ["send_invoice"]
+    asked = len([p for p in fake.sent() if "reply_markup" in p])
+    feed(bot, message("invoice zeta"))
+    assert [d["to"] for d in done] == ["acme", "zeta"]
+    assert len([p for p in fake.sent() if "reply_markup" in p]) == asked  # not asked again
+
+
 def test_a_button_from_someone_the_bot_does_not_allow_changes_nothing(make_bot) -> None:
     bot, fake, _ = make_bot(LOOP, telegram={"engine": "loop", "approval_timeout": 0.5})
     done: list[dict] = []
@@ -354,7 +597,7 @@ def test_a_message_kept_but_not_answered_runs_after_a_restart(make_bot, make_eng
 
 
 def test_an_answer_kept_but_not_sent_is_sent_once_after_a_restart(make_bot) -> None:
-    bot, fake, model = make_bot({"*": "the answer"})
+    bot, fake, model = make_bot({"*": "the answer"}, telegram={"status_every": 0})  # no status: one message
     fake.fail["sendMessage"] = [(500, {"ok": False, "error_code": 500, "description": "Bad Gateway"})] * 4
     feed(bot, message("what is 2+2?"))
     assert fake.sent() == [] and len(fake.failed) == 4  # tried, and given up for now
@@ -467,7 +710,7 @@ def test_markdown_becomes_telegrams_html_and_unknown_markup_stays_text() -> None
 
 
 def test_markup_telegram_refuses_is_sent_as_plain_text(make_bot) -> None:
-    bot, fake, _ = make_bot({"*": "**fine**"})
+    bot, fake, _ = make_bot({"*": "**fine**"}, telegram={"status_every": 0})
     fake.fail["sendMessage"] = [(400, {"ok": False, "error_code": 400,
                                        "description": "Bad Request: can't parse entities"})]
     feed(bot, message("hi"))

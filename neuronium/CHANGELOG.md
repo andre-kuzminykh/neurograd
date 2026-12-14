@@ -57,6 +57,21 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **Install and set up in one command.** `install.sh` (`curl … | sh`, Linux and macOS) installs Neuronium in its
+  own virtual environment and runs `neuronium setup`: a model by questions (OpenAI, Anthropic, OpenRouter,
+  DeepSeek, Gemini, any OpenAI-compatible service, or Ollama and LM Studio on the computer), picked from the
+  service's own list and checked by one request; web search; voice; the Telegram bot, checked with Telegram, and
+  on Linux a user service that starts it at boot. Keys are asked without echo and kept in the workspace's
+  `secrets.env` (mode 600, ignored by git), which the engine reads as environment variables; never in the config.
+  A `Dockerfile` and `docker-compose.yml` run the bot in a container, as a user other than root.
+* **Web search** (`web_search`; `search.provider` `tavily`, `brave` or `searxng`): the top results with their
+  addresses and snippets, for research that a page address cannot start. Off until a provider is set; its risk is
+  `network`.
+* **Telegram: what a task is doing, voice and files.** A task's status message is edited as it works (what it is
+  doing now, what it did, the time, the actions) and goes when the answer comes. Voice messages are turned into
+  text by an OpenAI-compatible speech model (`speech`) and run. Documents, photos and albums are kept in the
+  agent's folder under `telegram-files/` for 30 days and named in the task; `send_file` sends the files the agent
+  makes back to the chat; `/files` lists them. *Always* is saved in the config.
 * **Your agent in Telegram** (`neuronium telegram check | pair | run`). A bot of your own, created with
   @BotFather, runs the engine from a chat: a message is a task, the answer comes back as formatted text, and an
   action that changes something waits for a person's *Allow* pressed under it. It reads its messages by long

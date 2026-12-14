@@ -112,6 +112,7 @@ flowchart TB
 | `security.py` | Prompt-injection probes, the integrity scan, the yardstick guard. |
 | `serve/` | The HTTP API and the MCP server. |
 | `channels/` | The agent from a chat: `telegram.py`, a Telegram bot over the Bot API (see [Channels](#channels-telegram)). |
+| `wizard.py` | `neuronium setup`: a model, web search, voice and the Telegram bot by questions, each checked by one call; keys into `secrets.env`. |
 | `cli.py` | The command line. |
 
 ## The life of a run
@@ -1173,6 +1174,9 @@ with `ok: false`.
   renamed over it, so a reader sees the old text or the new. The file keeps its permissions.
 * **Secrets** live only in environment variables:
   * the config names a variable (`api_key_env`, `${NAME}` in MCP env and API headers);
+  * `neuronium setup` writes the keys it asks for to the workspace's `secrets.env` (mode 600, in its
+    `.gitignore`), which the engine reads as variables under any set in the environment itself; `shell` and
+    `python` never see them;
   * `neuronium config set` refuses keys that look like secrets;
   * the engine never writes a key to the store, the trace or an export.
 * **Server.**
@@ -1183,6 +1187,8 @@ with `ok: false`.
     constant time.
   * CORS is off unless you list origins.
   * Request bodies are capped at 20 MB, and errors never include a stack trace.
+* **Web search** (`web_search`) sends its query to the search provider, so its risk is `network`: the
+  permissions ask before it, unless they allow it. Its key is read at each call and never shown.
 * **The Telegram bot** (`neuronium telegram run`): see [Channels](#channels-telegram). Only the user ids in
   `channels.telegram.allow_users` reach the engine; an action is asked in the chat it came from, and the values
   of secrets never leave in what it sends.
@@ -1227,9 +1233,22 @@ router.
   answers (only an `admins` one, when the list names any), the first answer wins, and no answer in
   `approval_timeout` seconds is no. A chat's `/mode` (an admin's command) answers for it: `auto` yes, `read-only`
   no. A question a run asks is sent to the chat, and the chat's next message answers it. A request from a run no
-  chat started is refused.
+  chat started is refused. *Always* is saved: the tool joins `permissions.allow` in the config.
+* **What it is doing.** A task's first message is a status, edited every `status_every` seconds from the run's
+  events: what it does now (searching the web for …, reading a file, running a command, checking the rules or
+  the result), up to four things it did, the time it has taken, the actions so far and a spinner. A "this waits
+  its turn" notice becomes that task's status. The status is deleted once the answer is sent; one a crash left on
+  screen is deleted at the next start. `status_every` 0: no status, "typing…" alone.
+* **Voice and files.** A voice message (or an audio file with no caption) is turned into text by the `speech`
+  model (`models/speech.py`: any OpenAI-compatible `/audio/transcriptions`; OpenAI, Groq or a local server) and
+  run as the task; the status shows what was heard. A document, photo or video is fetched (Telegram lets a bot
+  fetch 20 MB) and kept in the project folder under `telegram-files/<chat>/<date>/` (a taken name gets a number),
+  where the file tools reach it, for `keep_files_days`; the task names each file with its size. A file with no
+  caption waits for the next message, which is its task; an album is one task. The model sees no image: a photo's
+  note says so. `send_file` (risk `internal`, added by the bot) sends a project file to the chat the run came
+  from, at most 50 MB; the context of a chat's run says it exists.
 * **Commands** never reach a model: `/start`, `/help`, `/new`, `/stop` (cancels the running task), `/status`,
-  `/mode`. `/new/project` is text, not a command.
+  `/files` (`/files clear` deletes them), `/mode`. `/new/project` is text, not a command.
 * **Nothing lost, nothing twice.** Each message is written to the workspace's `telegram.db` before the offset
   moves past it, and each answer is written, with its message marked answered, before it is sent. After a crash a
   message not yet answered runs, and an answer not yet sent is sent, once; a message Telegram sends again is not
@@ -1259,7 +1278,9 @@ router.
 | `apis` | `{name: {method, url, headers, params, description, risk}}` |
 | `learn` | `gate` (`eval`), `no_eval` (`low-risk`), `promote_after` (2), `retire_after` (3), `promote_by` (`count`, or `bound`), `promote_target` (0.6), `holdout` (0), `noise_runs` (0), `window` (0), `cost_weight` (0), `auto_skills` (true), `crystallize_min_score` (0.7), `tolerance` (0), `on_feedback` (`auto`), `max_gradients` (8), `max_prompt_rules` (8), `explore` (true), `lesson_min_relevance` (0.15), `baseline_cache` (true), `baseline_cache_hours` (24); not set by default: `gate_cases` (20), `train_on_simulated` (false) |
 | `server` | `host` (127.0.0.1), `port` (8765), `token_env` (`NEURONIUM_API_TOKEN`), `approval_timeout` (300) |
-| `channels.telegram` | `token_env` (`TELEGRAM_BOT_TOKEN`), `allow_users` (none: nobody), `admins` (none: every allowed user), `mode` (`ask`, `auto`, `read-only`), `history` (3), `max_runs_per_hour` (30), `approval_timeout` (300), `deny_reply` (true), `engine` (`auto`, `plan`, `loop`), `language` (`en`, `ru`), `api_url` (`https://api.telegram.org`) |
+| `channels.telegram` | `token_env` (`TELEGRAM_BOT_TOKEN`), `allow_users` (none: nobody), `admins` (none: every allowed user), `mode` (`ask`, `auto`, `read-only`), `history` (3), `max_runs_per_hour` (30), `approval_timeout` (300), `deny_reply` (true), `engine` (`auto`, `plan`, `loop`), `language` (`en`, `ru`), `api_url` (`https://api.telegram.org`), `status_every` (3; 0: no status message), `keep_files_days` (30; 0: forever) |
+| `search` | `provider` (none; `tavily`, `brave`, `searxng`), `api_key_env` (the provider's usual variable), `base_url` (SearXNG's address), `k` (5), `timeout` (20) |
+| `speech` | not set: no voice messages; `provider` (`openai`, `groq`, `local`), `name` (`whisper-1`; Groq: `whisper-large-v3`), `base_url`, `api_key_env` (`OPENAI_API_KEY`, `GROQ_API_KEY`), `language` (empty: detected), `timeout` (120) |
 | `identity` | `person` (`local`), `team`, `company`: opaque ids for the journal's actor and scope, never a name or an e-mail address |
 | `plugins` | `{name: {use: "module:attr", options}}` |
 | `security` | `probe_skill_edits` (true), `max_probes` (8) |
@@ -1272,4 +1293,5 @@ These environment variables override the config at load time and are never writt
 * `NEURONIUM_EMBED_PROVIDER`, `NEURONIUM_EMBED_MODEL`, `NEURONIUM_EMBED_BASE_URL`;
 * `NEURONIUM_PERMISSIONS`.
 
-`NEURONIUM_HOME` picks the workspace.
+`NEURONIUM_HOME` picks the workspace. The workspace's `secrets.env` (`NAME=value` lines, written by
+`neuronium setup`) sets variables the environment does not.
