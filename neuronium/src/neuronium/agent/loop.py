@@ -13,7 +13,6 @@ check after it. ``max_turns`` caps it further when set (0, the default: no cap o
 """
 from __future__ import annotations
 
-from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Callable
 
@@ -89,7 +88,7 @@ class ToolLoop:
                     Message("user", prompts.loop_task(task, context))]
         graph = SkillGraph([], [], "")
         states: dict[str, OpState] = {}
-        seen: Counter[str] = Counter()
+        last_sig, streak, streak_turn = "", 0, 0  # the same call made turn after turn, with no other between
         prev: str | None = None
         turns, cap, repeats = 0, int(ctx.h("max_turns", 0) or 0), 0
         while not (why := self._stop_reason(ctx, turns, cap)):
@@ -114,8 +113,11 @@ class ToolLoop:
                                       attempts=1)
                 prev = oid
                 sig = call.name + canonical_json(call.arguments)
-                seen[sig] += 1
-                stuck = stuck or seen[sig] >= 3
+                if sig != last_sig:
+                    last_sig, streak, streak_turn = sig, 1, turns
+                elif streak_turn != turns:  # identical calls in one batch count once
+                    streak, streak_turn = streak + 1, turns
+                stuck = stuck or streak >= 3
             if stuck:
                 ctx.emit("loop.stuck")
                 repeats += 1

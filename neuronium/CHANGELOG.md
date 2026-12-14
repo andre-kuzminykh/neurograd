@@ -222,6 +222,10 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **Reading a file again after changing it is not a repeat.** The tool loop counted each call's every use in the
+  run, so "read, write, read the same file again" was taken for a loop on the third read, and the agent was told
+  to stop repeating itself; three identical calls in one batch were too. Only the same call made turn after turn,
+  with no other call between, counts now.
 * **`fs_write` is atomic.** It emptied the file before writing, so a process stopped in between left it cut; it
   now writes a synced temporary file and renames it over the old one, keeping the file's permissions.
 * **DeepSeek's prompt-cache hits are counted.** Only OpenAI's `prompt_tokens_details.cached_tokens` was read;

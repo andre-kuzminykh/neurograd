@@ -269,6 +269,25 @@ def test_a_tool_loop_that_only_repeats_one_call_is_stopped_and_answers(make_engi
                        "is unfinished"]
 
 
+def test_reading_a_file_again_after_changing_it_is_not_a_repeat(make_engine) -> None:
+    """Regression: the loop counted a call's every use in the run, so "read, write, read the same file again" was
+    taken for a loop on its third read and the agent was told to stop repeating itself; three identical calls in
+    one batch were too. Only the same call made turn after turn, with no other call between, is a repeat."""
+    def call(n: int) -> dict:
+        if n > 6:
+            return {"name": "fs_read", "arguments": {"path": "a.txt", "offset": n}}
+        return ({"name": "fs_read", "arguments": {"path": "a.txt"}} if n % 2 else
+                {"name": "fs_write", "arguments": {"path": "a.txt", "content": f"v{n}"}})
+    script = _reads("Done.", call)
+    batch = {"tool_calls": [{"name": "fs_read", "arguments": {"path": "a.txt"}}] * 3}
+    e, model = make_engine({"loop": [batch] + [script] * 50, **DONE}, NO_EXPLORE)
+    (e.workspace.project_root / "a.txt").write_text("v0")
+    r = e.run("Edit a.txt in steps", mode="loop", harness={"max_turns": 8})
+    assert r.ok and e.events.of_run(r.run_id, ("loop.stuck",)) == []
+    assert not any("repeating a call" in m.content for c in _calls(model, "loop") for m in c.messages
+                   if m.role == "user")
+
+
 def test_max_turns_still_caps_the_tool_loop_when_set(make_engine) -> None:
     e, model = make_engine({"loop": _reads("Two parts read; the rest is unfinished."), **DONE}, NO_EXPLORE)
     r = e.run("Read every part", mode="loop", harness={"max_turns": 2})

@@ -162,6 +162,7 @@ Retail must work before any of it (section 6).
    NG-001 (`shell`/`python` see no secret: `child_env`, `harness.shell_env`), NG-002 (a process group per
    command, output in files, the group stopped after it and at the timeout), NG-004 (DeepSeek's cache field),
    NG-006 (atomic `fs_write`), in `tools/builtin.py`, `models/openai_compat.py`, `tests/test_tool_safety.py`.
+   NG-003 (only the same call turn after turn is a repeat, `agent/loop.py`), after the owner stopped paid runs.
    None touches τ²'s path. Hold the rest of wave 1 that changes the loop or its context (NG-003 repeats,
    NG-401…NG-405 compaction) until the honest measure of step 4 is in, so the version measured is the version
    checked; then take it, and wave 2 for the product (resume after a crash, a question to a person, Telegram, the

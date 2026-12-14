@@ -669,8 +669,9 @@ benefits from depth 2 can learn it.
 * The transcript is kept small. Old tool outputs are elided by rule first, four at a time, or all at once when the
   transcript is over `harness.context_tokens`: each rewrite of earlier text costs the provider's prompt cache from
   that point on. Only if the transcript is still too long does a model summarize the middle (`loop.compacted`).
-* A call repeated three times with the same arguments is flagged as stuck (`loop.stuck`), and the model is told
-  so. On the third such turn the loop stops.
+* A call made with the same arguments three turns running, with no other call between, is flagged as stuck
+  (`loop.stuck`), and the model is told so. On the third such turn the loop stops. Reading a file again after
+  changing it is not a repeat, and identical calls in one batch count once.
 * The loop has no turn cap of its own. It runs until the model answers or the run's budget is nearly spent: three
   model calls are kept for the answer and its check, a tenth of the time (at least 30 seconds) for the answer. A
   tool call the budget has no room for is refused in words. The loop then asks for the best answer from what it
