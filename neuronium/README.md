@@ -123,8 +123,22 @@ neuronium config set model.provider anthropic
 neuronium config set model.name <model>
 export ANTHROPIC_API_KEY=...
 
+# your own model on your own server: vLLM, SGLang, llama.cpp, TGI … (no key when the server asks for none)
+neuronium config set model.provider openai-compatible
+neuronium config set model.base_url http://gpu-box:8000/v1
+neuronium config set model.name <the name the server gives it>
+
 neuronium doctor                              # calls the model and embedder once; checks keys, MCP servers
 ```
+
+**A model of your own.** Neuronium is agnostic about the model: anything that speaks the OpenAI chat API works,
+and `vllm`, `sglang`, `llamacpp`, `ollama` and `lmstudio` know their usual local addresses. A server started
+without its tool-call parser (vLLM without `--enable-auto-tool-choice`, llama.cpp without `--jinja`) leaves the
+model's tool calls in its text; they are read from there (the `<tool_call>` format of Qwen, Hermes and many open
+models, and Qwen3-Coder's), and a reasoning model's `<think>` part is dropped from the answer. A reasoning model
+spends tokens on thinking: give its roles a larger `max_tokens`. The runs it does well become its training data:
+`neuronium export trajectories` writes every model call of the runs a person rated or the check passed (the
+messages, the tools offered with their descriptions, the answer and the tool calls) as JSON lines.
 
 Different roles can use different models (`planner`, `critic`, `learner`, `worker`, `extractor`,
 `summarizer`). For example, a strong model can plan and judge while a cheap local model does the leaves. Each
@@ -157,6 +171,20 @@ hashing embedder is lexical. See [`examples/config.json`](examples/config.json).
 **Web search** is the `web_search` tool, through Tavily (`TAVILY_API_KEY`), Brave Search (`BRAVE_API_KEY`) or a
 SearXNG server of your own: `neuronium config set search.provider tavily` (or `neuronium setup`). It returns the
 top results with their addresses and snippets; the agent opens the pages that matter with `http_get`.
+
+**Coding agents** are tools too: Claude Code (`claude_code`) and Codex (`codex`) take a programming task in a
+folder of the workspace, write and run the code there, and answer with what they did and the files they changed.
+Neuronium plans and asks; they code. Each runs with your own login to it (a subscription, or a key the program
+keeps), never with Neuronium's keys, and stops at `/stop` or its time limit. `neuronium setup` offers them when they
+are installed; or set them by hand:
+
+```jsonc
+"agents": {"claude": {"command": "claude"},                    // level "edit" (the default): edits files
+           "codex":  {"command": "codex", "level": "read"}}     // "read": looks and answers; "full": no limits
+```
+
+The level is yours to set, never the model's. A coding task takes a while: give tasks time (`harness.max_seconds`,
+which `neuronium setup` raises to an hour).
 
 Every tool declares a risk: `read`, `internal`, `write`, `network` or `exec`. The default permission mode `ask`
 runs reads and asks a person before anything else; you can answer "always". Other modes are `auto` and
@@ -341,10 +369,12 @@ curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/main/inst
 It installs the program in `~/.neuronium-app`, makes the agent's folder `~/neuronium`, and asks a few questions
 (`neuronium setup`, in English or Russian; run it again any time):
 
-1. **A model.** OpenAI, Anthropic, OpenRouter (hundreds of models with one key), DeepSeek, Google Gemini, any
-   other OpenAI-compatible service, or one on this computer through Ollama or LM Studio (free, no key). It lists
-   the service's models to pick from and checks the one you pick with a tiny request.
-2. **Web search** for research: Tavily, Brave Search or a SearXNG server of your own.
+1. **A model.** OpenAI, Anthropic, OpenRouter (hundreds of models with one key), DeepSeek, Google Gemini, your own
+   model server (vLLM, SGLang, llama.cpp …) or any other OpenAI-compatible service, or one on this computer through
+   Ollama or LM Studio (free, no key). It lists the service's models to pick from and checks the one you pick with
+   a tiny request.
+2. **Web search** for research: Tavily, Brave Search or a SearXNG server of your own. When Claude Code or Codex is
+   installed, it offers to hand them code tasks.
 3. **Voice messages**, turned into text by OpenAI's or Groq's speech model.
 4. **Your bot.** In Telegram, write to [@BotFather](https://t.me/BotFather), send `/newbot`, paste the token it
    gives you. On Linux the bot can start as a service, now and at every boot. Then send your bot the

@@ -78,6 +78,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # web_search: provider "tavily" (TAVILY_API_KEY), "brave" (BRAVE_API_KEY) or "searxng" (a server of your own at
     # base_url); none: no web_search tool. api_key_env names another variable; k: results a search returns
     "search": {"provider": "", "api_key_env": "", "base_url": "", "k": 5, "timeout": 20},
+    # coding agents as tools: "claude" (Claude Code, the tool claude_code) and "codex" (Codex), each run with the
+    # person's own login to it; an entry may set command, model, level (read | edit | full), timeout, args, env
+    "agents": {},
     "learn": {"gate": "eval", "no_eval": "low-risk", "promote_after": 2, "retire_after": 3,
               "promote_by": "count", "promote_target": 0.6, "holdout": 0.0, "noise_runs": 0, "window": 0,
               "cost_weight": 0.0,

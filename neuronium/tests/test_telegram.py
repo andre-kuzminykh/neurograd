@@ -748,3 +748,27 @@ def test_the_command_line_says_what_is_missing_and_prints_a_pairing_code(tmp_pat
     store = Store(tmp_path / ".neuronium" / "telegram.db")
     assert code not in store.get("pair")
     store.close()
+
+
+def test_a_code_task_goes_to_claude_code_and_the_status_says_so(make_bot, tmp_path: Path) -> None:
+    import shlex
+    import sys
+
+    from test_agents import FAKE
+
+    script = tmp_path / "bin" / "fake_claude.py"
+    script.parent.mkdir()
+    script.write_text(FAKE)
+    handlers = {"loop": [{"tool_calls": [{"name": "claude_code", "arguments": {"task": "add hello.py slowly",
+                                                                              "folder": "app"}}]},
+                         "Claude Code added hello.py."],
+                "verify": {"pass": True, "score": 0.9, "issues": []}}
+    bot, fake, model = make_bot(handlers, telegram={"engine": "loop", "mode": "auto", "status_every": 0.01},
+                                config={"agents": {"claude": {"command": f"{shlex.quote(sys.executable)} "
+                                                                         f"{shlex.quote(str(script))}"}}})
+    feed(bot, message("make me a hello script"))
+    assert fake.texts() == ["Claude Code added hello.py."]
+    assert (bot.engine.workspace.project_root / "app" / "hello.py").is_file()
+    result = next(m for m in model.calls[1].messages if m.role == "tool")
+    assert "files created (1): hello.py" in result.content and "Wrote hello.py" in result.content
+    assert any("Claude Code is working on the code" in p["text"] for p in fake.sent("editMessageText", status=True))

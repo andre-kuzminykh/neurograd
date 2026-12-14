@@ -104,7 +104,8 @@ TEXT = {
         "st_search": "Searching the web: {what}", "st_open": "Opening {what}", "st_read": "Reading {what}",
         "st_write": "Writing {what}", "st_files": "Looking through the files", "st_shell": "Running a command: {what}",
         "st_code": "Running code", "st_memory": "Searching memory", "st_calc": "Calculating",
-        "st_send": "Sending a file", "st_tool": "Using {what}", "st_step": "Step: {what}",
+        "st_send": "Sending a file", "st_agent": "{what} is working on the code", "st_tool": "Using {what}",
+        "st_step": "Step: {what}",
         "st_wait": "Waiting for your answer below", "st_actions": "actions: {n}",
     },
     "ru": {
@@ -146,7 +147,8 @@ TEXT = {
         "st_search": "Ищу в интернете: {what}", "st_open": "Открываю {what}", "st_read": "Читаю {what}",
         "st_write": "Пишу {what}", "st_files": "Просматриваю файлы", "st_shell": "Выполняю команду: {what}",
         "st_code": "Запускаю код", "st_memory": "Ищу в памяти", "st_calc": "Считаю",
-        "st_send": "Отправляю файл", "st_tool": "Использую {what}", "st_step": "Шаг: {what}",
+        "st_send": "Отправляю файл", "st_agent": "{what} работает над кодом", "st_tool": "Использую {what}",
+        "st_step": "Шаг: {what}",
         "st_wait": "Жду вашего ответа ниже", "st_actions": "действий: {n}",
     },
 }
@@ -528,6 +530,8 @@ def phrase(event: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
             return "st_calc", {}
         if tool == "send_file":
             return "st_send", {}
+        if tool in ("claude_code", "codex"):
+            return "st_agent", {"what": "Claude Code" if tool == "claude_code" else "Codex"}
         return "st_tool", {"what": tool}
     if kind == "llm.call":
         purpose = str(data.get("purpose") or "")
