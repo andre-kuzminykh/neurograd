@@ -53,6 +53,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # the rules a run follows, as text: the check above then judges each call by a checklist a model makes
         # of them once (guard_checklist), kept in checklist_dir (default: the workspace's checklists/)
         "rules": "", "guard_checklist": True, "checklist_dir": "",
+        # the checklist's conditions as tests a model writes once and the engine evaluates with no model, over the
+        # call's arguments and what the tools returned: a test the records show false holds the call back
+        "guard_code": False,
         # the loop names the tools that act (true; or the tools a list names) and asks the person's yes before
         # them, every detail and amount said
         "confirm_writes": False,

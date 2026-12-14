@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Any
 
 AGENT, CUSTOMER = "gpt-4.1-mini", "gpt-5.2"
+CODE = {"tests": [{"condition": "the user id is known", "test": 'called("get_user_details", user_id=args.user_id)'},
+                  {"condition": "the reservation was changed or cancelled first", "test": None}]}
 WRITER = "gpt-4.1"  # --write-model: the model asked again for a turn that changes the database
 DATED = {AGENT: "gpt-4.1-mini-2025-04-14", CUSTOMER: "gpt-5.2-2025-12-11"}  # as the provider answers
 LOOKUP = {"name": "get_user_details", "arguments": json.dumps({"user_id": "mia_li_3668"})}
@@ -49,6 +51,7 @@ class FakeOpenAI(BaseHTTPRequestHandler):
     GUARDS: list[str] = []  # the system prompt of each check before an action, in order
     BODIES: list[dict[str, Any]] = []  # each check's request, as the provider receives it
     READERS: list[dict[str, Any]] = []  # each request for a checklist of the rules
+    CODERS: list[dict[str, Any]] = []  # each request for the checklist's tests (--rules-code)
     LOOPS: list[dict[str, Any]] = []  # each request of the agent's loop (it offers tools)
 
     def do_POST(self) -> None:
@@ -72,7 +75,10 @@ class FakeOpenAI(BaseHTTPRequestHandler):
                 FakeOpenAI.BODIES.append(body)
             if "RULES READER" in system:
                 FakeOpenAI.READERS.append(body)
-            message["content"] = json.dumps(HOLD if guard else CHECKLIST if "RULES READER" in system else PASS)
+            if "RULES CODER" in system:
+                FakeOpenAI.CODERS.append(body)
+            message["content"] = json.dumps(HOLD if guard else CHECKLIST if "RULES READER" in system
+                                            else CODE if "RULES CODER" in system else PASS)
         elif body.get("tools") and not any(m.get("role") == "tool" for m in messages):
             FakeOpenAI.LOOPS.append(body)
             message = {"role": "assistant", "content": None, "tool_calls": [
@@ -323,6 +329,57 @@ def main() -> int:
         except SystemExit as exc:
             refused = str(exc)
         expect("needs a writer role" in refused, "--write-model with no writer role in the config stops at once")
+        # --rules-code: the checklist's tests, written once, hold a certificate for a user nobody looked up
+        FakeOpenAI.FIRST = CERTIFICATE
+        guards = len(FakeOpenAI.GUARDS)
+        tau2_agent.main(["--arm", "neuronium"] + common[2:] + ["--tasks", "8", "--budget", "1", "--guard",
+                                                               "--checklist", "--rules-code", "--label", "code"])
+        [k] = tau2_agent.read_rows(out / "tau2-airline-code-neuronium.jsonl")
+        sim = json.loads((out / "tau2-airline-code-neuronium" / "8.json").read_text())
+        sent = [c["name"] for m in sim.get("messages") or [] for c in m.get("tool_calls") or []]
+        kept = list((out / "tau2-airline-code-checklists").glob("*.code.*.json"))
+        report = json.loads((out / "tau2-airline-code.summary.json").read_text())
+        expect(k.get("code_blocked") == 1 and len(FakeOpenAI.GUARDS) == guards and "send_certificate" not in sent
+               and len(FakeOpenAI.CODERS) == 1 and len(kept) == 1 and not k.get("error")
+               and [g.get("by") for g in k.get("guards") or []] == ["code"]
+               and report.get("rules_code") is True and report["arms"]["neuronium"].get("code_blocked") == 1,
+               "--rules-code: the tests are written once and kept, and one the records show false holds the "
+               "certificate with no model's check")
+        try:
+            tau2_agent.main(["--arm", "neuronium"] + common[2:] + ["--tasks", "8", "--rules-code", "--label", "nc"])
+            refused = ""
+        except SystemExit as exc:
+            refused = str(exc)
+        expect("needs --checklist" in refused, "--rules-code with no checklist stops at once")
+        # tau2_rules_check: the tests written before a run from the train split, then put to its expected actions
+        from benchmarks import tau2_rules_check
+        coders = len(FakeOpenAI.CODERS)
+        made = tau2_rules_check.main(["--domain", "airline", "--label", "vet", "--config", str(out / "model.json"),
+                                      "--handoff", "--write"])
+        folder = out / "tau2-airline-vet-checklists"
+        files = sorted(folder.glob("*.code.*.json"))
+        expect(len(FakeOpenAI.CODERS) - coders == len(made["written"]) == len(files) >= 5
+               and made["verdicts"]["held"] > 0 and made["verdicts"]["false"] == 0,
+               f"rules check --write: each checked tool's tests written once from the train split's results "
+               f"({made['written']}) and none false on its expected calls ({made['verdicts']})")
+        booked = next(f for f in files if json.loads(f.read_text())["tool"] == "book_reservation")
+        data = json.loads(booked.read_text())
+        data["tests"].append({"condition": "a wrong test", "test": 'args.user_id == "nobody"'})
+        booked.write_text(json.dumps(data))
+        again = tau2_rules_check.main(["--domain", "airline", "--label", "vet", "--prune"])
+        kept = json.loads(booked.read_text())["tests"][-1]
+        expect(again["before_pruning"]["calls_held_back"] > 0 and again["pruned"] == 1 and kept["test"] is None
+               and kept["was"] == 'args.user_id == "nobody"' and kept["pruned"].startswith("false on train task")
+               and again["verdicts"]["false"] == 0 and len(FakeOpenAI.CODERS) - coders == len(made["written"]),
+               "rules check --prune: a test false on an expected call is set to null in its file, with the case")
+        readers, coders = len(FakeOpenAI.READERS), len(FakeOpenAI.CODERS)
+        FakeOpenAI.FIRST = CERTIFICATE
+        tau2_agent.main(["--arm", "neuronium"] + common[2:] + ["--tasks", "8", "--budget", "1", "--guard", "--handoff",
+                                                               "--checklist", "--rules-code", "--label", "vet"])
+        [v] = tau2_agent.read_rows(out / "tau2-airline-vet-neuronium.jsonl")
+        expect(len(FakeOpenAI.READERS) == readers and len(FakeOpenAI.CODERS) == coders and v.get("code_blocked") == 1
+               and not v.get("error"), "a conversation reads the checklist and the tests written before it, and "
+               "they hold the certificate: no reader, no coder, no model's check")
         try:  # the calls above were scripted: a real one needs LiteLLM to know the judge's provider
             provider = litellm.get_llm_provider(JUDGE)[1]
         except Exception as exc:  # noqa: BLE001 - LiteLLM's own error, reported

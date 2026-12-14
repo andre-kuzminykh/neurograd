@@ -30,6 +30,9 @@ class Ctx:
     node: str | None = None
     skills: tuple[str, ...] = ()  # the skills being executed above this point (stops a skill calling itself)
     record: bool = True  # False for evaluation runs: no cases, stats, rewards or new skills from them
+    # the calls of the run's tools that worked, {"tool", "args", "result"}, oldest first, kept while
+    # harness.guard_code is on: the records a rule's test reads (agent/rulecode.py); shared with the run's nodes
+    reads: list[dict[str, Any]] = field(default_factory=list)
 
     # -- tracing ---------------------------------------------------------------------------------
     def emit(self, type: str, **data: Any) -> dict[str, Any]:

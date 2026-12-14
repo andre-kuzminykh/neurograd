@@ -19,6 +19,8 @@ if TYPE_CHECKING:  # pragma: no cover
     from ..runctx import Ctx
 
 Approver = Callable[[dict[str, Any]], Any]
+READ_LIMIT = 200_000  # the longest result kept for the rules' tests (harness.guard_code)
+READS_KEPT = 500  # results kept for them, the latest
 
 
 class ToolError(RuntimeError):
@@ -162,6 +164,9 @@ class ToolRegistry:
             return ToolResult(False, error=f"{tool.name} failed: {type(exc).__name__}: {exc}")
         text = as_text(out)
         emit("tool.result", tool=tool.name, ok=True, chars=len(text), preview=clip(text, 240))
+        if ctx is not None and ctx.h("guard_code", False) and len(text) <= READ_LIMIT:
+            ctx.reads.append({"tool": tool.name, "args": args, "result": out})  # what a rule's test may read
+            del ctx.reads[:-READS_KEPT]
         from ..security import scan  # a tool's output is content: text in it that instructs the agent is flagged
 
         found = scan(text)

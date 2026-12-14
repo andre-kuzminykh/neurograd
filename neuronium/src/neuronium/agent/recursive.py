@@ -40,6 +40,7 @@ from ..skills.ir import Op, SkillGraph, needs_inputs
 from ..skills.library import Skill
 from ..skills.runtime import OpError, OpState, Outcome, Runtime, join_part
 from ..util import as_text, canonical_json, clip, head_tail, share, short_hash, tokenize
+from . import rulecode
 from .loop import WHY, ToolLoop
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -93,6 +94,7 @@ class Agent:
         self.loop = ToolLoop(self)
         self._checklists: dict[str, dict[str, Any] | None] = {}  # the rules' checklists read or made, by key
         self._checklist_lock = threading.Lock()
+        self._codes: dict[str, list[dict[str, Any]] | None] = {}  # their conditions' tests, by key (guard_code)
 
     # == solving ================================================================================================
     def solve(self, task: str, ctx: "Ctx", *, inputs: dict[str, Any] | None = None, skill: str | None = None,
@@ -877,8 +879,7 @@ class Agent:
         with self._checklist_lock:
             if key in self._checklists:
                 return key, self._checklists[key]
-            where = Path(str(ctx.h("checklist_dir", "") or "")).expanduser() if ctx.h("checklist_dir") \
-                else self.engine.workspace.home / "checklists"
+            where = self._checklist_dir(ctx)
             path = where / f"{key}.json"
             made = None
             if path.exists():
@@ -912,6 +913,96 @@ class Agent:
             self._checklists[key] = made
             return key, made
 
+    def _checklist_dir(self, ctx: "Ctx") -> Path:
+        return Path(str(ctx.h("checklist_dir", "") or "")).expanduser() if ctx.h("checklist_dir") \
+            else self.engine.workspace.home / "checklists"
+
+    @staticmethod
+    def records(ctx: "Ctx") -> list[dict[str, Any]]:
+        """What the run's tools returned, oldest first: the records an integration gives with the task
+        (``harness._records``: earlier turns of a conversation), then the calls this run made that worked
+        (``Ctx.reads``, kept while ``harness.guard_code`` is on)."""
+        given = ctx.harness.get("_records")
+        return [r for r in (given if isinstance(given, list) else []) if isinstance(r, dict)] + list(ctx.reads)
+
+    def rule_tests(self, tool: str, action: str, key: str, conditions: list[str], ctx: "Ctx"
+                   ) -> list[dict[str, Any]] | None:
+        """The tests of ``conditions`` for ``tool`` (``prompts.rules_code``): written by a model in the check's role
+        at the first check of the tool, from the records the run has then, and kept beside the rules' checklist
+        (``checklist_dir``), so every later check under the same rules reads the same tests. Each item is
+        ``{"condition", "test"}``, the test ``None`` where the records cannot decide the condition or the test
+        written is refused (``rulecode.check``). None when none could be written: the model's check then judges
+        alone, and the next check asks again."""
+        found = self.engine.tools.get(tool)
+        role = ctx.role_for("guard")
+        model = self.engine.router.for_role(role)
+        code_key = short_hash(canonical_json({
+            "checklist": key, "tool": tool, "conditions": conditions, "role": role,
+            "model": str(getattr(model, "name", "") or type(model).__name__),
+            "prompt": prompts.rules_code("", "", {}, "", "", [])[0]}))
+        with self._checklist_lock:
+            if code_key in self._codes and self._codes[code_key] is not None:
+                return self._codes[code_key]
+            path = self._checklist_dir(ctx) / f"{key}.code.{code_key}.json"
+            if path.exists():
+                try:
+                    kept = _tests(json.loads(path.read_text(encoding="utf-8")).get("tests"), conditions)
+                except (OSError, ValueError, AttributeError):
+                    kept = None
+                if kept is not None:
+                    ctx.emit("guard.code", tool=tool, key=code_key, made=False, tests=_decided(kept))
+                    self._codes[code_key] = kept
+                    return kept
+            lines = [f"- {r.get('tool')} {canonical_json(r.get('args') or {})} → "
+                     f"{head_tail(as_text(r.get('result')), 1500)}" for r in self.records(ctx)[-30:]]
+            try:
+                made = _tests(ctx.ask_json("guard.code", *prompts.rules_code(
+                    tool, getattr(found, "description", "") or "", getattr(found, "parameters", {}) or {}, action,
+                    head_tail("\n".join(lines), 24000), conditions), role=role, max_tokens=4096).get("tests"),
+                    conditions)
+                error = "" if made is not None else "no tests could be read"
+            except BudgetExceeded:
+                raise
+            except (ValueError, AttributeError):
+                made, error = None, "no tests could be read"
+            except Exception as exc:  # the call itself failed: the model's check judges alone, and says why
+                made, error = None, clip(f"{type(exc).__name__}: {exc}", 300)
+            if made is None:
+                ctx.emit("guard.code", tool=tool, key=code_key, made=False, error=error)
+                return None
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({"key": code_key, "checklist": key, "tool": tool, "tests": made},
+                                           ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+            except OSError as exc:  # not kept: this agent still uses them
+                ctx.emit("guard.code", tool=tool, key=code_key, kept=False, error=clip(str(exc), 200))
+            ctx.emit("guard.code", tool=tool, key=code_key, made=True, tests=_decided(made),
+                     refused=[t["refused"] for t in made if t.get("refused")][:5])
+            self._codes[code_key] = made
+            return made
+
+    def code_check(self, tool: str, args: dict[str, Any], action: str, key: str, conditions: list[str], ctx: "Ctx"
+                   ) -> tuple[str, str] | None:
+        """(condition, test) of the first condition whose test the records show false, else None
+        (``harness.guard_code``). A test that is true or undecided stops nothing: only the model's check may let a
+        call through. Each evaluation is a ``guard.tests`` event: what held, what did not, what stayed open."""
+        tests = self.rule_tests(tool, action, key, conditions, ctx)
+        if not tests:
+            return None
+        records = self.records(ctx)
+        verdicts: list[dict[str, Any]] = []
+        broken = None
+        for item in tests:
+            if not item.get("test"):
+                continue
+            value, why = rulecode.evaluate(item["test"], args, records)
+            verdicts.append({"condition": clip(item["condition"], 160), "holds": value,
+                             **({"why": clip(why, 160)} if why else {})})
+            if value is False and broken is None:
+                broken = (item["condition"], item["test"])
+        ctx.emit("guard.tests", tool=tool, results=verdicts, held=bool(broken))
+        return broken
+
     def guard(self, tool: str, args: dict[str, Any], task: str, ctx: "Ctx", evidence: str = "") -> tuple[str, str]:
         """The check of one call before it runs: ("", "") when it may run, else why not and what to do instead.
         ``evidence``: what the run knows (the context given with the task and the steps so far). With rules given
@@ -927,6 +1018,13 @@ class Agent:
         action = f"{tool} {canonical_json(args)}"
         key, made = self.rules_checklist(ctx)
         conditions = (made["general"] + made["tools"].get(tool, [])) if made else []
+        if conditions and ctx.h("guard_code", False):  # a condition the records decide is decided with no model
+            broken = self.code_check(tool, args, action, key, conditions, ctx)
+            if broken:
+                reason = f"what the tools returned shows a condition of the rules does not hold: {broken[0]}"
+                ctx.emit("guard", tool=tool, action=clip(action, 600), allowed=False, reason=clip(reason, 300),
+                         by="code", test=clip(broken[1], 300), checklist=key)
+                return reason, ""
         try:
             v = ctx.ask_json("guard", *prompts.guard(task, action, found.description if found else "", evidence,
                                                      conditions=conditions))
@@ -1224,6 +1322,30 @@ def _checklist(data: Any, names: list[str]) -> dict[str, Any] | None:
     made = {"general": items(data.get("general")),
             "tools": {n: items(tools.get(n)) for n in names if items(tools.get(n))}}
     return made if _count(made) else None
+
+
+def _tests(data: Any, conditions: list[str]) -> list[dict[str, Any]] | None:
+    """A coder's tests as the check reads them: one ``{"condition", "test"}`` for each condition asked about, in
+    order, matched by position when the answer lists them all and by their text otherwise; a test this engine
+    refuses (``rulecode.check``) is kept as ``None`` with why. None when the answer has no list."""
+    if not isinstance(data, list):
+        return None
+    items = [d for d in data if isinstance(d, dict)]
+    by_text = {" ".join(str(d.get("condition") or "").split()): d for d in items}
+    out: list[dict[str, Any]] = []
+    for i, condition in enumerate(conditions):
+        d = items[i] if len(items) == len(conditions) else by_text.get(condition, {})
+        test = d.get("test")
+        test = " ".join(test.split()) if isinstance(test, str) and test.strip().lower() not in ("", "null", "none") \
+            else None
+        refused = rulecode.check(test) if test else ""
+        out.append({"condition": condition, "test": None if refused else test,
+                    **({"refused": clip(f"{test}: {refused}", 200)} if refused else {})})
+    return out
+
+
+def _decided(tests: list[dict[str, Any]]) -> int:
+    return sum(1 for t in tests if t.get("test"))
 
 
 def _count(made: dict[str, Any]) -> int:

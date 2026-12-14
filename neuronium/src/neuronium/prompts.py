@@ -286,6 +286,45 @@ def rules_checklist(rules: str, tools: list[tuple[str, str]]) -> tuple[str, str]
     return system, f"Tools:\n{listed}\n\nRules:\n{rules.strip()}\n"
 
 
+def rules_code(tool: str, description: str, parameters: Any, action: str, records: str, conditions: list[str]
+               ) -> tuple[str, str]:
+    """The conditions the rules set before a tool, as tests the engine evaluates with no model (``harness.guard_code``,
+    ``agent/rulecode.py``), written once, at the first check of the tool, from the results the run has in hand: their
+    fields are what a test reads. A test is used only to stop a call it shows to break a condition; one the records
+    cannot decide leaves the call to the check by a model.
+    Regression: the check by a model allowed calls the rules forbid in so many words, under conditions a record
+    decides (a cancellation with none of its four cases true, a certificate a regular member without insurance may
+    not get), one run in several (τ²-bench airline, tasks 0, 2 and 5)."""
+    system = BASE + (
+        "\n\nYou are the RULES CODER. Before a call of the tool below runs, it is checked against the conditions "
+        "listed, each drawn from the rules. For each condition, write a test the engine can evaluate without a "
+        "model: one expression, in a small part of Python, that is true when the condition holds for the call and "
+        "false when it does not, computed from the call's arguments and the results of the calls made so far. "
+        "Write null where those cannot decide it: what the person said, chose or confirmed, a reason given in "
+        "words, anything no tool returns. In a test: `args` is the call's arguments (`args.name`); "
+        "`read(\"tool\", name=value, ...)` is the latest result of a call of that tool that worked and whose "
+        "arguments include those values (an object, a list or a text, as the tool returned it), `reads(...)` all "
+        "of them, oldest first, and `called(...)` whether one was made; `x.field` or `x[\"field\"]` reads a field, "
+        "`x[0]` an item; you may use comparisons, `and`, `or`, `not`, `in`, arithmetic, comprehensions, `len`, "
+        "`sum`, `min`, `max`, `abs`, `round`, `sorted`, `set`, `all`, `any`, the text methods `lower`, `strip`, "
+        "`startswith`, `endswith`, `split`, an object's `keys()`, `values()`, `items()`, and `hours(a, b)` or "
+        "`days(a, b)` for the time from one date or time to another, as text (a time the rules give, such as the "
+        "current time, is written as text). A value the records do not have makes a test undecided, never false, "
+        "so read only fields the results below show or a tool's description names. A test is used only to stop "
+        "a call whose test is false: never write one that can be false while the condition holds. Where the "
+        "condition allows any of several cases, join them with `or`: a case the records cannot decide leaves the "
+        "test undecided unless another case holds. " + COUNTS + " Return ONLY JSON: {\"tests\": [{\"condition\": "
+        "\"as listed\", \"test\": \"expression\" | null}]}."
+    )
+    listed = "\n".join(f"{i}. {c}" for i, c in enumerate(conditions, 1))
+    user = (f"Tool: {tool}" + (f" — {description.strip()}" if description.strip() else "") + "\n"
+            f"Its arguments: {json.dumps(parameters, ensure_ascii=False, sort_keys=True)}\n\n"
+            f"The call about to run:\n{action}\n\n"
+            f"The calls made so far and what each returned (oldest first):\n{records.strip() or '(none yet)'}\n\n"
+            f"Conditions:\n{listed}\n")
+    return system, user
+
+
 def checklist_make(task: str, context: str = "") -> tuple[str, str]:
     """TICK-style: the task becomes a checklist of binary criteria (arXiv:2410.03608)."""
     system = BASE + (

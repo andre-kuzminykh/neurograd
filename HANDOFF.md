@@ -75,7 +75,12 @@ The owner approved this plan on 2026-12-11 ("связка лучших приё�
 
 1. Rules as code checks: the policy turned into deterministic checks of a call's arguments against what was read.
    Prior art exists (IBM arXiv 2507.16459, NOMOS 2610.11030, VeriGuard, SMT solver-aided 2603.20449), so what is
-   new has to be measured, not claimed.
+   new has to be measured, not claimed. Done in code 2026-12-14 (`harness.guard_code`, `agent/rulecode.py`; the
+   driver's `--rules-code`, the runbook's `RULES_CODE=1`; `tau2_rules_check` writes the tests from the train split
+   and prunes each that would hold an expected call), not measured. Where it can help: τ²'s retail tools already
+   refuse most of what the retail policy forbids (a status, a reason, a count, a payment method); airline's check
+   none of the policy's conditions (a cancellation, a certificate, a change of flights), so airline is where the
+   tests can decide, and where a test missing a case would hold right calls: hence the prune.
 2. Numbers computed by a tool, never by the model (totals, refunds, price differences).
 3. Risk-tiered models: a stronger model only for the check before a write and for the write itself.
    The check has had one since the pilots (`JUDGE=`, `roles.guard`). The write: done in code 2026-12-14

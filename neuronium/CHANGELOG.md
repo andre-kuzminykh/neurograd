@@ -57,6 +57,14 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **The rules as code** (`harness.guard_code`, off, with `harness.rules`). The conditions of the rules' checklist
+  are written once by a model as tests over a call's arguments and what the run's tools returned (`read`,
+  `reads`, `called`), kept beside the checklist, and evaluated by the engine with no model
+  (`agent/rulecode.py`: a small part of Python walked node by node, never `eval`; three-valued, so a value the
+  records lack decides nothing). A test the records show false holds the call back with no model call; one that
+  holds or is undecided leaves the call to the check by a model. Code can stop a call, never let one through.
+  On τ²-bench airline the tools check none of the policy's conditions for a cancellation, a certificate or a
+  change of flights, and the check by a model let such calls through one run in several.
 * **A stronger model for the turns that change something** (`harness.write_model`, off, with a `writer` entry in
   `roles`). A loop turn whose calls include one that acts is asked again of the writer's model, with the same
   messages and tools, and its answer is the turn; the turns that only read or talk stay on the cheaper model, and

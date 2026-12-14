@@ -32,6 +32,9 @@
 # that model (roles.writer, reasoning effort WRITER_EFFORT, low; empty for a model without reasoning, then run at
 # temperature 0), and its answer is the turn; the other turns stay on AGENT_MODEL. Labels get -writer-<model>. The
 # standard arm stays on AGENT_MODEL alone: the arms then differ in model as well as in harness.
+# RULES_CODE=1: with V2=1, the policy's checklist is also written once as tests Neuronium evaluates with no model over
+# the call and what the tools returned; a test they show false holds the call back (label -code). Before a run that
+# counts, `tau2_rules_check` replays the expected actions of τ²'s train split through the tests it wrote.
 # TRIALS=4: each task that many times, a trial at a time over the draw; the report gives pass^k.
 # TASKS=5,9,17: exactly these tasks instead of a draw (to run another setting on the tasks an earlier one ran).
 set -euo pipefail
@@ -67,6 +70,8 @@ REPLAY_BUDGET="${REPLAY_BUDGET:-0.5}"                   # dollars for each of th
 HELD=""; if [ "$HELD_OUT" = 1 ]; then HELD="-heldout"; fi
 V2TAG=""; if [ "$V2" = 1 ]; then V2TAG="-v2"; fi
 if [ "$COMPUTE" = 1 ]; then V2TAG="$V2TAG-calc"; fi
+RULES_CODE="${RULES_CODE:-0}"                           # 1: the checklist's conditions as tests (see above)
+if [ "$RULES_CODE" = 1 ]; then V2TAG="$V2TAG-code"; fi
 if [ "$GUARD" = 1 ]; then LABEL="${LABEL:-ab-$AGENT_MODEL-guard$TAG$WTAG$V2TAG$HELD}"
 else LABEL="${LABEL:-ab-$AGENT_MODEL$WTAG$HELD}"; fi
 PY="$WORK/venv/bin/python"
@@ -112,6 +117,15 @@ configs() {
   printf '{"llm": "%s", "llm_args": {"reasoning_effort": "low"}}\n' "$CUSTOMER_MODEL" > "$CONF/user.json"
 }
 
+rules() {  # RULES_CODE=1: the policy's tests, written from τ²'s train split and pruned of false holds (cents), once
+  [ "$RULES_CODE" = 1 ] || return 0
+  if [ "$V2" != 1 ]; then echo "RULES_CODE=1 needs V2=1 (the checklist)" >&2; exit 1; fi
+  cd "$REPO"
+  NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY LITELLM_LOCAL_MODEL_COST_MAP=True \
+    "$PY" -m benchmarks.tau2_rules_check --domain "$DOMAIN" --label "$LABEL" --config "$CONF/model.json" \
+    --handoff --write --prune 2>>"$LOGS/rules.log"
+}
+
 drive() {  # the driver, with the key passed to Neuronium by name and τ²'s log in $LOGS
   local log="$LOGS/$1.log"
   shift
@@ -122,6 +136,7 @@ drive() {  # the driver, with the key passed to Neuronium by name and τ²'s log
   [ -n "${TASKS:-}" ] && extra+=(--tasks "$TASKS")
   [ "$COMPUTE" = 1 ] && extra+=(--compute)
   [ -n "$WRITER" ] && extra+=(--write-model)
+  [ "$RULES_CODE" = 1 ] && extra+=(--rules-code)
   cd "$REPO"
   NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY LITELLM_LOCAL_MODEL_COST_MAP=True \
     "$PY" -m benchmarks.tau2_agent --domain "$DOMAIN" --arm "$ARMS" --split "$SPLIT" --n "$N" \
@@ -183,13 +198,13 @@ case "${1:-}" in
     "$PY" -m benchmarks.tau2_offline_check 2>>"$LOGS/check.log" | grep -E '^(ok|FAIL|all|[0-9]+ checks)'
     ;;
   smoke)
-    need_setup; need_key; configs
+    need_setup; need_key; configs; rules
     drive smoke --limit 1
     report
     echo "a full pilot costs about $N times the smoke's cost above; the budget stops it at \$$BUDGET. next: $0 pilot"
     ;;
   pilot)
-    need_setup; need_key; configs
+    need_setup; need_key; configs; rules
     drive pilot
     report
     ;;

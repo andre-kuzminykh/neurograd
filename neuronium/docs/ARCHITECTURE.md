@@ -223,6 +223,24 @@ sequenceDiagram
     the rules alone; the next check asks again. Each read
     or making is a `guard.checklist` event (`key`, `made`, `items`, or `error`); the `guard` event names the list
     it used (`checklist`). `harness.guard_checklist: false` turns it off.
+  * *The rules as code* (`harness.guard_code`, off; with `harness.rules`). The checklist's conditions for a tool
+    are written once more, as tests the engine evaluates with no model (`agent/rulecode.py`): at the first check
+    of the tool, a model in the check's role (purpose `guard.code`, `prompts.rules_code`) sees the conditions,
+    the tool, the call and what the run's tools have returned so far, and writes for each condition one expression
+    over the call's arguments (`args`) and those results (`read`, `reads`, `called`), or null where only what the
+    person said can decide it. The tests are kept beside the checklist (`<key>.code.<key>.json`) and read by every
+    later check under the same rules, tools and models. An expression is a small part of Python, parsed with `ast`
+    and walked node by node, never passed to `eval`: names, fields, items, comparisons, arithmetic,
+    comprehensions and a short list of functions (`len`, `sum`, `min`, `max`, `all`, `any`, `hours`, `days`, …);
+    no attribute starting with `_`, no other call, a bound on its length and on the steps it takes. Its answer has
+    three values: a value the records do not have, or an error, leaves it undecided, and `and`, `or`, `not`,
+    `all` and `any` follow three-valued logic. A test the records show false holds the call back at once, with
+    the condition as the reason (a `guard` event with `by: "code"` and the `test`); a test that holds or is
+    undecided stops nothing, and the check by a model judges the call as before: code can stop a call, never let
+    one through. Each evaluation is a `guard.tests` event; writing or reading the tests, a `guard.code` event
+    (`made`, `tests`, `refused`, or `error`: then the model's check judges alone, and the next check asks again).
+    The records are what the run's tools returned while `guard_code` is on (`Ctx.reads`), after those an
+    integration gives with the task (`harness._records`: a conversation's earlier turns).
   * *What to do instead.* A check that holds a call back says what the agent can do instead (`instead`): the agent
     reads it after the reason, and the `guard` event keeps it. A planned step that is held back fails with it.
   * *The person's yes* (`harness.confirm_writes`, off). The loop's instructions name the checked tools (`true`) or
@@ -1193,7 +1211,7 @@ with `ok: false`.
 | `model` | `provider` (`offline`), `name`, `base_url`, `api_key_env`, `timeout` (120), `retries` (3), `json_mode` (true), `max_tokens` (2048), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
 | `roles` | `{role: {…}}`: any key of `model`, per role; a role on another provider inherits nothing (see [Models and roles](#models-and-roles)) |
 | `embeddings` | `provider` (`hashing`), `dim` (1024), `name`, `base_url`, `api_key_env`, `min_similarity` (0.2 for hashing, 0 for models) |
-| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
+| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
 | `ingest` | `extract` (`auto`), `chunk_chars` (1200), `overlap` (150), `max_llm_chunks` (200), `max_file_bytes` (5 MB) |
 | `memory` | `episodes` (true), `rag_types` (`chunk`, `note`), `links` (true), `link_seeds` (5) |
 | `trace` | `full` (true), `max_chars` (20000) |

@@ -228,8 +228,9 @@ def engine_usage(db: Path) -> dict[str, Any]:
         con.close()
     purposes: Counter[str] = Counter()
     by_model: dict[str, dict[str, int]] = {}
-    tools = stops = clipped = checks = held = skipped = 0
+    tools = stops = clipped = checks = held = skipped = by_code = 0
     guards: list[dict[str, Any]] = []
+    tests: list[dict[str, Any]] = []  # each evaluation of the rules' tests (harness.guard_code)
     errors: list[dict[str, Any]] = []
     checklists: set[str] = set()
     for kind, raw in events:
@@ -245,7 +246,11 @@ def engine_usage(db: Path) -> dict[str, Any]:
         if kind == "guard":  # the check before an action (harness.guard), and the calls it held back
             checks += 1
             held += data.get("allowed") is False
-            guards.append({k: data.get(k) for k in ("action", "allowed", "reason", "instead", "error") if k in data})
+            by_code += data.get("by") == "code"
+            guards.append({k: data.get(k) for k in ("action", "allowed", "reason", "instead", "error", "by", "test")
+                           if k in data})
+        if kind == "guard.tests":
+            tests.append({"tool": data.get("tool"), "results": data.get("results"), "held": data.get("held")})
         skipped += kind == "verify.skipped"  # turns the check after a turn left alone (harness.verify_after)
         if kind == "guard.checklist" and data.get("key"):
             checklists.add(str(data["key"]))
@@ -253,11 +258,14 @@ def engine_usage(db: Path) -> dict[str, Any]:
             errors.append({"tool": data.get("tool"), "error": str(data.get("error") or "")[:300]})
         elif kind == "guard.checklist" and data.get("error"):
             errors.append({"checklist": data.get("key"), "error": str(data["error"])[:300]})
+        elif kind == "guard.code" and data.get("error"):
+            errors.append({"tests": data.get("tool"), "error": str(data["error"])[:300]})
     t = side_totals(by_model)
     return {"model_calls": sum(purposes.values()), "purposes": dict(purposes), "input_tokens": t["input"],
             "cached_tokens": t["cached"], "output_tokens": t["output"], "by_model": by_model, "tool_calls": tools,
             "loop_stops": stops, "context_clipped": clipped, "guard_checks": checks, "guard_blocked": held,
             **({"guards": guards} if guards else {}), **({"checks_skipped": skipped} if skipped else {}),
+            **({"code_blocked": by_code, "tests": tests} if tests else {}),
             **({"checklists": sorted(checklists)} if checklists else {}), **({"errors": errors} if errors else {})}
 
 
@@ -316,6 +324,7 @@ def agent_class() -> type:
             self.out: queue.Queue = queue.Queue()  # from the run: ("call", ToolCall) or ("done", text, result)
             self.back: queue.Queue = queue.Queue()  # to the run: (content, error) of the call it waits on
             self.entries: list[tuple[str, str]] = []
+            self.records: list[dict[str, Any]] = []  # the calls that worked and their results, for the rules' tests
             self.results: list[Any] = []
             self.names: list[str] = []
             self.guard = list(guard or [])  # the tools τ² says change its database: checked before they run
@@ -335,6 +344,7 @@ def agent_class() -> type:
                 content, error = self.back.get(timeout=WAIT)
                 if error:
                     raise ToolError(content or "the call failed")
+                self.records.append({"tool": name, "args": dict(args), "result": content or ""})
                 return content or ""
             return call
 
@@ -381,6 +391,8 @@ def agent_class() -> type:
                     harness["guard"] = self.guard
                 if harness.pop("checklist", False):  # the policy is the rules a checklist is made from, once
                     harness["rules"] = self.domain_policy
+                if harness.get("guard_code"):  # what earlier turns read, for the tests of the rules
+                    harness["_records"] = list(self.records)
                 result = self.engine.run(turn_task(text), mode="loop", context=context, record=False,
                                          harness=harness)
                 self.results.append(result)
@@ -538,6 +550,8 @@ def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "commits": dict(Counter(r["commit"] for r in done if r.get("commit")))}  # the code the conversations ran
     if any("guard_checks" in r for r in done):  # the checks before actions, and the calls they held back
         out.update({k: sum(r.get(k) or 0 for r in done) for k in ("guard_checks", "guard_blocked")})
+    if any("code_blocked" in r for r in done):  # the calls the rules' tests held back with no model
+        out["code_blocked"] = sum(r.get("code_blocked") or 0 for r in done)
     if any("checks_skipped" in r for r in done):  # turns the check after a turn left alone
         out["checks_skipped"] = sum(r.get("checks_skipped") or 0 for r in done)
     if any(r.get("error") for r in rows):  # conversations τ² could not finish, run again on the next call
@@ -661,6 +675,9 @@ def main(argv: list[str] | None = None) -> int:
                     "detail and amount, before a call that changes the database (harness.confirm_writes)")
     ap.add_argument("--compute", action="store_true", help="Neuronium's own calculator (calc: arithmetic, min, max, "
                     "round) is offered beside the domain's tools, and the agent works out every figure with it")
+    ap.add_argument("--rules-code", action="store_true", help="with --checklist: the checklist's conditions as tests "
+                    "a model writes once and Neuronium evaluates with no model over the call and what the tools "
+                    "returned; a test they show false holds the call back (harness.guard_code)")
     ap.add_argument("--write-model", action="store_true", help="a turn whose calls change τ²'s database is asked "
                     "again of the writer role's model (roles.writer in --config; harness.write_model), and its "
                     "answer is the turn")
@@ -672,6 +689,8 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if (a.checklist or a.handoff) and not a.guard:
         raise SystemExit("tau2_agent: --checklist and --handoff need --guard")
+    if a.rules_code and not a.checklist:
+        raise SystemExit("tau2_agent: --rules-code needs --checklist")
     if a.trials < 1:
         raise SystemExit("tau2_agent: --trials is at least 1")
     arms = [x.strip() for x in a.arm.split(",") if x.strip()]
@@ -713,7 +732,7 @@ def main(argv: list[str] | None = None) -> int:
                              "was run:\n  " + "\n  ".join(failed))
     commit = environment()["commit"]  # the code each conversation ran, kept with it: a pilot may span a fix
     settings = {"confirm_writes": a.confirm_writes, "verify_after": a.verify_after,  # Neuronium's, for each turn
-                "compute": a.compute, "write_model": a.write_model}
+                "compute": a.compute, "write_model": a.write_model, "guard_code": a.rules_code}
     if a.checklist:  # one checklist for every conversation of the label, made by the first check that needs it
         settings.update(checklist=True, checklist_dir=str(PILOT / f"{base}-checklists"))
     stop = ""
@@ -757,6 +776,7 @@ def main(argv: list[str] | None = None) -> int:
               "trials": a.trials, "max_steps": a.max_steps, "max_errors": a.max_errors, "communicate": a.communicate,
               "guard": a.guard, "handoff": a.handoff, "checklist": a.checklist, "confirm_writes": a.confirm_writes,
               "verify_after": a.verify_after, "compute": a.compute, "write_model": a.write_model,
+              "rules_code": a.rules_code,
               "budget": a.budget, "stopped": stop or None,
               "user_simulator": public(user), "standard_agent": public(agent_llm) if agent_llm else None,
               "neuronium_model": {k: v for k, v in (config.get("model") or {}).items() if "key" not in k.lower()},
