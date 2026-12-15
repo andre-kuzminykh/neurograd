@@ -10,8 +10,12 @@ words in the conversation.
   person before acting, checks results, remembers and learns. Any OpenAI-compatible model can drive it, the
   owner's own model included; Claude Code and Codex are its tools for code. It ships as an open-source product:
   **your own agent in Telegram, installed with one command** (`install.sh`, `neuronium setup`).
-* **State:** [PR #7](https://github.com/andre-kuzminykh/neurograd/pull/7) is open from the branch into `main`, with
-  36 commits (this file's update is the last). It is **not merged**: the owner merges. Every suite passes (section 3).
+* **State:** [PR #7](https://github.com/andre-kuzminykh/neurograd/pull/7) was merged into `main` on 2026-12-14 (up
+  to ebab48f: the Telegram bot, `install.sh`, `neuronium setup`, search, voice, files, status). **Five commits came
+  after it and are not in `main`**: the setup key fix, Claude Code and Codex as tools, a model of your own on any
+  server, the fixes a real Qwen found, and this file. They sit on the branch `claude/neuronium-after-pr7-179734042330979`, on top of `main`. They need a new PR
+  when the owner asks for one. Until then, `install.sh` from `main` installs the version without them: install from
+  the branch (section 6). Every suite passes (section 3).
   * Run live in a cloud session: a real Qwen3 (1.7B and 4B) on llama.cpp's server, on a CPU; a real
     `neuronium telegram run` against a local stand-in for the Bot API; the real Claude Code and Codex programs
     (flags checked, not logged in).
@@ -25,12 +29,15 @@ words in the conversation.
 ## 1. Where to work
 
 * **Repository:** `andre-kuzminykh/neurograd` (**public**). Default branch `main`.
-* **Branch:** `claude/cool-feynman-5v6tc7`. Commit and push only there.
-  * PRs #1 to #6 from this branch are merged.
-  * PR #7 holds everything since #6. The owner asked to open it on 2026-12-14 and said not to watch it.
+* **Branch:** `claude/neuronium-after-pr7-179734042330979`, started from `main` after PR #7 with the five newer commits on top. Commit and push only
+  there.
+  * PRs #1 to #7 came from `claude/cool-feynman-5v6tc7` and are merged. That branch still holds the same five
+    commits on its old base (up to 8ef081b). Restarting it from `main` needed a force-push, which was refused, so
+    the work moved here. Push nothing more to the old branch.
+  * A merged PR takes no later pushes: check `gh api repos/andre-kuzminykh/neurograd/pulls/<n> --jq .merged` before
+    telling the owner that a change is "in the PR".
   * Never merge, and do not open another PR unless the owner asks.
-  * Pushing to the branch updates PR #7. Keep its description true: `gh api repos/andre-kuzminykh/neurograd/pulls/7 -X PATCH -F body=@file`.
-* **What PR #7 holds:**
+* **What PR #7 held, and what came after it:**
 
   | Commits | What |
   |---|---|
@@ -40,13 +47,13 @@ words in the conversation.
   | b41dfc6, a336bde, 8903fb8 | a stronger model for the loop turns that change records (`harness.write_model`); the rules as code (`harness.guard_code`); the runbook |
   | b9fa2ce | the Telegram bot: `neuronium telegram check \| pair \| run` |
   | ebab48f | `install.sh`, `neuronium setup`, `web_search`, the Telegram status, voice messages, files both ways, Docker |
-  | a5fb751 | `setup` saves a key kept from the shell, so the bot's service sees it |
-  | 8a81d41, 32087f8 | Claude Code and Codex as tools; a model of your own on any server; `export trajectories` carries the tools |
-  | 067a120 | found with a real Qwen: a tool call's turn is sent with empty content, not null; the bot says when its check did not pass |
+  | **after #7, not in `main`:** 6a040bf | `setup` saves a key kept from the shell, so the bot's service sees it |
+  | b4d778a, a1bbb33 | Claude Code and Codex as tools; a model of your own on any server; `export trajectories` carries the tools |
+  | ff84283 | found with a real Qwen: a tool call's turn is sent with empty content, not null; the bot says when its check did not pass |
+  | this file's commits | this handoff |
 
-* **`HANDOFF.md` is public.** It is on the branch now and reaches `main` once PR #7 is merged. It holds working notes
-  and a few of the owner's words. The PR description asks the owner whether to keep it on `main`; do not decide for
-  them. Never add personal data to it.
+* **`HANDOFF.md` is public**, on `main` too (its older version, 2026-12-12). It holds working notes and a few of the
+  owner's words. Whether it stays on `main` is the owner's decision. Never add personal data to it.
 * **A cloud session that starts in another of the owner's repositories** (a different project, with its own
   rules): attach this one with `add_repo` (push access), clone it, and check out the branch. This work changes
   nothing in the other repository.
@@ -215,13 +222,14 @@ python3 -m pytest -q integration benchmarks/tests  # 67
 
 ## 6. What the owner does next: the live test on their VM
 
-Give them these, each in its own block. Before the merge, install from the branch:
+Give them these, each in its own block. While the five commits after PR #7 are not in `main`, install from the
+branch:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/claude/cool-feynman-5v6tc7/install.sh | NEURONIUM_REF=claude/cool-feynman-5v6tc7 sh
+curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/claude/neuronium-after-pr7-179734042330979/install.sh | NEURONIUM_REF=claude/neuronium-after-pr7-179734042330979 sh
 ```
 
-After the merge:
+Once they are in `main`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/main/install.sh | sh
