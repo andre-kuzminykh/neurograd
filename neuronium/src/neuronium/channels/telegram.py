@@ -88,6 +88,7 @@ TEXT = {
         "files_list": "Files sent here ({n}, {size}), newest first:\n{list}\n\n/files clear deletes them.",
         "files_cleared": "Deleted {n} files.",
         "failed": "The task failed: {why}",
+        "not_passed": "⚠️ My own check of this answer did not pass: {why}",
         "empty": "(no answer)",
         "approve": "Allow {tool} ({risk})?\n{args}",
         "allow": "Allow", "always": "Always", "deny": "Deny",
@@ -132,6 +133,7 @@ TEXT = {
         "files_list": "Присланные файлы ({n}, {size}), новые сверху:\n{list}\n\n/files clear удаляет их.",
         "files_cleared": "Удалено файлов: {n}.",
         "failed": "Задача не выполнена: {why}",
+        "not_passed": "⚠️ Моя проверка этого ответа не прошла: {why}",
         "empty": "(нет ответа)",
         "approve": "Разрешить {tool} ({risk})?\n{args}",
         "allow": "Разрешить", "always": "Всегда", "deny": "Запретить",
@@ -1067,6 +1069,9 @@ class TelegramBot:
                                      mode=engine if engine in ("plan", "loop") else None)
             if result.output is not None and result.ok:
                 answer = result.text().strip() or self.t("empty")
+                if not result.passed:  # said, never sent as if it were checked
+                    why = "; ".join(result.issues[:2]) or f"score {result.score:.2f}"
+                    answer += "\n\n" + self.t("not_passed", why=clip(why, 300))
             else:
                 answer = self.t("failed", why=clip(result.error or result.status, 300))
         except Exception as exc:  # noqa: BLE001 - said in a short sentence; the run's events keep the rest

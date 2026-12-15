@@ -135,7 +135,9 @@ neuronium doctor                              # calls the model and embedder onc
 and `vllm`, `sglang`, `llamacpp`, `ollama` and `lmstudio` know their usual local addresses. A server started
 without its tool-call parser (vLLM without `--enable-auto-tool-choice`, llama.cpp without `--jinja`) leaves the
 model's tool calls in its text; they are read from there (the `<tool_call>` format of Qwen, Hermes and many open
-models, and Qwen3-Coder's), and a reasoning model's `<think>` part is dropped from the answer. A reasoning model
+models, and Qwen3-Coder's), and a reasoning model's `<think>` part is dropped from the answer. Checked with
+Qwen3-1.7B and Qwen3-4B on llama.cpp's server, on a CPU: the 4B read files, wrote one and answered right; the 1.7B
+sometimes read too little, and the check said so. A reasoning model
 spends tokens on thinking: give its roles a larger `max_tokens`. The runs it does well become its training data:
 `neuronium export trajectories` writes every model call of the runs a person rated or the check passed (the
 messages, the tools offered with their descriptions, the answer and the tool calls) as JSON lines.

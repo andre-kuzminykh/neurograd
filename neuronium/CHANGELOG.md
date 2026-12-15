@@ -276,6 +276,12 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **A tool call's turn reaches a model of your own.** The assistant's turn that called a tool was sent with a null
+  content, as OpenAI allows; llama-cpp-python's server refuses it and Qwen's chat template fails on it, so with a
+  real Qwen on llama.cpp every task that used a tool failed at its second turn. It is now an empty string. Found by
+  running Qwen3-1.7B and Qwen3-4B on llama.cpp.
+* **The Telegram bot says when its own check did not pass.** An answer the check scored below the bar was sent as if
+  it had passed (the CLI said "the check did not pass"); it now ends with the check's reason.
 * **`neuronium setup` keeps a key set in the shell.** A key set with `export` and kept with Enter was used
   for the check but not saved, so the bot's service, which does not see the shell's variables, started without
   it. It now goes to `.neuronium/secrets.env` too.

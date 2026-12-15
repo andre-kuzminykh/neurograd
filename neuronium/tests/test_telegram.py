@@ -772,3 +772,23 @@ def test_a_code_task_goes_to_claude_code_and_the_status_says_so(make_bot, tmp_pa
     result = next(m for m in model.calls[1].messages if m.role == "tool")
     assert "files created (1): hello.py" in result.content and "Wrote hello.py" in result.content
     assert any("Claude Code is working on the code" in p["text"] for p in fake.sent("editMessageText", status=True))
+
+
+def test_an_answer_whose_check_did_not_pass_says_so(make_bot) -> None:
+    """Regression: with a real Qwen the check found an answer wrong ("did not read the whole file"), the CLI said
+    "done, the check did not pass", and the bot sent the answer as if it had been checked."""
+    handlers = {"loop": ["There is no launch date in the file."],
+                "verify": {"pass": False, "score": 0.0, "issues": ["it read only the first line of the file"]},
+                "refine": "There is no launch date in the file."}
+    bot, fake, _ = make_bot(handlers, telegram={"engine": "loop"})
+    feed(bot, message("what is the launch date in plan.txt?"))
+    [text] = fake.texts()
+    assert text.startswith("There is no launch date in the file.")
+    assert text.endswith("⚠️ My own check of this answer did not pass: it read only the first line of the file")
+
+
+def test_a_checked_answer_has_no_warning(make_bot) -> None:
+    bot, fake, _ = make_bot({"loop": ["14 March."], "verify": {"pass": True, "score": 0.9, "issues": []}},
+                            telegram={"engine": "loop"})
+    feed(bot, message("what is the launch date?"))
+    assert fake.texts() == ["14 March."]

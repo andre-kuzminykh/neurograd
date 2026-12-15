@@ -78,7 +78,8 @@ def _message(m: Message) -> dict[str, Any]:
     if m.role == "tool":
         return {"role": "tool", "tool_call_id": m.tool_call_id or "", "content": m.content}
     if m.role == "assistant" and m.tool_calls:
-        return {"role": "assistant", "content": m.content or None, "tool_calls": [
+        # "" rather than null: llama.cpp's servers refuse a null content, and Qwen's chat template fails on one
+        return {"role": "assistant", "content": m.content or "", "tool_calls": [
             {"id": c.id, "type": "function",
              "function": {"name": c.name, "arguments": json.dumps(c.arguments, ensure_ascii=False)}}
             for c in m.tool_calls]}

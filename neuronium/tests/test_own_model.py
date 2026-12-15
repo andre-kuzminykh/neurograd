@@ -84,6 +84,13 @@ class Server(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         Server.seen.append(body)
+        if any(not isinstance(m.get("content"), str) for m in body["messages"]):  # as llama-cpp-python's server does
+            raw = b'{"detail": "messages: content: Input should be a valid string"}'
+            self.send_response(422)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         content = Server.replies.pop(0) if Server.replies else "Done."
         raw = json.dumps({"model": body["model"], "choices": [{"message": {"role": "assistant", "content": content},
                                                                "finish_reason": "stop"}],
@@ -99,6 +106,8 @@ class Server(BaseHTTPRequestHandler):
 
 
 def test_a_task_runs_on_your_own_server_with_tool_calls_in_the_text(tmp_path: Path) -> None:
+    """Regression: the assistant's turn with a tool call was sent with a null content, which llama-cpp-python's
+    server refuses (and Qwen's chat template fails on), so a real Qwen's second turn failed the task."""
     from neuronium import Engine
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
@@ -121,6 +130,8 @@ def test_a_task_runs_on_your_own_server_with_tool_calls_in_the_text(tmp_path: Pa
     first = next(b for b in Server.seen if b.get("tools"))
     assert first["model"] == "my-qwen" and "fs_read" in {t["function"]["name"] for t in first["tools"]}
     tool_turn = next(m for b in Server.seen for m in b["messages"] if m["role"] == "tool")
+    called = next(m for b in Server.seen for m in b["messages"] if m.get("tool_calls"))
+    assert called["content"] == ""  # a string, never null
     assert "ship on Friday" in tool_turn["content"]  # the call read from the text ran, and its result went back
     call = next(c for c in trajectory["calls"] if c["tool_calls"])
     assert call["tool_calls"] == [{"name": "fs_read", "arguments": {"path": "note.txt"}}] and "fs_read" in call["tools"]
