@@ -74,7 +74,8 @@ ops.circle("2026-12-01")      # [{"id": "colleague_1", "role": "colleague", "int
 
 * Every record about a persona is written in the third person, as a biographer would: "Switched the team to a
   weekly digest", "She switched…", never "I switched…". A first-person word in a record's text ("I", "my", "we",
-  "я", "мне", "наш" …) is refused.
+  "я", "мне", "наш" …) is refused. It is a word check: a Roman numeral ("Peter I", "Пётр I", "World War I"), an
+  acronym in capitals ("ME Corp") and an initial ("Я. Иванов") pass, and "Peter I founded…" does not.
 * Why: one record can be told as "I" (speaking as the persona), "she" (a summary) or "you" (shown to the person to
   check); a third-person record has a natural place for who knows it (`source`: `self`, a relation's id,
   `record`, `model`); and in Russian the past tense does not change with the person ("переехала" is both "I moved"
@@ -253,8 +254,8 @@ Reason about this person in the third person. Everything above holds as of 2026-
   (reason about the person) or `embody` (speak as the person, in the first person, as of the date, knowing nothing
   later). Only that section differs.
 * **Languages:** `en` and `ru` for the prompt's own words; records stay as written.
-* **Budget:** `max_chars` (6000). Lines go from the least needed up: further memories of each epoch, then further
-  people, memories and preferences, then the Big Five and traits. The core and the use section are never dropped;
+* **Budget:** `max_chars` (6000). Lines go from the least needed up: further memories of each epoch and preferences
+  beyond the first five, then further people and memories, then the Big Five and traits. The core and the use section are never dropped;
   if they alone exceed the budget, `over_budget` says so.
 * Its order, budget and wording are chosen, not measured: how well a model reasons about or speaks as a persona
   from it is untested.

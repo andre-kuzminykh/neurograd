@@ -89,6 +89,35 @@ def test_the_budget_drops_the_least_needed_lines_first(rich) -> None:
     assert tiny["over_budget"] is True and "Epoch III" in tiny["text"]  # the core is never dropped
 
 
+def test_the_budget_drops_no_more_lines_than_it_must(rich) -> None:
+    """Regression: the budget rendered the whole text again after every line it dropped, which took seconds on a
+    long life; it now bisects, and must still drop the fewest lines that fit, always in the same order."""
+    full = persona_time_prompt(rich, "2026-12-01", query="push notifications")
+    chars_after = {0: full["chars"]}  # lines dropped -> the length of what is left
+    for budget in range(full["chars"], 200, -7):
+        result = persona_time_prompt(rich, "2026-12-01", query="push notifications", max_chars=budget)
+        assert result["chars"] <= budget or result["over_budget"]
+        assert chars_after.setdefault(result["dropped"], result["chars"]) == result["chars"]
+        if result["dropped"] - 1 in chars_after:
+            assert chars_after[result["dropped"] - 1] > budget  # one line fewer dropped would not have fitted
+    assert len(chars_after) > 10
+
+
+def test_a_flood_of_preferences_does_not_crowd_out_the_life_by_epochs() -> None:
+    """Regression: preferences beyond the first five outranked the life by epochs, so a persona that had stated
+    hundreds of them got a prompt of preferences with one line of its life."""
+    from pygmalion import Event, Persona
+    said = [Event(id=f"said_{i}", kind="said", text=f"Said something about topic {i}", at=f"2015-01-{i % 28 + 1:02d}",
+                  preferences=[{"topic": f"topic {i}", "value": "likes"}]) for i in range(300)]
+    life = [Event(id="school", kind="study", text="Went to a school by the river", at="1997-09-01", salience=0.9),
+            Event(id="university", kind="study", text="Studied physics", start="2008-09-01", end="2013-06-30")]
+    persona = Persona(id="talker", born="1990-04-12", events=said + life)
+    result = persona_time_prompt(persona, "2026-12-01")
+    assert result["dropped"] > 0 and not result["over_budget"]
+    assert "Went to a school by the river" in result["text"] and "Studied physics" in result["text"]
+    assert "- topic 0: likes" in result["text"] and "- topic 299: likes" not in result["text"]
+
+
 def test_bad_options_are_refused(rich) -> None:
     for options, message in (({"mode": "pretend"}, "mode"), ({"lang": "de"}, "lang"), ({"k_epoch": -1}, "k's"),
                              ({"max_chars": 0}, "max_chars")):
@@ -99,6 +128,14 @@ def test_bad_options_are_refused(rich) -> None:
         persona_time_prompt(rich, "2026-12-01", selfhood=Selfhood(Persona(id="other", born="1990-01-01")))
     with pytest.raises(ValueError, match="not born yet"):
         persona_time_prompt(rich, "1980-01-01")
+
+
+def test_the_last_time_together_is_listed_among_the_records_used(rich) -> None:
+    """Regression: the circle put the text of the last time together into the prompt without listing its event
+    among the records used."""
+    result = persona_time_prompt(rich, "2026-12-01", k_epoch=0)
+    assert "last together 2024-08-10: Helped to organise the sibling's wedding" in result["text"]
+    assert "wedding" in result["used"]["events"]
 
 
 def test_the_simulator_gives_the_prompt_of_its_personas(rich_data, rich) -> None:

@@ -39,7 +39,8 @@ A persona is now Human + Self + Social as of a date, and the persona-time prompt
 * **The personas file is `pygmalion.personas/1`.** `/0` files are still read, and a `/0` persona without a
   periodization keeps the generic stages.
 * **A record in the first person is refused** ("I", "my", "we", "я", "мне", "наш" …): rewrite it in the third
-  person, or put the persona's words in `quote`. So is a record that begins before birth, and a persona with a
+  person, or put the persona's words in `quote`. Roman numerals ("Пётр I", "World War I"), acronyms in capitals
+  and initials ("Я. Иванов") are not taken for pronouns. So is a record that begins before birth, and a persona with a
   `consent` that says it is synthetic.
 
 ## 0.1.0 — 2026-12-09

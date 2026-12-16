@@ -20,7 +20,7 @@ Its last section says how to use it: ``observe`` (reason about the person) or ``
 the first person, as of the date). One prompt serves both: only that section changes.
 
 **Budget.** ``max_chars`` bounds the text. Lines are dropped from the least needed up (further memories of an
-epoch, then further people and memories, then the Big Five and traits); the core and the use section are never
+epoch and preferences beyond the first five, then further people and memories, then the Big Five and traits); the core and the use section are never
 dropped, and if they alone exceed the budget the result says ``over_budget``. A prompt is a summary as of a date,
 not the person, and it says so.
 """
@@ -172,7 +172,7 @@ def persona_time_prompt(persona: Persona, as_of: When, *, query: str = "", mode:
 
     # -- Self: preferences, the life by epochs, the question
     for i, pref in enumerate(p.preferences(moment).values()):
-        add(1 if i < 5 else 2, "prefs", t["pref"].format(topic=pref["topic"], value=pref["value"], since=pref["since"]),
+        add(1 if i < 5 else 3, "prefs", t["pref"].format(topic=pref["topic"], value=pref["value"], since=pref["since"]),
             ("events", pref["event"]))
     for block in me.by_epoch(moment, k=k_epoch):
         name = block["name"] if lang == "en" else block["name_ru"]
@@ -194,27 +194,41 @@ def persona_time_prompt(persona: Persona, as_of: When, *, query: str = "", mode:
     circle = p.circle(moment)[:k_circle]
     for j, c in enumerate(circle):
         line = t["person"].format(id=c["id"], role=c["role"], since=c["since"], closeness=f"{c['closeness']:.2f}")
+        refs = [("relations", c["id"])]
         if c["last"]:
             line += t["last"].format(when=c["last"]["when"], text=clip(c["last"]["text"], 120))
+            refs.append(("events", c["last"]["event"]))  # its text goes in, so it is used
         if c["text"]:
             line += f". {c['text']}"
-        add(1 if j < 3 else 2, "circle", line, ("relations", c["id"]))
+        add(1 if j < 3 else 2, "circle", line, *refs)
     if not circle:
         add(2, "circle", t["no_circle"])
 
     add(0, "use", t[mode].format(as_of=day))
 
-    # -- the budget: drop the least needed lines, the latest of them first, until the text fits
+    # -- the budget: drop the least needed lines, the latest of them first, until the text fits. Each drop only
+    # shortens the text, so the fewest drops that fit are found by bisection, not by rendering after every one.
+    order = sorted((i for i, line in enumerate(lines) if line["p"] > 0), key=lambda i: (lines[i]["p"], i),
+                   reverse=True)
+
+    def without(n: int) -> list[dict[str, Any]]:
+        gone = set(order[:n])
+        return [line for i, line in enumerate(lines) if i not in gone]
+
     dropped = 0
+    if len(_render(lines, t, query)) > max_chars:
+        low, high = 1, len(order)
+        if len(_render(without(high), t, query)) > max_chars:
+            low = high
+        while low < high:
+            mid = (low + high) // 2
+            if len(_render(without(mid), t, query)) <= max_chars:
+                high = mid
+            else:
+                low = mid + 1
+        dropped = low
+    lines = without(dropped)
     text = _render(lines, t, query)
-    while len(text) > max_chars:
-        droppable = [i for i, line in enumerate(lines) if line["p"] > 0]
-        if not droppable:
-            break
-        worst = max(droppable, key=lambda i: (lines[i]["p"], i))
-        del lines[worst]
-        dropped += 1
-        text = _render(lines, t, query)
 
     used: dict[str, list[str]] = {"events": [], "layers": [], "relations": []}
     for line in lines:

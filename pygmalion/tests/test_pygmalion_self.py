@@ -16,6 +16,17 @@ def test_first_person_words_are_found_in_both_languages() -> None:
     assert first_person("Переехала в Казань; ей там понравилось") == []
 
 
+def test_numerals_acronyms_and_initials_are_not_taken_for_the_first_person() -> None:
+    """Regression: "Петру I", "World War I", "ME Corp" and "Я. Иванов" were refused as first-person records."""
+    for text in ("Он посетил памятник Петру I", "Занял I место на олимпиаде", "Read a book about World War I",
+                 "Finished Part I of the course", "The poster showed Elizabeth I, then Victoria",
+                 "Works at ME Corp", "Launched the MY-2020 programme", "Его наставник — Я. Иванов"):
+        assert first_person(text) == [], text
+    for text in ("In Berlin I met her", "In part I explained the reasons", "Then came Anna and I.",
+                 "Я переехал", "Он и я.", "Peter I founded the city"):  # the last: a word check, not a parser
+        assert first_person(text), text
+
+
 def test_a_record_in_the_first_person_is_refused_and_the_quote_keeps_their_words() -> None:
     with pytest.raises(ValueError, match="third person.*'quote'"):
         Event(id="e1", kind="work", at="2020-01-01", text="I moved the team to a digest")

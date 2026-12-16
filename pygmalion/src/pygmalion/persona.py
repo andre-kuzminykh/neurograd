@@ -405,6 +405,12 @@ class Persona:
         ``include_ended``, the ended ones too), each with the interactions before the date — how many, and the
         last. Closest first, then the most recently met. An ongoing relation's end is not revealed."""
         moment = self.moment(as_of)
+        met: dict[str, list[Any]] = {}  # relation id -> [how many times, the last event]
+        for e in self.known(moment):
+            for rid in e.people:
+                seen = met.setdefault(rid, [0, None])
+                seen[0] += 1
+                seen[1] = e
         out = []
         for r in self.relations:
             if not r.begun(moment, self.birth):
@@ -412,11 +418,10 @@ class Persona:
             ended = r.ended_before(moment)
             if ended and not include_ended:
                 continue
-            met = [e for e in self.known(moment) if r.id in e.people]
-            last = met[-1] if met else None
+            count, last = met.get(r.id, (0, None))
             out.append({"id": r.id, "role": r.role, "text": r.text, "since": r.start or self.born,
                         "until": r.end if ended else None, "ongoing": not ended, "closeness": r.closeness,
-                        "interactions": len(met),
+                        "interactions": count,
                         "last": {"event": last.id, "when": last.when, "text": last.text} if last else None,
                         "_last": last.begins if last else None})
         out.sort(key=lambda c: (-c["closeness"], c["_last"] is None,
