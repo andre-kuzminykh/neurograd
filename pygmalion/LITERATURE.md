@@ -27,6 +27,11 @@ DOI. Where a summary here and the paper disagree, the paper wins.
   *American Psychologist* 61(3), 204–217. [doi:10.1037/0003-066X.61.3.204](https://doi.org/10.1037/0003-066X.61.3.204)
   — personality as traits, characteristic adaptations and an integrative life story. **Background:** a persona's
   Big Five, its preferences and its biography sit side by side.
+* **Singer, Blagov, Berry & Oost (2013).** Self-defining memories, scripts, and the life story: Narrative identity
+  in personality and psychotherapy. *Journal of Personality* 81(6), 569–582.
+  [doi:10.1111/jopy.12005](https://doi.org/10.1111/jopy.12005) — a few vivid, emotionally intense memories that a
+  person returns to tell who they are; with the scripts that link them they carry the life story. **Used:** the
+  defining moments every persona-time prompt keeps, the most salient records of the whole life, however long ago.
 * **Fleeson (2001).** Toward a structure- and process-integrated view of personality: Traits as density
   distributions of states. *Journal of Personality and Social Psychology* 80(6), 1011–1027.
   [doi:10.1037/0022-3514.80.6.1011](https://doi.org/10.1037/0022-3514.80.6.1011) — a trait is a distribution of
@@ -148,6 +153,10 @@ DOI. Where a summary here and the paper disagree, the paper wins.
 * **Generative Agents** — Park et al., 2023, [arXiv 2304.03442](https://arxiv.org/abs/2304.03442): a memory
   stream retrieved by recency, importance and relevance, and reflections over it. **Used:** recall's three factors;
   reflection as summaries of summaries.
+* **Robertson & Zaragoza (2009).** The probabilistic relevance framework: BM25 and beyond. *Foundations and Trends
+  in Information Retrieval* 4(1–2), 1–174. [doi:10.1561/1500000019](https://doi.org/10.1561/1500000019) — a
+  term found in few documents says more than one found in most (the inverse document frequency). **Used:** the
+  Self's search weighs each word by how rare it is among the records known as of the date.
 * **AI simulations grounded in rich self-reports** (first titled "Generative agent simulations of 1,000 people") —
   Park et al., 2024, [arXiv 2411.10109](https://arxiv.org/abs/2411.10109): agents built from interviews with 1,052
   people. **Background:** what grounding a persona in a real person's account can buy.

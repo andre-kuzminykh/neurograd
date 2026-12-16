@@ -113,6 +113,9 @@ def read_jsonl(path: Path) -> Iterator[dict[str, Any]]:
                 yield json.loads(line)
 
 
+CODE = ("neuronium/src", "syntropy/src", "pygmalion/src", "contracts", ":(glob)benchmarks/*.py")  # a result's code
+
+
 def environment() -> dict[str, Any]:
     """What produced a result: code version, interpreter, machine. No user detail."""
     from neuronium import __version__
@@ -120,7 +123,7 @@ def environment() -> dict[str, Any]:
     try:
         commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True,
                                 timeout=10).stdout.strip()
-        dirty = bool(subprocess.run(["git", "status", "--porcelain", "--", "neuronium/src"], cwd=ROOT.parent,
+        dirty = bool(subprocess.run(["git", "status", "--porcelain", "--", *CODE], cwd=ROOT.parent,
                                     capture_output=True, text=True, timeout=10).stdout.strip())
     except (OSError, subprocess.SubprocessError):
         commit, dirty = "", False

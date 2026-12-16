@@ -150,3 +150,19 @@ def test_the_development_fifth_is_fixed_by_the_id() -> None:
     assert picked == [i for i in ids if is_dev(i)]  # the same split on every run
     assert 0.18 < len(picked) / len(ids) < 0.22
     assert is_dev(7) == is_dev("7")  # an id is read as text, whatever its type
+
+
+def test_a_result_run_on_changed_code_of_any_framework_says_so(monkeypatch) -> None:
+    """Regression: a result run on changed Pygmalion code named the clean commit, because only Neuronium's
+    sources were checked for changes."""
+    import subprocess
+
+    from benchmarks import common
+
+    def git(args, **_):
+        changed = " M pygmalion/src/pygmalion/selfhood.py\n" if "pygmalion/src" in args else ""
+        return subprocess.CompletedProcess(args, 0, "abc1234\n" if "rev-parse" in args else changed, "")
+
+    monkeypatch.setattr(common.subprocess, "run", git)
+    assert common.environment()["commit"] == "abc1234+dirty"
+    assert {"neuronium/src", "syntropy/src", "pygmalion/src"} <= set(common.CODE)

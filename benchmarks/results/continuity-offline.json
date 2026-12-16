@@ -2,7 +2,7 @@
  "benchmark": "continuity-offline",
  "environment": {
   "neuronium": "0.2.0",
-  "commit": "207234d+dirty",
+  "commit": "c302e3c+dirty",
   "python": "3.13.18",
   "machine": "Linux x86_64",
   "cpus": 4,
@@ -12,11 +12,12 @@
  "years": 30,
  "seed": 7,
  "budget": 9000,
+ "facts": true,
  "operations": 6543,
  "interactions": 6528,
- "write_seconds": 2.28,
+ "write_seconds": 2.72,
  "summaries": 34921,
- "file_mb": 30.7,
+ "file_mb": 31.2,
  "probes": [
   {
    "year": 1.0,
@@ -25,8 +26,8 @@
     "traits": true
    },
    "current": {
-    "city": false,
-    "work": false
+    "city": true,
+    "work": true
    },
    "current_asked": {
     "city": true,
@@ -49,13 +50,13 @@
     "last_week_shown": 4
    },
    "size": {
-    "chars": 4937,
+    "chars": 5138,
     "over_budget": false,
-    "ms": 8.6
+    "ms": 7.8
    },
    "consolidated": {
     "summaries": 1212,
-    "seconds": 0.23
+    "seconds": 0.3
    }
   },
   {
@@ -84,18 +85,18 @@
    },
    "fading": {
     "older_than_a_year": 1957,
-    "older_shown": 5,
+    "older_shown": 13,
     "last_week": 4,
     "last_week_shown": 3
    },
    "size": {
-    "chars": 6191,
+    "chars": 8923,
     "over_budget": false,
-    "ms": 54.2
+    "ms": 33.0
    },
    "consolidated": {
     "summaries": 10516,
-    "seconds": 2.2
+    "seconds": 2.83
    }
   },
   {
@@ -105,8 +106,8 @@
     "traits": true
    },
    "current": {
-    "city": false,
-    "work": false
+    "city": true,
+    "work": true
    },
    "current_asked": {
     "city": true,
@@ -119,25 +120,25 @@
    },
    "highlights": {
     "n": 8,
-    "shown": 4,
+    "shown": 8,
     "found_asked": 8
    },
    "fading": {
     "older_than_a_year": 6315,
-    "older_shown": 4,
+    "older_shown": 10,
     "last_week": 4,
     "last_week_shown": 4
    },
    "size": {
-    "chars": 6157,
+    "chars": 8961,
     "over_budget": false,
-    "ms": 181.1
+    "ms": 70.4
    },
    "consolidated": {
     "summaries": 23193,
-    "seconds": 6.67
+    "seconds": 6.27
    }
   }
  ],
- "seconds": 11.4
+ "seconds": 12.13
 }

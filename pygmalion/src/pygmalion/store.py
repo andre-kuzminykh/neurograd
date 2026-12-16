@@ -53,6 +53,7 @@ from .summaries import Extractive, Summarizer, Summary, Timeline, _write, reflec
 _QUEUE = ("INSERT INTO pending (persona, scope, day, due) VALUES (?,?,?,?) "
           "ON CONFLICT (persona, scope, day) DO UPDATE SET due = min(due, excluded.due)")
 _CACHE = 4096  # personas' cores kept parsed
+_RECORDS = 100_000  # records kept parsed: a record's row never changes once written (it is added, or deleted)
 
 STORE_FORMAT = "pygmalion.store/1"
 _SCHEMA = """
@@ -183,6 +184,7 @@ class Store(Reading):
         self.summaries = _Summaries(self)
         self.index = Index(retriever, namespace) if retriever is not None else None
         self._cores: OrderedDict[str, tuple[dict[str, Any], Persona]] = OrderedDict()  # a core never changes
+        self._records: OrderedDict[int, Event] = OrderedDict()  # by row: parsed once, while it stays
 
     def close(self) -> None:
         self._db.close()
@@ -203,6 +205,7 @@ class Store(Reading):
             except BaseException:
                 self._db.execute("ROLLBACK")
                 self._cores.clear()  # nothing read inside a write that did not happen stays
+                self._records.clear()  # and a row number it took may be taken again
                 raise
             self._db.execute("COMMIT")
 
@@ -312,9 +315,26 @@ class Store(Reading):
             if end is not None:
                 sql += " AND at<?"
                 args.append(_ts(end))
-            events = [json.loads(r[0]) for r in db.execute(sql + " ORDER BY seq", args)]
+            events = self._parsed(db.execute(sql.replace("SELECT data", "SELECT seq, data", 1) + " ORDER BY seq",
+                                             args))
         with stored_records():  # checked when they were written
             return Persona.from_dict({**core, "relations": relations, "events": events})
+
+    def _parsed(self, rows: Iterable[tuple[int, str]]) -> list[Event]:
+        """The records of these rows, parsed once and kept (``_RECORDS`` at most, the least recently read go)."""
+        out: list[Event] = []
+        with self._lock, stored_records():
+            kept = self._records
+            for seq, data in rows:
+                e = kept.get(seq)
+                if e is None:
+                    e = kept[seq] = Event.from_dict(json.loads(data))
+                else:
+                    kept.move_to_end(seq)
+                out.append(e)
+            while len(kept) > _RECORDS:
+                kept.popitem(last=False)
+        return out
 
     def scopes(self, persona_id: str) -> list[str]:
         """As ``Memory.scopes``: the scopes a persona's summaries are kept in."""
@@ -403,7 +423,10 @@ class Store(Reading):
 
     def interact(self, a: str, b: str, *, at: When, kind: str, text_a: str, text_b: str, interaction: str | None = None,
                  salience: float = 0.5, valence_a: float = 0.0, valence_b: float = 0.0, quote_a: str | None = None,
-                 quote_b: str | None = None, source: str | None = None) -> tuple[Event, Event]:
+                 quote_b: str | None = None, source: str | None = None,
+                 facts_a: Iterable[Mapping[str, Any]] = (), facts_b: Iterable[Mapping[str, Any]] = (),
+                 preferences_a: Iterable[Mapping[str, Any]] = (),
+                 preferences_b: Iterable[Mapping[str, Any]] = ()) -> tuple[Event, Event]:
         """As ``Memory.interact``: one interaction, recorded on both sides under one id."""
         with self._tx():
             rel_a, rel_b = self._link_row(a, b), self._link_row(b, a)
@@ -422,9 +445,11 @@ class Store(Reading):
             elif db.execute("SELECT 1 FROM interactions WHERE id=?", (interaction,)).fetchone():
                 raise ValueError(f"interaction {interaction!r} is already recorded")
             ea = Event(id=interaction, kind=kind, text=text_a, at=when, salience=salience, valence=valence_a,
-                       quote=quote_a, people=[rel_a], interaction=interaction, source=source)
+                       quote=quote_a, people=[rel_a], interaction=interaction, source=source,
+                       facts=[dict(f) for f in facts_a], preferences=[dict(x) for x in preferences_a])
             eb = Event(id=interaction, kind=kind, text=text_b, at=when, salience=salience, valence=valence_b,
-                       quote=quote_b, people=[rel_b], interaction=interaction, source=source)
+                       quote=quote_b, people=[rel_b], interaction=interaction, source=source,
+                       facts=[dict(f) for f in facts_b], preferences=[dict(x) for x in preferences_b])
             # what Persona checks of a new record, side by side; the interaction is new, so no one holds it yet
             for pid, core, e in ((a, ca, ea), (b, cb, eb)):
                 if db.execute("SELECT 1 FROM events WHERE persona=? AND id=?", (pid, e.id)).fetchone():

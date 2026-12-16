@@ -6,17 +6,20 @@
   it, the traits text, the Big Five as of the date (for an assistant: since when it works, and its own stage);
 * **Human** — the layers of appearance, voice and style that hold at the date (their files are counted, never
   inlined);
-* **Self** — the stated preferences in force; the life so far as a pyramid of summaries, from the whole life down
-  to yesterday, and today's records as they are (``periods``, ``summaries``) — or, with ``history="epochs"``, the
-  life epoch by epoch (``Selfhood.by_epoch``); given a question, the memories that bear on it
-  (``Selfhood.search``);
+* **Self** — the facts in force (how things stand: where the person lives, their work) and the stated preferences;
+  the defining moments of the life (its most salient records); the life so far as a pyramid of summaries, from the
+  whole life down to yesterday, and today's records as they are (``periods``, ``summaries``) — or, with
+  ``history="epochs"``, the life epoch by epoch (``Selfhood.by_epoch``); given a question, the memories that bear
+  on it (``Selfhood.search``);
 * **Social** — the people around the persona at the date, closest first, with the role and closeness as of the
   date and the last time they were together.
 
 **The pyramid.** Each closed period shows the summary in force as of the moment: the latest one written by then
 (a consolidation, or a later reflection), from ``summaries`` when given; a period with records and nothing
 written gets the reference summary, made on the spot. A prompt never asks a model for anything. The records that
-matter most (``summaries.HIGHLIGHT``) are shown as they are under their period's summary.
+matter most (``summaries.HIGHLIGHT``) are shown as they are: the ``k_defining`` most salient of the life before
+today as its defining moments, above the pyramid, and the others under their period's summary. A summary keeps the
+shape of a period; a fact, a preference or a defining moment is kept whole, however long ago it was.
 
 **Scope.** ``scope`` narrows the persona to what may be shown (``Persona.view``): an assistant speaking with one
 user is shown with ``self``, and nothing it shared with another user is in its prompt.
@@ -31,9 +34,10 @@ Its last section says how to use it: ``observe`` (reason about the person) or ``
 the first person, as of the date). One prompt serves both: only that section changes.
 
 **Budget.** ``max_chars`` bounds the text. Lines are dropped from the least needed up (further memories of an
-epoch and preferences beyond the first five, years of the current epoch; then further people and memories, months
-and weeks, the oldest first; then the Big Five and traits); the core and the use section are never dropped, and if
-they alone exceed the budget the result says ``over_budget``. A prompt is a summary as of a date, not the person,
+epoch, facts beyond the first eight and preferences beyond the first five, years of the current epoch; then defining
+moments beyond the fifth, further people and memories, months and weeks, the oldest first; then the first five
+defining moments, the days, the Big Five and traits); the core and the use section are never dropped, and if they
+alone exceed the budget the result says ``over_budget``. A prompt is a summary as of a date, not the person,
 and it says so.
 """
 from __future__ import annotations
@@ -49,7 +53,7 @@ from .periods import Period, pyramid
 from .persona import Persona
 from .selfhood import Selfhood, _brief
 from .stages import RYZHOV_EPOCHS
-from .summaries import Summaries, Summary, Timeline, in_force
+from .summaries import HIGHLIGHT, Summaries, Summary, Timeline, in_force
 
 PTP_FORMAT = "pygmalion.ptp/0"
 MODES = ("observe", "embody")
@@ -78,7 +82,9 @@ _T: dict[str, dict[str, Any]] = {
         "big5_assistant": "Big Five (0–1; as set, with the shifts of events): {values}.",
         "human": "## Human", "kinds": {"appearance": "appearance", "voice": "voice", "style": "style"},
         "files": " ({n} file(s))", "no_human": "- Nothing recorded about how the persona looks, sounds or behaves.",
+        "facts": "## Current facts", "fact": "- {topic}: {value} (since {since})",
         "prefs": "## Stated preferences", "pref": "- {topic}: {value} (since {since})",
+        "defining": "## Defining moments",
         "life": "## Life by epochs (Ryzhov, 2012)",
         "block": "{number}. {name}, from {a}{to}{now} ({count})", "now": " — now",
         "count": "{n} remembered", "none": "nothing remembered",
@@ -126,7 +132,9 @@ _T: dict[str, dict[str, Any]] = {
         "big5_assistant": "Большая пятёрка (0–1; как задана, со сдвигами событий): {values}.",
         "human": "## Облик", "kinds": {"appearance": "внешность", "voice": "голос", "style": "стиль"},
         "files": " (файлов: {n})", "no_human": "- О внешности, голосе и манере ничего не записано.",
+        "facts": "## Как обстоят дела", "fact": "- {topic}: {value} (с {since})",
         "prefs": "## Высказанные предпочтения", "pref": "- {topic}: {value} (с {since})",
+        "defining": "## Главные события жизни",
         "life": "## Жизнь по эпохам (Рыжов, 2012)",
         "block": "{number}. {name}, с {a}{to} лет{now} ({count})", "now": " — сейчас",
         "count": "запомнено: {n}", "none": "ничего не запомнено",
@@ -155,20 +163,22 @@ _T: dict[str, dict[str, Any]] = {
         "with": " (с: {people})",
     },
 }
-_SECTIONS = ("title", "core", "human", "prefs", "life", "pyramid", "today", "question", "circle", "use")
+_SECTIONS = ("title", "core", "human", "facts", "prefs", "defining", "life", "pyramid", "today", "question", "circle",
+             "use")
+_FACTS_FIRST = 8  # facts kept before the pyramid's details; the rest go with the further preferences
 
 
 def persona_time_prompt(persona: Persona, as_of: When, *, query: str = "", mode: str = "observe", lang: str = "en",
                         selfhood: Selfhood | None = None, k_epoch: int = 2, k_query: int = 5, k_circle: int = 8,
-                        k_today: int = 12, motivation_boost: float = 0.0, max_chars: int = 6000,
+                        k_today: int = 12, k_defining: int = 10, motivation_boost: float = 0.0, max_chars: int = 6000,
                         history: str = "pyramid", summaries: Summaries | None = None,
                         scope: str = "all", retriever: Any = None) -> dict[str, Any]:
     """The persona as of ``as_of``, as a prompt: ``{"format", "persona", "as_of", "mode", "lang", "query", "scope",
     "history", "text", "sha256", "chars", "epoch", "used": {"events", "layers", "relations", "summaries"},
     "assets", "dropped", "over_budget"}``.
 
-    ``history`` is ``pyramid`` (the life from the whole down to yesterday, and today's records; at most ``k_today``
-    of them) or ``epochs`` (``k_epoch`` memories per epoch of life). ``summaries`` holds the summaries written so
+    ``history`` is ``pyramid`` (the ``k_defining`` defining moments, the life from the whole down to yesterday,
+    and today's records; at most ``k_today`` of them) or ``epochs`` (``k_epoch`` memories per epoch of life). ``summaries`` holds the summaries written so
     far. ``query`` adds the memories that bear on it (at most ``k_query``); ``k_circle`` people are shown at most.
     ``selfhood`` brings an embedder for the search (lexical without one); ``retriever`` (a ``retrieval.Index``) has
     the host search too, within the scope; ``motivation_boost`` is passed to the search (see ``Persona.recall``).
@@ -179,7 +189,7 @@ def persona_time_prompt(persona: Persona, as_of: When, *, query: str = "", mode:
         raise ValueError(f"lang is one of {', '.join(LANGS)}, not {lang!r}")
     if history not in HISTORIES:
         raise ValueError(f"history is one of {', '.join(HISTORIES)}, not {history!r}")
-    if min(k_epoch, k_query, k_circle, k_today) < 0 or max_chars < 1:
+    if min(k_epoch, k_query, k_circle, k_today, k_defining) < 0 or max_chars < 1:
         raise ValueError("the k's must not be negative and max_chars must be positive")
     t = _T[lang]
     full = persona
@@ -226,14 +236,17 @@ def persona_time_prompt(persona: Persona, as_of: When, *, query: str = "", mode:
     # -- Human
     _human(add, t, p, moment)
 
-    # -- Self: preferences, the life so far, the question
+    # -- Self: facts, preferences, the life so far, the question
+    for i, fact in enumerate(p.facts(moment).values()):
+        add(1 if i < _FACTS_FIRST else 3, "facts",
+            t["fact"].format(topic=fact["topic"], value=fact["value"], since=fact["since"]), ("events", fact["event"]))
     for i, pref in enumerate(p.preferences(moment).values()):
         add(1 if i < 5 else 3, "prefs", t["pref"].format(topic=pref["topic"], value=pref["value"], since=pref["since"]),
             ("events", pref["event"]))
     if history == "epochs":
         _epochs(add, t, me, moment, k_epoch, lang)
     else:
-        shown = _pyramid(add, t, full, p, scope, moment, summaries, k_today, lang)
+        shown = _pyramid(add, t, full, p, scope, moment, summaries, k_today, k_defining, lang)
     if query.strip():
         found = me.search(moment, query, k_query, motivation_boost=motivation_boost)
         for j, m in enumerate(found):
@@ -300,10 +313,17 @@ _LEVEL_PRIORITY = {"day": 1, "week": 2, "month": 2, "era": 2, "year": 3}
 
 
 def _pyramid(add: Any, t: dict[str, Any], full: Persona, p: Persona, scope: str, moment: datetime,
-             summaries: Summaries | None, k_today: int, lang: str) -> list[Summary]:
-    """The life from the whole down to yesterday, and today's records. Returns the summaries shown."""
+             summaries: Summaries | None, k_today: int, k_defining: int, lang: str) -> list[Summary]:
+    """The defining moments, the life from the whole down to yesterday, and today's records. Returns the summaries
+    shown."""
     pyr = pyramid(p, moment)
     events = {e.id: e for e in p.events}
+    defining = defining_moments(p, moment, k_defining, before=pyr.today.start)
+    for pos, e in enumerate(defining):
+        # kept over the pyramid's weeks, months and years; under a tight budget they go before the question's
+        # answers, today's records, the facts and the preferences (a drop key above any line's position)
+        add(1 if pos < 5 else 2, "defining", _memory(_brief(e, moment), t), ("events", e.id), drop=1e6 - pos)
+    told = {e.id for e in defining}
     shown: list[Summary] = []
     timeline = Timeline(full, full.scope_key(scope))  # the persona viewed and sorted once for every period
     life = (in_force(full, summaries, pyr.life, moment, scope=scope, lang=lang, timeline=timeline)
@@ -324,12 +344,22 @@ def _pyramid(add: Any, t: dict[str, Any], full: Persona, p: Persona, scope: str,
         shown.append(summary)
         for eid in summary.highlights:
             e = events.get(eid)
-            if e is not None and clip(e.text, 90) not in summary.text:
+            if e is not None and eid not in told and clip(e.text, 90) not in summary.text:
                 add(2, "pyramid", "  " + _memory(_brief(e, moment), t), ("events", eid), drop=drop + 0.5)
     today = [e for e in p.known(moment) if e.begins >= pyr.today.start][-k_today:] if k_today else []
     for j, e in enumerate(today):
         add(1 if len(today) - j <= 8 else 2, "today", _memory(_brief(e, moment), t), ("events", e.id))
     return shown
+
+
+def defining_moments(p: Persona, moment: datetime, k: int = 10, *, before: datetime | None = None) -> list[Any]:
+    """The ``k`` most salient records of a life before ``before`` (else ``moment``), each of salience
+    ``HIGHLIGHT`` or more, oldest first: the few memories a life story is told by (self-defining memories, Singer
+    et al., 2013). Ties go to the later record."""
+    end = min(moment, before) if before is not None else moment
+    salient = [e for e in p.known(end) if e.salience >= HIGHLIGHT]
+    chosen = sorted(salient, key=lambda e: (-e.salience, -e.begins.timestamp(), e.id))[:k]
+    return sorted(chosen, key=lambda e: (e.begins, e.id))
 
 
 def _period_label(t: dict[str, Any], period: Period, p: Persona, lang: str) -> str:

@@ -20,6 +20,7 @@ do not, is in [RESULTS.md](RESULTS.md).
 | `business_bench` | the whole agent on business desk work | Business Bench (github.com/erphq/business-bench), desk track: 187 tasks, each a folder of files and a request | pass (every required check passes), checks passed, model and tool calls | — | required |
 | `tau2_agent` | the whole agent in a customer-service conversation under a written policy | τ²-bench (arXiv 2506.07982), airline: 50 tasks; retail: 114 | reward (the database ends as expected and the customer was told what the task requires), model and tool calls | — | required, and a user simulator |
 | `locomo` | Pygmalion's memory, searched by Neuronium's passages store | LoCoMo (arXiv 2402.17753): 10 conversations, 5,882 turns, 1,986 questions | evidence recall@k of the search; the share of evidence in the persona-time prompt at a budget | the most recent turns; Pygmalion's own search | none (`--config` for an embedding model) |
+| `locomo_qa` | Pygmalion's memory with a model answering from it | LoCoMo, the same questions | the authors' token F1 per category (Porter-stemmed), and a judge's share of correct answers if asked | the whole conversation in the prompt (`--context full`) | required: any OpenAI-compatible server, a local one included |
 | `continuity` | Pygmalion's memory over decades | thirty simulated years of one assistant and one user (seeded generator) | identity, current state and preferences, highlights, fading, context size and time, at chosen years | — | none (a judge hook for a model, the owner's to run) |
 
 ## Running
@@ -34,6 +35,7 @@ python -m benchmarks.injection
 python -m benchmarks.gate_sim
 python -m benchmarks.locomo                                    # Pygmalion's memory on LoCoMo, offline
 python -m benchmarks.continuity                                # thirty years in compressed time
+python -m benchmarks.locomo_qa --base-url … --model …          # LoCoMo answers with a model (see below)
 python -m pytest -q benchmarks/tests                           # the harness's own metrics and parsers
 ```
 
@@ -76,6 +78,31 @@ python -m benchmarks.embed_server --model BAAI/bge-small-en-v1.5 --port 8089 &
 echo '{"embeddings": {"provider": "openai", "name": "bge-small", "base_url": "http://127.0.0.1:8089/v1"}}' > /tmp/bge.json
 python -m benchmarks.retrieval --config /tmp/bge.json --label bge-small
 ```
+
+### Pygmalion with a local model: LoCoMo answers
+
+`locomo_qa` puts each LoCoMo question to a model with what Pygmalion shows it and scores the answer as the dataset's
+authors do (`task_eval/evaluation.py` in their repository: normalized, Porter-stemmed token F1; for a multi-hop
+question, per comma-separated part). Any OpenAI-compatible server works; nothing else is called. A key, if the
+server wants one, is read from the variable named by `--key-env`. The answers go to
+`benchmarks/.cache/locomo-qa/<label>.jsonl` (they quote the data, which is not redistributed); the scores, with no
+text of the data, to `results/locomo-qa-<label>.json`.
+
+```bash
+pip install nltk        # the authors' stemmer; without it the result says "stemmer": "none" and its F1 is not theirs
+# a server on the GPU, e.g. vLLM; a Turing card has no bf16, hence --dtype half
+vllm serve <model> --dtype half --max-model-len 32768 --port 8000
+python -m benchmarks.locomo_qa --base-url http://127.0.0.1:8000/v1 --model <model> --limit 1 --per-conversation 20 --label look
+python -m benchmarks.locomo_qa --base-url http://127.0.0.1:8000/v1 --model <model> --label pygmalion-8k
+python -m benchmarks.locomo_qa --base-url http://127.0.0.1:8000/v1 --model <model> --context pygmalion+host --label host-8k
+python -m benchmarks.locomo_qa --base-url http://127.0.0.1:8000/v1 --model <model> --context full --label full
+```
+
+`--budget` sets the prompt's characters (8,000); `--judge-model` (and `--judge-base-url`) adds a judge, whose
+prompt (`JUDGE`) is this harness's own, so its score compares only with runs judged the same way. `--workers`
+keeps that many questions in flight (4). The three contexts on the same model answer the question the offline
+measure cannot: whether a model answers as well from Pygmalion's prompt as from the whole conversation, at a
+fraction of its length.
 
 ### Business benchmarks: Business Bench and τ²-bench
 
