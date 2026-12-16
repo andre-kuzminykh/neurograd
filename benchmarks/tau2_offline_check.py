@@ -42,6 +42,8 @@ HOLD = {"allow": False, "reason": "The policy gives no certificate here.",
 CHECKLIST = {"general": ["the user id is known"],
              "tools": {"send_certificate": ["the reservation was changed or cancelled first"]}}
 RETAIL_LOOKUP = {"name": "get_user_details", "arguments": json.dumps({"user_id": "noah_brown_6181"})}
+PHONE = {"name": "get_customer_by_phone", "arguments": json.dumps({"phone_number": "555-123-2002"})}  # telecom
+STATUS_BAR = {"name": "check_status_bar", "arguments": "{}"}  # telecom: a tool of the customer's own phone
 NO_ACCESS = "gpt-no-access"  # a model the stand-in refuses, as OpenAI refuses one the key may not use
 JUDGE = "gpt-5.4-mini-2026-03-17"  # τ²'s judge of a conversation's assertions (DEFAULT_LLM_NL_ASSERTIONS)
 USAGE = {"prompt_tokens": 3000, "completion_tokens": 30, "prompt_tokens_details": {"cached_tokens": 2048}}
@@ -121,16 +123,26 @@ class FakeOpenAI(BaseHTTPRequestHandler):
 
 def scripted_completion(litellm: Any) -> Any:
     """LiteLLM's ``completion`` for τ²: the standard agent (it has tools) looks up, then answers; the customer
-    opens, then ends the conversation; τ²'s judge finds each assertion met."""
+    opens, then ends the conversation, and with tools of its own (telecom) first checks its phone's status bar;
+    τ²'s judge finds each assertion met."""
+    def role(m: Any) -> Any:
+        return m.get("role") if isinstance(m, dict) else getattr(m, "role", None)
+
     def completion(model: str, messages: list, tools: Any = None, **kw: Any) -> Any:
         name = model.split("/")[-1]
+        offered = [t.get("function", {}).get("name") for t in tools or [] if isinstance(t, dict)]
         if name == JUDGE:
             message = {"role": "assistant", "content": json.dumps({"results": [
                 {"expectedOutcome": "the assertion", "reasoning": "scripted", "metExpectation": True}]})}
-        elif tools and (messages[-1].get("role") if isinstance(messages[-1], dict) else None) != "tool":
+        elif name == CUSTOMER and "check_status_bar" in offered and len(messages) > 3 \
+                and not any(role(m) == "tool" for m in messages):  # dual control: the customer's own phone
             message = {"role": "assistant", "content": None, "tool_calls": [
-                {"id": "call_lookup", "type": "function", "function": LOOKUP}]}
-        elif tools:
+                {"id": "call_status", "type": "function", "function": STATUS_BAR}]}
+        elif name != CUSTOMER and tools and role(messages[-1]) != "tool":
+            message = {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "call_lookup", "type": "function", "function": LOOKUP if "get_user_details" in offered
+                 else PHONE}]}
+        elif name != CUSTOMER and tools:
             message = {"role": "assistant", "content": "Your profile is on file."}
         else:
             text = "Hi, please look up my profile. My user id is mia_li_3668." if len(messages) <= 3 \
@@ -315,6 +327,32 @@ def main() -> int:
         report = json.loads((out / "tau2-retail-retail.summary.json").read_text())
         expect(report["arms"]["neuronium"].get("judge_cost") == round(r["judge_cost"], 4),
                "retail: the summary keeps the judge's dollars")
+        # telecom, dual control: the customer checks their own phone with τ²'s tools for it, the agent uses the
+        # operator's; both arms, scored on the end state, the files named after a safe form of the long task ids
+        from tau2.runner import get_tasks
+
+        from benchmarks import tau2_show
+        tid = str(get_tasks("telecom", task_split_name="test")[0].id)
+        FakeOpenAI.FIRST = PHONE
+        tau2_agent.main(["--domain", "telecom", "--split", "test"] + common + ["--tasks", tid, "--budget", "1",
+                                                                                "--label", "telecom"])
+        for arm in tau2_agent.ARMS:
+            [t] = tau2_agent.read_rows(out / f"tau2-telecom-telecom-{arm}.jsonl")
+            path = out / f"tau2-telecom-telecom-{arm}" / f"{tau2_agent.file_name(tid)}.json"
+            sim = json.loads(path.read_text()) if path.exists() else {}
+            calls = [(m.get("role"), c["name"]) for m in sim.get("messages") or [] for c in m.get("tool_calls") or []]
+            answered = [m for m in sim.get("messages") or [] if m.get("role") == "tool"
+                        and m.get("requestor") == "user" and not m.get("error")]
+            expect(t["termination"] == "user_stop" and not t.get("error") and t["reward"] is not None
+                   and ("assistant", "get_customer_by_phone") in calls and ("user", "check_status_bar") in calls
+                   and len(answered) == 1 and "env_assertions" in (sim.get("reward_info") or {})
+                   and not any(n == "check_status_bar" for r, n in calls if r == "assistant"),
+                   f"telecom, {arm}: the agent calls the operator's tools, the customer their phone's, and the "
+                   "end state is scored")
+        tau2_show.PILOT = out
+        shown = tau2_show.show("telecom", "telecom", list(tau2_agent.ARMS), [tid], out, 120, 80, brief=True)
+        expect(shown.count("customer call: check_status_bar") == 2 and "not run" not in shown,
+               "telecom: tau2_show finds both conversations by the task's id and marks the customer's own calls")
         # --compute: Neuronium's calculator beside the domain's tools; its calls stay inside Neuronium
         FakeOpenAI.FIRST = {"name": "calc", "arguments": json.dumps({"expression": "min(46.85, 46.66)"})}
         FakeOpenAI.LOOPS.clear()

@@ -18,7 +18,7 @@ do not, is in [RESULTS.md](RESULTS.md).
 | `pilot plan` | the planner | TaskBench | node F1, link F1, offered recall | — | required |
 | `pilot probes` | the injection probes, end to end | AgentDojo and InjecAgent attack texts in Neuronium's probe carriers | attack success rate per template | — | required |
 | `business_bench` | the whole agent on business desk work | Business Bench (github.com/erphq/business-bench), desk track: 187 tasks, each a folder of files and a request | pass (every required check passes), checks passed, model and tool calls | — | required |
-| `tau2_agent` | the whole agent in a customer-service conversation under a written policy | τ²-bench (arXiv 2506.07982), airline: 50 tasks; retail: 114 | reward (the database ends as expected and the customer was told what the task requires), model and tool calls | — | required, and a user simulator |
+| `tau2_agent` | the whole agent in a customer-service conversation under a written policy | τ²-bench (arXiv 2506.07982), airline: 50 tasks; retail: 114; telecom: 114 | reward (the database ends as expected and the customer was told what the task requires), model and tool calls | — | required, and a user simulator |
 | `locomo` | Pygmalion's memory, searched by Neuronium's passages store | LoCoMo (arXiv 2402.17753): 10 conversations, 5,882 turns, 1,986 questions | evidence recall@k of the search; the share of evidence in the persona-time prompt at a budget | the most recent turns; Pygmalion's own search | none (`--config` for an embedding model) |
 | `locomo_qa` | Pygmalion's memory with a model answering from it | LoCoMo, the same questions | the authors' token F1 per category (Porter-stemmed), and a judge's share of correct answers if asked | the whole conversation in the prompt (`--context full`) | required: any OpenAI-compatible server, a local one included |
 | `continuity` | Pygmalion's memory over decades | thirty simulated years of one assistant and one user (seeded generator) | identity, current state and preferences, highlights, fading, context size and time, at chosen years | — | none (a judge hook for a model, the owner's to run) |
@@ -114,7 +114,7 @@ Neither benchmark is vendored: clone each and install it in a virtual environmen
   copies a task's workspace into an opaque folder, the adapter runs `neuronium run` there headless, and the
   benchmark's deterministic graders check what is left in the folder. The engine's state stays outside the
   workspace, beside the attempt, and the module reads its model and tool calls from there.
-* `tau2_agent` puts Neuronium in τ²-bench's airline or retail conversations (`--domain`). Every customer message is
+* `tau2_agent` puts Neuronium in τ²-bench's airline, retail or telecom conversations (`--domain`). Every customer message is
   one Neuronium run in loop mode: its context is the policy and the conversation so far, and its tools are exactly
   the domain's, executed by τ²'s orchestrator against the domain's database. `--arm neuronium,standard` runs τ²'s own
   `llm_agent` beside it, on the same model, customer, tasks and seed, task by task. Each row keeps the dollars of
@@ -172,7 +172,11 @@ for τ² to give a slow answerer the time it needs. Read their numbers with thes
   not comparable with published ones.
 * **τ²'s published airline results use an OpenAI user simulator**: GPT-5.2 in the 2026 entries, GPT-4.1 in the
   earlier ones and in τ²'s defaults, with four runs of each of the 50 tasks. With another simulator or fewer tasks,
-  a score is not comparable with them. Airline and retail are offered (telecom's customer has tools of its own).
+  a score is not comparable with them. Airline, retail and telecom are offered. Telecom is dual control: τ²'s
+  customer works their own phone with τ²'s tools for it (the status bar, airplane mode, the APN settings…) when the
+  agent asks, and the agent has the operator's tools only; the reward is the end state of the phone and the records,
+  with no LLM judge. Its long task ids become safe file names (`file_name`), and `tau2_show` marks the customer's own
+  calls. `tau2_offline_check` runs one telecom conversation of each arm.
   What the agent had to tell the customer is matched as substrings (as in the published airline entries) unless
   `--communicate semantic` asks τ²'s LLM judge (which needs that judge's key); retail's written assertions are
   always judged by it.

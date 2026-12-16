@@ -200,7 +200,7 @@ python3 -m pytest -q integration benchmarks/tests
 **Before that, still standing:**
 
 1. **Show, with an existing model, that the harness itself is strong** on business-operations benchmarks.
-   Now: τ²-bench (airline, retail; telecom not yet supported).
+   Now: τ²-bench (airline, retail, telecom).
 2. Then train the owner's models on synthetic business tasks, and take the benchmarks with them. On 2026-12-16
    the owner asked for Syntropy now, in this repository until it moves to its own: "нейроний как ос и синтропия
    которая на основе метрик собирает датасеты нужные синтетические и из них можно обучать RL/SFT/LoRA модели и
@@ -221,7 +221,8 @@ python3 -m pytest -q integration benchmarks/tests
    * The check has had one since the pilots (`JUDGE=`, `roles.guard`).
    * The write is **done in code** 2026-12-14, **not measured:** `harness.write_model`, `roles.writer`; the driver's `--write-model`, the runbook's `WRITER=`.
    * The cheap-first cascade, 2026-12-16, **done in code, not measured:** the fast model answers every turn, code with no model checks the form of its answer (`faults` in `agent/loop.py`), and only a turn with a fault goes to the stronger model (`harness.cascade`, `roles.cascade`; `--cascade`, `CASCADE=`).
-4. **Telecom in the driver.** Its customer has tools of their own (dual control). **Open.**
+4. **Telecom in the driver.** Its customer has tools of their own (dual control). **Done in code** 2026-12-16,
+   **not measured:** `--domain telecom`, `DOMAIN=telecom`; splits base 114, train 74, test 40.
 5. **Self-improvement from failed conversations of τ²'s train split** (lessons as examples in the prompt), measured on the test split. **Open.**
 6. **One large measurement:** 3 domains × 4 trials, pass^k, ablations (check on/off, checklist, the yes, `verify_after`), cost per solved task, both arms. **Open.**
 
@@ -371,7 +372,8 @@ The owner's request of 2026-12-16 ("закрыть полностью весь �
    Syntropy's PR #8 branch.
 2. Context compaction, NG-401…406 (section 9). **Done:** set `context_window` for a model you serve; it touches the
    loop, so the next measure is of the new version.
-3. Telecom in the τ² driver (plan item 4), both arms, with the offline check and the runbook.
+3. Telecom in the τ² driver (plan item 4), both arms, with the offline check and the runbook. **Done:**
+   `DOMAIN=telecom`; dual control is τ²'s own (the customer gets the phone's tools), scored on the end state.
 4. Self-improvement from the train split, measured on test (plan item 5).
 5. A reference arm: τ²'s agent with Neuronium's check, on the same judge model.
 6. A script for the local series on vLLM (the RTX 8000 is Turing: no bf16; fp16, AWQ or GPTQ): the small model

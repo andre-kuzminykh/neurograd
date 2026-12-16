@@ -89,7 +89,9 @@ def sources(a: argparse.Namespace, root: Path) -> Iterator[tuple[str, str, int, 
             arm_dir = tau2_agent.PILOT / f"tau2-{a.domain}-{label}-{arm}"
             for f in sorted(arm_dir.glob("*.json"), key=lambda p: (len(p.stem), p.stem)):
                 sim = json.loads(f.read_text(encoding="utf-8"))
-                yield f"{label}-{arm}", f.stem, 0, sim.get("messages") or []
+                tid = str(sim.get("task_id") or "")  # telecom's ids are not file names: the file holds the id
+                yield f"{label}-{arm}", tid if tid and tau2_agent.file_name(tid) == f.stem != tid else f.stem, 0, \
+                    sim.get("messages") or []
     if a.published:
         path = Path(a.runs) if Path(a.runs).exists() else root / "data" / "tau2" / "results" / "final" / a.runs
         seen: dict[str, int] = {}

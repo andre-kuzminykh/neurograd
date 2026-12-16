@@ -45,8 +45,16 @@ conversation that τ²'s LLM judge decides (its default model, called with the s
 each row, ``judge_cost``, and count toward the budget). ``--judge-config`` puts that judge, and with ``--communicate
 semantic`` the judge of the information the agent had to give, on a model of your choice, one served locally
 included; the summary records it (``judge``; null: τ²'s own). The dev set and the pilot's ten that
-``--exclude-dev`` and ``--exclude-pilot`` leave out are airline's: retail's tasks are all unseen. Telecom's user has
-tools of its own.
+``--exclude-dev`` and ``--exclude-pilot`` leave out are airline's: retail's and telecom's tasks are all unseen.
+
+Telecom is dual control: the customer has a phone of their own, and τ²'s customer calls its tools (the status bar,
+airplane mode, the APN settings, a speed test…) when the agent asks them to, while the agent has only the
+operator's (the customer's lines, bills, roaming, data top-ups). Its reward is the state of the phone and of the
+operator's records at the end (``env_assertions``), and for some tasks the agent's expected actions; no LLM judge.
+τ² builds the customer with the task's own phone tools, so the agent's side is as in the other domains: Neuronium
+gets the operator's tools only, bridged, and learns what the customer saw from what they say. Its task ids are long
+(``[mobile_data_issue]airplane_mode_on|…[PERSONA:Easy]``): a conversation's file is named after a safe form of it
+(``file_name``). Splits: base 114, train 74, test 40.
 
 ``--trials`` runs each task more than once, a trial at a time over the whole draw, each with its own seed for the
 conversation (``--sim-seed`` plus the trial's number); the summary then gives pass^k as τ² does. The settings that
@@ -88,7 +96,7 @@ WAIT = 900.0  # seconds the bridge waits for a run's next tool call or answer: a
 FALLBACK = "I'm sorry, I could not complete that just now."
 ARMS = ("neuronium", "standard")
 DEV = ("8", "10", "23", "26", "30", "31", "32", "36", "37", "38")  # the earlier pilots' tasks: fixes were tried there
-DOMAINS = ("airline", "retail")  # DEV and the pilot's ten are airline's tasks
+DOMAINS = ("airline", "retail", "telecom")  # DEV and the pilot's ten are airline's tasks
 HANDOFF = re.compile(r"^transfer_to_human")  # the tool that hands the customer over, in τ²'s domains
 DATED = re.compile(r"-\d{4}-\d{2}-\d{2}$")
 KEYISH = re.compile(r"(API key provided: )\S+|\b(?:sk|rk)-[A-Za-z0-9_*.\-]{6,}")
@@ -656,6 +664,18 @@ def run_name(tid: str, trial: int) -> str:
     return tid if not trial else f"{tid}.t{trial}"
 
 
+def file_name(run: str) -> str:
+    """A conversation's file name for its run name: the name itself when it is letters, digits, ``.``, ``-`` and
+    ``_`` (airline's and retail's numbers); else (telecom's ``[…]a|b[PERSONA:Easy]``) those kept, the rest ``_``, and a
+    short hash of the name, so two ids never share a file and a shell needs no quotes."""
+    if re.fullmatch(r"[\w.-]+", run, re.ASCII):
+        return run
+    import hashlib
+
+    safe = re.sub(r"[^\w.-]+", "_", run, flags=re.ASCII).strip("_")[:120]
+    return f"{safe}-{hashlib.sha256(run.encode('utf-8')).hexdigest()[:8]}"
+
+
 def paired(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> dict[str, Any]:
     """The conversations both arms finished with a score, task by task and trial by trial, by outcome: both passed,
     only one did, neither."""
@@ -706,8 +726,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--arm", default="neuronium", help="neuronium, standard, or both comma-separated")
     ap.add_argument("--communicate", default="substring", choices=["substring", "semantic"],
                     help="how the information the agent had to give is matched (semantic: τ²'s LLM judge)")
-    ap.add_argument("--split", default="base", help="τ²'s task split (airline: base 50, train 30, test 20; retail: "
-                    "base 114, train 74, test 40)")
+    ap.add_argument("--split", default="base", help="τ²'s task split (airline: base 50, train 30, test 20; retail "
+                    "and telecom: base 114, train 74, test 40)")
     ap.add_argument("--tasks", default="", help="task ids, comma-separated (default: --n drawn with --seed)")
     ap.add_argument("--n", type=int, default=10)
     ap.add_argument("--seed", type=int, default=0, help="the draw of the tasks")
@@ -829,7 +849,7 @@ def main(argv: list[str] | None = None) -> int:
                                     handoff=a.handoff, harness=settings, judge=judge)
             row.update(commit=commit, tau2_commit=harness, **({"trial": trial} if trial else {}))
             if sim is not None:
-                (PILOT / f"{base}-{arm}" / f"{run_name(tid, trial)}.json").write_text(
+                (PILOT / f"{base}-{arm}" / f"{file_name(run_name(tid, trial))}.json").write_text(
                     sim.model_dump_json(indent=1), encoding="utf-8")
             with files[arm].open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")

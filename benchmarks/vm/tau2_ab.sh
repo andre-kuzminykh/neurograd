@@ -29,6 +29,9 @@
 # checked again only after a turn that acted (label -v2). CHECKLIST=1: the replay's check uses that checklist too.
 # DOMAIN=retail: τ²'s retail tasks, none of which a fix was read from (SPLIT test: 40; base: 114); its reward asks
 # τ²'s judge (gpt-5.4-mini, same key), whose dollars the summary keeps apart and the budget counts.
+# DOMAIN=telecom: dual control, the customer works their own phone with τ²'s tools for it and the agent the
+# operator's (SPLIT test: 40; base: 114); scored on the end state, no judge, so no GRADER. Its task ids hold [, | and
+# : : draw them with N and SEED, or give TASKS in single quotes.
 # COMPUTE=1: Neuronium's own calculator (calc: arithmetic, min, max) beside the domain's tools, and the agent works out
 # every figure with it (label -calc).
 # WRITER=gpt-5.4-mini: a turn in which Neuronium's agent calls a tool that changes the database is asked again of
@@ -85,7 +88,7 @@ SEED="${SEED:-1}"
 GUARD="${GUARD:-0}"                                     # 1: Neuronium's check before each write (harness.guard)
 V2="${V2:-0}"                                           # 1: the second round's settings (see above); implies GUARD=1
 if [ "$V2" = 1 ]; then GUARD=1; fi
-DOMAIN="${DOMAIN:-airline}"                             # airline or retail
+DOMAIN="${DOMAIN:-airline}"                             # airline, retail or telecom
 TRIALS="${TRIALS:-1}"                                   # conversations per task and arm
 COMPUTE="${COMPUTE:-0}"                                 # 1: figures from Neuronium's calc (see above)
 CHECKLIST="${CHECKLIST:-0}"                             # 1: the replay's check judges by the policy's checklist
