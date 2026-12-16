@@ -1,17 +1,19 @@
 # Pygmalion
 
-**Personas that live in time.** Pygmalion models synthetic personas: an invariant core, a Big Five profile that
-moves with age and with what happens to them, and a dated biography they remember — always *as of* a date. On top
-of the personas, a simulator predicts how a persona would judge candidate results and how easy it would find each
-step of an app.
+**Personas that live in time.** Pygmalion models a persona as of a date: an invariant core; how it looks, sounds
+and carries itself (**Human**); what it knows about itself — a dated biography in the third person, cut by the
+epochs of B. N. Ryzhov's systemic periodization of development (**Self**); and the people around it (**Social**).
+The **persona-time prompt** assembles all of it for one moment; another moment gives another prompt. On top of the
+personas, a simulator predicts how a persona would judge candidate results and how easy it would find each step of
+an app.
 
 > **A deterministic reference simulator for wiring and tests, not a validated model of a person.** Its verdicts
 > come from a transparent heuristic over stated preferences and remembered events, so every number can be traced
 > to its causes. It has not been calibrated against anyone's real choices. Use it to wire a product and its tests,
 > to order candidates and to find questions worth asking real people — never as a person's verdict.
 
-Pygmalion is a plug-in ("perk") for [Neuronium](../neuronium/) and also works alone. Pure Python ≥ 3.10, no
-dependencies, offline and deterministic. Version 0.1.0 is a **reference implementation** (see [Not yet](#not-yet)).
+Pygmalion is a plug-in ("perk") for [Neuronium](https://github.com/andre-kuzminykh/neurograd/tree/main/neuronium) and also works alone. Pure Python ≥ 3.10, no
+dependencies, offline and deterministic. It is a **reference implementation** (see [Not yet](#not-yet)).
 
 *[Русская версия](README.ru.md)*
 
@@ -26,11 +28,14 @@ From a checkout of the family: `pip install -e './pygmalion[dev]'`, then `cd pyg
 ## A persona
 
 ```python
-from pygmalion import Event, Persona
+from pygmalion import Event, Layer, Persona, Relation
 
 ops = Persona(
-    id="persona_ops", born="1990-04-12", traits="A synthetic operations lead.",
+    id="persona_ops", name="Ops lead (synthetic)", born="1990-04-12", traits="A synthetic operations lead.",
     baseline={"O": 0.6, "C": 0.7, "E": 0.4, "A": 0.6, "N": 0.4}, baseline_age=30,
+    human=[Layer(id="look", kind="appearance", text="Tall, short dark hair, thin-rimmed glasses"),
+           Layer(id="voice", kind="voice", text="Low, calm voice; speaks fast")],
+    relations=[Relation(id="colleague_1", role="colleague", start="2021-03-01", closeness=0.6)],
     events=[
         Event(id="spam", kind="notifications", at="2019-03-10", salience=0.7, valence=-0.6,
               text="An app flooded the phone with push notifications", big5={"N": 0.1}, half_life_days=365,
@@ -38,16 +43,20 @@ ops = Persona(
         Event(id="river_town", kind="home", start="2020-01-01", end="2024-06-30",
               text="Lived in a small river town"),
         Event(id="digest", kind="email", at="2025-02-01", salience=0.6, valence=0.5,
-              text="Switched to a weekly email digest and liked it",
+              text="Switched the team to a weekly email digest and liked it", source="self",
+              quote="Finally nobody pings me", people=["colleague_1"], motivations=["self_realization"],
               preferences=[{"topic": "email digest", "value": "likes"}]),
     ])
 
 ops.age("2026-12-01")         # 36.638…
-ops.stage("2026-12-01")       # "early adulthood" (the generic stages; see Periodization)
+ops.stage("2026-12-01")       # "young adulthood": Ryzhov's epoch III (see Periodization)
+ops.epoch("2026-12-01")       # {"number": "III", "motivation": "reproductive", "from_age": 25.0, "until_age": 37.0, …}
 ops.big5("2026-12-01")        # {"O": 0.6006, "C": 0.7305, "E": 0.4, "A": 0.6011, "N": 0.3704}
 ops.recall("2026-12-01", "notifications on the phone", k=3)   # the "spam" event: relevance × recency × salience
 ops.preferences("2026-12-01")  # {"push notifications": {... "dislikes" ...}, "email digest": {... "likes" ...}}
 ops.preferences("2025-02-01")  # only "push notifications": the digest was said on that day, not before it
+ops.look("2026-12-01")        # {"appearance": [{"layer": "look", "text": "Tall, …"}], "voice": [...], "style": []}
+ops.circle("2026-12-01")      # [{"id": "colleague_1", "role": "colleague", "interactions": 1, "last": {...}, …}]
 ```
 
 ### As of a date
@@ -59,6 +68,19 @@ ops.preferences("2025-02-01")  # only "push notifications": the digest was said 
   its end is not revealed.
 * A date before birth is refused, not answered.
 * Age is exact: a whole number on the birthday. Someone born on 29 February has it on 28 February in common years.
+* A record (an event, a layer, a relation) that begins before birth is refused: the persona cannot remember it.
+
+### In the third person
+
+* Every record about a persona is written in the third person, as a biographer would: "Switched the team to a
+  weekly digest", "She switched…", never "I switched…". A first-person word in a record's text ("I", "my", "we",
+  "я", "мне", "наш" …) is refused.
+* Why: one record can be told as "I" (speaking as the persona), "she" (a summary) or "you" (shown to the person to
+  check); a third-person record has a natural place for who knows it (`source`: `self`, a relation's id,
+  `record`, `model`); and in Russian the past tense does not change with the person ("переехала" is both "I moved"
+  and "she moved"), so turning a record into the first person costs little.
+* The persona's own words go verbatim, in the first person, into an event's `quote`.
+* No pronoun is generated: the persona-time prompt names the persona, and its records say what they say.
 
 ### Memory, preferences and the Big Five
 
@@ -82,52 +104,215 @@ ops.preferences("2025-02-01")  # only "push notifications": the digest was said 
   curves (`AGE_TRENDS`) are small logistic steps whose sizes were chosen, not fitted. They describe how people
   move on average, not how one person will.
 
-### Periodization
+### Periodization: Ryzhov's epochs
 
-`stage(as_of)` names the period of life from a pluggable list of `(from_age, name)`. The intended scheme is
-B. N. Ryzhov's systemic periodization of development (2012). **It is not encoded:** its stage names and
-boundaries are not written into this code, and none are guessed. Until it is, the default is `GENERIC_STAGES`, a
-coarse textbook division: infancy from 0, early childhood from 3, middle childhood from 6, adolescence from 12,
-early adulthood from 18, middle adulthood from 40, late adulthood from 65. Pass your own list (it must start at
-age 0) to use another.
+`epoch(as_of)` places the persona in B. N. Ryzhov's systemic periodization of development: «Системная
+периодизация развития», *Системная психология и социология*, 2012, No. 5 (I), pp. 5–24 (`RYZHOV_2012`). Four eras
+of life follow the phases of a living system's dynamics; each holds two twelve-year epochs; each epoch has the
+motivation that leads in it, and a crisis closes it. All of it is from the source's Table 2 (p. 13) and its text;
+the English names are this package's translations, and the Russian ones are kept (`name_ru`, `era_ru` …).
+
+| Era (phase) | Epoch | Years | Leading motivation | What it serves | Closing crisis |
+|---|---|---|---|---|---|
+| formation (intensive development) | I childhood | 0–12 | vital | development of the individual | of adolescence |
+| | II youth | 13–24 | cognitive | development of the personality | of 25 |
+| flourishing (extensive development) | III young adulthood | 25–36 | reproductive | development of the species | of 37 |
+| | IV adulthood | 37–48 | self-realization | development of society | midlife (47–48) |
+| preservation (dissipation) | V middle age | 49–60 | moral | preserving the order of society | of 60 (retirement) |
+| | VI mature age | 61–72 | altruistic | preserving the order of the species | of old age (72–73) |
+| return (disintegration) | VII old age | 73–84 | self-defence | preserving the order of the personality | of advanced age |
+| | VIII advanced age | 85+ | self-preservation | preserving the order of the individual | — |
+
+The scheme is a mirror: up through the individual, the personality, the species and society, then down through
+the same in reverse. `epoch(as_of)` gives the number, the names, the era and its phase, the leading motivation and
+what it serves, the closing crisis, the ages the epoch spans for this persona and the years left in it.
+`stage(as_of)` gives the epoch's name.
+
+What the source does not support, and the code therefore does not claim:
+
+* **A population scheme, not a person's.** The data are 1,100 people aged 15 to 91 in four regions of Russia,
+  2006–2011. Epoch I and the start of II lie below the test's ages; the author extends the trends to them.
+* **The boundaries move.** In the author's words the epochs' onset and length vary with culture, education,
+  gender, health and social position, and from the crisis of 37 on the crises' boundaries blur. A persona can move
+  the starts: `"epochs": {"III": 27, "IV": 39}` (epoch I stays at birth; the starts must rise).
+* **Only the leading motivation is encoded.** The source gives numbers for three of the eight motivations and the
+  rest only in figures. No curve is encoded, and nothing measures a person's motivations: the author's test (СПМ,
+  32 needs and values) is described elsewhere (Ryzhov, «Основы системной психологии», 2010) and is not here.
+
+A persona's own `periodization`, `[[from_age, name], …]` starting at 0, replaces the names `stage` gives
+(`GENERIC_STAGES` is the first release's coarse textbook division); the epoch stays Ryzhov's.
+
+## Self
+
+The Self is what a persona knows about itself: its events, each with the epoch it began in, who knows it
+(`source`), its own words (`quote`), the motivations it touches and the people who took part. `Selfhood` searches
+it two ways:
+
+```python
+from pygmalion import Selfhood
+
+me = Selfhood(ops)                                # lexical; Selfhood(ops, embedder) adds vectors
+me.search("2026-12-01", "notifications", k=3)     # working memory: ["spam"]
+me.search("2026-12-01", "", k=5, epochs=["III"])  # only what spans epoch III
+me.by_epoch("2026-12-01", k=2)                    # the life so far: I and II empty, III with 3 memories
+```
+
+* **`search`** is `recall` with the Self's relevance. `epochs` keeps the memories that span one of the epochs named
+  (an interval can span two). `recall(..., epochs=...)` does the same lexically.
+* **`by_epoch`** lists every epoch from I to the current one, with the ages it spans for this persona, how many
+  memories began in it and the `k` most salient. It does not fade with recency: it is the biography, not working
+  memory. An epoch with nothing remembered is listed empty.
+* **Vectors.** An embedder is any object with `embed(texts) -> list[vector]`. Relevance is then the larger of the
+  lexical score and the cosine, a cosine counting from `min_similarity` up (the embedder's own, else 0). Unrelated
+  cosines differ between models, so no default floor fits all; with 0 any memory may come back, bounded by `k`.
+  Each text is embedded once. Pygmalion imports no other framework, so this is its own search, not Neuronium's
+  GraphRAG.
+* **The motivation lens** (`motivation_boost`, off by default) multiplies by 1 + the boost the score of a memory
+  that touches the motivation leading in the current epoch. It is a hypothesis — that what a person attends to
+  follows the motivation leading in their epoch — which the source did not test: measure it before relying on it.
+
+## Human
+
+Dated layers of how a persona looks (`appearance`), sounds (`voice`) and carries itself (`style`: how it speaks,
+writes, dresses). A layer is an interval like an event, from `start` (birth when not given) to `end` (still so
+when not given). `look(as_of)` gives, per kind, the layers that hold then, oldest first, without revealing the end
+of one that lasts: glasses from 2015, a beard from 2016 to 2020.
+
+* A layer's text is in the third person; it is what the persona-time prompt carries.
+* **Assets are references, not content:** `{"uri", "sha256", "media"}` (the last two optional). Pygmalion never
+  opens, sends or generates the files. Pictures and voices are made by whatever a host plugs in, outside this
+  offline, standard-library package.
+* **A real person's face and voice are biometric data.** They never belong in a repository. A persona built from
+  a real person says so (`"synthetic": false`) and carries that person's consent, `{"by": an opaque id, "at": a
+  date, "scope": what it covers}`; without it the persona is refused. A synthetic persona carries none.
+
+## Social
+
+A relation is someone with a role in the persona's life, `{"id", "role", "text", "start", "end", "closeness"}`,
+named by an opaque id: another persona's id or a local one, never a real name. What they did together are the
+events that name them in `people`.
+
+`circle(as_of)` assembles the circle for that date: the relations that have begun and not ended (`include_ended`
+adds the past ones), each with the interactions before the date — how many, and the last. Closest first, then the
+most recently met. An ongoing relation's end is not revealed. Asked about another date, the circle is assembled
+again.
+
+## The persona-time prompt
+
+PTP(t) = core(t) + Human(t) + Self(t) + Social(t) + how to use it.
+
+```python
+from pygmalion import persona_time_prompt
+
+out = persona_time_prompt(ops, "2026-12-01", query="notifications")   # lang="ru", mode="embody", max_chars=6000
+out["text"]                                    # below
+out["sha256"], out["used"], out["assets"]      # used: {"events": ["spam", "digest"], "layers": [...], ...}
+```
+
+```
+# Persona-time prompt: Ops lead (synthetic), as of 2026-12-01
+A synthetic persona: made up, not a real person. A summary as of the date, not the person.
+
+## Core
+Born 1990-04-12; aged 36.6 as of 2026-12-01.
+Epoch III, young adulthood (from 25 to 37), in the era of flourishing (extensive development); leading motivation: reproductive — development of the species. Ryzhov's systemic periodization, 2012.
+The epoch closes with the crisis of 37, in 0.4 years.
+Traits: A synthetic operations lead.
+Big Five (0–1; a mean age drift and the shifts of events): O 0.60 · C 0.73 · E 0.40 · A 0.60 · N 0.37.
+
+## Human
+- appearance: Tall, short dark hair, thin-rimmed glasses
+- voice: Low, calm voice; speaks fast
+
+## Stated preferences
+- push notifications: dislikes (since 2019-03-10)
+- email digest: likes (since 2025-02-01)
+
+## Life by epochs (Ryzhov, 2012)
+I. childhood, from 0 to 13 (nothing remembered)
+II. youth, from 13 to 25 (nothing remembered)
+III. young adulthood, from 25 to 37 — now (3 remembered)
+  - 2019-03-10 · notifications: An app flooded the phone with push notifications
+  - 2025-02-01 · email: Switched the team to a weekly email digest and liked it — “Finally nobody pings me” [source: self] (with colleague_1)
+
+## Bearing on: notifications
+- 2019-03-10 · notifications: An app flooded the phone with push notifications
+
+## People around
+- colleague_1 — colleague, since 2021-03-01, closeness 0.60; last together 2025-02-01: Switched the team to a weekly email digest and liked it
+
+## How to use
+Reason about this person in the third person. Everything above holds as of 2026-12-01; the person knows nothing later. Records are in the third person; quoted words are the person's own.
+```
+
+* **Nothing from later.** Only what began before the moment is in it. Asked about another moment, it is assembled
+  again and never stored: the persona as of 2016 is another prompt.
+* **Traceable.** The same persona, date and options give the same text and SHA-256; `used` lists every event,
+  layer and relation that went in, `assets` the files of the layers used.
+* **One prompt, two uses.** The prompt is about the persona; its last section says how to use it: `observe`
+  (reason about the person) or `embody` (speak as the person, in the first person, as of the date, knowing nothing
+  later). Only that section differs.
+* **Languages:** `en` and `ru` for the prompt's own words; records stay as written.
+* **Budget:** `max_chars` (6000). Lines go from the least needed up: further memories of each epoch, then further
+  people, memories and preferences, then the Big Five and traits. The core and the use section are never dropped;
+  if they alone exceed the budget, `over_budget` says so.
+* Its order, budget and wording are chosen, not measured: how well a model reasons about or speaks as a persona
+  from it is untested.
 
 ## The personas file
 
-`load_personas` reads Pygmalion's own format, `pygmalion.personas/0`, and `save_personas` writes it. It is not a
-family contract and may change before 1.0. Unknown fields are refused, so a typo does not pass silently.
+`load_personas` reads Pygmalion's own format, `pygmalion.personas/1`, and the first release's `/0`;
+`save_personas` writes `/1`. A `/0` persona without a periodization keeps the generic stages it had then, and is
+written with them. The format is not a family contract and may change before 1.0. Unknown fields are refused, so a
+typo does not pass silently.
 
 ```json
-{"format": "pygmalion.personas/0",
+{"format": "pygmalion.personas/1",
  "personas": [
-  {"id": "persona_ops", "born": "1990-04-12", "traits": "A synthetic operations lead.",
+  {"id": "persona_ops", "name": "Ops lead (synthetic)", "born": "1990-04-12",
+   "traits": "A synthetic operations lead.",
    "big5": {"O": 0.6, "C": 0.7, "E": 0.4, "A": 0.6, "N": 0.4}, "big5_age": 30,
+   "human": [{"id": "look", "kind": "appearance", "text": "Tall, short dark hair, thin-rimmed glasses",
+              "assets": [{"uri": "assets/look.png", "media": "image/png"}]}],
+   "relations": [{"id": "colleague_1", "role": "colleague", "start": "2021-03-01", "closeness": 0.6}],
    "events": [
     {"id": "spam", "kind": "notifications", "at": "2019-03-10", "salience": 0.7, "valence": -0.6,
      "text": "An app flooded the phone with push notifications", "big5": {"N": 0.1}, "half_life_days": 365,
      "preferences": [{"topic": "push notifications", "value": "dislikes"}]},
-    {"id": "river_town", "kind": "home", "start": "2020-01-01", "end": "2024-06-30",
-     "text": "Lived in a small river town"}]}]}
+    {"id": "digest", "kind": "email", "at": "2025-02-01", "salience": 0.6, "valence": 0.5,
+     "text": "Switched the team to a weekly email digest and liked it", "source": "self",
+     "quote": "Finally nobody pings me", "people": ["colleague_1"],
+     "motivations": ["self_realization"]}]}]}
 ```
 
 | Persona field | Meaning (default) |
 |---|---|
 | `id`, `born` | unique id; ISO date of birth |
+| `name` | a display name (the id); for a synthetic persona, a made-up one |
+| `synthetic`, `consent` | true for a made-up persona (true); a real person's says false and carries `{"by", "at", "scope"}` |
 | `traits` | free text: the invariant core |
 | `big5` | O, C, E, A, N on 0–1, all five (0.5 each); `baseline` in Python |
 | `big5_age` | the age the `big5` describes (30); `baseline_age` in Python |
 | `memory_half_life_days` | how fast recall fades (1825) |
-| `periodization` | `[[from_age, name], …]` starting at 0 (`GENERIC_STAGES`) |
+| `epochs` | the persona's own starts of Ryzhov's epochs, `{"III": 27}` (the source's) |
+| `periodization` | `[[from_age, name], …]` starting at 0: the names `stage` gives (Ryzhov's epochs) |
+| `human` | layers: `{"id", "kind", "text", "start", "end", "assets"}`; `kind` is `appearance`, `voice` or `style` |
+| `relations` | `{"id", "role", "text", "start", "end", "closeness"}` (closeness 0.5; start: birth) |
 | `events` | the timeline |
 
 | Event field | Meaning (default) |
 |---|---|
-| `id`, `kind`, `text` | unique within the persona (`e1`, `e2`, …); a short label (`event`); what happened |
+| `id`, `kind`, `text` | unique within the persona (`e1`, `e2`, …); a short label (`event`); what happened, in the third person |
 | `at` — or `start` and an optional `end` | a moment, or an interval (without `end`, still going on) |
 | `salience` | how much it matters to the persona, 0–1 (0.5) |
 | `valence` | how it felt, −1…1 (0) |
 | `big5` | trait shifts from the event on, −1…1 each |
 | `half_life_days` | how fast the shift fades (none: it stays) |
 | `preferences` | statements made then: `[{"topic", "value"}]`. A value leans with `true`/`false`, a number in −1…1, or a word such as `likes`, `dislikes`, `avoids`, `нравится` (a leading `not`/`не` turns it round); any other value is kept and shown but cannot move a prediction |
+| `source` | who knows it: `self`, a relation's id, `record`, `model` or another short label (none) |
+| `quote` | the persona's own words then, verbatim; the first person is allowed here (none) |
+| `motivations` | the kinds it touches: `vital`, `cognitive`, `reproductive`, `self_realization`, `moral`, `altruistic`, `self_defence`, `self_preservation` |
+| `people` | the relations who took part, by id: an interaction |
 
 ## The simulator
 
@@ -159,14 +344,18 @@ ease estimate on the Single Ease Question's 1–7 scale, with the `basis` it res
 neutral prior of 5. It gains a point when the persona has done something like the step that did not go badly. It
 moves with how those experiences felt (two points at most either way) and with the stated preferences the step
 touches (one point at most). A step nothing informs keeps the prior, and its basis says `prior only`. The report
-gives the age, the stage and the Big Five (reported, not used: no validated mapping from traits to ease is
-encoded), the mean estimate, the hardest steps and how many steps were informed.
+gives the age, the stage, the epoch and the Big Five (reported, not used: no validated mapping from traits to
+ease is encoded), the mean estimate, the hardest steps and how many steps were informed.
 
 It reads words, not meaning. For the persona above, "Turn off push notifications" touches the dislike of push
 notifications and recalls the bad experience, so it is rated 4, like "Open the notification settings", while
 "Choose a weekly email digest" gets 7 and "Export the audit log as CSV" keeps the prior, 5. A person would find
 turning the notifications off a relief. This is the kind of error the heuristic makes, and why its numbers are
 not measurements.
+
+**`persona_prompt(persona, as_of, ...)`** gives the persona-time prompt of one of the simulator's personas, with
+the simulator's `embedder` (`PersonaSimulator(..., embedder=...)`) for the Self's search. Predictions stay lexical,
+so that every reason can be traced to the words that caused it.
 
 ## With Neuronium
 
@@ -181,7 +370,8 @@ Name the plug-in in the workspace's `.neuronium/config.json`:
   an absolute path.
 * Predictions are reached through Neuronium's Python API, `engine.plugins.predict("pygmalion", persona, as_of,
   candidates)`; its CLI and HTTP API have no `predict` or `simulate` command yet. `simulate` is called on the
-  plug-in itself (`engine.plugins.loaded["pygmalion"].simulate(...)`), and its trace is not journaled.
+  plug-in itself (`engine.plugins.loaded["pygmalion"].simulate(...)`), and its trace is not journaled. So is
+  `persona_prompt`, which is not part of the family's Simulator protocol.
 * **Every prediction is journaled with `origin: simulated`, and predictions never train anything.** Neuronium
   writes each one as a `rate` entry by the plug-in, with the probability as the rating and the reasons as the
   reason. Syntropy ignores simulated entries by default. Neuronium's gate refuses any artifact compiled from them
@@ -193,6 +383,10 @@ Name the plug-in in the workspace's `.neuronium/config.json`:
 
 One line each; the numbers are the authors' own.
 
+* **Systemic periodization of development** (B. N. Ryzhov, *Системная психология и социология*, 2012, No. 5 (I),
+  pp. 5–24) — eight twelve-year epochs in four eras, each epoch with the motivation that leads in it, from a
+  population study of motivation (1,100 people aged 15 to 91, Russia, 2006–2011). The epochs of `epoch`, `stage`
+  and the Self.
 * **ChronoDossier** ([arXiv 2611.25407](https://arxiv.org/abs/2611.25407)) — a long-form persona as an invariant
   identity plus a dated timeline tied to life phases, evaluated offline against known facts; memory acquisition
   from interaction and validation against real users are outside its scope, as they are outside Pygmalion's. The
@@ -249,10 +443,14 @@ One line each; the numbers are the authors' own.
 
 ## Not yet
 
-* **Ryzhov's systemic periodization** (2012), the intended scheme for `stage`: its stage names and boundaries are
-  not encoded, and none are guessed.
-* **Multimodal appearance**: no face, voice or look; a persona is text and numbers.
-* **A social-ties graph**: no family, colleagues or friends, and no influence between personas.
+* **Ryzhov's motivation test and curves**: the epochs and their leading motivations are encoded; the test (СПМ)
+  that measures a person's eight motivations, and the curves of all eight over age, are not.
+* **Pictures and voices**: Human is data, descriptions and references to files; nothing makes or checks a face
+  or a voice.
+* **Influence between personas**: relations and interactions are recorded per persona; one persona's events do not
+  change another's, and two personas' records of one meeting are not reconciled.
+* **A measured persona-time prompt**: its order, budget and wording are chosen; how well a model reasons about or
+  speaks as a persona from it is untested.
 * **Learned calibration**: the weights are chosen, not fitted to anyone's choices, and nothing is measured
   against a person's retest agreement.
 * **SUS and think-aloud on real models**: the ease estimate and the think-aloud line come from a heuristic and a

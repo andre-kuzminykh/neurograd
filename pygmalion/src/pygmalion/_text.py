@@ -45,6 +45,27 @@ def mentions(text: str, topic: str) -> bool:
     return bool(ft) and len(ft & features(text)) / len(ft) >= 0.5
 
 
+_FIRST_PERSON_RU = frozenset(w.replace("ё", "е") for w in (
+    "я меня мне мной мною мой моя моё мои моего моей моему моим моих моими мою "
+    "мы нас нам нами наш наша наше наши нашего нашей нашему нашим наших нашими нашу").split())
+_FIRST_PERSON_EN = frozenset("me my mine myself we our ours ourselves".split())
+
+
+def first_person(text: str) -> list[str]:
+    """The first-person words in ``text`` ("I", "my", "we", "я", "мне", "наш" …), in order, each once.
+
+    A record about a persona is kept in the third person; this is how a first-person one is caught. "I" counts
+    only as a capital letter and "us" only in lower case, so "US" (the country) is not a pronoun; Russian is
+    compared without regard to case."""
+    found: list[str] = []
+    for token in _WORD.findall(text or ""):
+        low = token.lower().replace("ё", "е")
+        if (token == "I" or token == "us" or low in _FIRST_PERSON_EN or low in _FIRST_PERSON_RU) \
+                and token not in found:
+            found.append(token)
+    return found
+
+
 def clip(text: str, n: int) -> str:
     text = " ".join(str(text or "").split())
     return text if len(text) <= n else text[: n - 1].rstrip() + "…"

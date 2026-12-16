@@ -8,7 +8,7 @@ published and moved out on its own. They work together only through shared **con
 |---|---|---|---|
 | [`neuronium/`](neuronium/) | **Neuronium** | the operating system: a skill graph of model and code calls searched by agentic GraphRAG, a typed data graph, acceptance checklists, the decision journal, gated self-improvement | implemented |
 | [`syntropy/`](syntropy/) | **Syntropy** | learning from people's corrections: prompt and few-shot compilers for API models, fine-tuning in a closed perimeter | contract and a reference few-shot compiler |
-| [`pygmalion/`](pygmalion/) | **Pygmalion** | synthetic personas that live in time, to pre-test results on a twin of the user | contract and a reference persona-time model |
+| [`pygmalion/`](pygmalion/) | **Pygmalion** | personas that live in time (Human, Self, Social as of a date) and their persona-time prompt, to pre-test results on a twin of the user | contract, Ryzhov's periodization, the persona-time prompt and a reference simulator |
 | — | six more | planned; each gets its own folder and this table's row when it starts | — |
 
 Read the framework's own `AGENTS.md` before changing it. Neuronium's is

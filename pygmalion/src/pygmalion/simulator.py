@@ -7,6 +7,9 @@
   date bears on the candidate. It abstains rather than guess.
 * ``simulate(persona, as_of, app)`` walks an app's steps and returns, per step, the memories it calls up, a
   think-aloud line and an ease estimate on the Single Ease Question's 1–7 scale, plus a report.
+* ``persona_prompt(persona, as_of, ...)`` gives the persona-time prompt (``prompt.py``): the persona as of the
+  date, for a model to reason about or to speak as. It is not part of the family's Simulator protocol; a host
+  calls it on the plug-in itself.
 
 **This is a deterministic reference simulator for wiring and tests, not a validated model of a person.** Its
 verdicts come from a transparent heuristic — the words a candidate shares with the persona's stated
@@ -28,6 +31,8 @@ from typing import Any, Iterable, Mapping
 
 from ._text import clip, mentions
 from .persona import Persona, load_personas
+from .prompt import persona_time_prompt
+from .selfhood import Embedder, Selfhood
 
 SEQ_PRIOR = 5  # the ease given to a step nothing informs: a neutral prior, not a measurement
 PREFERENCE_WEIGHT = 1.5  # log-odds per stated preference that a candidate touches
@@ -74,14 +79,17 @@ class PersonaSimulator:
     a dict, or the path of a JSON file in Pygmalion's format. A relative path is read from the current directory.
 
     ``k`` bounds working memory: at most that many memories are recalled per candidate or step (5). A memory
-    counts as evidence only when its lexical relevance is at least ``min_relevance`` (0.1).
+    counts as evidence only when its lexical relevance is at least ``min_relevance`` (0.1). ``embedder`` (any
+    object with ``embed(texts)``) is used by the persona-time prompt's search; predictions stay lexical, so that
+    every reason can be traced to the words that caused it.
 
     A deterministic reference simulator for wiring and tests, not a validated model of a person."""
 
     name = "pygmalion"
 
     def __init__(self, personas: Mapping[str, Any] | Iterable[Any] | str | Path, *, k: int = 5,
-                 min_relevance: float = 0.1, root: str | Path | None = None) -> None:
+                 min_relevance: float = 0.1, root: str | Path | None = None,
+                 embedder: Embedder | None = None) -> None:
         """``personas``: a file, the file format as a dict, or personas by id. ``root``: where a relative file
         path is found (a host passes its project folder; by default, the current directory)."""
         if int(k) < 1:
@@ -93,6 +101,8 @@ class PersonaSimulator:
         self.personas = load_personas(personas)
         self.k = int(k)
         self.min_relevance = float(min_relevance)
+        self.embedder = embedder
+        self._selves: dict[str, Selfhood] = {}
 
     def persona(self, persona_id: str) -> Persona:
         try:
@@ -100,6 +110,18 @@ class PersonaSimulator:
         except KeyError:
             known = ", ".join(sorted(self.personas)) or "none"
             raise KeyError(f"no persona {persona_id!r}; known: {known}") from None
+
+    def selfhood(self, persona_id: str) -> Selfhood:
+        """The persona's Self, with this simulator's embedder; built once per persona."""
+        if persona_id not in self._selves:
+            self._selves[persona_id] = Selfhood(self.persona(persona_id), self.embedder)
+        return self._selves[persona_id]
+
+    # -- the persona-time prompt ------------------------------------------------------------------------------
+    def persona_prompt(self, persona: str, as_of: str, **options: Any) -> dict[str, Any]:
+        """The persona-time prompt of ``persona`` as of ``as_of``; ``options`` are those of
+        ``persona_time_prompt`` (``query``, ``mode``, ``lang``, ``k_epoch`` …)."""
+        return persona_time_prompt(self.persona(persona), as_of, selfhood=self.selfhood(persona), **options)
 
     # -- predict ----------------------------------------------------------------------------------------------
     def predict(self, persona: str, as_of: str, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -170,7 +192,8 @@ class PersonaSimulator:
         seqs = [t["seq"] for t in trace]
         lowest = min(seqs) if seqs else None
         report = {"persona": p.id, "as_of": as_of, "app": app.get("name"), "age": round(p.age(moment), 1),
-                  "stage": p.stage(moment), "big5": p.big5(moment), "steps": len(trace),
+                  "stage": p.stage(moment), "epoch": p.epoch(moment)["number"], "big5": p.big5(moment),
+                  "steps": len(trace),
                   "mean_seq": round(sum(seqs) / len(seqs), 2) if seqs else None,
                   "hardest": [t["step"] for t in trace if t["seq"] == lowest] if seqs else [],
                   "informed_steps": sum(1 for t in trace if t["basis"] != "prior only"),

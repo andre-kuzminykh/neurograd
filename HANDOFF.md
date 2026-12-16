@@ -36,6 +36,11 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
   `docs/ARCHITECTURE.md` describes it; `CHANGELOG.md` (Unreleased) lists every change.
 * `syntropy/`, `pygmalion/` — skeleton frameworks (learning from corrections; synthetic personas). Not in scope
   now. `syntropy/README.md` holds the instruction for a dataset and a fine-tune, which the owner asked for earlier.
+* **Pygmalion, 2026-12-16, at the owner's request** (branch `claude/optimistic-johnson-5na57g`): a persona is
+  Human + Self + Social as of a date, and the persona-time prompt assembles it per moment; Ryzhov's periodization is
+  encoded from the 2012 article (`pygmalion/src/pygmalion/stages.py`); records are kept in the third person.
+  `pygmalion/CHANGELOG.md` (Unreleased) lists it all. The owner will move `pygmalion/` to its own repository and
+  may rename it `pygma`; Ryzhov's motivation test (СПМ, Ryzhov 2010) is not read or encoded yet.
 * `integration/` — tests across the frameworks. `contracts/`, `reports/`.
 * `benchmarks/` — every benchmark driver and its tests. `README.md` says how each runs; `RESULTS.md` is the
   write-up (section 7 is τ²-bench). τ²: `tau2_agent.py` (the driver: Neuronium arm and τ²'s standard arm),

@@ -27,17 +27,20 @@ def test_age_is_exact_and_whole_on_the_birthday(persona) -> None:
     assert leap.age("2021-02-28") == 21.0 and leap.age("2024-02-29") == 24.0
 
 
-def test_stage_comes_from_the_periodization(persona) -> None:
+def test_stage_is_ryzhovs_epoch_unless_the_persona_gives_its_own(persona) -> None:
     assert [persona.stage(d) for d in ("1991-01-01", "2000-01-01", "2005-01-01", "2010-01-01", "2035-01-01")] == [
-        "infancy", "middle childhood", "adolescence", "early adulthood", "middle adulthood"]
+        "childhood", "childhood", "youth", "youth", "adulthood"]
     custom = bare(periodization=[[20, "second"], [0, "first"]])
     assert custom.stage("2009-01-01") == "first" and custom.stage("2011-01-01") == "second"
-    assert GENERIC_STAGES[0] == (0.0, "infancy")
+    assert custom.epoch("2011-01-01")["number"] == "II"  # the epoch stays Ryzhov's whatever the stage names
+    generic = bare(periodization=GENERIC_STAGES)
+    assert generic.stage("1991-01-01") == "infancy" and generic.stage("2035-01-01") == "middle adulthood"
 
 
-def test_the_periodization_says_plainly_that_ryzhov_is_not_encoded() -> None:
+def test_the_periodization_names_its_source() -> None:
     doc = pygmalion.persona.__doc__ or ""
-    assert "Ryzhov" in doc and "not encoded yet" in doc
+    assert "Ryzhov" in doc and "not encoded yet" not in doc
+    assert "2012" in pygmalion.RYZHOV_2012 and "с. 5–24" in pygmalion.RYZHOV_2012
 
 
 def test_a_moment_before_birth_is_refused(persona) -> None:
@@ -144,13 +147,21 @@ def test_personas_round_trip_through_their_file(tmp_path, persona) -> None:
     path = tmp_path / "personas.json"
     save_personas({persona.id: persona}, path)
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert data["format"] == "pygmalion.personas/0" and data["personas"][0]["id"] == "persona_ops"
+    assert data["format"] == "pygmalion.personas/1" and data["personas"][0]["id"] == "persona_ops"
     again = load_personas(path)["persona_ops"]
     assert again.to_dict() == persona.to_dict()
     assert again.recall("2026-12-01", "email digest") == persona.recall("2026-12-01", "email digest")
     assert set(load_personas({"x": {"born": "2001-01-01"}})) == {"x"}
     with pytest.raises(ValueError, match="format"):
         load_personas({"format": "pygmalion.personas/9", "personas": []})
+
+
+def test_a_file_of_the_first_release_keeps_its_generic_stages(ops_lead) -> None:
+    old = load_personas({"format": "pygmalion.personas/0", "personas": [ops_lead]})["persona_ops"]
+    assert old.stage("2005-01-01") == "adolescence" and old.periodization == GENERIC_STAGES
+    assert old.to_dict()["periodization"][0] == [0.0, "infancy"]  # written out, so the meaning survives /1
+    new = load_personas({"format": "pygmalion.personas/1", "personas": [ops_lead]})["persona_ops"]
+    assert new.stage("2005-01-01") == "youth" and "periodization" not in new.to_dict()
 
 
 @pytest.mark.parametrize("change, message", [
@@ -174,4 +185,4 @@ def test_a_malformed_persona_is_refused(ops_lead) -> None:
     with pytest.raises(ValueError, match="repeat"):
         Persona.from_dict({**ops_lead, "events": ops_lead["events"][:2] * 2})
     with pytest.raises(ValueError, match="unknown field"):
-        Persona.from_dict({**ops_lead, "name": "someone"})
+        Persona.from_dict({**ops_lead, "nickname": "someone"})

@@ -6,10 +6,41 @@ heuristics, and every such change is listed here.
 
 ## Unreleased
 
+A persona is now Human + Self + Social as of a date, and the persona-time prompt assembles it for one moment.
+
 ### Added
 
+* **Ryzhov's systemic periodization** (`pygmalion.stages`), from the source (B. N. Ryzhov, *Системная психология
+  и социология*, 2012, No. 5 (I), pp. 5–24, Table 2): eight epochs in four eras, each with its leading motivation
+  and closing crisis; `Persona.epoch(as_of)`; a persona's own epoch starts (`epochs`). Only the leading motivations
+  are encoded: not the motivation test, not the curves.
+* **Self** (`pygmalion.selfhood.Selfhood`): `search` (recall with a pluggable embedder) and `by_epoch` (the life so
+  far, epoch by epoch). `recall(..., epochs=[...])` narrows memories to epochs; every memory carries the epoch it
+  began in. `motivation_boost`, a hypothesis that is off by default, lifts memories that touch the leading
+  motivation of the current epoch.
+* **Records in the third person**, with who knows them: an event's `source`, `quote` (the persona's own words,
+  verbatim), `motivations` and `people`.
+* **Human** (`pygmalion.human.Layer`): dated layers of appearance, voice and style, with references to files that
+  Pygmalion never opens; `Persona.look(as_of)`.
+* **Social** (`pygmalion.social.Relation`): relations over time and the interactions with them;
+  `Persona.circle(as_of)`.
+* **Real people**: `synthetic: false` requires the person's `consent` (`by`, `at`, `scope`).
+* **The persona-time prompt** (`pygmalion.prompt.persona_time_prompt`, `PersonaSimulator.persona_prompt`): core,
+  Human, Self and Social as of a date, in English or Russian, for `observe` or `embody`, within a character
+  budget, with its SHA-256 and every record it used.
+* `name` for a persona; `PersonaSimulator(..., embedder=...)`; the simulator's report gives the epoch.
 * **`PersonaSimulator(..., root=...)`**: where a relative personas path is found. Neuronium passes its project
   folder, so `"options": {"personas": "personas.json"}` works wherever the process was started.
+
+### Changed
+
+* **`stage` gives Ryzhov's epoch by default** (`"young adulthood"` at 36, was `"early adulthood"`). Pass
+  `periodization=GENERIC_STAGES` for the old names.
+* **The personas file is `pygmalion.personas/1`.** `/0` files are still read, and a `/0` persona without a
+  periodization keeps the generic stages.
+* **A record in the first person is refused** ("I", "my", "we", "я", "мне", "наш" …): rewrite it in the third
+  person, or put the persona's words in `quote`. So is a record that begins before birth, and a persona with a
+  `consent` that says it is synthetic.
 
 ## 0.1.0 — 2026-12-09
 
