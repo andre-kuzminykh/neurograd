@@ -122,9 +122,63 @@ def traveller() -> Persona:
         {"id": "alerts", "at": "2020-01-01", "kind": "app", "text": "Turned off every push alert", "salience": 0.6}]})
 
 
-def test_without_an_embedder_the_self_finds_by_words_as_recall_does(traveller) -> None:
+def test_without_an_embedder_the_self_finds_by_words(traveller) -> None:
     assert Selfhood(traveller).search("2021-01-01", "holiday plans") == []
-    assert Selfhood(traveller).search("2021-01-01", "vacation", k=3) == traveller.recall("2021-01-01", "vacation", 3)
+    assert [m["event"] for m in Selfhood(traveller).search("2021-01-01", "vacation", k=3)] == ["sea"]
+
+
+def _life(*records) -> Persona:
+    return Persona.from_dict({"id": "p_mia", "born": "1985-01-01", "events": [
+        {"id": i, "at": at, "kind": "life", "text": text, "salience": sal} for i, at, text, sal in records]})
+
+
+def test_a_question_finds_what_answers_it_however_long_ago() -> None:
+    """Regression: a question about something long ago lost its answer to newer memories that matched it less,
+    because recency multiplied relevance; on LoCoMo the search ranked the evidence below the host's search alone."""
+    p = _life(("dog", "2006-05-01", "Mia adopted a dog named Biscuit from the shelter", 0.5),
+              *((f"walk{i}", f"2026-0{i}-10", "Mia walked a neighbour's dog past the shelter", 0.9)
+                for i in range(1, 8)))
+    asked = Selfhood(p).search("2026-12-01", "When did Mia adopt the dog Biscuit from the shelter?", k=3)
+    assert [m["event"] for m in asked] == ["dog", "walk7", "walk6"]  # the answer, twenty years on; then the recent
+    assert asked[0]["recency"] < 0.1 < asked[0]["relevance"] * asked[0]["salience"] / 2 <= asked[0]["score"]
+    assert "dog" not in {m["event"] for m in p.recall("2026-12-01", "", k=3)}  # unasked, the recent comes to mind
+
+
+def test_a_rare_word_tells_more_than_one_every_memory_carries() -> None:
+    p = _life(("kyoto", "2020-03-01", "Booked a trip to Kyoto for the spring holidays", 0.5),
+              *((f"anna{i}", f"2021-0{i}-01", "Anna called", 0.5) for i in range(1, 7)))
+    question = "Anna's Kyoto plans"
+    assert p.recall("2021-12-01", question, k=1)[0]["event"].startswith("anna")  # words counted alike: the short one
+    assert Selfhood(p).search("2021-12-01", question, k=1)[0]["event"] == "kyoto"  # weighed: the rare word wins
+
+
+def test_how_rare_a_word_is_is_counted_only_among_what_was_known_then() -> None:
+    p = _life(("kyoto", "2020-03-01", "Booked a trip to Kyoto for the spring holidays", 0.5),
+              ("anna", "2020-04-01", "Anna called", 0.5),
+              *((f"later{i}", f"2023-0{i}-01", "Anna's cousin moved to Kyoto", 0.5) for i in range(1, 7)))
+    then = Persona.from_dict({**p.to_dict(), "events": [e.to_dict() for e in p.events if e.at < "2021"]})
+    question = "Anna's Kyoto plans"
+    assert Selfhood(p).search("2021-12-01", question, k=5) == Selfhood(then).search("2021-12-01", question, k=5)
+    assert Selfhood(p).lexicon("2021-12-01").n == 2 and Selfhood(p).lexicon().n == 8
+
+
+def test_a_hosts_hit_counts_by_its_rank_and_old_ones_keep_half_their_weight() -> None:
+    p = _life(("old", "2010-01-01", "Signed the lease on the flat by the river", 0.5),
+              ("new", "2026-01-01", "Repainted the flat", 0.5),
+              ("other", "2026-02-01", "Bought a kettle", 0.5))
+
+    class Host:
+        def __init__(self, ids):
+            self.ids = ids
+
+        def search(self, query, *, owner, k, groups=None, before=None):
+            return [{"id": i} for i in self.ids]
+
+    two = Selfhood(p, retriever=Host(["old", "new"])).search("2026-12-01", "where do they live", k=3)
+    assert [m["event"] for m in two] == ["old", "new"]  # the first of two hits, sixteen years old, stays first
+    assert [m["relevance"] for m in two] == [1.0, 0.5]  # no word in common: the rank alone
+    three = Selfhood(p, retriever=Host(["old", "new", "other"])).search("2026-12-01", "where do they live", k=3)
+    assert [m["event"] for m in three] == ["new", "old", "other"]  # a close second, and recent, goes ahead
 
 
 def test_an_embedder_finds_a_memory_with_no_word_in_common_and_embeds_each_text_once(traveller) -> None:
@@ -149,3 +203,12 @@ def test_a_broken_embedder_is_caught(traveller) -> None:
         Selfhood(traveller, Short()).search("2021-01-01", "holiday")
     with pytest.raises(ValueError, match="min_similarity"):
         Selfhood(traveller, Concepts(), min_similarity=2)
+
+
+def test_asked_about_a_state_the_present_one_comes_first() -> None:
+    p = _life(("j1", "2004-03-01", "Mia started work as a hydrologist at the river authority", 0.7),
+              ("j2", "2013-03-01", "Mia started work at the dam", 0.7),
+              ("j3", "2024-03-01", "Mia started work at the lake institute", 0.7))
+    found = Selfhood(p).search("2026-12-01", "Where has Mia started work?", k=3)
+    assert [m["event"] for m in found] == ["j3", "j2", "j1"]  # matched alike: the present first
+    assert found[0]["relevance"] < found[1]["relevance"]  # though the shorter record matches a little better

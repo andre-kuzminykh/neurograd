@@ -149,6 +149,11 @@ def test_a_highlight_survives_a_summary_that_leaves_it_out() -> None:
     store = Summaries()
     consolidate(p, store, "2021-01-01", summarizer=ModelSummarizer(lambda _: "A summer of new habits.", name="m"))
     text = persona_time_prompt(p, "2021-02-01", summaries=store)["text"]
+    assert "## Defining moments\n- 2020-08-08 · family: Married at the lake house" in text
+    assert "  - 2020-08-08 · family: Married at the lake house" not in text  # not again under the year
+    # beyond the defining moments a highlight is shown under its period's summary, as before
+    text = persona_time_prompt(p, "2021-02-01", summaries=store, k_defining=0)["text"]
+    assert "## Defining moments" not in text
     assert "- 2020: A summer of new habits.\n  - 2020-08-08 · family: Married at the lake house" in text
 
 
@@ -345,3 +350,110 @@ def test_the_pyramid_of_a_persona_names_the_summary_in_force_for_each_period() -
     month = next(r for r in rows if r["label"] == "2026-09")
     assert month["summary"]["text"] == "1 record(s). Peak: Was promoted to head of operations (2026-09-01)."
     assert month["summary"]["written"] == "2026-10-01"
+
+
+# == what stays current, and what a life is told by ====================================================================
+
+def _moves() -> Persona:
+    """A synthetic life with changes of state written as facts, and talk in between."""
+    events = [Event(id="lisbon", kind="move", text="Moved to Lisbon for a job at a water utility", at="2010-03-01",
+                    facts=[{"topic": "city", "value": "Lisbon"}, {"topic": "work", "value": "analyst"}]),
+              Event(id="car", kind="buy", text="Bought a small car", at="2011-06-01",
+                    facts=[{"topic": "car", "value": "a small hatchback"}]),
+              Event(id="oslo", kind="move", text="Moved to Oslo", at="2016-03-01",
+                    facts=[{"topic": "City", "value": "Oslo"}]),
+              Event(id="sold", kind="sell", text="Sold the car before the move", at="2016-02-01",
+                    facts=[{"topic": "car", "value": None}])]
+    events += [Event(id=f"t{i}", kind="chat", text=f"Talked about the weather ({i})", at=f"20{17 + i // 12}-"
+                     f"{1 + i % 12:02d}-10") for i in range(60)]
+    return Persona(id="p", born="1985-05-05", events=events)
+
+
+def test_a_fact_holds_until_another_on_its_topic_replaces_it() -> None:
+    p = _moves()
+    assert {k: v["value"] for k, v in p.facts("2012-01-01").items()} == {
+        "city": "Lisbon", "work": "analyst", "car": "a small hatchback"}
+    later = p.facts("2022-01-01")
+    assert {k: v["value"] for k, v in later.items()} == {"work": "analyst", "city": "Oslo"}  # the car is gone
+    assert later["city"] == {"topic": "City", "value": "Oslo", "since": "2016-03-01", "event": "oslo"}
+    text = persona_time_prompt(p, "2022-01-01")["text"]
+    assert "## Current facts\n- work: analyst (since 2010-03-01)\n- City: Oslo (since 2016-03-01)" in text
+    assert "Lisbon (since" not in text and "hatchback" not in text
+    ru = persona_time_prompt(p, "2022-01-01", lang="ru")["text"]
+    assert "## Как обстоят дела\n- work: analyst (с 2010-03-01)" in ru
+    assert Persona.from_dict(p.to_dict()).facts("2022-01-01") == later  # kept in the file
+    # a fact can be searched for by its topic and value
+    found = persona_time_prompt(p, "2022-01-01", query="which city")["text"].split("## Bearing on:")[1]
+    assert "Moved to Oslo" in found
+
+
+def test_a_fact_is_a_topic_and_a_value() -> None:
+    for facts, match in (([{"topic": "city"}], "a fact is"), ([{"topic": " ", "value": "x"}], "a fact is"),
+                         ([{"topic": "city", "value": " "}], "a fact is"),
+                         ([{"topic": "city", "value": "a", "since": "x"}], "a fact is"),
+                         ([{"topic": "city", "value": "a"}, {"topic": "City", "value": "b"}], "repeats")):
+        with pytest.raises(ValueError, match=match):
+            Event(id="x", kind="move", text="Moved", at="2020-01-01", facts=facts)
+
+
+def test_an_interaction_keeps_what_each_side_said_of_itself() -> None:
+    m = _memory()
+    m.interact("asst", "u_17", at="2026-12-10T10:00", kind="chat", text_a="Heard that u_17 moved to Porto",
+               text_b="Told the assistant about the move to Porto", facts_b=[{"topic": "city", "value": "Porto"}],
+               preferences_b=[{"topic": "reminders", "value": "in the evening"}])
+    assert m.persona("u_17").facts("2026-12-11")["city"]["value"] == "Porto"
+    assert m.persona("u_17").preferences("2026-12-11")["reminders"]["value"] == "in the evening"
+    assert m.persona("asst").facts("2026-12-11") == {}  # the user's facts are not the assistant's own
+    ctx = m.context("asst", "u_17", "2027-12-16T12:00")
+    assert "- city: Porto (since 2026-12-10" in ctx["listener_prompt"]["text"]
+    assert "## Current facts" not in ctx["speaker_prompt"]["text"]
+
+
+def test_the_defining_moments_are_the_most_salient_of_a_long_life() -> None:
+    events = [Event(id=f"h{i}", kind="life", text=f"Turning point number {i}", at=f"{2000 + i}-06-01",
+                    salience=0.8 + 0.01 * (i % 3)) for i in range(14)]
+    events += [Event(id=f"d{i}", kind="chat", text=f"An ordinary day ({i})", at=f"{2000 + i // 3}-0{1 + i % 3}-02",
+                     salience=0.3) for i in range(40)]
+    events.append(Event(id="today", kind="life", text="Something big this morning", at="2030-01-01T08:00",
+                        salience=1.0))
+    p = Persona(id="p", born="1980-01-01", events=events)
+    out = persona_time_prompt(p, "2030-01-01T12:00", max_chars=20000)
+    section = out["text"].split("## Defining moments\n")[1].split("\n## ")[0].splitlines()
+    # ten of the fourteen: the four of 0.82, the five of 0.81, and of those of 0.80 the latest; shown oldest
+    # first; today's record is in today's section, not here
+    chosen = [i for i in range(14) if i % 3 == 2] + [i for i in range(14) if i % 3 == 1] + [12]
+    assert [line.split(" · ")[0] for line in section] == [f"- {2000 + i}-06-01" for i in sorted(chosen)]
+    assert "Something big this morning" not in "\n".join(section) and "Something big this morning" in out["text"]
+    # under a tight budget they go before the answers to a question
+    tight = persona_time_prompt(p, "2030-01-01T12:00", query="turning point number 13", max_chars=1200)
+    assert "Turning point number 13" in tight["text"].split("## Bearing on:")[1]
+    with pytest.raises(ValueError, match="must not be negative"):
+        persona_time_prompt(p, "2030-01-01", k_defining=-1)
+
+
+def test_a_context_keeps_to_its_budget_and_passes_on_what_a_part_leaves() -> None:
+    """Regression: a context ran over its budget when its parts filled their shares (2,503 characters of 2,500): the
+    title, the blank lines between the parts and the headings put a level down were not counted."""
+    busy = _memory()  # an assistant whose own records, and its records with the user, fill every share
+    for i in range(120):
+        day = f"2026-{3 + i // 30:02d}-{1 + i % 28:02d}"
+        busy.record("asst", {"kind": "release", "text": f"Shipped improvement {i} to the routing of requests",
+                             "at": f"{day}T0{i % 9}:00", "salience": 0.85})
+        busy.interact("asst", "u_17", at=f"{day}T1{i % 9}:30", kind="chat", text_a=f"Helped u_17 with part {i} of "
+                      f"the audit", text_b=f"Did part {i} of the audit", salience=0.85)
+    busy.consolidate("2026-12-01")
+    for budget in (2500, 4000, 6000, 9000, 14000):
+        for query in ("", "audit"):
+            ctx = busy.context("asst", "u_17", "2026-12-16T12:00", query=query, max_chars=budget)
+            assert ctx["chars"] <= budget and not ctx["over_budget"], (budget, query, ctx["chars"])
+    # an assistant with a short prompt of its own: the user's gets what it leaves, beyond its own 35%
+    m = _memory()
+    for i in range(120):
+        m.interact("asst", "u_17", at=f"2026-{3 + i // 30:02d}-{1 + i % 28:02d}T1{i % 9}:00", kind="chat",
+                   text_a=f"Helped u_17 with step {i} of the warehouse migration plan",
+                   text_b=f"Worked through step {i} of the warehouse migration plan with the assistant",
+                   salience=0.8 if i % 15 == 0 else 0.3)
+    m.consolidate("2026-12-01")
+    ctx = m.context("asst", "u_17", "2026-12-16T12:00", max_chars=9000)
+    assert ctx["chars"] <= 9000
+    assert ctx["speaker_prompt"]["chars"] < 0.4 * 9000 and ctx["listener_prompt"]["chars"] > 0.35 * 9000

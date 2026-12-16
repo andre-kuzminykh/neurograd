@@ -49,17 +49,32 @@ of periods that are summarized when they close and looked back on later.
   two sides of one interaction.
 * **Scopes**: `Persona.view(scope)` and `scope_key`; `all`, `self`, `with:<id>`, `self+<id>`.
 * **`Memory`** (`pygmalion.memory`): an assistant, its users, their relationships and the summaries of their
-  lives. `meet`, `change`, `record`, `interact` (both sides, one id), `relationship`, `pyramid`, `context` (the
-  assistant's prompt, the user's, and their relationship, with nothing from another user), `consolidate` and
+  lives. `meet`, `change`, `record`, `interact` (both sides, one id; what each side said of itself then as
+  `facts_a`/`facts_b` and `preferences_a`/`preferences_b`), `relationship`, `pyramid`, `context` (the assistant's
+  prompt, the user's, and their relationship, with nothing from another user; each part gets up to its share of the
+  budget and passes on what it leaves, and the whole keeps to the budget, headings included), `consolidate` and
   `reflect` per scope, `forget` and `forget_events` (with everything about them held elsewhere), and the
   `pygmalion.memory/1` file.
+* **Current facts**: an event's `facts` (`[{"topic": "city", "value": "Kazan"}]`; `None` when it no longer holds)
+  and `Persona.facts(as_of)`, the latest per topic. The persona-time prompt shows them as `## Current facts`, so a
+  move or a new job stays in every prompt, not only when asked about (in the thirty-year bench the present city and
+  work were in a context without a question at year 10 only; now at years 1, 10 and 30).
+* **Defining moments**: `defining_moments(persona, as_of, k=10)`, the most salient records of the life (salience
+  0.8 and up), shown above the pyramid as `## Defining moments` (`k_defining`, 10) and no longer repeated under
+  their summaries (Singer et al., 2013). In the thirty-year bench all eight highlights are in the context at year 30
+  without a question (4 of 8 before).
+* **A chat that remembers** (`examples/chat.py`): an assistant on any OpenAI-compatible server (a local one is
+  enough), answering from `Store.context` and writing each exchange down through the same model, in the third
+  person, with the facts and preferences the user stated; what it writes wrongly is recorded plainly instead.
 * [LITERATURE.md](LITERATURE.md): the research behind the memory, each work with its place here.
 * **`Store`** (`pygmalion.store`): what a `Memory` holds, in one SQLite file (the standard library's), read one
   scope at a time — a context for one user reads nothing of any other user's. The same methods and the same texts
   as `Memory` (both read through `Reading`); consolidation of the periods that have fallen due since the last
   time; forgetting by index, which reads only the rows about what goes; `vacuum`, `from_memory`, `to_memory`,
   `to_dict`, `load`, `reindex`. Its own file format, `pygmalion.store/1`. A differential test runs the same random
-  operations on both and compares every answer, error and state.
+  operations on both and compares every answer, error and state. A record's row never changes once written, so a
+  record read is parsed once and kept (100,000 at most): a context after thirty years of near-daily talk takes
+  0.07 s (0.18 s before).
 * **Search through the host** (`pygmalion.retrieval`): a record as a `neurograd.retrieval/1` passage (`passage`,
   `passages`) in a host's Retriever, bound to a namespace by `Index`. `Store(retriever=...)` keeps the passages in
   step with the records; `Selfhood(..., retriever=, groups=)` takes the host's ranking into its own, keeps only the
@@ -78,6 +93,16 @@ of periods that are summarized when they close and looked back on later.
 
 ### Changed
 
+* **Asked something, recency counts half.** `recall` and `Selfhood.search` rank by `relevance × salience ×
+  (½ + ½ × recency)` when there is a question, and by `relevance × recency × salience` as before when there is
+  none. With recency in full, a newer and weaker match pushed the evidence a question asked for out of the top
+  five: on LoCoMo the search with Neuronium's ranking fell to 0.413 at 5, below Neuronium's alone (0.525); it is
+  0.496 now, and 0.473 on the five conversations the weight was not chosen on (0.390 before). With relevance alone
+  first, an old job came before the present one in the thirty-year bench.
+* **`Selfhood.search` weighs a word by how rare it is** among the persona's records known as of the date (BM25's
+  inverse document frequency), so a name every record carries tells little. `Persona.recall` still counts words
+  alike: the simulator's `min_relevance` is set on that scale. On LoCoMo, Pygmalion's own search finds 0.474 of
+  the evidence in the top five (0.385 before), and the persona-time prompt of 8,000 characters 0.562 (0.448).
 * **The persona-time prompt shows the life as a pyramid** of summaries, from the whole life down to yesterday, and
   today's records as they are; `history="epochs"` gives the life epoch by epoch as before. It takes `summaries=`
   (the summaries in force as of the date) and `scope=`, and lists the summaries it used. An assistant's prompt says

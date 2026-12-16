@@ -163,13 +163,17 @@ def test_a_store_and_a_memory_agree_on_random_operations() -> None:
                     both("meet", "asst", uid, at=now.isoformat(), role_a="user", role_b="assistant")
             elif op < 0.5:
                 at = now if rng.random() < 0.85 else now - timedelta(days=rng.randint(1, 300))
+                said = ({"facts_b": [{"topic": rng.choice(["city", "work"]),
+                                      "value": rng.choice([*words[:3], None])}]} if rng.random() < 0.2 else {})
                 both("interact", "asst", rng.choice(people), at=at.isoformat(), kind="chat",
                      interaction=None if rng.random() < 0.9 else "i1", salience=round(rng.random(), 2),
-                     text_a=f"Talked about {rng.choice(words)}", text_b=f"Asked about {rng.choice(words)}")
+                     text_a=f"Talked about {rng.choice(words)}", text_b=f"Asked about {rng.choice(words)}", **said)
             elif op < 0.62:
                 who = rng.choice(people + ["asst"])
                 at = now if rng.random() < 0.7 else now - timedelta(days=rng.randint(1, 900))
-                both("record", who, {"kind": "life", "text": f"Private {rng.choice(words)}", "at": at.isoformat()})
+                fact = [{"topic": "city", "value": rng.choice(words[:3])}] if rng.random() < 0.3 else []
+                both("record", who, {"kind": "life", "text": f"Private {rng.choice(words)}", "at": at.isoformat(),
+                                     "salience": rng.choice([0.5, 0.9]), "facts": fact})
             elif op < 0.66 and len(people) >= 2:
                 both("record", "asst", {"kind": "group", "text": "A call with two users", "at": now.isoformat(),
                                         "people": rng.sample(people, 2)})
@@ -482,3 +486,15 @@ def test_a_record_is_checked_when_written_and_not_again_when_read() -> None:
     st.context("asst", "u_17", NOW, query="digest")  # reads every record of the scope back
     with pytest.raises(ValueError, match="third person"):  # and the reading leaves the check on everywhere else
         Event(id="x", kind="day", text="My day", at="2026-01-01")
+
+
+def test_a_record_is_parsed_once_and_a_forgotten_one_never_comes_back() -> None:
+    st = _fill(Store())
+    first, again = st.persona("u_17").events, st.persona("u_17").events
+    assert first and all(a is b for a, b in zip(first, again, strict=True))  # read twice, parsed once
+    gone = first[0].id
+    st.forget_events("u_17", [gone])
+    assert gone not in {e.id for e in st.persona("u_17").events}
+    m = _fill(Memory())
+    m.forget_events("u_17", [gone])
+    _same(m, st)

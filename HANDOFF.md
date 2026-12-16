@@ -57,12 +57,19 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
   `NEURONIUM_TEST_PG_DSN` is set). A scratch load test at a million interactions (figures in `pygmalion/README.md`)
   found that forgetting a user read every summary in the file (1.1 s); it reads by index now (4 ms), with a
   regression test. Measured offline (`benchmarks/RESULTS.md` section 8): LoCoMo evidence recall
-  and a thirty-year compressed-time bench. Their findings are the next work, none of it started: the summaries
-  carry almost none of the details questions need; Pygmalion's recency weighting costs recall against the host's
-  BM25; a change of state written as an ordinary event leaves the context after a year (preferences do not);
-  a context reads every record of its scope. The owner's image of "a Turing test that lasts thirty years" is
-  figurative: the aim is one continuous personality, not passing for a person. LoCoMo's answers and LongMemEval
-  need a model run, which is the owner's, on their machine, after they say yes.
+  and a thirty-year compressed-time bench. The owner merged that as PR #9.
+* **Pygmalion, what the measurements found, fixed (2026-12-16, owner: "fix everything that is bad, test it, then
+  I will")**, branch `claude/optimistic-johnson-5na57g`: current facts (`Event.facts`, `Persona.facts`, a
+  `## Current facts` section; `interact(facts_b=…)`), defining moments (the most salient records of the life,
+  above the pyramid), a context that passes unused budget on and keeps to it, the Self's search weighing words by
+  rarity, recency counting half when a question is asked (chosen on LoCoMo's first five conversations and the
+  thirty-year bench, reported on all ten and on the other five), a `Store` that parses each record once. The owner's
+  kit: `benchmarks/locomo_qa.py` (LoCoMo answers scored as the authors score them, against any OpenAI-compatible
+  server) and `pygmalion/examples/chat.py` (a chat that remembers). Both are tested with made-up models only; the
+  owner runs them on their own GPU (RTX 8000, local open-weight models, no paid API). Still open: the summaries
+  carry almost none of the details questions need; a context reads every record of its scope; LongMemEval is not
+  wired. The owner's image of "a Turing test that lasts thirty years" is figurative: one continuous personality,
+  not passing for a person.
 * `integration/` — tests across the frameworks. `contracts/`, `reports/`.
 * `benchmarks/` — every benchmark driver and its tests. `README.md` says how each runs; `RESULTS.md` is the
   write-up (section 7 is τ²-bench). τ²: `tau2_agent.py` (the driver: Neuronium arm and τ²'s standard arm),

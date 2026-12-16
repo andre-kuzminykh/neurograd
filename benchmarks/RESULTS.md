@@ -20,8 +20,8 @@ items (a hash of the id) and the numbers that judge it are from the other four f
 | Business Bench (desk track, 10 of 187 tasks) and τ²-bench (airline, 10 of 50), a coding agent as the model | the whole agent on business work | 9 of 10 and 10 of 10; the check of an answer saw only the task and the answer, then too little of the steps; plans saw results cut at 600 characters; a scanned page read as empty | ten bugs fixed; the check reads the context and every step |
 | τ²-bench A/B (airline, 10 of 50): Neuronium against τ²'s own agent, both on GPT-4.1 mini | the harness against a bare model loop | 3 of 10 each, the level of τ²'s own GPT-4.1 mini runs re-scored (13 of 40); Neuronium's agent calls cost 1.7 times as much; its check after each turn came after the wrong action it should have stopped | the loop's cache layout fixed (53% → 67% from the cache on one task) |
 | τ²-bench A/B on the 30 tasks no change was read from (airline), GPT-4.1 mini, Neuronium's check before writes on GPT-5 mini | the harness with the check and two changes to the agent | 16 of 30 against 11; ten tasks only Neuronium passed, five only τ²'s; not beyond chance yet (p = 0.30); agent cost 2.1 times, 1.4 times per solved task | the check before writes; the agent looks before it asks; the check of a reply catches unsupported refusals |
-| LoCoMo (10 conversations, 1,535 questions of categories 1–4), offline | Pygmalion's memory with Neuronium's search of its passages | the summaries carry 0.3% of the evidence; Neuronium's BM25 finds 0.600 of it in the top 10, Pygmalion's own search 0.446; Pygmalion's recency weighting costs recall at 5 | — (reported; nothing tuned) |
-| thirty simulated years, one assistant and one user | continuity: identity, updates, highlights, fading | identity and preferences hold; old small talk fades; a move or new job written as an event leaves the context after a year; 4 of 8 highlights unasked at year 30, 8 of 8 asked; a context re-checked every stored record's wording | records read back from a store are not checked again: 0.45 s → 0.18 s at year 30 |
+| LoCoMo (10 conversations, 1,535 questions of categories 1–4), offline | Pygmalion's memory with Neuronium's search of its passages | the summaries carry 0.3% of the evidence; Pygmalion's own search counted every word alike, and recency in full let newer, weaker matches push the evidence out of the top five | words weighed by rarity, recency counting half when asked: Pygmalion's own search 0.385 → 0.474 at 5, with Neuronium's 0.413 → 0.496 (the host alone 0.525); the prompt at 8,000 characters shows 0.562 of the evidence (0.448) |
+| thirty simulated years, one assistant and one user | continuity: identity, updates, highlights, fading | identity and preferences hold; old small talk fades; a move or new job written as an event left the context after a year; 4 of 8 highlights unasked at year 30; a context re-checked every stored record's wording, then parsed every record again | current facts and defining moments: the present city and work, and 8 of 8 highlights, at year 30 without a question; records not checked again (0.45 s → 0.18 s), then parsed once and kept (0.07 s) |
 
 ## 1. Retrieval: MuSiQue, 2WikiMultiHopQA, HotpotQA, and PopQA and NQ as controls
 
@@ -873,30 +873,44 @@ categories 1–4 (1,535 questions), as most papers leave the adversarial fifth o
 | evidence recall, categories 1–4 | @5 | @10 | @25 | @50 |
 |---|---|---|---|---|
 | the most recent turns | 0.002 | 0.010 [0.006, 0.015] | 0.034 | 0.078 |
-| Pygmalion's search (words × recency × salience) | 0.385 | 0.446 [0.422, 0.470] | 0.551 | 0.640 |
+| Pygmalion's search, as first measured (words alike × recency × salience) | 0.385 | 0.446 | 0.551 | 0.640 |
+| Pygmalion's search (rare words weigh more; recency counts half when asked) | 0.474 [0.450, 0.501] | 0.560 [0.538, 0.584] | 0.664 | 0.729 |
 | Neuronium's search of the passages (BM25 among them) | 0.525 [0.501, 0.550] | 0.600 [0.577, 0.625] | 0.696 | 0.753 |
-| Pygmalion's search with Neuronium's ranking | 0.413 [0.389, 0.438] | 0.562 [0.538, 0.588] | 0.685 | 0.751 |
+| Pygmalion's search with Neuronium's ranking, as first measured | 0.413 | 0.562 | 0.685 | 0.751 |
+| Pygmalion's search with Neuronium's ranking | 0.496 [0.472, 0.521] | 0.592 [0.567, 0.616] | 0.690 | 0.751 |
 
 | evidence in the persona-time prompt, categories 1–4 | 4,000 characters | 8,000 | 16,000 |
 |---|---|---|---|
 | the pyramid of summaries alone | 0.003 | 0.003 | 0.003 |
-| with the question searched by Pygmalion | 0.362 | 0.448 [0.424, 0.473] | 0.527 |
-| with the question searched through Neuronium too | 0.491 | 0.600 [0.578, 0.625] | 0.675 [0.654, 0.698] |
+| with the question searched by Pygmalion, as first measured | 0.362 | 0.448 | 0.527 |
+| with the question searched by Pygmalion | 0.441 | 0.562 [0.540, 0.586] | 0.645 [0.625, 0.667] |
+| with the question searched through Neuronium too | 0.492 | 0.601 [0.578, 0.625] | 0.677 [0.656, 0.700] |
 
 Per category, Neuronium's recall@10: single-hop 0.686 (841 questions), temporal 0.700 (320), multi-hop 0.320
-(282), open-domain 0.323 (92), adversarial 0.722 (446).
+(282), open-domain 0.323 (92), adversarial 0.722 (446); Pygmalion's with Neuronium's, 0.681, 0.690, 0.306,
+0.309 and 0.711.
+
+The weight of recency when a question is asked (half) was chosen on the first five conversations and the
+thirty-year bench below, so the table above includes what it was chosen on. On the other five alone
+(`--start 5`, [results/locomo-offline-held-out.json](results/locomo-offline-held-out.json), 775 questions):
+Pygmalion's own search 0.463 at 5 and 0.550 at 10, with Neuronium's 0.473 and 0.579, Neuronium's alone 0.514 and
+0.584; the old ranking, recomputed on the same five, gave 0.369 and 0.429 on its own and 0.390 and 0.539 with
+Neuronium's.
 
 What it shows:
 
 * **The summaries do not carry the details.** The reference summarizer names a period's peak, its most intense
   moment and its end; the turns that answer LoCoMo's questions are almost never among them (0.3%). A question has to
   be searched for; the pyramid gives the shape of a life, not its facts.
-* **The host's BM25 finds a third more evidence than Pygmalion's own search** (0.600 against 0.446 at 10), and
-  through the host the prompt shows as much evidence as the host's top 10 holds.
-* **Pygmalion's recency weighting costs recall here.** Taken with the host's ranking it falls below the host alone
-  at 5 (0.413 against 0.525) and catches up at 25–50: LoCoMo asks about the whole history, and recency, which models
-  how a person forgets, ranks the old evidence lower. The half-life is a persona's setting
-  (`memory_half_life_days`); nothing was tuned here.
+* **Pygmalion's own search counted every word alike.** A word that every record carries — a speaker's name,
+  "said" — counted as much as a rare one. Weighed by how rare it is among the records known as of the date (BM25's
+  inverse document frequency), its own search finds 0.560 of the evidence in the top 10 (0.446 before); the host's
+  BM25 still finds more (0.600).
+* **Recency in full cost recall when a question is asked.** Taken with the host's ranking, the search fell below
+  the host alone at 5 (0.413 against 0.525): a newer, weaker match pushed the evidence out. Ranking by relevance
+  alone first fixed that and broke something else: in the thirty-year bench a question about the user's work then
+  put an old job first. With recency counting half when a question is asked (`relevance × salience × (½ + ½ ×
+  recency)`), both hold: 0.496 at 5 here, and the present job first there. Unasked, recency still counts in full.
 * **Not comparable with published LoCoMo scores**, which are answer accuracy (F1, or a model judge) with a model
   answering from what the memory gave it. This measures only what an answering model would be shown.
 
@@ -912,22 +926,30 @@ seven statements of preference over three topics. The store is consolidated up t
 |---|---|---|---|
 | the assistant's name and character in the context | yes | yes | yes |
 | stated preferences: latest shown / stale shown | 3 of 3 / 0 | 3 of 3 / 0 | 3 of 3 / 0 |
-| present city and work, without a question | no | yes | no |
+| present city and work, without a question | yes | yes | yes |
 | present city and work, first when asked | yes | yes | yes |
-| highlights in the context without a question | 1 of 1 | 4 of 4 | 4 of 8 |
+| highlights in the context without a question | 1 of 1 | 4 of 4 | 8 of 8 |
 | highlights found when asked | 1 of 1 | 4 of 4 | 8 of 8 |
-| small-talk details older than a year still shown | — | 5 of 1,957 | 4 of 6,315 |
+| small-talk details older than a year still shown | — | 13 of 1,957 | 10 of 6,315 |
 | the last week's details shown | 4 of 5 | 3 of 4 | 4 of 4 |
-| context: characters, time to build | 4,937, 9 ms | 6,191, 54 ms | 6,157, 181 ms |
+| context: characters, time to build | 5,138, 8 ms | 8,923, 33 ms | 8,961, 70 ms |
 | summaries written up to the probe | 1,212 | 10,516 | 23,193 |
 
-Writing the thirty years took 2.3 s; the file is 31 MB with 34,921 summaries. What it shows: identity and stated
-preferences hold, and old small talk fades while the last week stays; but a change of state recorded as an ordinary
-event (a move, a new job) falls out of the context without a question after about a year, and half of the
-highlights are not in it after thirty years — every one is found when asked. A context costs more as the
-relationship grows: it reads every record of its scope (13,000 at year 30). The first version of this bench found
-that a context spent three quarters of its time re-checking the wording of records already checked when written
-(0.45 s at year 30); records read back from a store are no longer checked again.
+Writing the thirty years took 2.7 s; the file is 31 MB with 34,921 summaries. Each move and new job is written with
+the fact it states (`facts_b`), as an assistant's intake would. What it shows: identity, stated preferences and the
+present city and work hold at every probe, all eight highlights are in the context after thirty years without a
+question, old small talk fades while the last week stays, and the context fills its budget without going over.
+
+What changed on the way. The first version of this bench found that a move or a new job written as an ordinary
+record fell out of the context without a question after about a year, and that half of the highlights were not in
+it after thirty years; current facts (`## Current facts`) and defining moments (`## Defining moments`, the most
+salient records of the life) fixed both. It found that a context spent three quarters of its time re-checking the
+wording of records already checked when written (0.45 s at year 30, then 0.18 s without the check), and then most
+of the rest parsing the same records again on every read; a `Store` now parses a record once and keeps it
+(0.07 s). And it found that a context could run a few characters over its budget, its parts' headings uncounted;
+the parts now pass on what they leave and the whole keeps to the budget. `python -m benchmarks.continuity
+--no-facts` runs the bench with every change of state written as an ordinary record only. A context still reads every record of its scope (13,000 at year 30), so it costs more as the relationship
+grows.
 
 ## 9. What the benchmarks found
 
@@ -956,7 +978,8 @@ Links by name (section 1) came from it. What the business pilots found is in sec
 | τ²-bench beyond the pilot | all 50 airline tasks, retail and telecom, numbers comparable with published ones | an API model as the agent; the leaderboard's customer, GPT-5.2 (an OpenAI key); four runs of each task (`--trials 4`); for telecom, a driver that gives the customer its own tools (airline and retail run) |
 | Business Bench beyond the pilot | the other 177 desk tasks, at the benchmark's own time limits | an API model, and a container for answer isolation |
 | WorkArena, TheAgentCompany, CRMArena-Pro | business workflows | an API model, their environments (a ServiceNow instance, a Docker company) |
-| LongMemEval; LoCoMo's answers | long-term memory: answer accuracy (LoCoMo's evidence recall runs offline, section 8) | an API model for the answers and one to judge them |
+| LoCoMo's answers | answer accuracy from Pygmalion's prompt, with Neuronium's search, and from the whole conversation, scored as the authors score it | a model behind an OpenAI-compatible API, a local one included: `python -m benchmarks.locomo_qa` is ready and tested with a made-up model |
+| LongMemEval | long-term memory over many sessions: answer accuracy | a model for the answers and one to judge them; not wired yet |
 | StreamBench, LifelongAgentBench | improvement over a stream of tasks: the learning loop | an API model and many runs |
 | the HippoRAG 2 sets with an extraction model | GraphRAG with a model's entities and relations | an API model for extraction (about 28,000 passages) |
 | MuSiQue and HotpotQA with a local embedding model | what links by name add on top of real embeddings | about 80 minutes of CPU per set on this machine, to embed 80,000 nodes |
