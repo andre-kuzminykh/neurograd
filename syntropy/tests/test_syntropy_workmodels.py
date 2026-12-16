@@ -1,12 +1,13 @@
 """The Work Models' loop without a model: metrics → plan → verified synthetic tasks → data → recipe → manifest."""
 from __future__ import annotations
 
+import contextlib
 import http.server
 import json
 import sys
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import pytest
 
@@ -243,8 +244,10 @@ def test_the_openai_compatible_teacher(monkeypatch: pytest.MonkeyPatch) -> None:
         server.shutdown()
 
 
-def test_eval_from_the_command_line_compares_and_keeps_each_verdict(tmp_path: Path) -> None:
-    class Handler(http.server.BaseHTTPRequestHandler):  # "base" always holds; "trained" reads the rule's label
+@contextlib.contextmanager
+def label_server() -> Iterator[str]:
+    """An OpenAI-compatible server: "base" always holds; "trained" answers with the task's first word."""
+    class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self) -> None:  # noqa: N802
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             asked = body["messages"][-1]["content"]
@@ -258,22 +261,51 @@ def test_eval_from_the_command_line_compares_and_keeps_each_verdict(tmp_path: Pa
         def log_message(self, *a: Any) -> None:
             pass
 
-    held = tmp_path / "held.jsonl"
-    held.write_text("".join(json.dumps({"id": f"h{i}", "messages": [
-        {"role": "user", "content": f"{label} case {i}"}, {"role": "assistant", "content": label}]}) + "\n"
-        for i, label in enumerate(["allow"] * 8 + ["hold"] * 2)))
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        url = f"http://127.0.0.1:{server.server_port}/v1"
-        assert main(["eval", "--data", str(held), "--url", url, "--model", "trained", "--base-model", "base",
-                     "-o", str(tmp_path / "e.json")]) == 0
+        yield f"http://127.0.0.1:{server.server_port}/v1"
     finally:
         server.shutdown()
+
+
+def held_out(path: Path, labels: list[str]) -> Path:
+    path.write_text("".join(json.dumps({"id": f"h{i}", "messages": [
+        {"role": "user", "content": f"{label} case {i}"}, {"role": "assistant", "content": label}]}) + "\n"
+        for i, label in enumerate(labels)))
+    return path
+
+
+def test_eval_from_the_command_line_compares_and_keeps_each_verdict(tmp_path: Path) -> None:
+    held = held_out(tmp_path / "held.jsonl", ["allow"] * 8 + ["hold"] * 2)
+    with label_server() as url:
+        assert main(["eval", "--data", str(held), "--url", url, "--model", "trained", "--base-model", "base",
+                     "-o", str(tmp_path / "e.json")]) == 0
     e = json.loads((tmp_path / "e.json").read_text())
     assert (e["wins"], e["losses"], e["verdict"]) == (8, 0, "better") and e["base"]["passed"] == 2
     assert e["examples"][0] == {"i": 0, "id": "h0", "trained": True, "why": "'allow'", "base": False,
                                 "base_why": "'hold', expected 'allow'"}
+
+
+def test_eval_reads_the_labels_beside_a_held_out_file_that_has_only_one(tmp_path: Path) -> None:
+    """Held-out answers that share one label are scored by the set the training data shows, as the trainer
+    scores them; with no set at all nothing is scored, and the verdict says so instead of "no difference"."""
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    held = held_out(alone / "eval.jsonl", ["allow"] * 6)
+    with label_server() as url:
+        assert main(["eval", "--data", str(held), "--url", url, "--model", "trained", "--base-model", "base",
+                     "-o", str(tmp_path / "none.json")]) == 0
+        e = json.loads((tmp_path / "none.json").read_text())
+        assert e["pairs"] == 0 and e["verdict"].startswith("nothing scored")
+        assert main(["eval", "--data", str(held), "--url", url, "--model", "trained", "--base-model", "base",
+                     "--labels", "allow,hold", "-o", str(tmp_path / "given.json")]) == 0
+        held_out(alone / "sft.jsonl", ["allow", "hold", "hold"])  # what `build` writes beside eval.jsonl
+        assert main(["eval", "--data", str(held), "--url", url, "--model", "trained", "--base-model", "base",
+                     "-o", str(tmp_path / "beside.json")]) == 0
+    for name in ("given.json", "beside.json"):
+        e = json.loads((tmp_path / name).read_text())
+        assert (e["pairs"], e["wins"], e["losses"], e["verdict"]) == (6, 6, 0, "better")
 
 
 # == real =============================================================================================================

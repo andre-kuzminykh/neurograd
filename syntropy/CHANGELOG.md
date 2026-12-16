@@ -43,10 +43,12 @@ the trainer is an optional extra.
   tiny random model on a CPU (`tests/test_syntropy_train.py`) and on Qwen3.5-0.8B on a CPU (SFT, GRPO, the merge,
   GGUF Q4_K_M in llama-server: the README's "Tried on a small Qwen"); not on a GPU, not with QLoRA.
 * **`syntropy.evaluate`** — held-out scoring by code (free text unscored), paired comparison with an exact sign
-  test.
+  test; when no pair could be decided the verdict is *nothing scored*, not *no difference*.
 * **`syntropy.artifacts`** — a trained Work Model as a `neurograd.artifact/1` (`lora` or `model`).
 * **The `syntropy` command** — `roles`, `plan`, `synth`, `build` (`--held-out`), `recipe` (`--adapter`,
-  `--rank`, `--serve`: a small reflex as GGUF), `train`, `eval` (each example's verdict, the base's and the trained model's), `manifest`.
+  `--rank`, `--serve`: a small reflex as GGUF), `train`, `eval` (each example's verdict, the base's and the
+  trained model's; a decision's labels read from the held-out file and the `sft.jsonl` beside it, as the trainer
+  reads them, or `--labels`), `manifest`.
 * **`examples/business_families.py`** — three task families on one refund policy: a reflex decision (allow or
   hold), a reflex tool call, a cortex calculation (money rounded half up, as people round it).
 
