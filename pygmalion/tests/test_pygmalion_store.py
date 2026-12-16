@@ -56,6 +56,9 @@ def _same(m: Memory, st: Store, moment: str = NOW) -> None:
     assert _normal(st.to_dict()) == _normal(m.to_dict())
     kept = st._db.execute("SELECT n FROM counts WHERE name='interactions'").fetchone()[0]
     assert kept == st._db.execute("SELECT count(*) FROM interactions").fetchone()[0]  # the count new ids start from
+    links = st._db.execute("SELECT other, persona, event FROM event_links ORDER BY 1, 2, 3").fetchall()
+    assert links == sorted((other, pid, e) for pid, e, grp in st._db.execute("SELECT persona, id, grp FROM events")
+                           for other in grp.split(",") if other)  # one link per id of a record's group, no more
     assert {pid: st.scopes(pid) for pid in st.ids()} == {pid: m.scopes(pid) for pid in m.personas}
     for user in [pid for pid in st.ids() if pid != "asst" and st._linked("asst", pid)]:
         for query in ("", "digest report", "settlement"):
@@ -224,6 +227,53 @@ def test_forgetting_a_user_leaves_no_row_that_names_them(tmp_path) -> None:
     assert [r for r in rows if "u_17" in json.dumps(r) or "digest" in json.dumps(r)] == []
     assert any("settlement" in json.dumps(r) for r in rows)  # the other user's history stays
     db.close()
+
+
+def _users(n: int) -> Store:
+    """An assistant and ``n`` users with the same short history each, consolidated."""
+    st = Store()
+    st.add(Persona(id="asst", name="Aide", kind="assistant", born="2026-01-15"))
+    for i in range(n):
+        uid = f"u_{i}"
+        st.add(Persona(id=uid, born="1990-04-12", synthetic=False, consent={**CONSENT, "by": uid}))
+        st.meet("asst", uid, at="2026-02-01", role_a="user", role_b="assistant")
+        for month in (3, 4, 5):
+            st.interact("asst", uid, at=f"2026-0{month}-1{i % 9}T10:00", kind="chat",
+                        text_a=f"Helped {uid} with the plan", text_b="Asked the assistant about the plan")
+    st.consolidate(NOW)
+    return st
+
+
+def _steps(st: Store, call: Any) -> int:
+    """How much work SQLite does for ``call``, in hundreds of its virtual machine's steps."""
+    n = [0]
+
+    def tick() -> int:
+        n[0] += 1
+        return 0
+
+    st._db.set_progress_handler(tick, 100)
+    try:
+        call()
+    finally:
+        st._db.set_progress_handler(None, 100)
+    return n[0]
+
+
+def test_forgetting_costs_the_same_however_many_other_users_there_are() -> None:
+    """Regression: forgetting a user read every summary and every record link in the file, and forgetting one record
+    read all the assistant's summaries: 1.1 s per user among 50,000. Only rows about that user or record are read
+    now."""
+    small, large = _users(5), _users(60)
+    for st in (small, large):
+        assert st._db.execute("SELECT count(*) FROM summaries").fetchone()[0] > 0
+    one = "SELECT id FROM events WHERE persona='asst' AND grp='u_1' ORDER BY at LIMIT 1"
+    cost = {}
+    for name, st in (("small", small), ("large", large)):
+        record = st._db.execute(one).fetchone()[0]
+        cost[name] = (_steps(st, lambda: st.forget_events("asst", [record])), _steps(st, lambda: st.forget("u_0")))
+    assert cost["large"][0] < 2 * cost["small"][0], cost
+    assert cost["large"][1] < 2 * cost["small"][1], cost
 
 
 def test_forgetting_records_matches_a_memory_and_requeues_their_periods() -> None:

@@ -54,7 +54,9 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
   (`contracts/README.md`), through which Pygmalion's records are searched by the host
   (`pygmalion/src/pygmalion/retrieval.py`); Neuronium's side is `neuronium/src/neuronium/data/passages.py`
   (SQLite, or PostgreSQL with pgvector as the extra `pgvector`; its tests run against PostgreSQL only when
-  `NEURONIUM_TEST_PG_DSN` is set). Measured offline (`benchmarks/RESULTS.md` section 8): LoCoMo evidence recall
+  `NEURONIUM_TEST_PG_DSN` is set). A scratch load test at a million interactions (figures in `pygmalion/README.md`)
+  found that forgetting a user read every summary in the file (1.1 s); it reads by index now (4 ms), with a
+  regression test. Measured offline (`benchmarks/RESULTS.md` section 8): LoCoMo evidence recall
   and a thirty-year compressed-time bench. Their findings are the next work, none of it started: the summaries
   carry almost none of the details questions need; Pygmalion's recency weighting costs recall against the host's
   BM25; a change of state written as an ordinary event leaves the context after a year (preferences do not);

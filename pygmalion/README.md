@@ -414,21 +414,32 @@ with Store("memory.db") as mem:          # or Store.from_memory(memory, "memory.
   `consolidate(until)` writes the periods that have closed by then and have no summary, reading each scope only
   across those periods. A late record, a forgotten one, a first or second user met: the queue follows each.
 * **Forgetting by index.** `forget` and `forget_events` remove what `Memory`'s remove, found through the record's
-  links and the time a summary covers. `vacuum()` rewrites the file without the freed pages.
+  links and the time a summary covers, and read only the rows about what goes: forgetting a user takes the same few
+  milliseconds among 2,000 users or 50,000. `vacuum()` rewrites the file without the freed pages.
 * **Checked against `Memory`.** A differential test runs the same random operations — additions, meetings,
   interactions (late ones, repeated ids), records, changes, consolidations, reflections, forgetting — on both and
   compares every answer, error and state. It found three differences while `Store` was written, each fixed; since
-  then 0 in 770 runs of 100 operations and 40 of 500, the last 150 on the code as it is. A short run is in the
-  suite. `to_memory()`, `to_dict()` (`pygmalion.memory/1`) and `load()` move between the two.
+  then 0 in 770 runs of 100 operations and 40 of 500, and, after forgetting was made to read by index, 0 in 600 of
+  120 operations, the last 300 on the code as it is and checking that each record's links are exactly its group. A
+  short run is in the suite. `to_memory()`, `to_dict()` (`pygmalion.memory/1`) and `load()` move between the two.
 
 Measured on 4 CPUs (`Store` on a local disk, the reference summarizer; one assistant, every user met once):
 
 | | 2,000 users × 20 interactions | 50,000 users × 20 (1,000,000 interactions) |
 |---|---|---|
-| record an interaction (both sides) | p50 0.31 ms, p99 10 ms; 1,945/s | p50 0.43 ms, p99 15 ms; 1,176/s |
-| a context for one user, before consolidation | p50 7 ms | p50 23 ms |
-| consolidate 200 users | 21,360 summaries in 3.6 s | 20,862 summaries in 3.5 s |
-| the file | 49 MB after the interactions | 1.3 GB after the interactions |
+| record an interaction (both sides) | p50 0.32 ms, p99 10 ms; 1,864/s | p50 0.43 ms, p99 15 ms; 1,176/s |
+| a context for one user, before consolidation | p50 6 ms | p50 23 ms |
+| consolidate 200 users | 21,360 summaries in 3.9 s | 20,862 summaries in 3.5 s |
+| consolidate the assistant: every relationship at once | 103,389 summaries in 20 s | 2,582,613 summaries in about 18 min |
+| a context for one user, after consolidation | p50 5 ms | p50 22 ms |
+| forget a user and everything about them | p50 3 ms, max 17 ms | p50 4 ms, max 25 ms |
+| the file | 49 MB after the interactions, 133 MB with every summary | 1.3 GB after the interactions, 3 GB with every summary |
+
+The million was measured before forgetting read by index, except the row on forgetting: it took 1.1 s per user
+then, because it read every summary in the file. The change added an index on the summaries, which makes a
+consolidation about 4% slower (old against new code at 2,000 users, twice each); writes and contexts did not change.
+The assistant's consolidation of the million ran in two parts: the first was stopped at a time limit, and the second
+went on from the queue.
 
 One long relationship costs more: a context reads every record of its scope. After thirty simulated years of
 near-daily talk (13,000 records on the two sides) it takes 0.18 s (`benchmarks/continuity.py`).

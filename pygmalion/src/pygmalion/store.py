@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS summaries (
     written TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (persona, scope, key, written));
 CREATE INDEX IF NOT EXISTS summaries_life ON summaries(persona, scope, level, written);
 CREATE INDEX IF NOT EXISTS summaries_time ON summaries(persona, scope, start);
+CREATE INDEX IF NOT EXISTS summaries_scope ON summaries(scope);
 CREATE TABLE IF NOT EXISTS pending (
     persona TEXT NOT NULL, scope TEXT NOT NULL, day TEXT NOT NULL, due TEXT NOT NULL,
     PRIMARY KEY (persona, scope, day)) WITHOUT ROWID;
@@ -677,12 +678,16 @@ class Store(Reading):
             if not rows:
                 continue
             members = sorted({m for grp, _ in rows for m in grp.split(",") if m and "," not in grp})
-            scopes = ["all", "self", *[f"with:{m}" for m in members]]
+            own = any(grp == "" for grp, _ in rows)  # a record of its own is in every self+<id> scope
+            scopes = ["all", "self", *[f"with:{m}" for m in members], *([] if own else [f"self+{m}" for m in members])]
             first, last = min(at for _, at in rows), max(at for _, at in rows)
             found = db.execute(
-                f"SELECT scope, key, written, data FROM summaries WHERE persona=? AND (scope IN "
-                f"({','.join('?' * len(scopes))}) OR scope LIKE 'self+%') AND start<=? AND written>?",
-                [q, *scopes, last, first]).fetchall()
+                f"SELECT scope, key, written, data FROM summaries WHERE persona=? AND scope IN "
+                f"({','.join('?' * len(scopes))}) AND start<=? AND written>?", [q, *scopes, last, first]).fetchall()
+            if own:  # 'self+' up to 'self,' holds every scope that starts with 'self+', read through the index
+                found += db.execute(
+                    "SELECT scope, key, written, data FROM summaries WHERE persona=? AND scope>='self+' AND "
+                    "scope<'self,' AND start<=? AND written>?", [q, last, first]).fetchall()
             doomed, again = [], {}
             core = self._core_of(q)[1]
             for scope, key, written, data in found:
@@ -715,11 +720,13 @@ class Store(Reading):
         db = self._db
         for chunk in _chunks(sorted(ids)):
             marks = ",".join("?" * len(chunk))
-            interactions = [r[0] for r in db.execute(
-                f"SELECT interaction FROM events WHERE persona=? AND interaction IS NOT NULL AND id IN ({marks})",
-                [persona_id, *chunk])]
+            found = db.execute(f"SELECT id, grp, interaction FROM events WHERE persona=? AND id IN ({marks})",
+                               [persona_id, *chunk]).fetchall()
+            interactions = [i for _, _, i in found if i is not None]
             db.execute(f"DELETE FROM events WHERE persona=? AND id IN ({marks})", [persona_id, *chunk])
-            db.execute(f"DELETE FROM event_links WHERE persona=? AND event IN ({marks})", [persona_id, *chunk])
+            # a record's links are the ids of its group, written with it and never changed: removed by their key
+            db.executemany("DELETE FROM event_links WHERE other=? AND persona=? AND event=?",
+                           [(other, persona_id, e) for e, grp, _ in found for other in grp.split(",") if other])
             for i in interactions:
                 if not db.execute("SELECT 1 FROM events WHERE interaction=?", (i,)).fetchone():
                     if db.execute("DELETE FROM interactions WHERE id=?", (i,)).rowcount:

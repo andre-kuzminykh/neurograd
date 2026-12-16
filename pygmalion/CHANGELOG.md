@@ -57,9 +57,9 @@ of periods that are summarized when they close and looked back on later.
 * **`Store`** (`pygmalion.store`): what a `Memory` holds, in one SQLite file (the standard library's), read one
   scope at a time — a context for one user reads nothing of any other user's. The same methods and the same texts
   as `Memory` (both read through `Reading`); consolidation of the periods that have fallen due since the last
-  time; forgetting by index; `vacuum`, `from_memory`, `to_memory`, `to_dict`, `load`, `reindex`. Its own file
-  format, `pygmalion.store/1`. A differential test runs the same random operations on both and compares every
-  answer, error and state.
+  time; forgetting by index, which reads only the rows about what goes; `vacuum`, `from_memory`, `to_memory`,
+  `to_dict`, `load`, `reindex`. Its own file format, `pygmalion.store/1`. A differential test runs the same random
+  operations on both and compares every answer, error and state.
 * **Search through the host** (`pygmalion.retrieval`): a record as a `neurograd.retrieval/1` passage (`passage`,
   `passages`) in a host's Retriever, bound to a namespace by `Index`. `Store(retriever=...)` keeps the passages in
   step with the records; `Selfhood(..., retriever=, groups=)` takes the host's ranking into its own, keeps only the
