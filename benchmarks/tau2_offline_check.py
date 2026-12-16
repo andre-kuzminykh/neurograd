@@ -11,7 +11,9 @@ It checks what a pilot's numbers rest on: a row for each arm, tokens and prompt-
 side, the driver's prices equal to τ²'s own for the calls τ² prices, a budget that stops before the next task, and,
 with ``--guard``, a call to change τ²'s database that Neuronium's check holds back never reaching it. Then the
 settings of a second-round run (``--checklist --handoff --confirm-writes --verify-after writes --trials 2``), and
-retail, whose reward asks τ²'s judge (scripted here too) and whose judge calls are priced apart.
+retail, whose reward asks τ²'s judge (scripted here too) and whose judge calls are priced apart. Last, a retail run
+as on models you serve yourself: every model on the stand-in, τ²'s calls through LiteLLM's own ``completion``, no
+key, the customer and τ²'s judge on one model (``--judge-config``).
 Its files go to a temporary directory; nothing is written to ``results``.
 """
 from __future__ import annotations
@@ -41,6 +43,8 @@ NO_ACCESS = "gpt-no-access"  # a model the stand-in refuses, as OpenAI refuses o
 JUDGE = "gpt-5.4-mini-2026-03-17"  # τ²'s judge of a conversation's assertions (DEFAULT_LLM_NL_ASSERTIONS)
 USAGE = {"prompt_tokens": 3000, "completion_tokens": 30, "prompt_tokens_details": {"cached_tokens": 2048}}
 PASS = {"pass": True, "score": 0.9, "issues": []}
+SERVED_AGENT, SERVED = "local-agent", "local-7b"  # models "served locally": the agent's; the customer's and the judge's
+MET = {"results": [{"expectedOutcome": "the assertion", "reasoning": "scripted", "metExpectation": True}]}
 
 
 class FakeOpenAI(BaseHTTPRequestHandler):
@@ -53,10 +57,14 @@ class FakeOpenAI(BaseHTTPRequestHandler):
     READERS: list[dict[str, Any]] = []  # each request for a checklist of the rules
     CODERS: list[dict[str, Any]] = []  # each request for the checklist's tests (--rules-code)
     LOOPS: list[dict[str, Any]] = []  # each request of the agent's loop (it offers tools)
+    SERVED: list[tuple[str | None, dict[str, Any]]] = []  # each request to a model "served locally", with its key
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         messages = body.get("messages") or []
+        served = body.get("model") in (SERVED_AGENT, SERVED)
+        if served:
+            FakeOpenAI.SERVED.append((self.headers.get("Authorization"), body))
         if body.get("model") == NO_ACCESS:  # as OpenAI answers a model the key may not use
             out = json.dumps({"error": {"message": f"The model `{NO_ACCESS}` does not exist or you do not have "
                                                    "access to it.", "code": "model_not_found"}}).encode()
@@ -77,15 +85,20 @@ class FakeOpenAI(BaseHTTPRequestHandler):
                 FakeOpenAI.READERS.append(body)
             if "RULES CODER" in system:
                 FakeOpenAI.CODERS.append(body)
+            judge = "expectedOutcomes" in json.dumps(messages)  # τ²'s judge of a conversation's assertions
             message["content"] = json.dumps(HOLD if guard else CHECKLIST if "RULES READER" in system
-                                            else CODE if "RULES CODER" in system else PASS)
+                                            else CODE if "RULES CODER" in system else MET if judge else PASS)
+        elif body.get("model") == SERVED and not body.get("tools"):  # the customer, as scripted_completion's
+            message["content"] = "Hi, please look up my profile. My user id is noah_brown_6181." \
+                if len(messages) <= 3 else "Thank you. ###STOP###"
         elif body.get("tools") and not any(m.get("role") == "tool" for m in messages):
             FakeOpenAI.LOOPS.append(body)
             message = {"role": "assistant", "content": None, "tool_calls": [
                 {"id": "call_first", "type": "function", "function": self.FIRST}]}
         elif body.get("tools"):
             FakeOpenAI.LOOPS.append(body)
-        out = json.dumps({"id": "x", "object": "chat.completion", "model": DATED[AGENT], "usage": USAGE,
+        out = json.dumps({"id": "x", "object": "chat.completion", "model": body["model"] if served else DATED[AGENT],
+                          "usage": USAGE,  # a local server reports the name it serves
                           "choices": [{"index": 0, "finish_reason": "stop", "message": message}]}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -131,7 +144,8 @@ def main() -> int:
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeOpenAI)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    llm_utils.completion = scripted_completion(litellm)
+    real = llm_utils.completion  # LiteLLM's own, for the run on models "served locally"
+    llm_utils.completion = scripted = scripted_completion(litellm)
     failures: list[str] = []
 
     def expect(ok: bool, what: str) -> None:
@@ -380,6 +394,60 @@ def main() -> int:
         expect(len(FakeOpenAI.READERS) == readers and len(FakeOpenAI.CODERS) == coders and v.get("code_blocked") == 1
                and not v.get("error"), "a conversation reads the checklist and the tests written before it, and "
                "they hold the certificate: no reader, no coder, no model's check")
+        # every model served locally, as on the owner's own GPU: Neuronium on the stand-in with no key; the standard
+        # agent, the customer and τ²'s judge through τ²'s own LiteLLM to it, the customer and the judge on one model
+        from tau2.evaluator import evaluator_nl_assertions
+
+        FakeOpenAI.FIRST = RETAIL_LOOKUP
+        FakeOpenAI.SERVED.clear()
+        base = f"http://127.0.0.1:{server.server_port}/v1"
+        served = {"api_base": base, "api_key": "local"}  # any word: a server of your own takes it
+        free = {"input_cost_per_token": 0.0, "cache_read_input_token_cost": 0.0, "output_cost_per_token": 0.0}
+        files = {"local-model": {"model": {"provider": "openai-compatible", "name": SERVED_AGENT, "base_url": base,
+                                           "temperature": 0, "retries": 0}},
+                 "local-agent": {"llm": f"openai/{SERVED_AGENT}", "llm_args": {**served, "temperature": 0}},
+                 "local-user": {"llm": f"openai/{SERVED}", "llm_args": {**served, "temperature": 0.7}},
+                 "local-judge": {"llm": f"openai/{SERVED}", "llm_args": {**served, "temperature": 0,
+                                                                         "response_format": {"type": "json_object"}}},
+                 "local-prices": {SERVED_AGENT: free, SERVED: free}}
+        for name, data in files.items():
+            (out / f"{name}.json").write_text(json.dumps(data))
+        key = os.environ.pop("OPENAI_API_KEY", None)  # none is needed
+        llm_utils.completion = real
+        try:
+            tau2_agent.main(["--arm", "neuronium,standard", "--domain", "retail", "--tasks", "2", "--label", "local",
+                             "--config", str(out / "local-model.json"), "--agent-config", str(out / "local-agent.json"),
+                             "--user-config", str(out / "local-user.json"), "--judge-config",
+                             str(out / "local-judge.json"), "--prices", str(out / "local-prices.json")])
+        finally:
+            llm_utils.completion = scripted
+            if key is not None:
+                os.environ["OPENAI_API_KEY"] = key
+        local = [r for arm in tau2_agent.ARMS for r in tau2_agent.read_rows(out / f"tau2-retail-local-{arm}.jsonl")]
+        report = json.loads((out / "tau2-retail-local.summary.json").read_text())
+        expect(len(local) == 2 and all(r.get("reward") is not None and not r.get("error") and r["tool_calls"] >= 1
+                                       for r in local),
+               f"every model served locally, no key: both arms' conversations ran on retail and were scored "
+               f"({[r.get('error') for r in local]})")
+        expect(all(r.get("judge_calls") == 1 and r.get("user_input_tokens", 0) > 0 for r in local),
+               "local: τ²'s judge on the customer's own model is metered as the judge, the customer as the customer")
+        expect(all(r.get("cost") == 0 and r.get("judge_cost") == 0 for r in local) and report.get("budget") is None,
+               "local: a model you serve costs $0 under the name its server reports, and no budget is needed")
+        expect(report.get("judge") == {"llm": f"openai/{SERVED}", "llm_args": {
+            "api_base": base, "temperature": 0, "response_format": {"type": "json_object"}}},
+               "local: the summary records τ²'s judge, without its key")
+        keys = {(body.get("model"), auth) for auth, body in FakeOpenAI.SERVED}
+        judged = [body for _, body in FakeOpenAI.SERVED if "expectedOutcomes" in json.dumps(body.get("messages"))]
+        customer = [body for _, body in FakeOpenAI.SERVED if body.get("model") == SERVED and body not in judged]
+        expect(keys == {(SERVED_AGENT, None), (SERVED_AGENT, "Bearer local"), (SERVED, "Bearer local")},
+               "local: Neuronium sends its server no key, τ²'s LiteLLM the word it was given "
+               f"({sorted(keys, key=str)})")
+        expect(len(judged) == 2 and all(b.get("response_format") == {"type": "json_object"} for b in judged)
+               and customer and all(b.get("temperature") == 0.7 and "seed" in b for b in customer),
+               "local: the judge is asked for a JSON object; the customer samples at its temperature, seeded by τ²")
+        expect(evaluator_nl_assertions.DEFAULT_LLM_NL_ASSERTIONS == JUDGE
+               and evaluator_nl_assertions.generate is llm_utils.generate,
+               "local: τ²'s own judge is put back after the run")
         try:  # the calls above were scripted: a real one needs LiteLLM to know the judge's provider
             provider = litellm.get_llm_provider(JUDGE)[1]
         except Exception as exc:  # noqa: BLE001 - LiteLLM's own error, reported
