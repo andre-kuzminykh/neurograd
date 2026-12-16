@@ -69,7 +69,8 @@ Pre-registered before any training run (see §9). In the owner's architecture (t
 * **Hardware.** Small bases first (a 0.8B model; then a few billion). On a pre-Ampere GPU (Turing) train in fp16
   (`"bf16": false`), with QLoRA's compute type fp16, and serve GGUF with llama.cpp: no bf16, and no FP8 in vLLM.
   A CPU can run the 0.8B base (the smoke run took 11 to 24 minutes per adapter); it cannot run the full matrix.
-  Rented GPU time is paid: the owner's yes first.
+  The owner's GPU is an RTX 8000 (48 GB, Turing), so everything here is planned for it; rented GPU time is paid
+  and needs the owner's yes first.
 
 ## 3. The typed-operation sandbox (enterprise)
 
@@ -379,7 +380,8 @@ Small enough for one GPU in a day, or a CPU over several days; it tests the chea
 
 ## 11. What is missing before the first run
 
-* The owner's decisions: the judge (§5.3), the GPU (theirs or rented), the branch.
+* The owner's decisions: the judge (§5.3), where the runs go (the owner's GPU attached to a session, or the scripts run
+  by the owner), the branch.
 * The sandbox and its tests (§3, §8): about a week of work for the enterprise part; the Reachy adapter after it.
 * A person to write the reference anchor set (§5.4), independent of whoever writes the generator.
 * For real traces: written permission, a sanitizer, and a retention rule.

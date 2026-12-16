@@ -899,8 +899,7 @@ sandbox, the allocators and the analysis scripts of §7 do not exist yet.
 
 Every entry was checked on its primary page (arXiv abstract or API record, proceedings page, DOI record, or the
 vendor's documentation) on 2026-12-16, except where marked: "S2" = venue from the Semantic Scholar record only;
-"partly" = some fields from a secondary listing; † = taken from the repository's earlier documentation, not
-re-checked in this pass.
+"partly" = some fields from a secondary listing.
 
 1. E. Zelikman, Y. Wu, J. Mu, N. D. Goodman. *STaR: Bootstrapping Reasoning With Reasoning.* NeurIPS 2022. arXiv:2203.14465.
 2. W. Yuan, R. Y. Pang, K. Cho, X. Li, S. Sukhbaatar, J. Xu, J. Weston. *Self-Rewarding Language Models.* ICML 2024, PMLR 235:57905–57923. arXiv:2401.10020.
@@ -988,10 +987,10 @@ re-checked in this pass.
 84. Z. Shao, P. Wang, Q. Zhu, et al. *DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models.* arXiv:2402.03300, 2024.
 85. R. Shao, S. S. Li, R. Xin, et al. *Spurious Rewards: Rethinking Training Signals in RLVR.* arXiv:2506.10947 (preprint).
 86. Pollen Robotics and Hugging Face. *Reachy Mini documentation: hardware datasheet and simulation guide* (SDK `reachy-mini` 1.16.0). https://huggingface.co/docs/reachy_mini, read 2026-12-16.
-87. E. J. Hu, Y. Shen, P. Wallis, et al. *LoRA: Low-Rank Adaptation of Large Language Models.* arXiv:2106.09685 (†).
-88. T. Dettmers, A. Pagnoni, A. Holtzman, L. Zettlemoyer. *QLoRA: Efficient Finetuning of Quantized LLMs.* arXiv:2305.14314 (†).
-89. R. Rafailov, A. Sharma, E. Mitchell, et al. *Direct Preference Optimization: Your Language Model is Secretly a Reward Model.* arXiv:2305.18290 (†).
-90. K. Ethayarajh, W. Xu, N. Muennighoff, D. Jurafsky, D. Kiela. *KTO: Model Alignment as Prospect Theoretic Optimization.* arXiv:2402.01306 (†).
+87. E. J. Hu, Y. Shen, P. Wallis, et al. *LoRA: Low-Rank Adaptation of Large Language Models.* arXiv:2106.09685.
+88. T. Dettmers, A. Pagnoni, A. Holtzman, L. Zettlemoyer. *QLoRA: Efficient Finetuning of Quantized LLMs.* arXiv:2305.14314.
+89. R. Rafailov, A. Sharma, E. Mitchell, et al. *Direct Preference Optimization: Your Language Model is Secretly a Reward Model.* arXiv:2305.18290.
+90. K. Ethayarajh, W. Xu, N. Muennighoff, D. Jurafsky, D. Kiela. *KTO: Model Alignment as Prospect Theoretic Optimization.* arXiv:2402.01306.
 
 ## Appendix A. The example schema
 
