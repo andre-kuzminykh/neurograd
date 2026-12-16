@@ -32,7 +32,7 @@
 # their *_BASE to put Neuronium's checks on one model in every run (default: each run's agent model).
 set -euo pipefail
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 AB="$HERE/tau2_ab.sh"
 SMALL="${SMALL:-}"

@@ -80,7 +80,7 @@
 # benchmarks/vm/local_series.sh serves the models on vLLM and runs the local series with this script.
 set -euo pipefail
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
 WORK="${TAU2_WORK:-$HOME/tau2-ab}"
 TAU2_URL="https://github.com/sierra-research/tau2-bench"
 TAU2_COMMIT="d92229001ad574251e4696545abcae1e74c3edaf"  # the τ² every row of this pilot runs on

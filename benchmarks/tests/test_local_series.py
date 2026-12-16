@@ -67,7 +67,7 @@ def test_each_run_changes_one_role_and_keeps_the_customer_and_the_judge(tmp_path
                          capture_output=True, timeout=60,
                          env={"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "DOMAIN": "retail",
                               "TAU2_WORK": str(tmp_path / "work"), "MAX_LEN": "24576", **MODELS})
-    assert run.returncode == 0, run.stderr
+    assert run.returncode == 0 and not run.stderr, run.stderr  # under bash -c too: no BASH_SOURCE there
     rows = {line.split()[0]: line.split()[1:] for line in run.stdout.splitlines()}
     small, big = "http://localhost:8001/v1", "http://localhost:8002/v1"
     customer = ["Big-32B-AWQ", big, "Big-32B-AWQ", big, "24576"]
@@ -90,7 +90,7 @@ def test_the_runs_are_compared_side_by_side_from_their_summaries(tmp_path: Path)
                          cwd=SCRIPT.parent, text=True, capture_output=True, timeout=60,
                          env={"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path),
                               "TAU2_WORK": str(tmp_path / "work"), **MODELS})
-    assert run.returncode == 0, run.stderr
+    assert run.returncode == 0 and not run.stderr, run.stderr
     lines = run.stdout.splitlines()
     assert lines[1].startswith("small    not run yet") and lines[3].startswith("big      not run yet")
     assert lines[2].split()[:5] == ["cascade", "neuronium", "5/10", "120", "80"]

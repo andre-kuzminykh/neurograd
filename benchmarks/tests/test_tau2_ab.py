@@ -31,6 +31,7 @@ def ab(tmp_path: Path, env: dict[str, str], calls: str) -> tuple[subprocess.Comp
                          capture_output=True, timeout=60,
                          env={"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "TAU2_WORK": str(work),
                               **env})
+    assert "unbound variable" not in run.stderr, run.stderr  # under bash -c too: no BASH_SOURCE there
     return run, work / "configs"
 
 
