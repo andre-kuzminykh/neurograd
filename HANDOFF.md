@@ -16,7 +16,8 @@ words in the conversation.
   * the five commits after PR #7 (the setup key fix, Claude Code and Codex as tools, a model of your own on any
     server, the fixes a real Qwen found, the DeepSeek backlog), merged in from
     `claude/neuronium-after-pr7-179734042330979`;
-  * the work of section 8.2 as it lands.
+  * the work of section 8.2, all of it landed: context compaction, telecom, self-improvement on the train split,
+    the reference arm `checked`, the local series on vLLM (section 1's table).
   * Until that PR is merged, `install.sh` from `main` installs the version without them: install from the branch
     (section 6).
   * Run live in a cloud session: a real Qwen3 (1.7B and 4B) on llama.cpp's server, on a CPU; a real
@@ -24,11 +25,11 @@ words in the conversation.
     (flags checked, not logged in).
   * Never run live: Telegram itself, a logged-in Claude Code or Codex, vLLM, macOS, Windows.
 * **Next, in order:**
-  1. The owner's request of 2026-12-16, "close the code, then test, then I run": everything the measures need
-     (section 8.2), then a full test pass. The bot's open items and the sandbox come after.
+  1. The owner runs the measures (section 11 has the commands): the local series on their GPU first, free; LEARN
+     and the arm `checked` beside it. Fix what the runs find, on tasks not counted.
   2. The owner's live test on their VM (section 6). Fix what it finds.
   3. The totals of the honest τ² retail measure on the 19 unseen tasks (the owner launched it, section 7).
-  4. The local series on the owner's GPU (section 8.2), then the owner's Work Models (section 10). Data comes first.
+  4. Then the owner's Work Models (section 10). Data comes first. The bot's open items and the sandbox come after.
 
 ## 1. Where to work
 
@@ -59,6 +60,12 @@ words in the conversation.
   | **PR #10, merged:** 45039f5 | the τ² runbook per role on models the owner serves (`LOCAL_BASE`, `CRITIC`, `GRADER`, `CUSTOMER_TEMPERATURE`) |
   | ac9065b | the cheap-first cascade (`harness.cascade`, `roles.cascade`, `CASCADE=`) |
   | cd5c2b9 | NG-005 (a cancel ends a retry's wait), NG-507 (a time limit on every tool), NG-004 (`cache_ratio`) |
+  | **after #10, for the next PR:** f2e94cd, eb8c8d9, 7cfef94 | merges: the backlog branch, `main` after #10 and #11, Syntropy's PR #8 branch |
+  | 4f2abd7 | NG-401…406: the loop's context follows the model (`context_window`), long output spilled, not lost |
+  | ad5878e | τ² telecom in the driver: dual control, both arms |
+  | 0e47c49 | self-improvement on τ²'s train split (`--learn`, `--lessons`, `LEARN=1`), measured on test; `Playbook.export`/`load` |
+  | e71ed8b | the reference arm `checked`: τ²'s agent with Neuronium's check before writes; `tau2_guard_replay` reads the policy again (it read 2 characters under the new default `context_tokens` 0) |
+  | 5e26458 | the local series on vLLM (`benchmarks/vm/local_series.sh`), `benchmarks/served_check.py` |
 
 * **`HANDOFF.md` is public**, on `main` too (an older version). It holds working notes and a few of the owner's
   words. Whether it stays on `main` is the owner's decision. Never add personal data to it.
@@ -374,13 +381,20 @@ The owner's request of 2026-12-16 ("закрыть полностью весь �
    loop, so the next measure is of the new version.
 3. Telecom in the τ² driver (plan item 4), both arms, with the offline check and the runbook. **Done:**
    `DOMAIN=telecom`; dual control is τ²'s own (the customer gets the phone's tools), scored on the end state.
-4. Self-improvement from the train split, measured on test (plan item 5).
-5. A reference arm: τ²'s agent with Neuronium's check, on the same judge model.
+4. Self-improvement from the train split, measured on test (plan item 5). **Done:** `LEARN=1`, `tau2_ab.sh learn`.
+   Only code's verdict teaches (the database, the environment's assertions, the expected actions, the facts to
+   say as substrings); τ²'s LLM judge never does, so retail learns from its database alone. A failed conversation
+   goes to the reflector with τ²'s reference calls; its lessons pass the learner's gate.
+5. A reference arm: τ²'s agent with Neuronium's check, on the same judge model. **Done:** `ARMS=…,checked` with
+   `GUARD=1`; the summary pairs every two arms.
 6. A script for the local series on vLLM (the RTX 8000 is Turing: no bf16; fp16, AWQ or GPTQ): the small model
    alone, small with `CASCADE=` the big one, the big one alone; the same customer, judge and tasks. The report
    counts the turns sent on and their faults by kind (many calls written as text: fix the server's
-   `--tool-call-parser` before blaming the model).
-7. Then a full test pass, the docs, and one push.
+   `--tool-call-parser` before blaming the model). **Done:** `benchmarks/vm/local_series.sh`; its `check`
+   (`benchmarks/served_check.py`) asks each server for a tool call and a JSON object before any conversation.
+   Tested with a stand-in for docker and the servers only; vLLM never ran here.
+7. Then a full test pass, the docs, and one push. **Done** on 2026-12-16: Neuronium 624 passed (6 skipped),
+   Syntropy, Pygmalion, integration and benchmarks (119) passed, `tau2_offline_check` "all checks passed".
 
 Standing rules for every measure:
 
@@ -637,6 +651,31 @@ docker run -d --name <name> --network host --user "$(id -u):$(id -g)" -e HOME=/t
   The label names every model (`-customer-<model>-t0.7-grader-<model>`); `CRITIC=`, `JUDGE=`, `WRITER=`,
   `CASCADE=` add a role's model, `*_BASE` a role's own server. Run `check` first: its local conversations use no
   network.
+* **The local series** (section 8.2, item 6), free. On the host, from `~/neurograd`, the servers and their check
+  (`serve` takes the weights' download and up to `READY_TIMEOUT` a server; `stop` removes only `ng-series-*`):
+
+```bash
+SMALL=<org/small-model-AWQ> BIG=<org/big-model-AWQ> benchmarks/vm/local_series.sh serve
+```
+
+```bash
+SMALL=<org/small-model-AWQ> BIG=<org/big-model-AWQ> benchmarks/vm/local_series.sh check
+```
+
+  Then the runs, in the τ² container on the host's network (`smoke` first, then `run`, then `report`):
+
+```bash
+docker run -d --name series --network host --user "$(id -u):$(id -g)" -e HOME=/tau2 -e TAU2_WORK=/tau2 \
+  -e SMALL=<org/small-model-AWQ> -e BIG=<org/big-model-AWQ> -e DOMAIN=retail -e GUARD=1 -e V2=1 -e TASKS=<ids> \
+  -v "$HOME/neurograd":/repo -v "$HOME/tau2-ab":/tau2 -w /repo python:3.12 benchmarks/vm/local_series.sh smoke
+```
+
+  A `check` that finds calls written as text: change `TOOL_PARSER` for the model's family before any run. A
+  thinking model: `REASONING_PARSER`, or `LOCAL_EXTRA` to turn the thinking off.
+* **Self-improvement:** `LEARN=1` with the pilot's settings, `learn` first (train split, within `LEARN_BUDGET`),
+  then `smoke` and `pilot` with the same settings (labels end in `-learned`); compare with the same run without
+  `LEARN` on the same `TASKS`. On the owner's models it needs no key.
+* **The reference arm:** `ARMS=neuronium,standard,checked` with `GUARD=1`; `tau2_show --arms neuronium,standard,checked`.
 * A container name in use: read that container's logs; `docker rm <name>` only once it has finished.
 * τ²'s own log and the driver's standard error: `~/tau2-ab/logs/<step>.log` (`pilot.log`).
 * **A new setting gets a new `LABEL`.** The driver skips tasks a label already finished, and a label keeps one τ²
