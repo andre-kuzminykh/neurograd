@@ -43,6 +43,9 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
   manifest. `syntropy/README.md#work-models` describes it; section 9 says where it stands.
 * `pygmalion/` — a skeleton framework (synthetic personas). Not in scope now.
 * `integration/` — tests across the frameworks. `contracts/`, `reports/`.
+* `research/syntropic-learning/` — the research on evaluation-guided data synthesis for the Work Models: a paper
+  draft, an experiment plan, a reviewer's report, a Russian summary with the owner's open questions, and the smoke
+  run's record. No experiment has been run; the experiment goes on a branch of its own once the owner agrees.
 * `benchmarks/` — every benchmark driver and its tests. `README.md` says how each runs; `RESULTS.md` is the
   write-up (section 7 is τ²-bench). τ²: `tau2_agent.py` (the driver: Neuronium arm and τ²'s standard arm),
   `tau2_show.py` (reads a pilot's conversations), `tau2_guard_replay.py` (the check again on recorded writes),
@@ -237,20 +240,20 @@ python3 -m benchmarks.tau2_show --label <label> --domain retail --all --brief | 
 
 ## 9. Syntropy and the Work Models (from 2026-12-16)
 
-**Done in code (Syntropy 0.2.0, branch `claude/happy-hopper-8suhbx`):** the loop of `syntropy/README.md#work-models`
-— `roles` (which of Neuronium's purposes each Work Model serves), `needs` (metrics → plan), `verify` (deterministic
+**Done in code (Syntropy 0.2.0, branch `claude/happy-hopper-8suhbx`):** the loop of `syntropy/README.md#work-models` —
+`roles` (which of Neuronium's purposes each Work Model serves), `needs` (metrics → plan), `verify` (deterministic
 verifiers; a judge is refused), `synth` (task families, a teacher behind any OpenAI-compatible server, every answer
-verified), `real` (the journal and Neuronium's trajectories of accepted runs), `build` (files per Work Model,
-people's and reference data at 20% or more, evaluation on people's held-out examples only), `recipes` (Qwen4-35B-A3B
-for cortex and reflex as two adapters on one base; a small dense base as GGUF for a cheap reflex), `train` (TRL + PEFT,
+verified), `real` (the journal and Neuronium's trajectories of accepted runs), `build` (files per Work Model, people's
+and reference data at 20% or more, evaluation on people's held-out examples only), `recipes` (Qwen4-35B-A3B for cortex
+and reflex as two adapters on one base; a small dense base as GGUF for a cheap reflex), `train` (TRL + PEFT,
 SFT/DPO/KTO/GRPO, the verifier as GRPO's reward), `evaluate`, `artifacts`, the `syntropy` command and
-`examples/business_families.py`. Two Work Models since the owner's word of 2026-12-16 (section 4): **cortex**
-(plan, replan, repair) and **reflex** (the worker's steps and tool calls, and the decisions inside a graph — a
-branch, one option of several, allow or hold — as steps without an action). The critic's calls (verify, guard,
-checklist, eval, security) and the learner's belong to no Work Model; a manifest aimed at the critic is refused by
-the gate. A small reflex served as GGUF (`syntropy recipe --serve gguf-q4_k_m`) is a way to serve reflex, not a
-third model; whether a separate decision adapter does better is an ablation to measure. The family's rule 5 now reads "synthetic judgements never train": synthetic
-*tasks* with a result computed by code may.
+`examples/business_families.py`. Two Work Models since the owner's word of 2026-12-16 (section 4): **cortex** (plan,
+replan, repair) and **reflex** (the worker's steps and tool calls, and the decisions inside a graph — a branch, one
+option of several, allow or hold — as steps without an action). The critic's calls (verify, guard, checklist, eval,
+security) and the learner's belong to no Work Model; a manifest aimed at the critic is refused by the gate. A small
+reflex served as GGUF (`syntropy recipe --serve gguf-q4_k_m`) is a way to serve reflex, not a third model; whether a
+separate decision adapter does better is an ablation to measure. The family's rule 5 now reads "synthetic judgements
+never train": synthetic *tasks* with a result computed by code may.
 
 **What was checked:** the core's tests (standard library, offline); the trainer end to end on a tiny random model
 on a CPU (`syntropy/tests/test_syntropy_train.py`, skipped without the `train` extra, so CI skips it: run it in a
