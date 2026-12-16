@@ -1,3 +1,4 @@
 include README.md README.ru.md CHANGELOG.md LICENSE NOTICE
 recursive-include tests *.py
+recursive-include examples *.py
 global-exclude __pycache__ *.py[cod]

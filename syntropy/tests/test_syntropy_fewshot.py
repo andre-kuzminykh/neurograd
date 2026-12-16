@@ -5,7 +5,7 @@ import copy
 
 import pytest
 
-from syntropy import ARTIFACT, FewShotCompiler, is_worker, journal, select, validate
+from syntropy import ARTIFACT, FewShotCompiler, __version__, is_worker, journal, select, validate
 
 GREETING = "Dear Acme team, thank you for choosing us. Your account manager will call you on Monday."
 
@@ -39,7 +39,7 @@ def test_the_manifest_follows_artifact_1(entries) -> None:
     m = FewShotCompiler().compile(entries)
     assert validate(m, ARTIFACT) == []
     assert m["kind"] == "fewshot-pack" and m["id"].startswith("art_fewshot_")
-    assert m["producer"] == {"framework": "syntropy", "version": "0.1.0", "component": "fewshot"}
+    assert m["producer"] == {"framework": "syntropy", "version": __version__, "component": "fewshot"}
     assert m["journal"] == journal.digest(journal.learnable(entries))
     assert m["journal"]["origins"] == ["human"] and m["journal"]["entries"] == 5
     assert m["applies_to"] == {"task_types": ["writing"]}

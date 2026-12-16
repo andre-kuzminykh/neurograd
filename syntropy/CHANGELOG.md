@@ -5,6 +5,43 @@ until 1.0, minor versions may change the pack's payload and the export files, an
 
 ## Unreleased
 
+## 0.2.0 — Work Models
+
+Syntropy now trains the models Neuronium's Work Graphs run on — **cortex** (thinks: plans), **reflex** (acts: steps
+and tool calls), **instinct** (decides: yes or no, allow or hold) — from metrics, people's data and verified
+synthetic tasks. The core stays standard library only and offline; the trainer is an optional extra.
+
+### Added
+
+* **`syntropy.roles`** — the three Work Models, the host's purposes each serves (a copy of Neuronium's purpose →
+  role table, checked against the host in `integration/`), and none for the learner's calls.
+* **`syntropy.needs`** — metrics (`syntropy.metric/1`) → a data plan (`syntropy.plan/1`): Wilson intervals,
+  statuses *met*, *weak*, *near*, *unclear*, the budget split by the largest remainder; metrics from people's
+  verdicts (`from_journal`) and from a judge's agreement with people on checklist items (`from_checklists`).
+* **`syntropy.verify`** — deterministic verifiers (`exact`, `numeric`, `choice`, `contains`, `regex`, `json`,
+  `tool_calls`, `all`, registered `python`), reading messages and raw completions with think and tool-call blocks.
+  A model's verdict is refused as a verifier.
+* **`syntropy.synth`** — task families (a template, slots, the right result computed by code), fixed cases, a
+  teacher protocol with an OpenAI-compatible teacher (stdlib HTTP) and a scripted one; every answer decided by its
+  task's verifier; the teacher's pass rate per task; deterministic draws.
+* **`syntropy.real`** — people's data per Work Model from the journal (reflex's answers, pairs and good/bad
+  examples; instinct's checklist items decided by a person or by code) and from Neuronium's trajectories of the
+  runs people accepted (cortex's plans, reflex's steps and tool calls; never the critic's judgements).
+* **`syntropy.build`** — one Work Model's `sft`, `pairs`, `binary`, `rl` and `eval` files and a `data.json`;
+  people's and reference data kept at `min_real` (0.2) or more; evaluation on people's held-out examples only.
+* **`syntropy.recipes`** — `syntropy.recipe/1`: SFT, DPO, KTO, GRPO; LoRA, QLoRA or full; defaults per Work Model
+  on the newest open-weight Qwen bases; quantized serving (FP8 in vLLM with cortex and reflex as two adapters on
+  one base, GGUF for llama.cpp); the `roles` block of a Neuronium config.
+* **`syntropy.train`** (extra `train`, and `qlora`) — runs a recipe with TRL and PEFT: renders with the base's chat
+  template and trains on answers only, GRPO rewarded by the verifiers, KTO weighted for balance, adapter, merge,
+  `serve.sh`, `train.json`, and the base against the trained model on people's held-out examples. Run end to end on
+  a tiny random model on a CPU (`tests/test_syntropy_train.py`); not on a Qwen model or a GPU.
+* **`syntropy.evaluate`** — held-out scoring by code (free text unscored), paired comparison with an exact sign
+  test.
+* **`syntropy.artifacts`** — a trained Work Model as a `neurograd.artifact/1` (`lora` or `model`).
+* **The `syntropy` command** — `roles`, `plan`, `synth`, `build`, `recipe`, `train`, `eval`, `manifest`.
+* **`examples/business_families.py`** — one task family per Work Model on one refund policy.
+
 ### Changed
 
 * **The pack's journal digest lists the ids of the entries it read** (`ids`, in order), as `artifact/1` now

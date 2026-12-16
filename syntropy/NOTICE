@@ -2,4 +2,6 @@ Syntropy
 Copyright 2026 The Neurograd Authors
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
-It has no third-party runtime dependencies.
+Its core has no third-party runtime dependencies. The optional `train` extra installs PyTorch (BSD-3-Clause),
+Transformers, TRL, PEFT, Datasets and Accelerate (Apache-2.0); the optional `qlora` extra adds bitsandbytes (MIT).
+None of them is bundled.

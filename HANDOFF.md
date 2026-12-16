@@ -1,13 +1,15 @@
 # Handoff: where the work stands and what comes next
 
-Last updated 2026-12-12. Written for the next agent (or person) who picks this work up. Read it whole before acting,
+Last updated 2026-12-16. Written for the next agent (or person) who picks this work up. Read it whole before acting,
 then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the conversation.
 
 ## 1. Where to work
 
 * **Repository:** `andre-kuzminykh/neurograd` (public). Default branch `main`.
-* **Branch:** `claude/cool-feynman-5v6tc7`. Commit and push only there. PRs #1 to #6 from this branch are merged into
-  `main`. Fourteen commits since #6 are on the branch and in no PR (and this file's own):
+* **Branch (2026-12-16):** `claude/happy-hopper-8suhbx`, from `main` after PR #7 (the τ² and Telegram work of
+  `claude/cool-feynman-5v6tc7`) was merged. It holds Syntropy 0.2, the Work Models (section 9).
+* **Earlier branch:** `claude/cool-feynman-5v6tc7`. PRs #1 to #7 from it are merged into `main`. The table below
+  is what it held before #7:
 
   | Commit | What |
   |---|---|
@@ -34,8 +36,10 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
 * `neuronium/` — the engine (the harness): the agent loop, the check before an action (`harness.guard`), the
   check after a turn, skills, GraphRAG, records. `src/neuronium/prompts.py` holds every prompt.
   `docs/ARCHITECTURE.md` describes it; `CHANGELOG.md` (Unreleased) lists every change.
-* `syntropy/`, `pygmalion/` — skeleton frameworks (learning from corrections; synthetic personas). Not in scope
-  now. `syntropy/README.md` holds the instruction for a dataset and a fine-tune, which the owner asked for earlier.
+* `syntropy/` — learning from corrections (few-shot packs) and, since 0.2, the Work Models' loop: metrics → data
+  plan → verified synthetic tasks → training files → recipe → trainer (TRL, PEFT) → held-out comparison →
+  manifest. `syntropy/README.md#work-models` describes it; section 9 says where it stands.
+* `pygmalion/` — a skeleton framework (synthetic personas). Not in scope now.
 * `integration/` — tests across the frameworks. `contracts/`, `reports/`.
 * `benchmarks/` — every benchmark driver and its tests. `README.md` says how each runs; `RESULTS.md` is the
   write-up (section 7 is τ²-bench). τ²: `tau2_agent.py` (the driver: Neuronium arm and τ²'s standard arm),
@@ -68,8 +72,12 @@ key may not use is caught only by the driver's preflight on a real run.
 
 1. **Show, with an existing model, that the harness itself is strong** on business-operations benchmarks.
    Now: τ²-bench (airline, retail; telecom not yet supported).
-2. Then train the owner's models (nr-1-cortex for planning, nr-1-reflex for execution) on synthetic business
-   tasks, and take the benchmarks with them. Syntropy, Pygmalion and training are the next step, **not now**.
+2. Then train the owner's models on synthetic business tasks, and take the benchmarks with them. On 2026-12-16
+   the owner asked for Syntropy now, in this repository until it moves to its own: "нейроний как ос и синтропия
+   которая на основе метрик собирает датасеты нужные синтетические и из них можно обучать RL/SFT/LoRA модели и
+   квантованные"; the newest Qwen; three **Work Models** for business processes — **cortex** (the reasoning
+   model), **reflex** (the executor), **instinct** (the decision model) — while Neuronium creates **Work Graphs**.
+   Section 9. Pygmalion stays out of scope.
 
 The owner approved this plan on 2026-12-11 ("связка лучших приёмов, бьём бенчмарки, потом тренируем модели"):
 
@@ -222,3 +230,36 @@ python3 -m benchmarks.tau2_show --label <label> --domain retail --all --brief | 
   doc it changes; docs never claim more than the code does or the runs showed.
 * A fix read from a task's conversation is measured on tasks it was not read from.
 * Run every suite and the offline check before one batched push.
+
+## 9. Syntropy and the Work Models (from 2026-12-16)
+
+**Done in code (Syntropy 0.2.0, branch `claude/happy-hopper-8suhbx`):** the loop of `syntropy/README.md#work-models`
+— `roles` (which of Neuronium's purposes each Work Model serves), `needs` (metrics → plan), `verify` (deterministic
+verifiers; a judge is refused), `synth` (task families, a teacher behind any OpenAI-compatible server, every answer
+verified), `real` (the journal and Neuronium's trajectories of accepted runs), `build` (files per Work Model,
+people's and reference data at 20% or more, evaluation on people's held-out examples only), `recipes` (Qwen4-35B-A3B
+for cortex and reflex as two adapters on one base, Qwen3.5-4B for instinct as QLoRA → GGUF), `train` (TRL + PEFT,
+SFT/DPO/KTO/GRPO, the verifier as GRPO's reward), `evaluate`, `artifacts`, the `syntropy` command and
+`examples/business_families.py`. The family's rule 5 now reads "synthetic judgements never train": synthetic
+*tasks* with a result computed by code may.
+
+**What was checked:** the core's tests (standard library, offline); the trainer end to end on a tiny random model
+on a CPU (`syntropy/tests/test_syntropy_train.py`, skipped without the `train` extra, so CI skips it: run it in a
+venv with PyTorch, Transformers, TRL, PEFT and Datasets); `integration/`: the host's gate refuses an instinct
+manifest (aimed at the yardstick) and leaves cortex and reflex `pending` (no plug-in serves a model).
+**Not checked:** a Qwen base, a GPU, bitsandbytes, the quantizing commands in `serve.sh`, the Qwen4 chat
+template's reasoning switch (the recipes pass `enable_thinking` and `reasoning_effort`; check the model card).
+
+**Next, in the order that makes sense (each needs the owner's word):**
+
+1. **The loop once on a small base** (a few billion parameters) on the owner's GPU, with the example families: it
+   proves the plumbing on real weights for little money. GPU time is a paid run: the owner's yes first.
+2. **Task families from real processes.** τ²'s retail and airline policies as families for all three Work
+   Models, from τ²'s **train** split only. Never a task, a conversation or a policy detail read from the test
+   split: section 6's 19 unread retail tasks stay unread, and a model trained on τ² is measured on the test split.
+3. **Neuronium: serving a Work Model through the gate** — a `model`/`lora` artifact that routes a role's calls to
+   a served model once measured; and instinct's own gate, by agreement with people's held-out verdicts. An engine
+   change: `CHANGELOG.md`, docs, regression tests, as section 8 says.
+4. **`neurograd.trajectory/1`** in `contracts/`, so `syntropy.real.from_trajectories` reads a versioned format.
+5. **Multi-turn families** (a simulated customer, as APIGen-MT, arXiv 2504.03601, does for τ-bench), with the
+   result checked on the environment's final state.

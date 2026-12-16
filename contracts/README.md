@@ -30,7 +30,10 @@ whose data model has decisions maps an entry onto a DECISION with its OPTIONS (`
 **The provenance rule.** A learner (Syntropy) compiles only `origin: human` entries by default. Entries with
 `origin: simulated` (Pygmalion's predictions) must not train a model or a prompt: synthetic data does not train
 synthetic. The host's gate rejects an artifact compiled from simulated entries unless the workspace switches
-that use on (`learn.train_on_simulated`, meant for a closed perimeter with a validated simulator).
+that use on (`learn.train_on_simulated`, meant for a closed perimeter with a validated simulator). Synthetic
+*tasks* are another matter: Syntropy may train on a task it made up when code computes the task's right result (a
+verifier), never a model's opinion; such examples are not journal entries, and Syntropy's own data files mark them
+`origin: synthetic`.
 
 ## `neurograd.artifact/1` — what a plug-in hands over
 

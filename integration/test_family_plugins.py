@@ -203,3 +203,38 @@ def test_a_pack_compiled_from_simulated_verdicts_is_refused_by_the_gate(make) ->
     assert out["status"] == "rejected" and "synthetic data does not train synthetic" in out["reason"]
     assert engine.plugins.active() == []
     assert engine.journal.query(target_kind="artifact")[-1]["action"] == "reject"
+
+
+# == Syntropy's Work Models at the gate ============================================================================
+def test_syntropy_copies_the_hosts_purpose_table() -> None:
+    """Syntropy splits a trajectory by Work Model with a copy of the host's purpose → role table (copied, never
+    imported); the copy must not drift."""
+    from neuronium.models.router import PURPOSE_ROLES
+    from syntropy.roles import HOST_PURPOSE_ROLES
+
+    assert HOST_PURPOSE_ROLES == PURPOSE_ROLES
+
+
+@pytest.mark.parametrize("role", ["cortex", "reflex", "instinct"])
+def test_a_trained_work_model_at_the_hosts_gate(make, tmp_path, role: str) -> None:
+    """What the host does today with a trained Work Model's manifest: it checks the provenance against its own
+    journal and the aim. instinct is aimed at the yardstick's calls and is refused from the manifest alone; cortex
+    and reflex pass those checks and stay pending, since no plug-in of the host can serve a model yet."""
+    from syntropy import recipes
+    from syntropy.artifacts import manifest
+
+    engine, _ = make()
+    corrected(engine)
+    entries = engine.journal.query(effective=True, origin="human")
+    adapter = tmp_path / role / "adapter"
+    adapter.mkdir(parents=True)
+    (adapter / "adapter_config.json").write_text("{}")
+    r = recipes.recipe(role, "sft", data=str(tmp_path / "data"), out=str(tmp_path / role))
+    m = manifest({"recipe": r, "adapter": str(adapter), "merged": None, "data": {}}, entries=entries)
+    assert syntropy_validate(m, "neurograd.artifact/1") == [] and m["journal"]["entries"] >= 1
+    engine.plugins.submit(m)
+    res = engine.plugins.admit(m["id"])
+    if role == "instinct":
+        assert res["status"] == "rejected" and "yardstick" in res["reason"]
+    else:
+        assert res["status"] == "pending" and "not loaded" in res["reason"]

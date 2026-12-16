@@ -34,7 +34,8 @@ def test_every_contract_copy_is_byte_identical() -> None:
 @pytest.mark.parametrize("framework", FRAMEWORKS)
 def test_licence_and_notice_travel_with_each_framework(framework: str) -> None:
     """The licence is the same file everywhere. Each NOTICE names its own framework, shares the family's
-    copyright and licence lines, and states its own dependencies (only Neuronium has an optional extra)."""
+    copyright and licence lines, and states its own dependencies (only Neuronium has the pdf extra; Syntropy's
+    training extras are named in its own)."""
     assert (ROOT / framework / "LICENSE").read_bytes() == (ROOT / "LICENSE").read_bytes()
     notice = (ROOT / framework / "NOTICE").read_text(encoding="utf-8").splitlines()
     root = (ROOT / "NOTICE").read_text(encoding="utf-8").splitlines()
