@@ -80,7 +80,17 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
   consistency and "a Turing test over time" rather than fact recall; a design was proposed in chat (offline checks,
   a life told as conversations so the bench does not test its own format, a model judge with controls on the
   owner's GPU, people to calibrate the judge), awaiting their answer.
-* `integration/` — tests across the frameworks. `contracts/`, `reports/`.
+* **Material for a paper on Pygmalion: [research/pygmalion/](research/pygmalion/)** (the owner: "leave everything
+  we discussed there, for writing a scientific paper; the next agent will pick it up"). It holds:
+  * `notes.md`: the idea in the owner's words, the design and its grounds, every measurement with its file and
+    commit, what each found, what others report, the critique of the standard benchmarks, the proposed consistency
+    bench, threats to validity, and new sources, verified;
+  * `plan.md`: hypotheses with their status;
+  * `summary.ru.md`.
+
+  The owner writes the paper; keep the folder current when something is measured, and do not write the paper's
+  text unasked.
+* `integration/` — tests across the frameworks. `contracts/`, `reports/`, `research/` (material for papers).
 * `benchmarks/` — every benchmark driver and its tests. `README.md` says how each runs; `RESULTS.md` is the
   write-up (section 7 is τ²-bench). τ²: `tau2_agent.py` (the driver: Neuronium arm and τ²'s standard arm),
   `tau2_show.py` (reads a pilot's conversations), `tau2_guard_replay.py` (the check again on recorded writes),
