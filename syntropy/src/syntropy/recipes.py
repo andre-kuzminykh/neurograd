@@ -13,14 +13,15 @@ it, and run it again to get the same model from the same data.
   domain than full fine-tuning and forgets less of everything else (arXiv 2405.09673): the default.
 * **Serving, quantized.** ``fp8`` (vLLM quantizes the weights on load; the adapter is served beside the base, and
   cortex and reflex can share one base as two adapters), ``gguf-q4_k_m`` and the other GGUF types (the adapter
-  merged, converted and quantized with llama.cpp, for a small model on a CPU or a small GPU) or ``bf16`` (as
-  trained). ``syntropy.train`` merges; the quantizing and serving commands are written into ``serve.sh``, for the
-  tools that do it best.
+  merged, converted and quantized with llama.cpp: a small reflex on a CPU or a small GPU, for cheap decisions and
+  steps) or ``bf16`` (as trained). ``syntropy.train`` merges; the quantizing and serving commands are written into
+  ``serve.sh``, for the tools that do it best.
 
 **The defaults are a starting point, not a measurement.** The base models below are the newest open-weight Qwen
-models when this was written (December 2026): a mixture-of-experts model with about 3B active parameters for
-cortex and reflex, which can then be served once with two adapters, and a small dense model for instinct, whose
-decisions must be fast and cheap. Check each model card before a run: the size, the licence, the chat template's
+models when this was written (December 2026): one mixture-of-experts model with about 3B active parameters for
+cortex and reflex, which can then be served once with two adapters. Where reflex's steps and decisions must be
+cheaper, a small dense base (``--base``) merged and quantized to GGUF serves them on a CPU; that is a way to serve
+reflex, not another Work Model. Check each model card before a run: the size, the licence, the chat template's
 switch for reasoning (``template``), and that your training stack supports the architecture. The whole loop is
 best tried first on a small base (a few billion parameters), where a mistake in the data costs minutes.
 """
@@ -54,13 +55,6 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "adapter": {"kind": "lora", "r": 16, "alpha": 32, "dropout": 0.05, "target_modules": "all-linear"},
         "max_length": 8192, "max_completion": 1024,
         "serve": {"engine": "vllm", "quantization": "fp8", "merge": False, "name": "reflex"},
-    },
-    "instinct": {
-        "base": "Qwen/Qwen3.5-4B",
-        "template": {"enable_thinking": False},
-        "adapter": {"kind": "qlora", "r": 16, "alpha": 32, "dropout": 0.05, "target_modules": "all-linear"},
-        "max_length": 4096, "max_completion": 64,
-        "serve": {"engine": "llama.cpp", "quantization": "gguf-q4_k_m", "merge": True, "name": "instinct"},
     },
 }
 
@@ -188,12 +182,8 @@ def neuronium_roles(urls: dict[str, str] | None = None) -> dict[str, Any]:
     """The ``roles`` block of a Neuronium config that sends each Work Model its calls, served by the commands
     above. A person puts it in; the host's gate does not measure a model routed this way, so measure it first
     (``syntropy eval``) on people's held-out examples."""
-    u = {"cortex": "http://127.0.0.1:8000/v1", "reflex": "http://127.0.0.1:8000/v1",
-         "instinct": "http://127.0.0.1:8081/v1", **(urls or {})}
-    return {
-        "planner": {"provider": "vllm", "name": "cortex", "base_url": u["cortex"]},
-        "worker": {"provider": "vllm", "name": "reflex", "base_url": u["reflex"]},
-        "writer": {"provider": "vllm", "name": "reflex", "base_url": u["reflex"]},
-        "guard": {"provider": "llamacpp", "name": "instinct", "base_url": u["instinct"]},
-        "checklist": {"provider": "llamacpp", "name": "instinct", "base_url": u["instinct"]},
-    }
+    u = {"cortex": "http://127.0.0.1:8000/v1", "reflex": "http://127.0.0.1:8000/v1", **(urls or {})}
+    reflex = {"provider": "vllm", "name": "reflex", "base_url": u["reflex"]}
+    # the critic and the learner keep their own models: they are the yardstick and the teacher, not the work
+    return {"planner": {"provider": "vllm", "name": "cortex", "base_url": u["cortex"]}, "worker": dict(reflex),
+            "writer": dict(reflex), "extractor": dict(reflex), "summarizer": dict(reflex)}

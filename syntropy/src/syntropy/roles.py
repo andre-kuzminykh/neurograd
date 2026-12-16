@@ -1,4 +1,4 @@
-"""The three Work Models, and which of a host's model calls each one serves.
+"""The two Work Models, and which of a host's model calls each one serves.
 
 Neuronium builds **Work Graphs**: a business process as a graph of model and code calls, each call made for a
 *purpose* (``plan``, ``answer``, ``guard``, ``checklist`` …) by a *role* (planner, worker, critic …). Syntropy
@@ -6,28 +6,30 @@ trains **Work Models** for those calls, one per kind of work:
 
 * **cortex** thinks. It plans a graph, re-plans it after a failure, repairs a broken step, and works a problem out
   step by step before it answers. A reasoning model: its examples keep the reasoning next to the answer.
-* **reflex** acts. It carries out the steps: tool calls with the right arguments, the agent loop's turns, the
-  answer a step returns. Fast, without reasoning, and exact about its tools' formats.
-* **instinct** decides. A yes or a no on a checklist item, an action allowed or held, one option of several, a
-  route. Small and fast; its answer is a label from a closed set, then one line why.
+* **reflex** carries out. It does the steps: tool calls with the right arguments, the agent loop's turns, the
+  answer a step returns — and the decisions inside a graph, which are steps without an action: the branch a
+  ``cond`` edge takes, one option of several, allow or hold. Fast, without reasoning, exact about formats.
+
+There is no third model for decisions. In Neuronium a branch is chosen by an ordinary step (a worker's call whose
+answer is the route label), so a decision is reflex's work with an answer from a closed set instead of a tool call.
+Whether a separate decision model would do better is a question to measure, not a role to assume.
 
 The map below copies the purposes of Neuronium's ``models/router.py`` (copying is allowed, importing is not), so
-that a trajectory exported by the host can be split by Work Model without loading the host. The learner's calls
-(``gradient``, ``update``, ``reflect``, ``distill``, ``diagnose``) belong to no Work Model: they improve the
-system, and a model trained on them would be trained to grade its own lessons.
+that a trajectory exported by the host can be split by Work Model without loading the host. Two of the host's roles
+belong to no Work Model:
 
-**instinct and the yardstick.** The host's checks before an action and its checklists are its yardstick, and
-Neuronium's gate refuses any artifact aimed at the critic's purposes from its manifest alone. So a trained
-instinct cannot be put into service through the gate today: it needs a gate of its own, which measures its
-agreement with people's held-out verdicts and never lets it judge itself. Syntropy builds its data and its
-recipe; serving it is the host's decision, and the README says what is missing.
+* **the critic** (``verify``, ``guard``, ``checklist``, ``eval``, ``security`` …) is the yardstick: it checks the
+  steps and the results. A model trained to do the work must not also grade it, and Neuronium's gate refuses any
+  artifact aimed at the critic's purposes. Its calls are never training data for a Work Model;
+* **the learner** (``gradient``, ``update``, ``reflect``, ``distill``, ``diagnose``) improves the system; a model
+  trained on its calls would be trained to grade its own lessons.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
 
-ROLES = ("cortex", "reflex", "instinct")
+ROLES = ("cortex", "reflex")
 
 
 @dataclass(frozen=True)
@@ -53,16 +55,12 @@ WORK_MODELS: dict[str, WorkModel] = {
         purposes=("plan", "replan", "repair"), host_roles=("planner",), reasoning=True,
         methods=("sft", "grpo"), answer="a reasoning trace, then the plan or the answer"),
     "reflex": WorkModel(
-        "reflex", "acts: carries out the steps, calls tools with the right arguments, returns a step's answer",
+        "reflex", "carries out: calls tools with the right arguments, returns a step's answer, and makes the "
+        "decisions inside a graph (a branch, one option of several, allow or hold) as steps without an action",
         purposes=("answer", "direct", "agent", "writer", "extract", "compact"),
         host_roles=("worker", "extractor", "summarizer"), reasoning=False,
-        methods=("sft", "dpo", "kto", "grpo"), answer="tool calls, or the answer itself"),
-    "instinct": WorkModel(
-        "instinct", "decides: a checklist item's yes or no, an action allowed or held, one option of several",
-        purposes=("guard", "checklist", "verify"), host_roles=("critic",), reasoning=False,
-        methods=("sft", "kto"), answer="one label from a closed set on the first line, then one line why",
-        notes=("serves the host's yardstick: admitted only by agreement with people's held-out verdicts, "
-               "which Neuronium's gate does not measure yet",)),
+        methods=("sft", "dpo", "kto", "grpo"),
+        answer="tool calls; or the answer itself; or, for a decision, one label from a closed set, then one line why"),
 }
 
 # Neuronium's purpose → role table (models/router.py), copied. A purpose not here is looked up by its first part;
@@ -74,9 +72,6 @@ HOST_PURPOSE_ROLES = {
     "gradient": "learner", "update": "learner", "reflect": "learner", "distill": "learner", "diagnose": "learner",
     "extract": "extractor", "compact": "summarizer", "direct": "worker",
 }
-# The critic's purposes that are not decisions a Work Model learns: scoring thoughts, judging retrieval, running
-# evals and security probes are the yardstick measuring itself.
-_NOT_DECISIONS = ("thought.score", "rag.judge", "eval", "security", "skill.judge")
 
 
 def host_role(purpose: str) -> str:
@@ -86,17 +81,12 @@ def host_role(purpose: str) -> str:
 
 
 def work_model(purpose: str) -> str | None:
-    """The Work Model that serves a call made for this purpose, or ``None`` (the learner's, and the critic's
-    calls that are not decisions)."""
-    p = (purpose or "").strip().lower()
-    if p.startswith(_NOT_DECISIONS) or p.split(".")[0] in _NOT_DECISIONS:
-        return None
-    role = host_role(p)
+    """The Work Model that serves a call made for this purpose, or ``None``: the critic's calls (the yardstick)
+    and the learner's belong to none."""
+    role = host_role(purpose)
     if role == "planner":
         return "cortex"
-    if role == "critic":
-        return "instinct"
-    if role == "learner":
+    if role in ("critic", "learner"):
         return None
     return "reflex"
 

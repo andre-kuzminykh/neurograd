@@ -5,11 +5,8 @@ a person's own verdict (``origin: human``), as the family's provenance rule requ
 
 * ``from_journal(entries)`` — per Work Model, from the effective verdicts about results:
   reflex gets the task → the answer people wanted (an edit's correction, a well-rated accept), preference pairs
-  from edits and good/bad examples from accepts and rejects; instinct gets the checklist items a **person**
-  decided (``by: person``, yes or no) about a result whose output the entry carries, and the items decided by
-  code (``by: code``): rules a person wrote, so their verdicts are verified, not judged. Items a model judged
-  (``by: judge``) are never labels: they are what instinct is measured against people with
-  (``needs.from_checklists``).
+  from edits and good/bad examples from accepts and rejects. Checklist verdicts are not training data: deciding
+  checklist items is the critic's work, the host's yardstick, which no Work Model serves.
 * ``from_trajectories(trajectories, entries)`` — Neuronium's ``export trajectories`` lines (a run with every model
   call it made: purpose, messages, response, tool calls), kept only for runs a person accepted, rated at least
   ``min_rating`` or not rated. Each call goes to the Work Model of its purpose (``roles.work_model``): the plan
@@ -25,10 +22,6 @@ from typing import Any, Iterable
 
 from . import journal
 from .roles import work_model
-
-INSTINCT_SYSTEM = ("You decide one item of a checklist about a result. Answer with one word on the first line, "
-                   "yes or no, then one line why.")
-
 
 def _example(messages: list[dict[str, Any]], answer: dict[str, Any], *, role: str, source: dict[str, Any],
              tools: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -68,29 +61,7 @@ def from_journal(entries: Iterable[dict[str, Any]], *, min_rating: float = 0.75,
             if e["action"] == "reject" or good:
                 binary.append({"role": "reflex", "origin": "human", "prompt": prompt,
                                "completion": [{"role": "assistant", "content": output}], "label": good, "source": src})
-    for e in used:
-        sft.extend(_checklist_examples(e))
     return {"sft": sft, "pairs": pairs, "binary": binary}
-
-
-def _checklist_examples(e: dict[str, Any]) -> list[dict[str, Any]]:
-    """A person's (or a written rule's) yes or no on a checklist item about a result, as an instinct example."""
-    items = ((e.get("checklist") or {}).get("items")) or []
-    result = (e.get("correction") if e.get("action") == "edit" else None) or e.get("output")
-    if not items or not isinstance(result, str) or not result.strip():
-        return []
-    out = []
-    for item in items:
-        if item.get("verdict") not in ("yes", "no") or item.get("by") not in ("person", "code"):
-            continue
-        user = (f"Task: {(e.get('task') or '').strip() or '(not given)'}\n\nResult:\n{result.strip()}\n\n"
-                f"Checklist item ({'must' if item.get('must') else 'want'}): {item['text']}")
-        why = (item.get("note") or "").strip()
-        answer = item["verdict"] + (f"\n{why}" if why else "")
-        out.append(_example([{"role": "system", "content": INSTINCT_SYSTEM}, {"role": "user", "content": user}],
-                            {"role": "assistant", "content": answer}, role="instinct",
-                            source={"entry": e["id"], "run": e.get("run_id"), "item": item["id"], "by": item["by"]}))
-    return out
 
 
 def from_trajectories(trajectories: Iterable[dict[str, Any]], entries: Iterable[dict[str, Any]], *,

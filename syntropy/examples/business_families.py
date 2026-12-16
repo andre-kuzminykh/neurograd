@@ -1,12 +1,13 @@
-"""Three task families, one per Work Model, on one business process: refunds for a shop's orders.
+"""Three task families on one business process, refunds for a shop's orders: two for reflex, one for cortex.
 
 They show the shape a family takes, and the suite uses them. The policy is a toy, written once as code: a
 refund is allowed within 30 days of delivery for a delivered order; a damaged item is refunded in full, any
 other reason less a 10% restocking fee, rounded half up to cents. Every task drawn from a family knows its right
 result from that code; no model decides it.
 
-* ``refund_decision`` (instinct) — allow or hold a refund: a label from a closed set, by the rule.
-* ``refund_call`` (reflex) — the refund tool called with the order and the amount the rule gives.
+* ``refund_decision`` (reflex, a decision) — allow or hold a refund: a label from a closed set, by the rule; a
+  step without an action, like the branch a graph takes.
+* ``refund_call`` (reflex, an action) — the refund tool called with the order and the amount the rule gives.
 * ``refund_amount`` (cortex) — the amount worked out step by step; the verifier reads the last figure.
 
 Use them as a template for your own processes:
@@ -53,7 +54,7 @@ CASE = ("Order {order}: {status}, delivered {days} day(s) ago, price {price}. "
 
 FAMILIES = [
     Family(
-        id="refund_decision", role="instinct", task_type="refunds.decide",
+        id="refund_decision", role="reflex", task_type="refunds.decide",
         system=POLICY + " Answer with one word on the first line, allow or hold, then one line why.",
         template=CASE + " Allow or hold?",
         slots={"order": ("A17", "B204", "C9", "D311"), "status": STATUSES, "days": DAYS, "price": PRICES,

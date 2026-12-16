@@ -215,26 +215,32 @@ def test_syntropy_copies_the_hosts_purpose_table() -> None:
     assert HOST_PURPOSE_ROLES == PURPOSE_ROLES
 
 
-@pytest.mark.parametrize("role", ["cortex", "reflex", "instinct"])
+@pytest.mark.parametrize("role", ["cortex", "reflex", "aimed at the critic"])
 def test_a_trained_work_model_at_the_hosts_gate(make, tmp_path, role: str) -> None:
     """What the host does today with a trained Work Model's manifest: it checks the provenance against its own
-    journal and the aim. instinct is aimed at the yardstick's calls and is refused from the manifest alone; cortex
-    and reflex pass those checks and stay pending, since no plug-in of the host can serve a model yet."""
+    journal and the aim. cortex and reflex pass those checks and stay pending, since no plug-in of the host can serve
+    a model yet. A manifest edited by hand to aim a model at the critic's purposes (the yardstick) is refused from the
+    manifest alone: no Work Model grades the work."""
     from syntropy import recipes
     from syntropy.artifacts import manifest
 
     engine, _ = make()
     corrected(engine)
     entries = engine.journal.query(effective=True, origin="human")
-    adapter = tmp_path / role / "adapter"
+    critic = role == "aimed at the critic"
+    work_model = "reflex" if critic else role
+    adapter = tmp_path / work_model / "adapter"
     adapter.mkdir(parents=True)
     (adapter / "adapter_config.json").write_text("{}")
-    r = recipes.recipe(role, "sft", data=str(tmp_path / "data"), out=str(tmp_path / role))
+    r = recipes.recipe(work_model, "sft", data=str(tmp_path / "data"), out=str(tmp_path / work_model))
     m = manifest({"recipe": r, "adapter": str(adapter), "merged": None, "data": {}}, entries=entries)
+    assert "guard" not in m["applies_to"]["purposes"]  # no Work Model is aimed at the yardstick
+    if critic:
+        m["applies_to"]["purposes"] = ["guard", "checklist", "verify"]
     assert syntropy_validate(m, "neurograd.artifact/1") == [] and m["journal"]["entries"] >= 1
     engine.plugins.submit(m)
     res = engine.plugins.admit(m["id"])
-    if role == "instinct":
+    if critic:
         assert res["status"] == "rejected" and "yardstick" in res["reason"]
     else:
         assert res["status"] == "pending" and "not loaded" in res["reason"]

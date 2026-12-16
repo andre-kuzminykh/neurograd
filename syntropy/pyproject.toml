@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "syntropy-learn"
 dynamic = ["version"]
-description = "Syntropy: learning from people's corrections, and the Work Models (cortex, reflex, instinct) trained from metrics, people's data and verified synthetic tasks. Few-shot packs for API models; SFT, DPO, KTO and GRPO recipes with LoRA or QLoRA for a closed perimeter. A plug-in for Neuronium that also works alone; the core is offline and standard library only."
+description = "Syntropy: learning from people's corrections, and the Work Models (cortex, reflex) trained from metrics, people's data and verified synthetic tasks. Few-shot packs for API models; SFT, DPO, KTO and GRPO recipes with LoRA or QLoRA for a closed perimeter. A plug-in for Neuronium that also works alone; the core is offline and standard library only."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]

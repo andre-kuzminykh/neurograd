@@ -78,7 +78,7 @@ def tiny(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def data(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     """Each Work Model's files from the example families, with a teacher that is right half the time."""
     root = tmp_path_factory.mktemp("data")
-    plan = needs.plan([needs.metric("instinct", "refunds", 2, 20), needs.metric("reflex", "refunds.execute", 2, 20),
+    plan = needs.plan([needs.metric("reflex", "refunds.decide", 2, 20), needs.metric("reflex", "refunds.execute", 2, 20),
                        needs.metric("cortex", "refunds.compute", 2, 20)], budget=24)
 
     def answer(messages: list[dict], i: int) -> object:
@@ -92,12 +92,12 @@ def data(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
                                                "arguments": {"order": order, "amount": 19.99, "reason": "policy"}}]}
 
     s = synth.synthesize(plan, FAMILIES, teacher=synth.ScriptedTeacher(answer), samples=2, seed=1)
-    people = [{"role": "instinct", "messages": [{"role": "user", "content": f"Order Z{i}: allow or hold?"},
+    people = [{"role": "reflex", "messages": [{"role": "user", "content": f"Order Z{i}: allow or hold?"},
                                                 {"role": "assistant", "content": ("allow\ndelivered last week" if i % 3
                                                                                   else "hold\nnot delivered")}],
                "source": {"entry": f"jr_{i}"}} for i in range(12)]
     out = {}
-    for role in ("instinct", "reflex", "cortex"):
+    for role in ("reflex", "cortex"):
         build.build(role, root / role, real=people, synthesis=s, min_real=0.0, eval_share=0.5)
         out[role] = root / role
     return out
@@ -111,8 +111,8 @@ def _recipe(tiny: Path, data: Path, out: Path, role: str, method: str, **kw: obj
 
 
 def test_sft_trains_an_adapter_merges_it_and_reports(tiny: Path, data: dict[str, Path], tmp_path: Path) -> None:
-    r = _recipe(tiny, data["instinct"], tmp_path / "instinct-sft", "instinct", "sft")
-    assert r["serve"]["merge"] is True  # instinct is served merged and quantized
+    r = _recipe(tiny, data["reflex"], tmp_path / "reflex-sft-gguf", "reflex", "sft",
+                serve={"engine": "llama.cpp", "quantization": "gguf-q4_k_m", "merge": True})  # a small reflex
     report = train.run(r, log=lambda _: None)
     out = Path(r["out"])
     assert (out / "adapter" / "adapter_config.json").exists() and (out / "merged" / "config.json").exists()
@@ -121,9 +121,9 @@ def test_sft_trains_an_adapter_merges_it_and_reports(tiny: Path, data: dict[str,
     assert report["eval"]["pairs"] > 0 and report["eval"]["verdict"]  # base and trained, pair by pair
     assert json.loads((out / "train.json").read_text())["data"]["train"]["sha256"]
     assert "llama-quantize" in (out / "serve.sh").read_text()
-    m = manifest(report, data=json.loads((data["instinct"] / "data.json").read_text()))
+    m = manifest(report, data=json.loads((data["reflex"] / "data.json").read_text()))
     assert validate(m, ARTIFACT) == [] and m["kind"] == "model"
-    assert m["applies_to"]["purposes"] == ["guard", "checklist", "verify"]
+    assert "answer" in m["applies_to"]["purposes"] and "guard" not in m["applies_to"]["purposes"]
 
 
 def test_reflex_sft_learns_tool_calls_rendered_by_the_template(tiny: Path, data: dict[str, Path],
@@ -136,7 +136,7 @@ def test_reflex_sft_learns_tool_calls_rendered_by_the_template(tiny: Path, data:
 
 @pytest.mark.parametrize("method", ["dpo", "kto"])
 def test_preferences_and_binary_feedback(tiny: Path, data: dict[str, Path], tmp_path: Path, method: str) -> None:
-    r = _recipe(tiny, data["instinct"], tmp_path / f"instinct-{method}", "instinct", method, evaluate=False)
+    r = _recipe(tiny, data["reflex"], tmp_path / f"reflex-{method}", "reflex", method, evaluate=False)
     report = train.run(r, log=lambda _: None)
     assert report["steps"] == 2 and report["examples"] > 0
     if method == "kto":
@@ -151,8 +151,8 @@ def test_grpo_rewards_with_the_verifier(tiny: Path, data: dict[str, Path], tmp_p
 
 
 def test_continuing_from_an_adapter(tiny: Path, data: dict[str, Path], tmp_path: Path) -> None:
-    first = train.run(_recipe(tiny, data["instinct"], tmp_path / "a", "instinct", "sft", evaluate=False),
+    first = train.run(_recipe(tiny, data["reflex"], tmp_path / "a", "reflex", "sft", evaluate=False),
                       log=lambda _: None)
-    then = _recipe(tiny, data["instinct"], tmp_path / "b", "instinct", "kto", evaluate=False, start=None)
+    then = _recipe(tiny, data["reflex"], tmp_path / "b", "reflex", "kto", evaluate=False, start=None)
     then["start"] = first["adapter"]
     assert train.run(then, log=lambda _: None)["steps"] == 2

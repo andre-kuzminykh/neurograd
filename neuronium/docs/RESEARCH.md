@@ -85,9 +85,10 @@ the skill-retrieval papers have not been read yet.
   Trajectories are exported for those who train models.
 * **Improving the improver** (level 5 in the levels survey). The evidence is weak and the risk (evaluator gaming) is real.
 * **Small trained checkers** (System One, 2612.09244: a small model decides checklist items more accurately than
-  an LLM judge, and far more cheaply). Here, items are decided by rules and by an LLM judge. Syntropy 0.2 builds
-  the data and the recipe for such a checker (its Work Model *instinct*); the gate that would admit one, by its
-  agreement with people's held-out verdicts and without letting it judge itself, is not built.
+  an LLM judge, and far more cheaply). Here, items are decided by rules and by an LLM judge. Syntropy 0.2 does
+  not train one: checking is the critic's work, a model trained to do the work must not grade it, and the gate
+  refuses an artifact aimed at the critic's purposes. Admitting a trained checker would need its own gate, by its
+  agreement with people's held-out verdicts and without letting it judge itself; that is not built.
 * **Learning the missing checklist item.** When a checklist said yes and a person said no, an item is missing.
   The journal keeps both verdicts, but nothing proposes the missing item yet.
 * **The skill-retrieval papers in full.** Retrieval over the skill graph follows the abstracts of Graph RAG-Tool

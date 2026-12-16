@@ -23,11 +23,13 @@ from syntropy.contracts import ARTIFACT, validate  # noqa: E402
 def test_every_host_purpose_goes_to_one_work_model_or_none() -> None:
     assert roles.work_model("plan") == roles.work_model("replan") == "cortex"
     assert roles.work_model("answer") == roles.work_model("direct") == roles.work_model("writer") == "reflex"
-    assert roles.work_model("guard") == roles.work_model("checklist.judge") == "instinct"
+    assert roles.work_model("extract") == roles.work_model("compact") == roles.work_model("route.x") == "reflex"
     for learner in ("gradient", "update", "reflect", "distill", "diagnose"):  # it improves the system: no model
         assert roles.work_model(learner) is None
-    for yardstick in ("eval", "security", "rag.judge", "thought.score", "skill.judge"):  # not decisions
+    for yardstick in ("guard", "checklist.judge", "verify", "eval", "security", "rag.judge", "thought.score",
+                      "skill.judge"):  # the critic checks the work: a model that does the work must not grade it
         assert roles.work_model(yardstick) is None
+    assert roles.ROLES == ("cortex", "reflex")  # a decision is a step without an action: reflex's
 
 
 # == needs ============================================================================================================
@@ -39,22 +41,23 @@ def test_wilson_interval() -> None:
 
 def test_the_plan_spends_the_budget_where_the_gap_is() -> None:
     p = needs.plan([needs.metric("reflex", "refunds", 30, 60), needs.metric("reflex", "greetings", 59, 60),
-                    needs.metric("instinct", "refunds", 3, 5), needs.metric("cortex", "refunds", 50, 60)],
+                    needs.metric("reflex", "decisions", 3, 5), needs.metric("cortex", "refunds", 50, 60)],
                    budget=100, target=0.9)
     by = {(it["role"], it["slice"]): it for it in p["items"]}
     assert by[("reflex", "greetings")]["status"] == "met" and by[("reflex", "greetings")]["examples"] == 0
-    assert by[("instinct", "refunds")]["status"] == "unclear" and by[("instinct", "refunds")]["measure"] == 15
+    assert by[("reflex", "decisions")]["status"] == "unclear" and by[("reflex", "decisions")]["measure"] == 15
     assert by[("reflex", "refunds")]["status"] == "weak"
     assert by[("reflex", "refunds")]["examples"] > by[("cortex", "refunds")]["examples"] > 0  # bigger gap, more
     assert sum(it["examples"] for it in p["items"]) == 100 == sum(p["by_role"].values())
     assert p == needs.plan([needs.metric("reflex", "refunds", 30, 60), needs.metric("reflex", "greetings", 59, 60),
-                            needs.metric("instinct", "refunds", 3, 5), needs.metric("cortex", "refunds", 50, 60)],
+                            needs.metric("reflex", "decisions", 3, 5), needs.metric("cortex", "refunds", 50, 60)],
                            budget=100, target=0.9)  # the same rows give the same plan
 
 
 def test_a_bad_metric_is_refused() -> None:
-    with pytest.raises(ValueError, match="role"):
-        needs.metric("brain", "x", 1, 2)
+    for not_a_work_model in ("brain", "instinct", "critic"):
+        with pytest.raises(ValueError, match="role"):
+            needs.metric(not_a_work_model, "x", 1, 2)
     with pytest.raises(ValueError, match="within 0 and total"):
         needs.plan([{"role": "reflex", "slice": "x", "passed": 5, "total": 2}])
 
@@ -66,20 +69,6 @@ def test_metrics_from_peoples_verdicts(entry: Any) -> None:
                                entry("accept", task="d", output="q", task_type="greetings", origin="simulated"),
                                entry("rate", task="e", output="r", rating=0.5, task_type="refunds")])
     assert rows == [needs.metric("reflex", "refunds", 1, 3, source="people's verdicts")]  # simulated not counted
-
-
-def test_instincts_metric_is_the_judges_agreement_with_people(entry: Any) -> None:
-    def cl(by: str, verdict: str) -> dict:
-        return {"items": [{"id": "c1", "text": "names the amount", "must": True, "verdict": verdict, "by": by}]}
-
-    rows = needs.from_checklists([entry("rate", run_id="r1", checklist=cl("judge", "yes"), origin="agent",
-                                        actor={"kind": "agent", "id": "critic"}),
-                                  entry("reject", run_id="r1", checklist=cl("person", "no")),
-                                  entry("rate", run_id="r2", checklist=cl("judge", "yes"), origin="agent",
-                                        actor={"kind": "agent", "id": "critic"}),
-                                  entry("accept", run_id="r2", checklist=cl("person", "yes"))])
-    assert [(r["role"], r["slice"], r["passed"], r["total"]) for r in rows] == [
-        ("instinct", "checklist:names the amount", 1, 2)]
 
 
 # == verify ===========================================================================================================
@@ -152,15 +141,16 @@ def test_a_python_verifier_is_registered_in_code_never_carried_in_data() -> None
 # == synth ============================================================================================================
 def _plan(**counts: int) -> dict:
     return {"items": [{"role": role, "slice": s, "examples": n} for (role, s), n in
-                      {("instinct", "refunds"): counts.get("instinct", 0),
-                       ("reflex", "refunds.execute"): counts.get("reflex", 0),
+                      {("reflex", "refunds.decide"): counts.get("decide", 0),
+                       ("reflex", "refunds.execute"): counts.get("execute", 0),
                        ("cortex", "refunds.compute"): counts.get("cortex", 0)}.items()]}
 
 
 def test_tasks_are_drawn_where_the_plan_says_and_know_their_answer() -> None:
-    s = synth.synthesize(_plan(instinct=10, reflex=5), FAMILIES, seed=3)
-    by = {r["role"]: r for r in s["report"]}
-    assert by["instinct"]["made"] == 10 and by["reflex"]["made"] == 5 and "cortex" not in by
+    s = synth.synthesize(_plan(decide=10, execute=5), FAMILIES, seed=3)
+    by = {(r["role"], r["slice"]): r for r in s["report"]}
+    assert by[("reflex", "refunds.decide")]["made"] == 10 and by[("reflex", "refunds.execute")]["made"] == 5
+    assert not any(role == "cortex" for role, _ in by)
     for rec in s["records"]:
         inst = rec["instance"]
         assert inst["origin"] == "synthetic" and inst["id"].startswith("syn_" + inst["family"])
@@ -170,8 +160,8 @@ def test_tasks_are_drawn_where_the_plan_says_and_know_their_answer() -> None:
         else:
             assert rec["answers"] == [] and rec["teacher_pass"] is None  # no teacher: nothing to verify yet
     assert len({r["instance"]["id"] for r in s["records"]}) == 15  # distinct tasks
-    assert s == synth.synthesize(_plan(instinct=10, reflex=5), FAMILIES, seed=3)  # deterministic
-    assert s["records"] != synth.synthesize(_plan(instinct=10, reflex=5), FAMILIES, seed=4)["records"]
+    assert s == synth.synthesize(_plan(decide=10, execute=5), FAMILIES, seed=3)  # deterministic
+    assert s["records"] != synth.synthesize(_plan(decide=10, execute=5), FAMILIES, seed=4)["records"]
 
 
 def test_the_teacher_proposes_and_the_verifier_decides() -> None:
@@ -182,7 +172,7 @@ def test_the_teacher_proposes_and_the_verifier_decides() -> None:
                                                "arguments": {"order": order, "amount": 0}}]}
 
     teacher = synth.ScriptedTeacher(answer)
-    s = synth.synthesize(_plan(reflex=6), FAMILIES, teacher=teacher, samples=2)
+    s = synth.synthesize(_plan(execute=6), FAMILIES, teacher=teacher, samples=2)
     assert teacher.calls == [2] * 6
     for rec in s["records"]:
         verdicts = [a["ok"] for a in rec["answers"]]
@@ -202,12 +192,12 @@ def test_a_failing_teacher_is_reported_on_the_task() -> None:
 
 
 def test_a_slice_with_no_family_says_so_and_falls_back_to_the_roles() -> None:
-    plan = {"items": [{"role": "instinct", "slice": "checklist:names the amount", "examples": 3},
-                      {"role": "reflex", "slice": "anything", "examples": 2}]}
-    s = synth.synthesize(plan, [f for f in FAMILIES if f.role == "instinct"])
+    plan = {"items": [{"role": "reflex", "slice": "orders.cancel", "examples": 3},
+                      {"role": "cortex", "slice": "anything", "examples": 2}]}
+    s = synth.synthesize(plan, [f for f in FAMILIES if f.id == "refund_decision"])
     by = {r["role"]: r for r in s["report"]}
-    assert by["instinct"]["made"] == 3 and by["instinct"]["fallback"]
-    assert by["reflex"]["made"] == 0 and by["reflex"]["why_short"] == "no family or case for this role"
+    assert by["reflex"]["made"] == 3 and by["reflex"]["fallback"]
+    assert by["cortex"]["made"] == 0 and by["cortex"]["why_short"] == "no family or case for this role"
 
 
 def test_fixed_cases_come_first_and_a_case_without_a_verifier_is_refused() -> None:
@@ -297,11 +287,8 @@ def test_peoples_data_per_work_model(entry: Any) -> None:
                entry("reject", task="Refund C3", output="Refunded everything"),
                entry("accept", task="Refund D4", output="ok", origin="simulated")]
     j = real.from_journal(entries)
-    reflex = [x for x in j["sft"] if x["role"] == "reflex"]
-    instinct = [x for x in j["sft"] if x["role"] == "instinct"]
-    assert [x["messages"][-1]["content"] for x in reflex] == ["Refunded 12.50 to A7", "Refunded 9.00 to B2"]
-    assert len(instinct) == 1 and instinct[0]["messages"][-1]["content"] == "no\nno amount"  # the judge's: no label
-    assert "Refunded 12.50 to A7" in instinct[0]["messages"][1]["content"]  # the result as corrected
+    assert [x["messages"][-1]["content"] for x in j["sft"]] == ["Refunded 12.50 to A7", "Refunded 9.00 to B2"]
+    assert {x["role"] for k in j for x in j[k]} == {"reflex"}  # checklist verdicts are the critic's: no examples
     assert j["pairs"][0]["chosen"][0]["content"] == "Refunded 12.50 to A7"
     assert [b["label"] for b in j["binary"]] == [True, False]
     assert all(x["origin"] == "human" for k in j for x in j[k])
@@ -321,7 +308,8 @@ def test_trajectories_count_only_runs_people_accepted(entry: Any) -> None:
     t = real.from_trajectories([traj("r1"), traj("r2"), traj("r3")], entries)
     assert [x["source"]["run"] for x in t["cortex"]] == ["r1"] and [x["source"]["run"] for x in t["reflex"]] == ["r1"]
     assert t["reflex"][0]["messages"][-1]["tool_calls"][0]["name"] == "refund"
-    assert "instinct" not in t  # the critic's answer is a model's judgement, never a label
+    assert set(t) == {"cortex", "reflex"}  # the critic's and the learner's calls are never labels
+    assert all(x["messages"][-1].get("content") != "score 0.9" for x in t["reflex"])
 
 
 # == build ============================================================================================================
@@ -329,11 +317,11 @@ def _synthesis() -> dict:
     def answer(messages: list[dict], i: int) -> str:
         return "allow\nfine" if i % 2 else "hold\nno"
 
-    return synth.synthesize(_plan(instinct=20), FAMILIES, teacher=synth.ScriptedTeacher(answer), samples=2)
+    return synth.synthesize(_plan(decide=20), FAMILIES, teacher=synth.ScriptedTeacher(answer), samples=2)
 
 
 def _people(n: int) -> list[dict]:
-    return [{"role": "instinct", "messages": [{"role": "user", "content": f"Case {i}"},
+    return [{"role": "reflex", "messages": [{"role": "user", "content": f"Case {i}"},
                                               {"role": "assistant", "content": "hold\nx"}],
              "source": {"entry": f"jr_{i}"}} for i in range(n)]
 
@@ -343,7 +331,7 @@ def _lines(path: Path) -> list[dict]:
 
 
 def test_build_writes_every_file_and_keeps_peoples_share(tmp_path: Path) -> None:
-    summary = build.build("instinct", tmp_path, real=_people(10), synthesis=_synthesis(), min_real=0.5,
+    summary = build.build("reflex", tmp_path, real=_people(10), synthesis=_synthesis(), min_real=0.5,
                           eval_share=0.3)
     for name in ("sft", "pairs", "binary", "rl", "eval"):
         assert (tmp_path / f"{name}.jsonl").exists()
@@ -358,25 +346,25 @@ def test_build_writes_every_file_and_keeps_peoples_share(tmp_path: Path) -> None
     assert all(verify.check(p_["verify"] if "verify" in p_ else {"kind": "choice", "options": ["allow", "hold"],
                                                                   "expect": p_["chosen"][0]["content"].split()[0]},
                             p_["chosen"][0])["ok"] for p_ in pairs)
-    again = build.build("instinct", tmp_path / "again", real=_people(10), synthesis=_synthesis(), min_real=0.5,
+    again = build.build("reflex", tmp_path / "again", real=_people(10), synthesis=_synthesis(), min_real=0.5,
                         eval_share=0.3)
     assert (tmp_path / "sft.jsonl").read_text() == (tmp_path / "again" / "sft.jsonl").read_text()  # deterministic
     assert summary["counts"] == again["counts"]
 
 
 def test_no_peoples_data_means_no_synthetic_training_unless_asked(tmp_path: Path) -> None:
-    summary = build.build("instinct", tmp_path / "a", synthesis=_synthesis())
+    summary = build.build("reflex", tmp_path / "a", synthesis=_synthesis())
     assert summary["counts"]["sft"] == {} and summary["dropped_synthetic"]["sft"] == 20
     assert any("set min_real to 0" in w for w in summary["warnings"])
     assert any("nothing to measure" in w for w in summary["warnings"])
-    only = build.build("instinct", tmp_path / "b", synthesis=_synthesis(), min_real=0.0)
+    only = build.build("reflex", tmp_path / "b", synthesis=_synthesis(), min_real=0.0)
     assert only["synthetic_only"] is True and only["counts"]["sft"] == {"synthetic": 20}
 
 
 def test_reference_data_counts_as_real(tmp_path: Path) -> None:
     ref = [{"messages": [{"role": "user", "content": f"Ref {i}"}, {"role": "assistant", "content": "allow\ny"}]}
            for i in range(5)]
-    summary = build.build("instinct", tmp_path, reference=ref, synthesis=_synthesis(), min_real=0.2)
+    summary = build.build("reflex", tmp_path, reference=ref, synthesis=_synthesis(), min_real=0.2)
     assert summary["counts"]["sft"] == {"reference": 5, "synthetic": 20}
     assert summary["counts"]["eval"] == {}  # reference data is trained on; only people's is held out
 
@@ -388,14 +376,14 @@ def test_nothing_with_a_held_out_prompt_is_trained_on(tmp_path: Path) -> None:
               + [{"role": "assistant", "content": ""}]}]
     people = _people(10)
     twice = {**people[3], "source": {"entry": "jr_again"}}  # the same question asked twice by people
-    held = build.build("instinct", tmp_path / "probe", real=people + [twice], synthesis=s, min_real=0.0,
+    held = build.build("reflex", tmp_path / "probe", real=people + [twice], synthesis=s, min_real=0.0,
                        eval_share=0.3, held_out=bench)
     trained = [r for k in ("sft", "pairs", "binary", "rl") for r in _lines(tmp_path / "probe" / f"{k}.jsonl")]
     held_keys = {build.prompt_key(r) for r in _lines(tmp_path / "probe" / "eval.jsonl") + bench}
     assert held_keys and not any(build.prompt_key(r) in held_keys for r in trained)
     assert held["held_out_overlap"]["rl"] >= 1 and held["held_out_overlap"]["sft"] >= 1
     assert any("same prompt as a held-out example" in w for w in held["warnings"])
-    plain = build.build("instinct", tmp_path / "plain", synthesis=s, min_real=0.0)
+    plain = build.build("reflex", tmp_path / "plain", synthesis=s, min_real=0.0)
     assert plain["held_out_overlap"] == {"sft": 0, "pairs": 0, "binary": 0, "rl": 0}
     assert plain["counts"]["rl"] == {"synthetic": 20}
 
@@ -418,22 +406,27 @@ def test_held_out_scoring_needs_no_judge() -> None:
 
 # == recipes and the manifest =========================================================================================
 def test_recipes_per_work_model() -> None:
-    c, r, i = (recipes.recipe(x, "sft", data=f"data/{x}") for x in ("cortex", "reflex", "instinct"))
+    c, r = (recipes.recipe(x, "sft", data=f"data/{x}") for x in ("cortex", "reflex"))
     assert c["template"]["enable_thinking"] is True and r["template"]["enable_thinking"] is False
-    assert c["base"] == r["base"] != i["base"]  # cortex and reflex share a base: one server, two adapters
-    assert i["adapter"]["kind"] == "qlora" and i["serve"]["quantization"].startswith("gguf")
+    assert c["base"] == r["base"]  # one base: one server, two adapters
+    with pytest.raises(ValueError, match="role"):
+        recipes.recipe("instinct", "sft")  # decisions are reflex's
+    small = recipes.recipe("reflex", "sft", base="Qwen/Qwen3.5-4B", adapter={"kind": "qlora"},
+                           serve={"engine": "llama.cpp", "quantization": "gguf-q4_k_m", "merge": True})
+    assert "llama-quantize" in " ".join(recipes.serve_commands(small))  # a cheap reflex is a way to serve it
     g = recipes.recipe("cortex", "grpo", data="data/cortex", start="runs/cortex-sft/adapter")
     assert g["data"]["train"].endswith("rl.jsonl") and g["start"] and g["train"]["generations"] >= 2
     with pytest.raises(ValueError, match="generations"):
         recipes.recipe("cortex", "grpo", generations=1)
     with pytest.raises(ValueError, match="merge"):
-        recipes.recipe("instinct", serve={"merge": False})
+        recipes.recipe("reflex", serve={"quantization": "gguf-q4_k_m", "merge": False})
     with pytest.raises(ValueError, match="unknown train key.*batch_size"):
-        recipes.recipe("instinct", batch_size=4)  # the key is "batch": a misspelt one is refused, not ignored
+        recipes.recipe("reflex", batch_size=4)  # the key is "batch": a misspelt one is refused, not ignored
     both = recipes.serve_commands(c, adapters={"cortex": "runs/c/adapter", "reflex": "runs/r/adapter"})
     assert "--lora-modules cortex=runs/c/adapter reflex=runs/r/adapter" in both[0] and "--quantization fp8" in both[0]
     cfg = recipes.neuronium_roles()
-    assert cfg["planner"]["name"] == "cortex" and cfg["worker"]["name"] == "reflex" and cfg["guard"]["name"] == "instinct"
+    assert cfg["planner"]["name"] == "cortex" and cfg["worker"]["name"] == cfg["extractor"]["name"] == "reflex"
+    assert not {"critic", "guard", "checklist", "verify", "learner"} & set(cfg)  # the yardstick keeps its own model
 
 
 def test_the_manifest_of_a_trained_model(entry: Any, tmp_path: Path) -> None:
@@ -453,19 +446,24 @@ def test_the_manifest_of_a_trained_model(entry: Any, tmp_path: Path) -> None:
 def test_the_whole_loop_from_the_command_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     metrics = tmp_path / "m.jsonl"
     metrics.write_text("\n".join(json.dumps(needs.metric(r, s, p, 40)) for r, s, p in
-                                 [("instinct", "refunds", 20), ("reflex", "refunds.execute", 25),
+                                 [("reflex", "refunds.decide", 20), ("reflex", "refunds.execute", 25),
                                   ("cortex", "refunds.compute", 10)]) + "\n")
     fams = str(Path(__file__).resolve().parents[1] / "examples" / "business_families.py") + ":FAMILIES"
     assert main(["plan", "--metrics", str(metrics), "--budget", "30", "-o", str(tmp_path / "plan.json")]) == 0
     assert main(["synth", "--plan", str(tmp_path / "plan.json"), "--families", fams, "-o",
                  str(tmp_path / "s.json")]) == 0
-    assert main(["build", "--role", "instinct", "--synthesis", str(tmp_path / "s.json"), "--min-real", "0",
-                 "-o", str(tmp_path / "data" / "instinct")]) == 0
-    assert main(["recipe", "--role", "instinct", "--data", str(tmp_path / "data" / "instinct"), "--set",
+    assert main(["build", "--role", "reflex", "--synthesis", str(tmp_path / "s.json"), "--min-real", "0",
+                 "-o", str(tmp_path / "data" / "reflex")]) == 0
+    assert main(["recipe", "--role", "reflex", "--data", str(tmp_path / "data" / "reflex"), "--set",
                  '{"epochs": 3}', "--adapter", "lora", "--rank", "8", "-o", str(tmp_path / "recipe.json")]) == 0
     r = recipes.load(tmp_path / "recipe.json")
-    assert r["train"]["epochs"] == 3 and _lines(tmp_path / "data" / "instinct" / "sft.jsonl")
+    assert r["train"]["epochs"] == 3 and _lines(tmp_path / "data" / "reflex" / "sft.jsonl")
     assert r["adapter"]["kind"] == "lora" and (r["adapter"]["r"], r["adapter"]["alpha"]) == (8, 16)
+    assert r["serve"]["quantization"] == "fp8" and r["serve"]["merge"] is False  # beside the base, by default
+    assert main(["recipe", "--role", "reflex", "--data", str(tmp_path / "data" / "reflex"), "--base", "a-small-base",
+                 "--serve", "gguf-q4_k_m", "-o", str(tmp_path / "small.json")]) == 0
+    small = recipes.load(tmp_path / "small.json")  # a small reflex, merged and quantized for llama.cpp
+    assert small["serve"] == {"engine": "llama.cpp", "quantization": "gguf-q4_k_m", "merge": True, "name": "reflex"}
     err = capsys.readouterr().err
     assert "weak" in err and "made" in err and "warning: no people's examples held out" in err
     assert main(["build", "--role", "reflex", "--trajectories", "t.jsonl", "-o", str(tmp_path / "x")]) != 0

@@ -12,9 +12,9 @@
 * the producer's own measurement (``metrics``): the held-out comparison, which the gate does not trust.
 
 What the host does with it is the host's decision. Today Neuronium's gate stores it and checks its provenance and
-its aim: it refuses an artifact aimed at the critic's purposes (instinct's) from the manifest alone, and it has no
-way yet to route a role's calls to a served model, so a cortex or reflex manifest stays ``pending`` and the model
-is put in service by a person, in the config's ``roles`` (``recipes.neuronium_roles``).
+its aim: it refuses an artifact aimed at the critic's purposes (the yardstick), which no Work Model serves, and
+it has no way yet to route a role's calls to a served model, so a cortex or reflex manifest stays ``pending`` and
+the model is put in service by a person, in the config's ``roles`` (``recipes.neuronium_roles``).
 """
 from __future__ import annotations
 

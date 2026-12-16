@@ -77,9 +77,11 @@ key may not use is caught only by the driver's preflight on a real run.
 2. Then train the owner's models on synthetic business tasks, and take the benchmarks with them. On 2026-12-16
    the owner asked for Syntropy now, in this repository until it moves to its own: "нейроний как ос и синтропия
    которая на основе метрик собирает датасеты нужные синтетические и из них можно обучать RL/SFT/LoRA модели и
-   квантованные"; the newest Qwen; three **Work Models** for business processes — **cortex** (the reasoning
-   model), **reflex** (the executor), **instinct** (the decision model) — while Neuronium creates **Work Graphs**.
-   Section 9. Pygmalion stays out of scope.
+   квантованные"; the newest Qwen; **Work Models** for business processes while Neuronium creates **Work
+   Graphs**. First three (cortex, reflex, instinct); the same day the owner made it two: "а может сделаем только
+   кортекс и рефлекс? типа рассуждает и исполняет, решение - это тоже исполнение, но без действий (Вызова
+   инструментов)", then "инстикт модели не будет". So **cortex** reasons and **reflex** carries out, decisions
+   inside a graph included; checks stay with Neuronium's critic. Section 9. Pygmalion stays out of scope.
 
 The owner approved this plan on 2026-12-11 ("связка лучших приёмов, бьём бенчмарки, потом тренируем модели"):
 
@@ -240,20 +242,28 @@ python3 -m benchmarks.tau2_show --label <label> --domain retail --all --brief | 
 verifiers; a judge is refused), `synth` (task families, a teacher behind any OpenAI-compatible server, every answer
 verified), `real` (the journal and Neuronium's trajectories of accepted runs), `build` (files per Work Model,
 people's and reference data at 20% or more, evaluation on people's held-out examples only), `recipes` (Qwen4-35B-A3B
-for cortex and reflex as two adapters on one base, Qwen3.5-4B for instinct as QLoRA → GGUF), `train` (TRL + PEFT,
+for cortex and reflex as two adapters on one base; a small dense base as GGUF for a cheap reflex), `train` (TRL + PEFT,
 SFT/DPO/KTO/GRPO, the verifier as GRPO's reward), `evaluate`, `artifacts`, the `syntropy` command and
-`examples/business_families.py`. The family's rule 5 now reads "synthetic judgements never train": synthetic
+`examples/business_families.py`. Two Work Models since the owner's word of 2026-12-16 (section 4): **cortex**
+(plan, replan, repair) and **reflex** (the worker's steps and tool calls, and the decisions inside a graph — a
+branch, one option of several, allow or hold — as steps without an action). The critic's calls (verify, guard,
+checklist, eval, security) and the learner's belong to no Work Model; a manifest aimed at the critic is refused by
+the gate. A small reflex served as GGUF (`syntropy recipe --serve gguf-q4_k_m`) is a way to serve reflex, not a
+third model; whether a separate decision adapter does better is an ablation to measure. The family's rule 5 now reads "synthetic judgements never train": synthetic
 *tasks* with a result computed by code may.
 
 **What was checked:** the core's tests (standard library, offline); the trainer end to end on a tiny random model
 on a CPU (`syntropy/tests/test_syntropy_train.py`, skipped without the `train` extra, so CI skips it: run it in a
-venv with PyTorch, Transformers, TRL, PEFT and Datasets); `integration/`: the host's gate refuses an instinct
-manifest (aimed at the yardstick) and leaves cortex and reflex `pending` (no plug-in serves a model).
+venv with PyTorch, Transformers, TRL, PEFT and Datasets); `integration/`: the host's gate refuses a manifest aimed
+at the critic's purposes (the yardstick) and leaves cortex and reflex `pending` (no plug-in serves a model).
 **Tried on a real model (2026-12-16, on the session's CPU, no GPU, nothing paid):** Qwen3.5-0.8B from Hugging
 Face, the example families, every step through the `syntropy` command. Held-out tasks were drawn from the same
 families with their own seed and decided by the rule (synthetic, not people's: the numbers prove the plumbing, not
 a Work Model). The models were served for `synth` and `eval` by a throwaway OpenAI-compatible server over
-Transformers (base plus LoRA adapters by name; vLLM needs a GPU), and the merged instinct by llama-server.
+Transformers (base plus LoRA adapters by name; vLLM needs a GPU), and the merged decision model by llama-server.
+The run came before the two-model change: what it calls *instinct* is reflex's decision family (`refund_decision`,
+the same prompts and data, only the role's name changed), trained as an adapter of its own. Evidence and scripts:
+`research/syntropic-learning/smoke-2026-12-16/`.
 
 1. Base measured with `syntropy eval`: instinct 32/60, reflex 1/30 → `metrics.jsonl` → `syntropy plan --budget 300`
    (instinct 89 tasks, reflex 211).
@@ -283,14 +293,15 @@ linear-attention layers run on slow reference code.
 
 **Next, in the order that makes sense (each needs the owner's word):**
 
-1. **The loop once on a GPU** with a small base (Qwen3.5-4B for instinct as QLoRA; a few-billion base for cortex
-   and reflex as two adapters in vLLM), with the example families: what the CPU run above could not check. GPU time
-   is a paid run: the owner's yes first.
-2. **Task families from real processes.** τ²'s retail and airline policies as families for all three Work
+1. **The loop once on a GPU** with a small base (a few-billion base for cortex and reflex as two adapters; one
+   reflex adapter on decisions and tool calls together, against two separate adapters), with the example families:
+   what the CPU run above could not check. On a pre-Ampere GPU (Turing) train in fp16 (`"bf16": false`) and serve
+   GGUF: no bf16, no FP8 in vLLM. Rented GPU time is a paid run: the owner's yes first.
+2. **Task families from real processes.** τ²'s retail and airline policies as families for both Work
    Models, from τ²'s **train** split only. Never a task, a conversation or a policy detail read from the test
    split: section 6's 19 unread retail tasks stay unread, and a model trained on τ² is measured on the test split.
 3. **Neuronium: serving a Work Model through the gate** — a `model`/`lora` artifact that routes a role's calls to
-   a served model once measured; and instinct's own gate, by agreement with people's held-out verdicts. An engine
+   a served model once measured. An engine
    change: `CHANGELOG.md`, docs, regression tests, as section 8 says.
 4. **`neurograd.trajectory/1`** in `contracts/`, so `syntropy.real.from_trajectories` reads a versioned format.
 5. **Multi-turn families** (a simulated customer, as APIGen-MT, arXiv 2504.03601, does for τ-bench), with the

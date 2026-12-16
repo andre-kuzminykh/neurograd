@@ -1,0 +1,24 @@
+{
+  "pairs": 60,
+  "wins": 19,
+  "losses": 4,
+  "ties": 37,
+  "p": 0.0026,
+  "verdict": "better",
+  "base": {
+    "scored": 60,
+    "passed": 32,
+    "rate": 0.5333,
+    "low": 0.4089,
+    "high": 0.6537,
+    "unscored": 0
+  },
+  "trained": {
+    "scored": 60,
+    "passed": 47,
+    "rate": 0.7833,
+    "low": 0.6638,
+    "high": 0.8688,
+    "unscored": 0
+  }
+}

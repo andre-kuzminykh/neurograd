@@ -7,17 +7,19 @@ until 1.0, minor versions may change the pack's payload and the export files, an
 
 ## 0.2.0 — Work Models
 
-Syntropy now trains the models Neuronium's Work Graphs run on — **cortex** (thinks: plans), **reflex** (acts: steps
-and tool calls), **instinct** (decides: yes or no, allow or hold) — from metrics, people's data and verified
-synthetic tasks. The core stays standard library only and offline; the trainer is an optional extra.
+Syntropy now trains the two models Neuronium's Work Graphs run on — **cortex** (thinks: plans, re-plans, repairs)
+and **reflex** (carries out: steps, tool calls, and the decisions inside a graph, which are steps without an action)
+— from metrics, people's data and verified synthetic tasks. Checking the work (verify, guard, checklist) stays with
+Neuronium's critic, the yardstick, which Syntropy does not train. The core stays standard library only and offline;
+the trainer is an optional extra.
 
 ### Added
 
-* **`syntropy.roles`** — the three Work Models, the host's purposes each serves (a copy of Neuronium's purpose →
-  role table, checked against the host in `integration/`), and none for the learner's calls.
+* **`syntropy.roles`** — the two Work Models, the host's purposes each serves (a copy of Neuronium's purpose →
+  role table, checked against the host in `integration/`), and none for the critic's or the learner's calls.
 * **`syntropy.needs`** — metrics (`syntropy.metric/1`) → a data plan (`syntropy.plan/1`): Wilson intervals,
   statuses *met*, *weak*, *near*, *unclear*, the budget split by the largest remainder; metrics from people's
-  verdicts (`from_journal`) and from a judge's agreement with people on checklist items (`from_checklists`).
+  verdicts (`from_journal`).
 * **`syntropy.verify`** — deterministic verifiers (`exact`, `numeric`, `choice`, `contains`, `regex`, `json`,
   `tool_calls`, `all`, registered `python`), reading messages and raw completions with think and tool-call blocks
   in both formats of the Qwen templates (JSON, and the XML of Qwen3.5 and Qwen3-Coder). A model's verdict is
@@ -26,7 +28,7 @@ synthetic tasks. The core stays standard library only and offline; the trainer i
   teacher protocol with an OpenAI-compatible teacher (stdlib HTTP) and a scripted one; every answer decided by its
   task's verifier; the teacher's pass rate per task; deterministic draws.
 * **`syntropy.real`** — people's data per Work Model from the journal (reflex's answers, pairs and good/bad
-  examples; instinct's checklist items decided by a person or by code) and from Neuronium's trajectories of the
+  examples) and from Neuronium's trajectories of the
   runs people accepted (cortex's plans, reflex's steps and tool calls; never the critic's judgements).
 * **`syntropy.build`** — one Work Model's `sft`, `pairs`, `binary`, `rl` and `eval` files and a `data.json`;
   people's and reference data kept at `min_real` (0.2) or more; evaluation on people's held-out examples only;
@@ -44,9 +46,9 @@ synthetic tasks. The core stays standard library only and offline; the trainer i
   test.
 * **`syntropy.artifacts`** — a trained Work Model as a `neurograd.artifact/1` (`lora` or `model`).
 * **The `syntropy` command** — `roles`, `plan`, `synth`, `build` (`--held-out`), `recipe` (`--adapter`,
-  `--rank`), `train`, `eval` (each example's verdict, the base's and the trained model's), `manifest`.
-* **`examples/business_families.py`** — one task family per Work Model on one refund policy (money rounded half
-  up, as people round it).
+  `--rank`, `--serve`: a small reflex as GGUF), `train`, `eval` (each example's verdict, the base's and the trained model's), `manifest`.
+* **`examples/business_families.py`** — three task families on one refund policy: a reflex decision (allow or
+  hold), a reflex tool call, a cortex calculation (money rounded half up, as people round it).
 
 ### Changed
 

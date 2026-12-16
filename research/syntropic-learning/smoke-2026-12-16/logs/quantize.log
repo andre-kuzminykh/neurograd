@@ -1,0 +1,4 @@
+llama_quantize: quantizing 'runs/instinct-sft/model-bf16.gguf' to 'runs/instinct-sft/model-q4_k_m.gguf' as Q4_K_M
+llama_model_quantize_impl: model size  =  1436.03 MiB (16.0106 BPW)
+llama_model_quantize_impl: quant size  =   499.48 MiB ( 5.5688 BPW)
+llama_quantize:    total time = 11913.42 ms

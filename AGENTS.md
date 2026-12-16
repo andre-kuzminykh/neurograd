@@ -7,7 +7,7 @@ published and moved out on its own. They work together only through shared **con
 | Folder | Framework | What it is for | State |
 |---|---|---|---|
 | [`neuronium/`](neuronium/) | **Neuronium** | the operating system: a skill graph of model and code calls searched by agentic GraphRAG, a typed data graph, acceptance checklists, the decision journal, gated self-improvement | implemented |
-| [`syntropy/`](syntropy/) | **Syntropy** | learning from people's corrections: few-shot packs for API models; the **Work Models** (cortex, reflex, instinct) that Neuronium's Work Graphs run on, trained from metrics, people's data and verified synthetic tasks (SFT, DPO, KTO, GRPO; LoRA, QLoRA; served quantized) | few-shot compiler; the Work Models' loop, its trainer run on a tiny model only |
+| [`syntropy/`](syntropy/) | **Syntropy** | learning from people's corrections: few-shot packs for API models; the **Work Models** (cortex, reflex) that Neuronium's Work Graphs run on, trained from metrics, people's data and verified synthetic tasks (SFT, DPO, KTO, GRPO; LoRA, QLoRA; served quantized) | few-shot compiler; the Work Models' loop, its trainer run on a tiny model only |
 | [`pygmalion/`](pygmalion/) | **Pygmalion** | synthetic personas that live in time, to pre-test results on a twin of the user | contract and a reference persona-time model |
 | — | six more | planned; each gets its own folder and this table's row when it starts | — |
 

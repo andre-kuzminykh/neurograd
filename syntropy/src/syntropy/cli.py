@@ -1,7 +1,7 @@
 """``syntropy``: the Work Models' loop from the command line.
 
-    syntropy roles                                  the three Work Models and the host's calls each serves
-    syntropy plan    --metrics m.jsonl [--journal j.jsonl] [--checklists] -o plan.json
+    syntropy roles                                  the two Work Models and the host's calls each serves
+    syntropy plan    --metrics m.jsonl [--journal j.jsonl] -o plan.json
     syntropy synth   --plan plan.json --families FILE.py:NAME [--cases c.jsonl] [--teacher-url URL ...] -o synth.json
     syntropy build   --role reflex [--synthesis synth.json] [--journal j.jsonl] [--trajectories t.jsonl]
                      [--reference r.jsonl] -o data/reflex
@@ -75,8 +75,6 @@ def cmd_plan(a: argparse.Namespace) -> None:
     entries = _read_jsonl(a.journal)
     if entries:
         rows += needs.from_journal(entries, role=a.journal_role)
-        if a.checklists:
-            rows += needs.from_checklists(entries)
     if not rows:
         raise ValueError("no metrics: give --metrics, or --journal with people's verdicts")
     p = needs.plan(rows, budget=a.budget, target=a.target, min_total=a.min_total)
@@ -125,8 +123,12 @@ def cmd_recipe(a: argparse.Namespace) -> None:
     adapter = {"kind": a.adapter} if a.adapter else {}
     if a.rank:
         adapter["r"], adapter["alpha"] = a.rank, 2 * a.rank
+    serve = None
+    if a.serve:  # GGUF is served merged by llama.cpp; the others by vLLM, beside the base or merged
+        gguf = a.serve.startswith("gguf")
+        serve = {"engine": "llama.cpp" if gguf else "vllm", "quantization": a.serve, "merge": gguf}
     r = recipes.recipe(a.role, a.method, data=a.data, out=a.out, base=a.base, start=a.start, seed=a.seed,
-                       adapter=adapter or None, **overrides)
+                       adapter=adapter or None, serve=serve, **overrides)
     if a.output:
         recipes.save(r, a.output)
     else:
@@ -189,7 +191,6 @@ def parser() -> argparse.ArgumentParser:
     sp.add_argument("--metrics", help="JSON lines of syntropy.metric/1")
     sp.add_argument("--journal", help="a neurograd.journal/1 export: people's verdicts as metrics too")
     sp.add_argument("--journal-role", default="reflex", choices=roles.ROLES)
-    sp.add_argument("--checklists", action="store_true", help="judge-against-people agreement as instinct's metric")
     sp.add_argument("--budget", type=int, default=1000)
     sp.add_argument("--target", type=float, default=0.9)
     sp.add_argument("--min-total", type=int, default=20)
@@ -226,6 +227,8 @@ def parser() -> argparse.ArgumentParser:
     sp.add_argument("--adapter", choices=recipes.ADAPTERS, help="the adapter kind, instead of the role's default "
                     "(qlora needs a CUDA GPU)")
     sp.add_argument("--rank", type=int, help="the adapter's rank r (alpha is set to 2r)")
+    sp.add_argument("--serve", choices=recipes.SERVING, help="how it is served, instead of the role's default "
+                    "(gguf-*: merged and quantized for llama.cpp, e.g. a small reflex on a CPU)")
     sp.add_argument("--out", help="where the run writes its adapter (runs/ROLE-METHOD)")
     sp.add_argument("--seed", type=int, default=0)
     sp.add_argument("--set", help='hyperparameters as JSON, e.g. {"epochs": 3, "lr": 5e-5}')

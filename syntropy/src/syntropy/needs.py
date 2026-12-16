@@ -2,8 +2,9 @@
 
 A metric is one measured slice of work: which Work Model, which slice (a task type, a skill, a checklist item, a
 benchmark's domain), how many cases passed out of how many, and the rate wanted. Rows come from anywhere that
-counts honestly: Neuronium's eval suites, a benchmark's results, people's verdicts in the decision journal
-(``from_journal``), or the agreement of automated checklist verdicts with people's (``from_checklists``).
+counts honestly: Neuronium's eval suites, a benchmark's results, or people's verdicts in the decision journal
+(``from_journal``). How often the host's checklist judge agrees with people is a measurement of the critic, the
+host's yardstick, which no Work Model serves; it is not a row here.
 
 ``plan`` turns the rows into a ``syntropy.plan/1``: per slice, the rate with its Wilson interval, a status, and a
 share of the example budget. The rules are deliberately plain:
@@ -93,32 +94,6 @@ def from_journal(entries: Iterable[dict[str, Any]], *, role: str = "reflex", min
         c[0] += ok
         c[1] += 1
     return [metric(role, s, p, t, source=source) for s, (p, t) in sorted(counts.items())]
-
-
-def from_checklists(entries: Iterable[dict[str, Any]], *, source: str = "judge against people") -> list[dict[str, Any]]:
-    """How often an automated checklist verdict (``by: judge``) agreed with a person's (``by: person``) on the same
-    item of the same result: instinct's metric, per item. Only items both decided, yes or no, are counted."""
-    judged: dict[tuple[str, str], str] = {}
-    people: dict[tuple[str, str], str] = {}
-    texts: dict[str, str] = {}
-    for e in journal.effective(entries):
-        items = ((e.get("checklist") or {}).get("items")) or []
-        target = str((e.get("target") or {}).get("id") or e.get("run_id") or "")
-        for item in items:
-            if item.get("verdict") not in ("yes", "no"):
-                continue
-            key = (target, str(item["id"]))
-            texts[str(item["id"])] = str(item.get("text") or item["id"])
-            if item.get("by") == "judge":
-                judged[key] = item["verdict"]
-            elif item.get("by") == "person" and e.get("origin") == "human":
-                people[key] = item["verdict"]
-    counts: dict[str, list[int]] = defaultdict(lambda: [0, 0])
-    for key in judged.keys() & people.keys():
-        c = counts[key[1]]
-        c[0] += judged[key] == people[key]
-        c[1] += 1
-    return [metric("instinct", f"checklist:{texts[i]}", p, t, source=source) for i, (p, t) in sorted(counts.items())]
 
 
 def plan(rows: Iterable[dict[str, Any]], *, budget: int = 1000, target: float = 0.9, min_total: int = 20,

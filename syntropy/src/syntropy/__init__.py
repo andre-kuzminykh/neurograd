@@ -8,8 +8,9 @@ a result) and turns it into something a model can use:
 * in a closed perimeter, training data (``syntropy.datasets``): supervised examples, preference pairs and
   binary good/bad examples, for your own fine-tuning stack. Syntropy does not train models itself.
 
-It also trains the **Work Models** that serve the calls of Neuronium's Work Graphs: cortex (thinks: plans),
-reflex (acts: steps and tool calls) and instinct (decides: yes or no, allow or hold). From metrics
+It also trains the **Work Models** that serve the calls of Neuronium's Work Graphs: cortex (thinks: plans,
+re-plans, repairs) and reflex (carries out: steps, tool calls, and the decisions inside a graph, which are steps
+without an action). The host's critic, which checks the work, stays the host's own. From metrics
 (``syntropy.needs``) it plans where each model falls short; it makes synthetic tasks there and keeps only answers a
 deterministic verifier passes (``syntropy.synth``, ``syntropy.verify``); it mixes them with people's data under a
 minimum real share (``syntropy.real``, ``syntropy.build``); it writes and runs training recipes — SFT, DPO, KTO,

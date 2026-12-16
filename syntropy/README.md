@@ -6,12 +6,12 @@ can use:
 
 * **A model behind an API** (its weights cannot change): a *few-shot pack*. Corrections and well-rated answers
   become worked examples; each request gets the ones most similar to its task, in its system message.
-* **A closed perimeter** (you run your own models): **Work Models**. [Neuronium](../neuronium/) builds *Work
-  Graphs* — business processes as graphs of model and code calls; Syntropy trains the models those calls run on:
-  **cortex** (thinks: plans), **reflex** (acts: steps and tool calls) and **instinct** (decides: yes or no, allow
-  or hold). It reads metrics to see where each model falls short, makes synthetic tasks there whose right result
-  is computed by code, mixes them with people's data, and writes and runs the training — SFT, DPO, KTO or GRPO, on
-  a LoRA or QLoRA adapter, served quantized.
+* **A closed perimeter** (you run your own models): **Work Models**. [Neuronium](../neuronium/) builds *Work Graphs*
+  — business processes as graphs of model and code calls; Syntropy trains the models those calls run on: **cortex**
+  (thinks: plans, re-plans, repairs) and **reflex** (carries out: steps, tool calls, and the decisions inside a
+  graph, which are steps without an action). It reads metrics to see where each model falls short, makes synthetic
+  tasks there whose right result is computed by code, mixes them with people's data, and writes and runs the
+  training — SFT, DPO, KTO or GRPO, on a LoRA or QLoRA adapter, served quantized.
 
 Syntropy is a plug-in ("perk") for Neuronium and also works alone. The core is pure Python ≥ 3.10 with no
 dependencies, offline and deterministic; only the trainer needs PyTorch, Transformers, TRL and PEFT (the `train`
@@ -36,11 +36,15 @@ From a checkout of the family: `pip install -e './syntropy[dev]'`, then `cd synt
 | Work Model | Does | Serves Neuronium's calls | Answers with | Trained by |
 |---|---|---|---|---|
 | **cortex** | thinks: plans a Work Graph, re-plans and repairs it, works a problem out | `plan`, `replan`, `repair` (planner) | a reasoning trace, then the plan or answer | SFT, then GRPO |
-| **reflex** | acts: carries out the steps, calls tools with the right arguments | the worker's calls, `writer`, `extract`, `compact` | tool calls, or the answer | SFT, then DPO, KTO or GRPO |
-| **instinct** | decides: a checklist item's yes or no, an action allowed or held | `guard`, `checklist`, `verify` (critic) | a label on the first line, then one line why | SFT, then KTO |
+| **reflex** | carries out: the steps, tool calls with the right arguments, and the decisions inside a graph (a branch, one option of several, allow or hold) | the worker's calls, `writer`, `extract`, `compact` | tool calls; or the answer; or, for a decision, one label from a closed set, then one line why | SFT, then DPO, KTO or GRPO |
 
-The learner's calls (`gradient`, `update`, `reflect`, `distill`, `diagnose`) belong to no Work Model: they improve
-the system, and a model trained on them would learn to grade its own lessons. `syntropy roles` prints the map.
+A decision is a step without an action: the same model that calls a tool picks a graph's branch, the way the host
+already routes by an ordinary step's answer. Whether a separate decision model would do better is a question to
+measure (an ablation), not a role to assume. Two of the host's roles belong to no Work Model. **The critic**
+(`verify`, `guard`, `checklist`, `eval`, `security` …) is the yardstick: a model trained to do the work must not
+also grade it, and Neuronium's gate refuses an artifact aimed at the critic's purposes. **The learner** (`gradient`,
+`update`, `reflect`, `distill`, `diagnose`) improves the system; a model trained on its calls would learn to grade
+its own lessons. `syntropy roles` prints the map.
 
 ### The loop
 
@@ -56,8 +60,7 @@ people's verdicts, trajectories, reference data ──build─┴─▶ sft · p
 
 1. **`plan` — metrics → a data plan.** A metric is a measured slice: Work Model, slice (task type, skill,
    checklist item, benchmark domain), passed of total, the rate wanted. Rows come from your evals and benchmarks,
-   from people's verdicts in the journal (`needs.from_journal`), and, for instinct, from how often an automated
-   checklist verdict agreed with a person's (`needs.from_checklists`). Each slice gets a Wilson interval and a
+   and from people's verdicts in the journal (`needs.from_journal`). Each slice gets a Wilson interval and a
    status — *met* (no examples: training there risks what works), *weak* (examples in proportion to the gap),
    *near* or *unclear* (a small share, and how many cases more to measure) — and a share of the budget.
 2. **`synth` — synthetic tasks where the plan says, verified.** A *task family* is a kind of business task written
@@ -65,7 +68,7 @@ people's verdicts, trajectories, reference data ──build─┴─▶ sft · p
    slots what a right result is, as a verifier. A teacher model (any OpenAI-compatible server: vLLM, llama.cpp,
    Ollama, a provider) proposes answers; the verifier decides each one. A family can also give a right answer by
    construction, with no teacher at all. [`examples/business_families.py`](examples/business_families.py) has
-   one family per Work Model on one refund policy.
+   three on one refund policy: a reflex decision, a reflex tool call, a cortex calculation.
 3. **`build` — one Work Model's training files.** People's examples (`real.from_journal`, and
    `real.from_trajectories` for the runs people accepted, from `neuronium export trajectories`), reference data
    you vouch for, and the verified synthetic examples become `sft.jsonl`, `pairs.jsonl` (DPO), `binary.jsonl`
@@ -87,8 +90,8 @@ people's verdicts, trajectories, reference data ──build─┴─▶ sft · p
 
 * **A synthetic task may train a model; a synthetic judgement may not.** Every label is a person's verdict, a
   rule a person wrote (a verifier, or a checklist item decided `by: code`), or reference data. A model's opinion
-  of an answer never is: there is no `judge` verifier, an LLM judge's checklist verdicts are what instinct is
-  *measured* against, and Pygmalion's simulated verdicts stay out as before.
+  of an answer never is: there is no `judge` verifier, an LLM judge's checklist verdicts are not training data,
+  and Pygmalion's simulated verdicts stay out as before.
 * **People's and reference data stay at least `min_real` (20%)** of the supervised, preference and binary files;
   synthetic examples beyond that are left out, deterministically, and `data.json` says how many. Training on
   generated data alone makes a model lose the tails of the real distribution; real data kept alongside avoids it
@@ -103,7 +106,7 @@ people's verdicts, trajectories, reference data ──build─┴─▶ sft · p
 ### Quick start
 
 ```bash
-syntropy plan --metrics metrics.jsonl --journal journal.jsonl --checklists --budget 2000 -o plan.json
+syntropy plan --metrics metrics.jsonl --journal journal.jsonl --budget 2000 -o plan.json
 syntropy synth --plan plan.json --families examples/business_families.py:FAMILIES \
     --teacher-url http://127.0.0.1:8000/v1 --teacher-model teacher --samples 4 -o synth.json
 syntropy build --role reflex --synthesis synth.json --journal journal.jsonl \
@@ -122,24 +125,26 @@ syntropy manifest runs/reflex-sft/train.json --data data/reflex/data.json --jour
 ### Base models and serving
 
 The defaults (`recipes.DEFAULTS`, all overridable with `--base` and `--set`) are the newest open-weight Qwen models
-when this was written, December 2026: **Qwen4-35B-A3B** (a mixture of experts, about 3B parameters active per
-token) for cortex, with reasoning on, and for reflex, with it off — one base, so vLLM can serve both as two LoRA
-adapters (`--enable-lora --lora-modules cortex=… reflex=…`), quantized to FP8 on load; and **Qwen3.5-4B** for
-instinct, trained as QLoRA, merged and quantized to GGUF Q4_K_M for llama.cpp, so a decision costs little and runs
-on a CPU. Check each model card before a run: size, licence, the chat template's reasoning switch (the recipe's
-`template`), and that your stack supports the architecture. Try the loop on a small base first, where a mistake
-in the data costs minutes, not a GPU-day. Qwen3.5's linear-attention layers run on slow reference code unless
-`flash-linear-attention` and `causal-conv1d` are installed: put them on the GPU machine.
+when this was written, December 2026: **Qwen4-35B-A3B** (a mixture of experts, about 3B parameters active per token)
+for cortex, with reasoning on, and for reflex, with it off — one base, so vLLM can serve both as two LoRA adapters
+(`--enable-lora --lora-modules cortex=… reflex=…`), quantized to FP8 on load. Where reflex's steps and decisions
+must cost less, a small dense base (`--base`, e.g. Qwen3.5-4B) trained as QLoRA, merged and quantized to GGUF Q4_K_M
+(`syntropy recipe --serve gguf-q4_k_m`) serves them with llama.cpp on a CPU: a way to serve reflex, not another Work
+Model. FP8 in vLLM and bf16 training need an Ampere GPU or newer; on an older one (Turing), train in fp16 (`"bf16":
+false`) and serve GGUF. Check each model card before a run: size, licence, the chat template's reasoning
+switch (the recipe's `template`), and that your stack supports the architecture. Try the loop on a small base first,
+where a mistake in the data costs minutes, not a GPU-day. Qwen3.5's linear-attention layers run on slow reference
+code unless `flash-linear-attention` and `causal-conv1d` are installed: put them on the GPU machine.
 
 `recipes.neuronium_roles()` gives the `roles` block of a Neuronium config that sends each Work Model its calls
-(planner → cortex, worker and writer → reflex, guard and checklist → instinct). A person puts it in; the gate does
+(planner → cortex; worker, writer, extractor and summarizer → reflex; the critic and the learner stay as they
+are). A person puts it in; the gate does
 not measure a model routed that way, so run `syntropy eval` first.
 
 **What Neuronium's gate does with a Work Model's manifest today** (checked by `integration/`): it recomputes the
-origins of the journal entries the manifest names; it refuses instinct from the manifest alone, because instinct
-is aimed at the yardstick's own calls; cortex and reflex pass those checks and stay `pending`, because no plug-in
-of the host can serve a model yet. Admitting instinct needs a gate of its own — measured by agreement with
-people's held-out verdicts, never judging itself — which is not built.
+origins of the journal entries the manifest names; cortex and reflex pass those checks and stay `pending`,
+because no plug-in of the host can serve a model yet. A manifest aimed at the critic's purposes is refused from the
+manifest alone: it would be a model grading the work.
 
 
 ### Tried on a small Qwen
@@ -152,11 +157,15 @@ real weights, not what a Work Model will do on your process. The steps are in th
 
 | Work Model | Data | Training | Base | Trained |
 |---|---|---|---|---|
-| instinct (allow or hold) | 83 tasks: the rule's answers and the base's own right ones | SFT, LoRA r16, 2 epochs, 11 min | 32 of 60 (53%) | 47 of 60 (78%): 19 wins, 4 losses, p = 0.003 |
+| reflex, a decision (allow or hold)¹ | 83 tasks: the rule's answers and the base's own right ones | SFT, LoRA r16, 2 epochs, 11 min | 32 of 60 (53%) | 47 of 60 (78%): 19 wins, 4 losses, p = 0.003 |
 | the same, merged, GGUF Q4_K_M (535 MB), llama-server | | | | 50 of 60 (83%), under half a second an answer |
-| reflex (a tool call) | 100 of 207 calls built by the rule | SFT, LoRA r16, 25 steps, 24 min | 1 of 30 (3%) | 27 of 30 (90%) |
+| reflex, an action (a tool call) | 100 of 207 calls built by the rule | SFT, LoRA r16, 25 steps, 24 min | 1 of 30 (3%) | 27 of 30 (90%) |
 
-GRPO ran too, with the verifier as its reward: on instinct from the base, groups whose samples disagreed gave a
+¹ Run under the name *instinct*, a third Work Model at the time, since folded into reflex; the family, its prompts
+and its data are the same, only the role's name changed. The two rows were trained as two separate adapters; one
+reflex adapter on both kinds of step is not measured yet.
+
+GRPO ran too, with the verifier as its reward: on the decision from the base, groups whose samples disagreed gave a
 gradient and the reward rose; on reflex after SFT every sample was right, so it had nothing to learn from.
 
 What the run found, now fixed: Qwen3.5 writes tool calls as XML, not JSON, and the verifier read none of them —
@@ -332,7 +341,7 @@ For the Work Models:
   calls are the expected ones.
 * **Small trained checkers** (System One, [arXiv 2612.09244](https://arxiv.org/abs/2612.09244), cited in
   Neuronium's research notes) — a small model decided checklist items more accurately than an LLM judge, and far
-  more cheaply; the case for instinct.
+  more cheaply. Such a checker would be the critic's, not a Work Model, and Syntropy does not train it.
 
 ## Not yet
 
@@ -342,8 +351,10 @@ For the Work Models:
   been run.
 * **No measurement on people's data yet.** The run above measured on rule-labelled synthetic tasks; a manifest
   records a held-out comparison only from people's examples (`eval.jsonl`), so it has none.
-* **Neuronium cannot serve a Work Model through its gate.** cortex and reflex manifests stay `pending`; instinct
-  is refused as aimed at the yardstick. A model is put in service by a person, in the config's `roles`.
+* **Neuronium cannot serve a Work Model through its gate.** cortex and reflex manifests stay `pending`. A model is
+  put in service by a person, in the config's `roles`.
+* **One reflex adapter for both kinds of step is not measured.** Decisions and tool calls were trained as separate
+  adapters; whether one adapter does both as well, or a separate decision model does better, is to be measured.
 * **The trajectory format is not a contract yet.** `real.from_trajectories` reads what `neuronium export
   trajectories` writes today; it should become a versioned `neurograd.trajectory/1` in `contracts/`.
 * **Task families are written by hand.** Nothing yet derives a family from a Work Graph's skill and its checklist,
