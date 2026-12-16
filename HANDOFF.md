@@ -50,7 +50,7 @@ words in the conversation.
   | **after #7, not in `main`:** 6a040bf | `setup` saves a key kept from the shell, so the bot's service sees it |
   | b4d778a, a1bbb33 | Claude Code and Codex as tools; a model of your own on any server; `export trajectories` carries the tools |
   | ff84283 | found with a real Qwen: a tool call's turn is sent with empty content, not null; the bot says when its check did not pass |
-  | this file's commits | this handoff |
+  | this file's commits | this handoff; the DeepSeek backlog with statuses |
 
 * **`HANDOFF.md` is public**, on `main` too (its older version, 2026-12-12). It holds working notes and a few of the
   owner's words. Whether it stays on `main` is the owner's decision. Never add personal data to it.
@@ -85,6 +85,7 @@ words in the conversation.
   * **Docs:**
     * `README.md` and `README.ru.md`;
     * `docs/ARCHITECTURE.md`, with the config table and the security notes;
+    * `docs/BACKLOG-deepseek.md`, the DeepSeek Harness backlog with each item's status (section 9);
     * `CHANGELOG.md`, which lists every change under Unreleased.
 * `syntropy/`, `pygmalion/`: skeleton frameworks.
   * Syntropy learns from people's corrections. Its `README.md` holds the dataset export and the provenance rule (section 10).
@@ -326,7 +327,7 @@ Fix with regression tests; the bot's code is in section 2.
 
 ## 9. The DeepSeek Harness backlog: what to take
 
-The owner holds a backlog of 79 items, NG-001 to NG-1112, about 165 person-days, read from DeepSeek Harness. That harness is a coding agent's, MIT-licensed, in TypeScript, and has no quality measure on any benchmark. **Take ideas and write our own code, with tests; measure what touches the loop.**
+The owner's backlog of 79 items, NG-001 to NG-1112, about 165 person-days, read from DeepSeek Harness, is in [`neuronium/docs/BACKLOG-deepseek.md`](neuronium/docs/BACKLOG-deepseek.md) (in Russian), each item with what to do, when it is done and its status in the code (15 done, 3 in part, 61 not started on 2026-12-16). That harness is a coding agent's, MIT-licensed, in TypeScript, and has no quality measure on any benchmark. **Take ideas and write our own code, with tests; measure what touches the loop.**
 
 **Done (in Neuronium's own code):**
 
@@ -335,14 +336,14 @@ The owner holds a backlog of 79 items, NG-001 to NG-1112, about 165 person-days,
 | NG-001 | `shell` and `python` see no keys |
 | NG-002 | A process group per command; leftovers stopped |
 | NG-003 | Only the same call turn after turn is a repeat |
-| NG-004 | DeepSeek's cache counted |
+| NG-004 | DeepSeek's cache counted (no `cache_ratio` in the event yet) |
 | NG-006 / NG-301 | Atomic `fs_write` |
 | NG-707 | An outside agent as a helper: `claude_code`, `codex` |
 | NG-901 | Web search |
 | NG-1101…1106, NG-1112 | The Telegram bot, its access, reliable intake, buttons, commands, safety |
 | NG-1107 | Files both ways (pictures are not seen) |
 | NG-1108 | Voice |
-| NG-1110 | The live status |
+| NG-1110 | The live status (no `notify_chat` for runs started elsewhere yet) |
 
 **Take next, in this order:**
 
