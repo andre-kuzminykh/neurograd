@@ -7,7 +7,7 @@
                      [--reference r.jsonl] -o data/reflex
     syntropy recipe  --role reflex --method sft --data data/reflex [-o runs/reflex-sft/recipe.json]
     syntropy train   runs/reflex-sft/recipe.json      (needs the 'train' extra)
-    syntropy eval    --data data/reflex/eval.jsonl --url URL --model NAME [--base-model NAME]
+    syntropy eval    --data data/reflex/eval.jsonl --url URL --model NAME [--base-model NAME] [--labels a,b]
     syntropy manifest runs/reflex-sft/train.json [--data data/reflex/data.json] [--journal j.jsonl] -o art.json
 
 Every command writes JSON and prints a short summary on standard error. Keys are read from the environment
@@ -143,21 +143,33 @@ def cmd_train(a: argparse.Namespace) -> None:
     _err(f"done in {report['seconds']} s: {report['adapter']}")
 
 
+def eval_labels(data: str, rows: list[dict[str, Any]], given: str | None) -> list[str]:
+    """A decision model's closed set of labels, as the trainer reads it: from the held-out examples and the training
+    examples `build` wrote beside them (``sft.jsonl``), so a held-out file whose answers share one label is still
+    scored. ``given`` ("allow,hold") overrides it."""
+    if given:
+        return [x.strip().lower() for x in given.split(",") if x.strip()]
+    sft = Path(data).with_name("sft.jsonl")
+    seen = _read_jsonl(str(sft)) if sft.exists() else []
+    return evaluate.labels_of(rows + [x for x in seen if "messages" in x])
+
+
 def cmd_eval(a: argparse.Namespace) -> None:
     rows = _read_jsonl(a.data)
     if not rows:
         raise ValueError(f"nothing to evaluate in {a.data}")
     extra = json.loads(a.extra) if a.extra else None
+    labels = eval_labels(a.data, rows, a.labels)
 
     def model(name: str) -> synth.OpenAICompatTeacher:
         return synth.OpenAICompatTeacher(name, a.url, api_key_env=a.key_env, temperature=0.0, extra=extra)
 
-    trained = evaluate.score(model(a.model), rows, limit=a.limit)
+    trained = evaluate.score(model(a.model), rows, limit=a.limit, labels=labels)
     out: dict[str, Any] = {"trained": {k: v for k, v in trained.items() if k != "results"}}
     each = {r["i"]: {"i": r["i"], "id": rows[r["i"]].get("id") or rows[r["i"]].get("source"), "trained": r["ok"],
                      "why": r["why"]} for r in trained["results"]}
     if a.base_model:
-        base = evaluate.score(model(a.base_model), rows, limit=a.limit)
+        base = evaluate.score(model(a.base_model), rows, limit=a.limit, labels=labels)
         out = evaluate.compare(base, trained)
         for r in base["results"]:
             each[r["i"]].update(base=r["ok"], base_why=r["why"])
@@ -243,6 +255,8 @@ def parser() -> argparse.ArgumentParser:
     sp.add_argument("--key-env")
     sp.add_argument("--extra", help="JSON added to every request's body")
     sp.add_argument("--limit", type=int)
+    sp.add_argument("--labels", help="a decision model's closed set of answers, e.g. allow,hold (by default read "
+                    "from the examples and the sft.jsonl beside them)")
     sp.add_argument("-o", "--output")
     sp = add("manifest", cmd_manifest, "a trained Work Model as an artifact/1 manifest")
     sp.add_argument("report")
