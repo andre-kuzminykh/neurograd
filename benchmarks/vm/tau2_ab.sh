@@ -9,6 +9,7 @@
 #   benchmarks/vm/tau2_ab.sh rules     RULES_CODE=1: the policy's tests, written from the train split and pruned (cents)
 #   benchmarks/vm/tau2_ab.sh learn     LEARN=1: Neuronium learns on τ²'s train split, for the pilot      (≤ $LEARN_BUDGET)
 #   benchmarks/vm/tau2_ab.sh report    both arms' summaries and the paired comparison
+#   benchmarks/vm/tau2_ab.sh label     the label these settings write under
 #   benchmarks/vm/tau2_ab.sh replay    the check before writes, put again to recorded writes          (≤ 3 × $REPLAY_BUDGET)
 #
 # smoke and pilot need OPENAI_API_KEY in the environment (read -rs OPENAI_API_KEY && export OPENAI_API_KEY) unless
@@ -72,6 +73,11 @@
 # customer's; TRIALS above 1 need it above 0, or every trial repeats the first. LOCAL_TIMEOUT: seconds a model you
 # serve may take for one answer (600). Labels add -critic-<model>, -customer-<model> (and -t<temperature>) and
 # -grader-<model> when those are set, so each set of models writes under a label of its own.
+# AGENT_WINDOW=32768: the agent model's context in tokens (a server's --max-model-len), given to Neuronium as its
+# context_window: the loop compacts its transcript before it would not fit. Unset, the loop keeps to 24,000 tokens.
+# LOCAL_EXTRA='{"chat_template_kwargs": {"enable_thinking": false}}': a JSON object every request to a model you serve
+# carries (Neuronium's "extra", LiteLLM's "extra_body"), e.g. to turn a thinking model's thinking off.
+# benchmarks/vm/local_series.sh serves the models on vLLM and runs the local series with this script.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -80,6 +86,8 @@ TAU2_URL="https://github.com/sierra-research/tau2-bench"
 TAU2_COMMIT="d92229001ad574251e4696545abcae1e74c3edaf"  # the τ² every row of this pilot runs on
 LOCAL_BASE="${LOCAL_BASE:-}"                            # every model on a server of your own (see above)
 LOCAL_TIMEOUT="${LOCAL_TIMEOUT:-600}"                   # seconds a model you serve may take for one answer
+AGENT_WINDOW="${AGENT_WINDOW:-}"                        # the agent model's context in tokens (see above)
+LOCAL_EXTRA="${LOCAL_EXTRA:-}"                          # a JSON object every request to a model you serve carries
 if [ -z "$LOCAL_BASE" ]; then                           # OpenAI's by default; yours are named as your server names them
   AGENT_MODEL="${AGENT_MODEL:-gpt-4.1-mini}"            # both arms' model
   CUSTOMER_MODEL="${CUSTOMER_MODEL:-gpt-5.2}"           # the leaderboard's customer, at low reasoning effort
@@ -211,24 +219,26 @@ need_setup() {
   fi
 }
 
-role() {  # a section of Neuronium's config: model, server, reasoning effort, whether that effort was set
-  local name="$1" base="$2" effort="$3" set="$4" extra=""
+role() {  # a section of Neuronium's config: model, server, reasoning effort, whether that effort was set, window
+  local name="$1" base="$2" effort="$3" set="$4" window="${5:-}" extra="" more=""
+  if [ -n "$window" ]; then more=", \"context_window\": $window"; fi
   if [ -n "$base" ]; then  # a server of your own: no key; a reasoning effort only when you set one
     if [ -n "$set" ] && [ -n "$effort" ]; then extra=", \"reasoning_effort\": \"$effort\""; fi
-    printf '{"provider": "openai-compatible", "name": "%s", "base_url": "%s", "temperature": 0, "timeout": %s%s}' \
-      "$name" "$base" "$LOCAL_TIMEOUT" "$extra"
+    if [ -n "$LOCAL_EXTRA" ]; then extra="$extra, \"extra\": $LOCAL_EXTRA"; fi
+    printf '{"provider": "openai-compatible", "name": "%s", "base_url": "%s", "temperature": 0, "timeout": %s%s%s}' \
+      "$name" "$base" "$LOCAL_TIMEOUT" "$extra" "$more"
   elif [ -n "$effort" ]; then  # a reasoning model takes no temperature and counts its output as max_completion_tokens
-    printf '{"provider": "openai", "name": "%s", "temperature": null, "token_param": "max_completion_tokens", %s}' \
-      "$name" "\"reasoning_effort\": \"$effort\""
+    printf '{"provider": "openai", "name": "%s", "temperature": null, "token_param": "max_completion_tokens", %s%s}' \
+      "$name" "\"reasoning_effort\": \"$effort\"" "$more"
   else  # a model without reasoning, run at temperature 0
-    printf '{"provider": "openai", "name": "%s", "temperature": 0}' "$name"
+    printf '{"provider": "openai", "name": "%s", "temperature": 0%s}' "$name" "$more"
   fi
 }
 
 llm() {  # a model for τ²'s LiteLLM: name, server, its arguments on OpenAI, its arguments on a server of your own
   if [ -n "$2" ]; then  # any word is a key to a server of your own; with none, LiteLLM would send it OPENAI_API_KEY
-    printf '{"llm": "openai/%s", "llm_args": {"api_base": "%s", "api_key": "local", "timeout": %s, %s}}\n' \
-      "$1" "$2" "$LOCAL_TIMEOUT" "$4"
+    printf '{"llm": "openai/%s", "llm_args": {"api_base": "%s", "api_key": "local", "timeout": %s, %s%s}}\n' \
+      "$1" "$2" "$LOCAL_TIMEOUT" "$4" "${LOCAL_EXTRA:+, \"extra_body\": $LOCAL_EXTRA}"
   else
     printf '{"llm": "%s", "llm_args": {%s}}\n' "$1" "$3"
   fi
@@ -247,7 +257,8 @@ configs() {
   if [ -n "$CRITIC" ]; then
     roles="${roles:+$roles, }\"critic\": $(role "$CRITIC" "$CRITIC_BASE" "$CRITIC_EFFORT" "$CRITIC_EFFORT_SET")"
   fi
-  printf '{"model": %s%s}\n' "$(role "$AGENT_MODEL" "$AGENT_BASE" "" "")" "${roles:+, \"roles\": {$roles\}}" \
+  printf '{"model": %s%s}\n' "$(role "$AGENT_MODEL" "$AGENT_BASE" "" "" "$AGENT_WINDOW")" \
+    "${roles:+, \"roles\": {$roles\}}" \
     > "$CONF/model.json"
   llm "$AGENT_MODEL" "$AGENT_BASE" '"temperature": 0' '"temperature": 0' > "$CONF/agent.json"
   llm "$CUSTOMER_MODEL" "$CUSTOMER_BASE" '"reasoning_effort": "low"' "\"temperature\": $CUSTOMER_TEMPERATURE" \
@@ -334,7 +345,8 @@ print(f"  models: agent {agent}" + (f" ({roles})" if roles else "")
       + f"; customer {r['user_simulator']['llm']}; τ²'s judge {judge}")
 for arm, s in r["arms"].items():
     print(f"  {arm:9} passed {s['passed']}/{s['scored']}  cost ${s.get('cost')}  agent ${s.get('agent_cost')}"
-          f"  agent per solved task ${s.get('agent_cost_per_pass')}  calls {s['model_calls']}"
+          + (f"  {s['seconds'] / max(1, s['scored']):.0f} s a conversation" if s.get("seconds") else "")
+          + f"  agent per solved task ${s.get('agent_cost_per_pass')}  calls {s['model_calls']}"
           f"  prompt tokens {s['input_tokens']} ({s['cached_tokens']} cached)"
           + (f"  checks before writes {s['guard_checks']}, held back {s['guard_blocked']}" if "guard_checks" in s else "")
           + (f"  replies not checked again {s['checks_skipped']}" if "checks_skipped" in s else "")
@@ -418,6 +430,9 @@ case "${1:-}" in
   report)
     need_setup
     report
+    ;;
+  label)  # the label these settings write under (local_series.sh reads it)
+    echo "$LABEL"
     ;;
   replay)
     need_setup; need_models; need_key; configs

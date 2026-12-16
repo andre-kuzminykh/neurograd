@@ -97,6 +97,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from collections import Counter
 from math import comb
@@ -869,6 +870,7 @@ def run_task(domain: str, task: Any, config: dict[str, Any], user: dict[str, Any
     orch = Orchestrator(domain=domain, agent=agent, user=simulator, environment=env, task=task, max_steps=max_steps,
                         max_errors=max_errors, seed=seed)
     sim, error, learned = None, "", None
+    started = time.monotonic()  # a model you serve costs no dollars: its time is what a conversation costs
     try:
         sim = run_simulation(orch, evaluation_type=EvaluationType.ALL, communicate_scoring=scoring)
     except Exception as exc:  # the row says so, and keeps what was spent
@@ -888,11 +890,13 @@ def run_task(domain: str, task: Any, config: dict[str, Any], user: dict[str, Any
                 agent.engine.close()
         elif arm == REFERENCE:
             checker.engine.close()
+    seconds = time.monotonic() - started  # the conversation and its scoring, and what it taught (--learn)
     reward = sim.reward_info.reward if sim is not None and sim.reward_info else None
     row: dict[str, Any] = {"id": str(task.id), "domain": domain, "arm": arm, "reward": reward,
                            "passed": reward == 1.0, "termination": str(getattr(sim.termination_reason, "value",
                                                                                 sim.termination_reason))
-                           if sim is not None else "driver_error", "messages": len(sim.messages) if sim else 0}
+                           if sim is not None else "driver_error", "messages": len(sim.messages) if sim else 0,
+                           "seconds": round(seconds, 1)}
     if error:
         row["error"] = error
     if learned is not None:
@@ -955,6 +959,8 @@ def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         **{k: sum(r.get(k) or 0 for r in done) for k in ("model_calls", "input_tokens", "cached_tokens",
                                                          "output_tokens", "tool_calls")},
         "terminations": dict(Counter(r.get("termination") for r in done)),
+        **({"seconds": round(sum(r.get("seconds") or 0 for r in done), 1)} if any("seconds" in r for r in done)
+           else {}),
         "commits": dict(Counter(r["commit"] for r in done if r.get("commit")))}  # the code the conversations ran
     if any("guard_checks" in r for r in done):  # the checks before actions, and the calls they held back
         out.update({k: sum(r.get(k) or 0 for r in done) for k in ("guard_checks", "guard_blocked")})

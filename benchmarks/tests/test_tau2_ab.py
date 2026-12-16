@@ -178,3 +178,48 @@ def test_the_checked_arm_is_the_check_and_needs_guard(tmp_path: Path) -> None:
     assert run.returncode == 0, run.stderr
     line = run.stdout.splitlines()[0].split()
     assert line[line.index("--arm") + 1] == "neuronium,standard,checked" and "--guard" in line
+
+
+def test_the_agents_window_and_the_extra_fields_reach_every_model_you_serve(tmp_path: Path) -> None:
+    """AGENT_WINDOW becomes the agent model's context_window (the loop compacts by it); LOCAL_EXTRA goes with every
+    request to a model you serve, Neuronium's as "extra" and τ²'s LiteLLM's as "extra_body", and to no OpenAI model."""
+    extra = {"chat_template_kwargs": {"enable_thinking": False}}
+    c = configs(tmp_path, {"LOCAL_BASE": LOCAL, "AGENT_MODEL": "small", "CUSTOMER_MODEL": "c", "CASCADE": "big",
+                           "DOMAIN": "retail", "GRADER": "c", "AGENT_WINDOW": "32768", "LOCAL_EXTRA": json.dumps(extra)})
+    assert c["model"]["model"]["context_window"] == 32768 and c["model"]["model"]["extra"] == extra
+    assert c["model"]["roles"]["cascade"]["extra"] == extra and "context_window" not in c["model"]["roles"]["cascade"]
+    assert c["agent"]["llm_args"]["extra_body"] == extra and c["user"]["llm_args"]["extra_body"] == extra
+    assert c["judge"]["llm_args"]["extra_body"] == extra
+    assert c["label"] == "ab-small-cascade-big-customer-c-grader-c"  # a label of its own, as before
+    c = configs(tmp_path, {"LOCAL_EXTRA": json.dumps(extra), "AGENT_WINDOW": "128000"})
+    assert c["model"] == {"model": {"provider": "openai", "name": "gpt-4.1-mini", "temperature": 0,
+                                    "context_window": 128000}}
+    assert "extra_body" not in c["agent"]["llm_args"] and "extra_body" not in c["user"]["llm_args"]
+
+
+def test_the_report_prints_time_lessons_and_every_pair(tmp_path: Path) -> None:
+    """report: the seconds a conversation took, the lessons and what the train conversations taught, the cascade's
+    faults, and every pair of arms."""
+    pilot = tmp_path / "repo" / "benchmarks" / "results" / "pilot"
+    pilot.mkdir(parents=True)
+    arm = {"passed": 3, "scored": 4, "cost": 0, "agent_cost": 0, "agent_cost_per_pass": 0, "model_calls": 40,
+           "input_tokens": 9000, "cached_tokens": 4000, "seconds": 480.0}
+    pair = {"tasks": 4, "both": 2, "only_first": ["3"], "only_second": [], "neither": 1}
+    (pilot / "tau2-airline-x.summary.json").write_text(json.dumps({
+        "pilot": "tau2-airline-x", "budget": None, "stopped": None, "user_simulator": {"llm": "openai/c"},
+        "neuronium_model": {"name": "small"}, "learn": True,
+        "lessons": {"file": "tau2-airline-x-lessons.json", "active": 5, "retired": 1, "learned_on": 30},
+        "arms": {"neuronium": {**arm, "cascaded": 2, "cascade_faults": {"call written as text": 2},
+                               "learned": {"verdicts": 30, "failed": 12, "lessons_proposed": 20, "lessons_applied": 6,
+                                           "retired": 1, "errors": 0}},
+                 "standard": arm, "checked": {**arm, "guard_checks": 5, "guard_blocked": 2}},
+        "paired": {"first": "neuronium", "second": "standard", **pair},
+        "pairs": [{"first": a, "second": b, **pair} for a, b in (("neuronium", "standard"), ("neuronium", "checked"),
+                                                                 ("standard", "checked"))]}))
+    run, _ = ab(tmp_path, {}, f'REPO="{tmp_path / "repo"}"\nreport x')
+    assert run.returncode == 0, run.stderr
+    out = run.stdout
+    assert out.count("120 s a conversation") == 3 and "faults that sent a turn on: call written as text 2" in out
+    assert "lessons: 5 active, 1 retired, learned on 30 train conversations" in out and "(…" not in out
+    assert "verdicts by code 30 (12 failed): lessons proposed 20, applied 6, retired 1" in out
+    assert out.count("paired on 4 tasks") == 3 and "only checked" in out
