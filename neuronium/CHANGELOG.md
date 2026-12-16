@@ -64,6 +64,21 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   optional extra `pgvector` (psycopg), its connection string read from an environment variable
   (`passages.dsn_env`, default `NEURONIUM_PG_DSN`). A plug-in whose constructor names `retriever` is given it.
   `contracts.RETRIEVAL`; the schema's copy in the package.
+* **Claude Code and Codex as tools.** The config's `agents` section (or `neuronium setup`, when they are installed)
+  adds `claude_code` and `codex`: a programming task in a folder of the workspace goes to the program, which works
+  with the person's own login to it, and the answer is its last message and the files it created, changed or
+  deleted. The level (`read`, `edit`, `full`) is the person's setting, never the model's; the risk is `exec`, so a
+  person is asked before each task. `/stop`, a time limit and the run's own time stop the program and every process
+  it started. The Telegram status says "Claude Code is working on the code". The program's own login variable
+  (`CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, `CODEX_API_KEY`) is passed to it; Neuronium's provider
+  keys are not. The flags were checked against Claude Code 2.1 and Codex 0.177.
+* **A model of your own on any server.** Tool calls a server left in the text (vLLM without its tool-call parser,
+  llama.cpp without `--jinja`) are read from there: the `<tool_call>` JSON of Qwen, Hermes and many open models,
+  Qwen3-Coder's `<function=…>` form, or an answer that is only such a call; only the request's tools are taken.
+  Reasoning before a lone `</think>` (Qwen3's template opens it in the prompt) and reasoning cut off before it
+  closed are dropped from the answer. `sglang` and `llamacpp` are providers with their usual local addresses, and
+  the setup lists "your own model server". `neuronium export trajectories` now gives each call the tools it was
+  offered and each trajectory those tools' descriptions, for training a model to call them.
 * **Install and set up in one command.** `install.sh` (`curl … | sh`, Linux and macOS) installs Neuronium in its
   own virtual environment and runs `neuronium setup`: a model by questions (OpenAI, Anthropic, OpenRouter,
   DeepSeek, Gemini, any OpenAI-compatible service, or Ollama and LM Studio on the computer), picked from the
@@ -100,7 +115,8 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   loop's model answers every turn; code with no model checks the form of its answer (`faults` in
   `agent/loop.py`), and a turn with a fault is asked again of the cascade's model, whose answer is the turn. A
   fault is an empty answer, a call written as text (the tags a local server's tool parser leaves, or the whole
-  answer one JSON call of an offered tool), a tool not offered, or arguments that are not an object, missing, of
+  answer one JSON call of an offered tool; one the OpenAI-compatible adapter reads from the text is made with no
+  second call), a tool not offered, or arguments that are not an object, missing, of
   a type the schema does not allow or outside its `enum`. `loop.cascade` names the faults, the stronger model's
   calls and the faults left (`still`); one that fails, or a run with no model calls to spare, keeps the first
   answer and says why (`error`, `skipped`), and a run with the setting but no `cascade` entry says so (`off`).
@@ -283,14 +299,23 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   request again. The pause now waits on the run's cancel event (`Budget.stopped`, carried by every request as
   `ModelRequest.cancel`), so a cancel ends it at once, sends nothing more, and the run stops as cancelled. A
   request already sent still runs to its answer or its timeout.
-* **Every tool has a time limit.** Only `shell`, `python`, `http_get`, web search, HTTP APIs and MCP servers had
-  one; any other tool that hung held the run until the run's own time ran out. `harness.tool_timeouts` gives each
+* **Every tool has a time limit.** Only `shell`, `python`, `http_get`, web search, HTTP APIs, MCP servers, Claude
+  Code and Codex had one (and keep it); any other tool that hung held the run until the run's own time ran out. `harness.tool_timeouts` gives each
   tool without a limit of its own 300 seconds by default (`{"default": 300, "<tool>": seconds}`; 0: none). A call
   past it is an error the model reads, with a `tool.timeout` event: no answer came, and for a tool that changes
   something, the change may still happen, so the agent looks before calling it again. Python cannot stop a
   thread: the call is left to finish on its own, its result dropped, and the tool's `ToolCtx.cancel` is set.
 * **The share of the prompt the cache served is in the trace.** `llm.result` adds `cache_ratio` (cached tokens
   over prompt tokens) whenever the provider reported its cache, so a prefix that changes from turn to turn shows.
+* **A tool call's turn reaches a model of your own.** The assistant's turn that called a tool was sent with a null
+  content, as OpenAI allows; llama-cpp-python's server refuses it and Qwen's chat template fails on it, so with a
+  real Qwen on llama.cpp every task that used a tool failed at its second turn. It is now an empty string. Found by
+  running Qwen3-1.7B and Qwen3-4B on llama.cpp.
+* **The Telegram bot says when its own check did not pass.** An answer the check scored below the bar was sent as if
+  it had passed (the CLI said "the check did not pass"); it now ends with the check's reason.
+* **`neuronium setup` keeps a key set in the shell.** A key set with `export` and kept with Enter was used
+  for the check but not saved, so the bot's service, which does not see the shell's variables, started without
+  it. It now goes to `.neuronium/secrets.env` too.
 * **Reading a file again after changing it is not a repeat.** The tool loop counted each call's every use in the
   run, so "read, write, read the same file again" was taken for a loop on the third read, and the agent was told
   to stop repeating itself; three identical calls in one batch were too. Only the same call made turn after turn,

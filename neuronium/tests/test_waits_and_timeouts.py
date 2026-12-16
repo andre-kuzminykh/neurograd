@@ -153,6 +153,18 @@ def test_which_limit_a_tool_gets() -> None:
     assert {n for n, t in by_name.items() if t.meta.get("timed")} == {"http_get", "shell", "python"}
 
 
+def test_a_coding_agent_keeps_its_own_time_limit() -> None:
+    """Regression: merging the time limit on every tool with Claude Code and Codex as tools (found reading the
+    merge). Those tools keep their own limit (``agents.<name>.timeout``, 1500 s by default, and the run's own time)
+    and stop the program and every process it started at it; under the general 300 s their call would have been
+    dropped at five minutes while the program went on changing files in the background."""
+    from neuronium.tools.agents import agent_tools
+
+    for t in agent_tools({"claude": {}, "codex": {}}, lambda name: ""):
+        assert t.meta.get("timed") and _time_limit(t, _Ctx()) is None
+        assert _time_limit(t, _Ctx(tool_timeouts={t.name: 60})) == 60
+
+
 def test_the_loop_reads_the_timeout_and_answers_without_the_tool(make_engine) -> None:
     hung = threading.Event()
     e, model = make_engine({"loop": [{"tool_calls": [{"name": "lookup", "arguments": {"id": "R1"}}]},

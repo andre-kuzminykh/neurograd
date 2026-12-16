@@ -94,7 +94,7 @@ flowchart TB
 | `runctx.py` | `Ctx`, a run's context: run id, depth, harness settings, budget, the model call helpers (`ask`, `ask_json`), tool calls through the policy, and `emit`. |
 | `prompts.py` | Every prompt in one registry. Each call names its *purpose* (`plan`, `verify`, `gradient` …). The purpose routes the call to a model role and lets tests script a model per purpose. |
 | `models/` | Provider-neutral types; `EchoModel` (offline) and `ScriptedModel` (tests); OpenAI-compatible and Anthropic adapters over `urllib`; the role router; embedders; the bench's response cache. |
-| `tools/` | The registry and the permission policy; built-in tools; the MCP client over stdio; declarative HTTP API tools. |
+| `tools/` | The registry and the permission policy; built-in tools; the MCP client over stdio; declarative HTTP API tools; web search; coding agents (Claude Code, Codex) as tools (`agents.py`). |
 | `data/` | The data graph, ingestion, hybrid search, Personalized PageRank and the agentic GraphRAG loop. |
 | `skills/` | The operation-graph IR, the runtime, the template/expression language, deterministic code ops, the versioned skill library with SKILL.md import/export, and agentic GraphRAG over the skill graph (`rag.py`). |
 | `reason/thoughts.py` | Reasoning graphs inside one `llm` op. |
@@ -272,7 +272,10 @@ sequenceDiagram
   `agent/loop.py`):
   * an answer with nothing in it;
   * a call written out as text instead of made: a tag a local server's tool parser leaves when it misses a call
-    (`<tool_call>`, `[TOOL_CALLS]`, `<|python_tag|>`, …), or the whole answer one JSON call of an offered tool;
+    (`<tool_call>`, `[TOOL_CALLS]`, `<|python_tag|>`, …), or the whole answer one JSON call of an offered tool.
+    The OpenAI-compatible adapter reads well-formed Qwen and Hermes calls out of the text first
+    (`text_tool_calls`), so the cascade sees only what that reader could not take: another format, or a call cut
+    short;
   * a call of a tool not offered, or arguments that are not a JSON object;
   * a required argument missing, one of a type the tool's schema does not allow, a value outside its `enum`, or a
     name the schema does not know when it allows no others. The check is shallow: an integer may come as `3.0`,
@@ -1208,7 +1211,7 @@ with `ok: false`. `tool.timeout` is a call that gave no answer within its time l
     the command ends, even if it left something in the background, and then the whole group is stopped (the
     output says so). At the timeout the command and everything it started are stopped.
 * **Every tool has a time limit.** A tool with no limit of its own (all but `shell`, `python`, `http_get`, web
-  search, HTTP APIs and MCP servers, which have theirs) gets `harness.tool_timeouts` (`default`: 300 seconds; a
+  search, HTTP APIs, MCP servers, Claude Code and Codex, which have theirs) gets `harness.tool_timeouts` (`default`: 300 seconds; a
   tool's own entry wins, and also limits a tool that has its own; 0: none). A call past it is an error the model
   reads (`tool.timeout`): no answer came, and for a tool that changes something, the change may still happen, so
   the agent looks before calling it again. The call is left to finish on its own, since Python cannot stop a
@@ -1234,6 +1237,12 @@ with `ok: false`. `tool.timeout` is a call that gave no answer within its time l
   * Request bodies are capped at 20 MB, and errors never include a stack trace.
 * **Web search** (`web_search`) sends its query to the search provider, so its risk is `network`: the
   permissions ask before it, unless they allow it. Its key is read at each call and never shown.
+* **Coding agents** (`claude_code`, `codex`) run their own program with its own login, in a folder of the
+  workspace, at the level the config sets (`read`, `edit`, `full`; never the model's choice). Their risk is
+  `exec`: the permissions ask before each task. The program sees the harmless variables a command sees, its own
+  login variable (`CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`) and those `agents.<name>.env` names, never
+  Neuronium's keys (a key in the environment would bill an API instead of the
+  login). `/stop`, the entry's `timeout` and the run's own time stop it and every process it started.
 * **The Telegram bot** (`neuronium telegram run`): see [Channels](#channels-telegram). Only the user ids in
   `channels.telegram.allow_users` reach the engine; an action is asked in the chat it came from, and the values
   of secrets never leave in what it sends.
@@ -1311,7 +1320,7 @@ router.
 
 | Section | Keys (defaults) |
 |---|---|
-| `model` | `provider` (`offline`), `name`, `base_url`, `api_key_env`, `timeout` (120), `retries` (3), `json_mode` (true), `max_tokens` (2048), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
+| `model` | `provider` (`offline`; `openai`, `openai-compatible`, `vllm`, `sglang`, `llamacpp`, `ollama`, `lmstudio`, `anthropic`), `name`, `base_url`, `api_key_env`, `timeout` (120), `retries` (3), `json_mode` (true), `max_tokens` (2048), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
 | `roles` | `{role: {…}}`: any key of `model`, per role; a role on another provider inherits nothing (see [Models and roles](#models-and-roles)) |
 | `embeddings` | `provider` (`hashing`), `dim` (1024), `name`, `base_url`, `api_key_env`, `min_similarity` (0.2 for hashing, 0 for models) |
 | `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `cascade` (false: true asks the `cascade` role's model again for a loop turn whose answer has a fault of form), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `tool_timeouts` (`{"default": 300}`: seconds a tool with no time limit of its own may take; a tool's own entry wins; 0: none), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
@@ -1324,6 +1333,7 @@ router.
 | `learn` | `gate` (`eval`), `no_eval` (`low-risk`), `promote_after` (2), `retire_after` (3), `promote_by` (`count`, or `bound`), `promote_target` (0.6), `holdout` (0), `noise_runs` (0), `window` (0), `cost_weight` (0), `auto_skills` (true), `crystallize_min_score` (0.7), `tolerance` (0), `on_feedback` (`auto`), `max_gradients` (8), `max_prompt_rules` (8), `explore` (true), `lesson_min_relevance` (0.15), `baseline_cache` (true), `baseline_cache_hours` (24); not set by default: `gate_cases` (20), `train_on_simulated` (false) |
 | `server` | `host` (127.0.0.1), `port` (8765), `token_env` (`NEURONIUM_API_TOKEN`), `approval_timeout` (300) |
 | `channels.telegram` | `token_env` (`TELEGRAM_BOT_TOKEN`), `allow_users` (none: nobody), `admins` (none: every allowed user), `mode` (`ask`, `auto`, `read-only`), `history` (3), `max_runs_per_hour` (30), `approval_timeout` (300), `deny_reply` (true), `engine` (`auto`, `plan`, `loop`), `language` (`en`, `ru`), `api_url` (`https://api.telegram.org`), `status_every` (3; 0: no status message), `keep_files_days` (30; 0: forever) |
+| `agents` | none; `claude` (the tool `claude_code`), `codex` (the tool `codex`), each with `command` (the program's name), `model`, `level` (`edit`; `read`, `full`), `timeout` (1500), `args`, `env` (names passed to the program), `enabled` |
 | `search` | `provider` (none; `tavily`, `brave`, `searxng`), `api_key_env` (the provider's usual variable), `base_url` (SearXNG's address), `k` (5), `timeout` (20) |
 | `speech` | not set: no voice messages; `provider` (`openai`, `groq`, `local`), `name` (`whisper-1`; Groq: `whisper-large-v3`), `base_url`, `api_key_env` (`OPENAI_API_KEY`, `GROQ_API_KEY`), `language` (empty: detected), `timeout` (120) |
 | `identity` | `person` (`local`), `team`, `company`: opaque ids for the journal's actor and scope, never a name or an e-mail address |

@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .workspace import Workspace
+from .workspace import SECRETS_FILE, Workspace, read_env_file
 
 Http = Callable[[str, "dict[str, str]"], "tuple[int, bytes]"]
 
@@ -58,7 +58,10 @@ PRESETS = [
            {"provider": "lmstudio"}, "", "https://lmstudio.ai",
            {"en": "Start LM Studio's local server with a model loaded.",
             "ru": "Запустите локальный сервер LM Studio с загруженной моделью."}),
-    Preset("other", {"en": "Another OpenAI-compatible service", "ru": "Другой сервис, совместимый с OpenAI"},
+    Preset("other", {"en": "Your own model server (vLLM, SGLang, llama.cpp, TGI…) or another OpenAI-compatible "
+                           "service",
+                     "ru": "Свой сервер с моделью (vLLM, SGLang, llama.cpp, TGI…) или другой сервис, совместимый с "
+                           "OpenAI"},
            {"provider": "openai-compatible"}, "", ""),
 ]
 
@@ -79,6 +82,10 @@ T = {
         "searxng": "Your SearXNG server's address (its JSON format on)", "search_ok": "Web search works.",
         "search_bad": "The search did not work: {why}",
         "allow_web": "Let the agent search and read web pages without asking each time?",
+        "agents_found": "Coding agents on this computer: {names}. The agent can hand them programming tasks; they "
+                        "work with your own login to them (log in to each once).",
+        "agent_use": "Hand code tasks to {name}?",
+        "agents_time": "A task may now run up to an hour (harness.max_seconds), as a coding agent takes a while.",
         "voice": "Voice messages to text:", "voice_same": "Use the same OpenAI key",
         "voice_openai": "An OpenAI key", "voice_groq": "A Groq key (has a free plan)",
         "telegram": "Connect a Telegram bot?",
@@ -109,6 +116,10 @@ T = {
         "searxng": "Адрес вашего сервера SearXNG (с включённым форматом JSON)", "search_ok": "Поиск работает.",
         "search_bad": "Поиск не сработал: {why}",
         "allow_web": "Разрешить агенту искать и читать страницы в интернете, не спрашивая каждый раз?",
+        "agents_found": "Агенты для кода на этом компьютере: {names}. Агент может отдавать им задачи по коду; они "
+                        "работают под вашим входом (войдите в каждый один раз).",
+        "agent_use": "Отдавать задачи по коду в {name}?",
+        "agents_time": "Задача теперь может идти до часа (harness.max_seconds): агенту для кода нужно время.",
         "voice": "Голосовые сообщения в текст:", "voice_same": "Тот же ключ OpenAI",
         "voice_openai": "Ключ OpenAI", "voice_groq": "Ключ Groq (есть бесплатный тариф)",
         "telegram": "Подключить бота в Telegram?",
@@ -183,7 +194,7 @@ class Wizard:
                  telegram_transport: Any = None, search_transport: Any = None,
                  run: Callable[..., Any] = subprocess.run, platform: str = sys.platform,
                  executable: str = sys.executable, unit_dir: Path | None = None,
-                 systemd: bool | None = None) -> None:
+                 systemd: bool | None = None, which: Callable[[str], str | None] = shutil.which) -> None:
         self.ws = workspace
         self._ask, self._secret, self.say = ask, ask_secret, say
         self.http, self.check_model = http, check_model
@@ -192,6 +203,7 @@ class Wizard:
         self.unit_dir = unit_dir or Path.home() / ".config" / "systemd" / "user"
         self.systemd = (platform.startswith("linux") and bool(shutil.which("systemctl"))) if systemd is None \
             else systemd
+        self.which = which
         self.lang = "en"
 
     # -- asking ---------------------------------------------------------------------------------------------------
@@ -221,16 +233,19 @@ class Wizard:
         return default if not answer else answer[0] in "yд"
 
     def secret(self, var: str, where: str = "") -> str:
-        """A key for ``var``: asked without echo and saved; Enter keeps the one already set."""
+        """A key for ``var``: asked without echo and saved; Enter keeps the one already set (and saves one set
+        in the shell alone)."""
         if where:
             self.say(self.t("get_key", where=where))
         try:
             value = self._secret(f"{self.t('key', var=var)}: ").strip()
         except EOFError:
             value = ""
-        if value:
-            self.ws.save_secret(var, value)
-        return value or self.ws.secret(var)
+        kept = self.ws.secret(var)
+        if value or (kept and var not in read_env_file(self.ws.home / SECRETS_FILE)):
+            # one kept from the shell goes to the file too: the bot's service never sees the shell's variables
+            self.ws.save_secret(var, value or kept)
+        return value or kept
 
     # -- the steps ------------------------------------------------------------------------------------------------
     def run(self) -> int:
@@ -238,6 +253,7 @@ class Wizard:
         self.say(self.t("hello", folder=self.ws.project_root, secrets=self.ws.home / "secrets.env"))
         self.model_step()
         self.search_step()
+        self.agents_step()
         self.voice_step()
         self.telegram_step()
         self.say(self.t("done", config=self.ws.home / "config.json"))
@@ -317,6 +333,26 @@ class Wizard:
         if self.yes(self.t("allow_web")):
             allow = [str(x) for x in self.ws.config["permissions"].get("allow") or []]
             self.ws.set("permissions.allow", allow + [t for t in ("web_search", "http_get") if t not in allow])
+
+    def agents_step(self) -> None:
+        """Claude Code and Codex, when installed here, as tools for code tasks (``tools/agents.py``)."""
+        from .tools.agents import AGENTS
+
+        found = {key: title for key, (_, title, program) in AGENTS.items() if self.which(program)}
+        if not found:
+            return
+        self.say(self.t("agents_found", names=", ".join(found.values())))
+        agents = dict(self.ws.config.get("agents") or {})
+        for key, title in found.items():
+            if self.yes(self.t("agent_use", name=title)):
+                agents[key] = {**(agents.get(key) if isinstance(agents.get(key), dict) else {}),
+                               "command": AGENTS[key][2]}
+            else:
+                agents.pop(key, None)
+        self.ws.set("agents", agents)
+        if agents and float(self.ws.config["harness"].get("max_seconds") or 0) < 3600:
+            self.ws.set("harness.max_seconds", 3600)
+            self.say(self.t("agents_time"))
 
     def voice_step(self) -> None:
         openai = self.ws.config["model"].get("provider") == "openai" and bool(self.ws.secret("OPENAI_API_KEY"))

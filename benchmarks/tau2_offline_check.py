@@ -13,7 +13,8 @@ with ``--guard``, a call to change τ²'s database that Neuronium's check holds 
 settings of a second-round run (``--checklist --handoff --confirm-writes --verify-after writes --trials 2``), and
 retail, whose reward asks τ²'s judge (scripted here too) and whose judge calls are priced apart, and the turns a
 stronger model is asked again for (``--write-model``; ``--cascade``, for a call the agent's server wrote out as
-text). Last, a retail run
+text that Neuronium's reader of such calls could not take; one it could take costs no second call). Last, a retail
+run
 as on models you serve yourself: every model on the stand-in, τ²'s calls through LiteLLM's own ``completion``, no
 key, the customer and τ²'s judge on one model (``--judge-config``).
 Its files go to a temporary directory; nothing is written to ``results``.
@@ -61,6 +62,7 @@ class FakeOpenAI(BaseHTTPRequestHandler):
     LOOPS: list[dict[str, Any]] = []  # each request of the agent's loop (it offers tools)
     SERVED: list[tuple[str | None, dict[str, Any]]] = []  # each request to a model "served locally", with its key
     WRITE_OUT = ""  # a model whose first turn writes its call out as text, as a server whose tool parser missed it
+    WRITE_BROKEN = False  # and writes it so that no reader can take it (its JSON cut short)
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
@@ -99,8 +101,9 @@ class FakeOpenAI(BaseHTTPRequestHandler):
             message = {"role": "assistant", "content": None, "tool_calls": [
                 {"id": "call_first", "type": "function", "function": self.FIRST}]}
             if body.get("model") == FakeOpenAI.WRITE_OUT:
-                call = {"name": self.FIRST["name"], "arguments": json.loads(self.FIRST["arguments"])}
-                message = {"role": "assistant", "content": f"<tool_call>\n{json.dumps(call)}\n</tool_call>"}
+                call = json.dumps({"name": self.FIRST["name"], "arguments": json.loads(self.FIRST["arguments"])})
+                call = call[:-1] if FakeOpenAI.WRITE_BROKEN else call
+                message = {"role": "assistant", "content": f"<tool_call>\n{call}\n</tool_call>"}
         elif body.get("tools"):
             FakeOpenAI.LOOPS.append(body)
         out = json.dumps({"id": "x", "object": "chat.completion", "model": body["model"] if served else DATED[AGENT],
@@ -349,7 +352,8 @@ def main() -> int:
         except SystemExit as exc:
             refused = str(exc)
         expect("needs a writer role" in refused, "--write-model with no writer role in the config stops at once")
-        # --cascade: a turn whose call the agent's server left in its words is asked again of roles.cascade's model
+        # --cascade: a call the agent's server left in its words, well formed, is read from them by Neuronium's
+        # adapter: it is made with no second model call, and the cascade has nothing to send on
         FakeOpenAI.FIRST, FakeOpenAI.WRITE_OUT = LOOKUP, AGENT
         FakeOpenAI.LOOPS.clear()
         (out / "cascade.json").write_text(json.dumps({**json.loads((out / "model.json").read_text()),
@@ -357,9 +361,26 @@ def main() -> int:
         try:
             tau2_agent.main(["--arm", "neuronium", "--config", str(out / "cascade.json"), "--user-config",
                              str(out / "user.json"), "--tasks", "8", "--budget", "1", "--cascade",
-                             "--label", "cascade"])
+                             "--label", "read"])
         finally:
             FakeOpenAI.WRITE_OUT = ""
+        [k] = tau2_agent.read_rows(out / "tau2-airline-read-neuronium.jsonl")
+        sim = json.loads((out / "tau2-airline-read-neuronium" / "8.json").read_text())
+        sent = [c["name"] for m in sim.get("messages") or [] for c in m.get("tool_calls") or []]
+        said = [str(m.get("content")) for m in sim.get("messages") or [] if m.get("role") == "assistant"]
+        expect(WRITER not in [b.get("model") for b in FakeOpenAI.LOOPS] and sent == ["get_user_details"]
+               and not any("<tool_call>" in t for t in said) and not k.get("cascaded") and not k.get("error"),
+               "--cascade: a well-formed call the agent's server wrote out as text is read from it and made, with no "
+               "second model call, and never reaches the customer as words")
+        # one written so that it cannot be read is asked again of roles.cascade's model
+        FakeOpenAI.WRITE_OUT, FakeOpenAI.WRITE_BROKEN = AGENT, True
+        FakeOpenAI.LOOPS.clear()
+        try:
+            tau2_agent.main(["--arm", "neuronium", "--config", str(out / "cascade.json"), "--user-config",
+                             str(out / "user.json"), "--tasks", "8", "--budget", "1", "--cascade",
+                             "--label", "cascade"])
+        finally:
+            FakeOpenAI.WRITE_OUT, FakeOpenAI.WRITE_BROKEN = "", False
         [k] = tau2_agent.read_rows(out / "tau2-airline-cascade-neuronium.jsonl")
         sim = json.loads((out / "tau2-airline-cascade-neuronium" / "8.json").read_text())
         sent = [c["name"] for m in sim.get("messages") or [] for c in m.get("tool_calls") or []]
@@ -370,8 +391,8 @@ def main() -> int:
                and k["cascades"][0]["faults"] == ["a call written as text (<tool_call>), not made"]
                and report.get("cascade") is True
                and report["arms"]["neuronium"].get("cascade_faults") == {"call written as text": 1},
-               "--cascade: a call the agent's server wrote out as text is made by the cascade's model, reaches τ², "
-               "and never reaches the customer as words; the row and the summary count it")
+               "--cascade: a call the agent's server wrote out as text no reader could take is made by the cascade's "
+               "model, reaches τ², and never reaches the customer as words; the row and the summary count it")
         try:
             tau2_agent.main(["--arm", "neuronium"] + common[2:] + ["--tasks", "8", "--cascade", "--label", "nk"])
             refused = ""

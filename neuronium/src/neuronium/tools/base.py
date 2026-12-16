@@ -181,7 +181,8 @@ class ToolRegistry:
 def _time_limit(tool: Tool, ctx: "Ctx | None") -> float | None:
     """How long a call of ``tool`` may take, from ``harness.tool_timeouts``: the tool's own entry, else
     ``default`` (300 s), except for a tool that bounds its own time (``meta["timed"]``: ``shell``, ``python``,
-    ``http_get``, web search, HTTP APIs and MCP servers), which only its own entry limits. 0 or none: no limit."""
+    ``http_get``, web search, HTTP APIs, MCP servers, Claude Code and Codex), which only its own entry limits. 0 or
+    none: no limit."""
     limits = (ctx.h("tool_timeouts", None) if ctx is not None else None) or {}
     if not isinstance(limits, dict):
         limits = {}

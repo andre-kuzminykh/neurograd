@@ -36,8 +36,8 @@
 # temperature 0), and its answer is the turn; the other turns stay on AGENT_MODEL. Labels get -writer-<model>. The
 # standard arm stays on AGENT_MODEL alone: the arms then differ in model as well as in harness.
 # CASCADE=<model>: cheap first. Every turn of Neuronium's agent is AGENT_MODEL's, and a turn whose answer code finds
-# wrong in form, with no model (an empty answer, a call written as text, a tool not offered, arguments missing or of
-# the wrong type), is asked again of that model (roles.cascade; CASCADE_EFFORT as WRITER_EFFORT), whose answer is the
+# wrong in form, with no model (an empty answer, a call written as text that Neuronium's adapter could not read, a
+# tool not offered, arguments missing or of the wrong type), is asked again of that model (roles.cascade; CASCADE_EFFORT as WRITER_EFFORT), whose answer is the
 # turn. With WRITER too, a call that changes the database stays the writer's. Labels get -cascade-<model>; the report
 # counts the turns sent on and their faults by kind (calls written as text: check the server's tool parser first).
 # RULES_CODE=1: with V2=1, the policy's checklist is also written once as tests Neuronium evaluates with no model over

@@ -198,5 +198,12 @@ _THINK = re.compile(r"<think>.*?</think>", re.S | re.I)
 
 
 def strip_think(text: str) -> str:
-    """Drop ``<think>…</think>`` blocks some local reasoning models put into their answer."""
-    return _THINK.sub("", text or "").strip()
+    """Drop ``<think>…</think>`` blocks some local reasoning models put into their answer; the reasoning before a
+    lone ``</think>`` too (the server put ``<think>`` into the prompt, as Qwen3's template does), and reasoning
+    the output limit cut off before it closed."""
+    text = _THINK.sub("", text or "")
+    if "</think>" in text.lower():
+        text = re.split(r"</think>", text, flags=re.I)[-1]
+    if text.lstrip().lower().startswith("<think>"):
+        return ""
+    return text.strip()
