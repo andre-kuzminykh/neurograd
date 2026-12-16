@@ -46,6 +46,22 @@ def years_between(born: datetime, moment: datetime) -> float:
     return years + (moment - last).total_seconds() / (upcoming - last).total_seconds()
 
 
+def at_age(born: datetime, age: float) -> datetime:
+    """The moment someone born at ``born`` reaches ``age``: the inverse of ``years_between``."""
+    whole = int(age // 1)
+    last, upcoming = _anniversary(born, born.year + whole), _anniversary(born, born.year + whole + 1)
+    return last + (upcoming - last) * (age - whole)
+
+
+def stamp(moment: datetime) -> str:
+    """A moment as ISO text: a date at midnight, else a date and time."""
+    if moment.time() == datetime.min.time():
+        return moment.date().isoformat()
+    if moment.microsecond:
+        return moment.isoformat(timespec="microseconds")
+    return moment.isoformat(timespec="seconds" if moment.second else "minutes")
+
+
 def _anniversary(born: datetime, year: int) -> datetime:
     try:
         return born.replace(year=year)

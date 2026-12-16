@@ -1,7 +1,7 @@
 # Benchmarks
 
-Neuronium's components measured on public datasets from the literature, and small pilots of the whole loop
-with a live model. The harness is standard-library Python, like Neuronium; it reads the framework from
+Neuronium's components measured on public datasets from the literature, Pygmalion's memory with Neuronium as
+its search host, and small pilots of the whole loop with a live model. The harness is standard-library Python, like Neuronium; it reads the framework from
 `neuronium/src` when it is not installed. Results are in [`results/`](results/); what they show, and what they
 do not, is in [RESULTS.md](RESULTS.md).
 
@@ -19,6 +19,8 @@ do not, is in [RESULTS.md](RESULTS.md).
 | `pilot probes` | the injection probes, end to end | AgentDojo and InjecAgent attack texts in Neuronium's probe carriers | attack success rate per template | — | required |
 | `business_bench` | the whole agent on business desk work | Business Bench (github.com/erphq/business-bench), desk track: 187 tasks, each a folder of files and a request | pass (every required check passes), checks passed, model and tool calls | — | required |
 | `tau2_agent` | the whole agent in a customer-service conversation under a written policy | τ²-bench (arXiv 2506.07982), airline: 50 tasks; retail: 114 | reward (the database ends as expected and the customer was told what the task requires), model and tool calls | — | required, and a user simulator |
+| `locomo` | Pygmalion's memory, searched by Neuronium's passages store | LoCoMo (arXiv 2402.17753): 10 conversations, 5,882 turns, 1,986 questions | evidence recall@k of the search; the share of evidence in the persona-time prompt at a budget | the most recent turns; Pygmalion's own search | none (`--config` for an embedding model) |
+| `continuity` | Pygmalion's memory over decades | thirty simulated years of one assistant and one user (seeded generator) | identity, current state and preferences, highlights, fading, context size and time, at chosen years | — | none (a judge hook for a model, the owner's to run) |
 
 ## Running
 
@@ -30,6 +32,8 @@ python -m benchmarks.skills --categories customized,code,web --per-task 30
 python -m benchmarks.shortlist
 python -m benchmarks.injection
 python -m benchmarks.gate_sim
+python -m benchmarks.locomo                                    # Pygmalion's memory on LoCoMo, offline
+python -m benchmarks.continuity                                # thirty years in compressed time
 python -m pytest -q benchmarks/tests                           # the harness's own metrics and parsers
 ```
 

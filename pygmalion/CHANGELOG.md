@@ -6,10 +6,90 @@ heuristics, and every such change is listed here.
 
 ## Unreleased
 
+A persona is now Human + Self + Social as of a date, and the persona-time prompt assembles it for one moment. A
+memory keeps an AI assistant, its users and their relationships as such personas, with every life cut into a pyramid
+of periods that are summarized when they close and looked back on later.
+
 ### Added
 
+* **Ryzhov's systemic periodization** (`pygmalion.stages`), from the source (B. N. Ryzhov, *Системная психология
+  и социология*, 2012, No. 5 (I), pp. 5–24, Table 2): eight epochs in four eras, each with its leading motivation
+  and closing crisis; `Persona.epoch(as_of)`; a persona's own epoch starts (`epochs`). Only the leading motivations
+  are encoded: not the motivation test, not the curves.
+* **Self** (`pygmalion.selfhood.Selfhood`): `search` (recall with a pluggable embedder) and `by_epoch` (the life so
+  far, epoch by epoch). `recall(..., epochs=[...])` narrows memories to epochs; every memory carries the epoch it
+  began in. `motivation_boost`, a hypothesis that is off by default, lifts memories that touch the leading
+  motivation of the current epoch.
+* **Records in the third person**, with who knows them: an event's `source`, `quote` (the persona's own words,
+  verbatim), `motivations` and `people`.
+* **Human** (`pygmalion.human.Layer`): dated layers of appearance, voice and style, with references to files that
+  Pygmalion never opens; `Persona.look(as_of)`.
+* **Social** (`pygmalion.social.Relation`): relations over time and the interactions with them;
+  `Persona.circle(as_of)`.
+* **Real people**: `synthetic: false` requires the person's `consent` (`by`, `at`, `scope`).
+* **The persona-time prompt** (`pygmalion.prompt.persona_time_prompt`, `PersonaSimulator.persona_prompt`): core,
+  Human, Self and Social as of a date, in English or Russian, for `observe` or `embody`, within a character
+  budget, with its SHA-256 and every record it used.
+* `name` for a persona; `PersonaSimulator(..., embedder=...)`; the simulator's report gives the epoch.
 * **`PersonaSimulator(..., root=...)`**: where a relative personas path is found. Neuronium passes its project
   folder, so `"options": {"personas": "personas.json"}` works wherever the process was started.
+* **The pyramid of periods** (`pygmalion.periods`): as of a moment, the life is cut without gaps or overlaps into the
+  completed epochs, the years of the current one, the months of this year, the weeks of this month and the days of
+  this week, and today; units nest and keep one key at every later moment. `pyramid(persona, as_of)`.
+* **Summaries, consolidation and reflection** (`pygmalion.summaries`): `consolidate` summarizes every closed period
+  from the days up, each as of its end; `reflect` summarizes a closed period, or the whole life, again from a later
+  moment, with what followed in view. Every version is kept with when it was written, and the one in force as of a
+  date is the latest written by then. `Extractive`, the offline reference summarizer, keeps the peak, the most
+  intense moment and the end; `ModelSummarizer` asks a model only through a function the host passes. Records of
+  salience 0.8 and up stay visible under any summary. A summary in the first person is refused.
+* **An assistant is a persona** (`kind="assistant"`): synthetic, with no Ryzhov epochs and no age drift of the Big
+  Five; its eras are its own `periodization`. `Persona.eras()`.
+* **Relations link personas and change**: `Relation.persona` names the other persona; `history` holds dated
+  changes of closeness and role; `closeness_at`, `role_at`, `changes_before`. An event's `interaction` id ties the
+  two sides of one interaction.
+* **Scopes**: `Persona.view(scope)` and `scope_key`; `all`, `self`, `with:<id>`, `self+<id>`.
+* **`Memory`** (`pygmalion.memory`): an assistant, its users, their relationships and the summaries of their
+  lives. `meet`, `change`, `record`, `interact` (both sides, one id), `relationship`, `pyramid`, `context` (the
+  assistant's prompt, the user's, and their relationship, with nothing from another user), `consolidate` and
+  `reflect` per scope, `forget` and `forget_events` (with everything about them held elsewhere), and the
+  `pygmalion.memory/1` file.
+* [LITERATURE.md](LITERATURE.md): the research behind the memory, each work with its place here.
+* **`Store`** (`pygmalion.store`): what a `Memory` holds, in one SQLite file (the standard library's), read one
+  scope at a time — a context for one user reads nothing of any other user's. The same methods and the same texts
+  as `Memory` (both read through `Reading`); consolidation of the periods that have fallen due since the last
+  time; forgetting by index, which reads only the rows about what goes; `vacuum`, `from_memory`, `to_memory`,
+  `to_dict`, `load`, `reindex`. Its own file format, `pygmalion.store/1`. A differential test runs the same random
+  operations on both and compares every answer, error and state.
+* **Search through the host** (`pygmalion.retrieval`): a record as a `neurograd.retrieval/1` passage (`passage`,
+  `passages`) in a host's Retriever, bound to a namespace by `Index`. `Store(retriever=...)` keeps the passages in
+  step with the records; `Selfhood(..., retriever=, groups=)` takes the host's ranking into its own, keeps only the
+  records of its scope as of the date and lists the others it was given in `foreign`;
+  `persona_time_prompt(..., retriever=)`; `PersonaSimulator(..., retriever=)`, which Neuronium fills with its own.
+  A byte-identical copy of the contract, and a copy of the host's validator, are in `pygmalion.contracts`.
+* `Persona.group_of(event)` (who a record was shared with, as one string) and `Persona.groups(scope)` (the groups
+  a scope keeps).
+
+### Fixed
+
+* **A meeting links both sides or neither.** When the second side of `Memory.meet` was refused, the first kept its
+  new relation.
+* **A consolidation that cannot finish writes nothing.** Consolidating up to a date before one persona's birth
+  wrote the summaries of the personas added before it, then failed.
+
+### Changed
+
+* **The persona-time prompt shows the life as a pyramid** of summaries, from the whole life down to yesterday, and
+  today's records as they are; `history="epochs"` gives the life epoch by epoch as before. It takes `summaries=`
+  (the summaries in force as of the date) and `scope=`, and lists the summaries it used. An assistant's prompt says
+  it is an assistant, not a person.
+* **`stage` gives Ryzhov's epoch by default** (`"young adulthood"` at 36, was `"early adulthood"`). Pass
+  `periodization=GENERIC_STAGES` for the old names.
+* **The personas file is `pygmalion.personas/1`.** `/0` files are still read, and a `/0` persona without a
+  periodization keeps the generic stages.
+* **A record in the first person is refused** ("I", "my", "we", "я", "мне", "наш" …): rewrite it in the third
+  person, or put the persona's words in `quote`. Roman numerals ("Пётр I", "World War I"), acronyms in capitals
+  and initials ("Я. Иванов") are not taken for pronouns. So is a record that begins before birth, and a persona with a
+  `consent` that says it is synthetic.
 
 ## 0.1.0 — 2026-12-09
 

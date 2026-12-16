@@ -72,7 +72,8 @@ def test_simulate_returns_a_trace_per_step_and_a_report(sim) -> None:
     assert "nothing I have done before" in unknown["think_aloud"]
     assert report["steps"] == 3 and report["hardest"] == ["s1"] and report["informed_steps"] == 2
     assert report["mean_seq"] == round(sum(t["seq"] for t in trace) / 3, 2)
-    assert report["age"] == 35.7 and report["stage"] == "early adulthood" and set(report["big5"]) == set("OCEAN")
+    assert report["age"] == 35.7 and report["stage"] == "young adulthood" and report["epoch"] == "III"
+    assert set(report["big5"]) == set("OCEAN")
     assert "not a validated model of a person" in report["simulator"]
     assert sim.simulate("persona_ops", "2026-01-01", app) == out
 

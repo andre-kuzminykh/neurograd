@@ -43,6 +43,43 @@ OPS_LEAD: dict[str, Any] = {
 }
 
 
+# The same synthetic lead with a look, people around them, and records that say who knows them and what they touch.
+RICH: dict[str, Any] = {
+    **copy.deepcopy(OPS_LEAD),
+    "id": "persona_rich",
+    "name": "Ops lead (synthetic)",
+    "human": [
+        {"id": "build", "kind": "appearance", "text": "Tall, short dark hair",
+         "assets": [{"uri": "assets/build.png", "media": "image/png"}]},
+        {"id": "glasses", "kind": "appearance", "text": "Wears thin-rimmed glasses", "start": "2015-01-01"},
+        {"id": "beard_phase", "kind": "appearance", "text": "Kept a short beard", "start": "2016-01-01",
+         "end": "2020-01-01"},
+        {"id": "voice", "kind": "voice", "text": "Low, calm voice; speaks fast",
+         "assets": [{"uri": "assets/voice.wav", "sha256": "a" * 64}]},
+        {"id": "lists", "kind": "style", "text": "Writes short messages in lists", "start": "2012-09-01"},
+    ],
+    "relations": [
+        {"id": "sibling_1", "role": "sibling", "closeness": 0.8, "text": "A younger sibling; they call on Sundays"},
+        {"id": "colleague_1", "role": "colleague", "start": "2021-03-01", "closeness": 0.6},
+        {"id": "manager_1", "role": "manager", "start": "2012-09-01", "end": "2014-12-31", "closeness": 0.3},
+        {"id": "mentor_1", "role": "mentor", "start": "2027-01-01", "closeness": 0.9},
+    ],
+}
+RICH["events"] = [
+    {**e, **extra} for e, extra in zip(RICH["events"], (
+        {"motivations": ["cognitive"]},
+        {"source": "self", "people": ["manager_1"], "quote": "I read the same script forty times a day."},
+        {"source": "record"},
+        {},
+        {"source": "self", "people": ["colleague_1"], "motivations": ["self_realization"]},
+        {},
+    ))
+] + [
+    {"id": "wedding", "at": "2024-08-10", "kind": "family", "text": "Helped to organise the sibling's wedding",
+     "salience": 0.8, "valence": 0.8, "people": ["sibling_1"], "motivations": ["reproductive", "altruistic"]},
+]
+
+
 @pytest.fixture(autouse=True)
 def _offline_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for var in LIVE_VARS:
@@ -53,6 +90,19 @@ def _offline_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def ops_lead() -> dict[str, Any]:
     """The synthetic persona as a dict (a fresh copy: tests may change it)."""
     return copy.deepcopy(OPS_LEAD)
+
+
+@pytest.fixture
+def rich_data() -> dict[str, Any]:
+    """The richer synthetic persona as a dict (a fresh copy)."""
+    return copy.deepcopy(RICH)
+
+
+@pytest.fixture
+def rich(rich_data):
+    from pygmalion import Persona
+
+    return Persona.from_dict(rich_data)
 
 
 @pytest.fixture
