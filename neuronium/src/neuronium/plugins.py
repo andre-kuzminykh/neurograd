@@ -26,7 +26,8 @@ other purposes in ``applies_to.purposes``, and narrow it to task types (``applie
 of named skills (``applies_to.skills``). A plug-in that raises is logged and skipped; it never breaks a run.
 
 A plug-in whose constructor takes ``root`` gets the project folder, so relative paths in its options resolve
-there and not wherever the process was started.
+there and not wherever the process was started. One whose constructor names ``retriever`` gets the host's search for its own data
+(``Engine.passages``: the Retriever of ``neurograd.retrieval/1``), kept apart from the data graph.
 """
 from __future__ import annotations
 
@@ -126,6 +127,8 @@ class Plugins:
                 if isinstance(target, type) or (callable(target) and role_kind(target) is None):
                     if "root" not in options and _takes(target, "root"):  # relative paths resolve in the project
                         options["root"] = str(self.engine.workspace.project_root)
+                    if "retriever" not in options and _takes(target, "retriever", named=True):
+                        options["retriever"] = self.engine.passages  # its own data, searched by the host
                     obj = target(**options)  # a class or a factory function
                 else:
                     obj = target  # a ready object
@@ -390,12 +393,13 @@ class Plugins:
         return {**out, "journal": entry["id"]}
 
 
-def _takes(target: Any, name: str) -> bool:
+def _takes(target: Any, name: str, *, named: bool = False) -> bool:
+    """Whether ``target`` accepts the keyword ``name`` (by name only, if ``named``; else through ``**kwargs`` too)."""
     try:
         params = inspect.signature(target).parameters
     except (TypeError, ValueError):
         return False
-    return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    return name in params or (not named and any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()))
 
 
 def _shape(request: ModelRequest) -> list[tuple[str, str]]:

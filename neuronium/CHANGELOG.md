@@ -57,6 +57,13 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **Plug-ins' own data in the search** (`data/passages.py`, `engine.passages`): the Retriever of the family's new
+  contract `neurograd.retrieval/1`. Passages live under a plug-in's namespace, apart from the data graph; a search
+  names an owner, and may name groups and a moment, and only the passages that pass are ranked (BM25 among them,
+  and an embedding model's vectors, fused by reciprocal rank). SQLite by default; PostgreSQL with pgvector as the
+  optional extra `pgvector` (psycopg), its connection string read from an environment variable
+  (`passages.dsn_env`, default `NEURONIUM_PG_DSN`). A plug-in whose constructor names `retriever` is given it.
+  `contracts.RETRIEVAL`; the schema's copy in the package.
 * **Install and set up in one command.** `install.sh` (`curl … | sh`, Linux and macOS) installs Neuronium in its
   own virtual environment and runs `neuronium setup`: a model by questions (OpenAI, Anthropic, OpenRouter,
   DeepSeek, Gemini, any OpenAI-compatible service, or Ollama and LM Studio on the computer), picked from the

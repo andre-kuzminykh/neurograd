@@ -79,6 +79,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
                "max_file_bytes": 5_000_000},
     # links: retrieval follows names — the documents the question and the best passages name by title
     "memory": {"episodes": True, "rag_types": ["chunk", "note"], "links": True, "link_seeds": 5},
+    # plug-ins' own data (Pygmalion's records) searched for them, apart from the data graph: backend "sqlite" (a
+    # file of its own at path, relative to the workspace's folder) or "pgvector" (PostgreSQL; the connection string
+    # in the variable dsn_env names); min_similarity: the floor of a vector hit (the embedder's own when unset)
+    "passages": {"backend": "sqlite", "path": "passages.db", "dsn_env": "NEURONIUM_PG_DSN", "min_similarity": None},
     "trace": {"full": True, "max_chars": 20000},
     "permissions": {"mode": "ask", "allow": [], "deny": []},
     "mcp_servers": {},

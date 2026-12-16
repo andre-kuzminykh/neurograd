@@ -954,13 +954,27 @@ the config:
 ```
 
 A plug-in class whose constructor takes `root` gets the project folder, so relative paths in its options resolve
-there. Two roles exist:
+there; one whose constructor names `retriever` gets the engine's passages store (below). Two roles exist:
 
 * an **Adapter** (Syntropy) learns from the journal: `compile(entries)` returns an artifact
   (`neurograd.artifact/1`), and `apply(artifact, request)` changes a model request with it;
 * a **Simulator** (Pygmalion) predicts how a persona would judge results (`predict`) and walks an app as a persona
   (`simulate`). Every prediction and walk is journaled as `simulated`; a prediction about a run supersedes the
   plug-in's earlier one about that run.
+
+**Plug-ins' own data in the search** (`data/passages.py`). A plug-in that keeps data of its own — Pygmalion keeps
+personas' records, an assistant's users among them — can have Neuronium search it, through the family's Retriever
+protocol (`index`, `search`, `forget` over `neurograd.retrieval/1` passages; see `contracts/README.md`). The
+passages live under the plug-in's namespace in a store of their own, never in the data graph: a person's records are
+not the company's knowledge, the agent's GraphRAG never walks into them, and forgetting an owner removes every
+passage of theirs in one statement. A search names one owner, and may name groups (who a passage was shared with)
+and a moment (only passages that began before it); the candidates are exactly the passages that pass, read by an
+index, and ranking happens among them alone — BM25 over the candidates' own statistics, and with an embedding
+model their vectors, fused by reciprocal rank. Vectors are kept only for a model: the offline hashing embedder knows
+words, which BM25 already ranks better. `engine.passages` opens the store on first use (a workspace with no such
+plug-in has no file for it): SQLite next to the workspace's database, or PostgreSQL with pgvector (`pip install
+'neuronium[pgvector]'`; the connection string in the environment variable `passages.dsn_env` names, never in the
+config), whose vector search runs in the database, exact over the filtered rows.
 
 **The gate.** Nothing a plug-in produces goes live by itself. `submit` stores an artifact as `pending`; `admit`
 runs the gate, in this order:
@@ -1314,6 +1328,7 @@ router.
 | `speech` | not set: no voice messages; `provider` (`openai`, `groq`, `local`), `name` (`whisper-1`; Groq: `whisper-large-v3`), `base_url`, `api_key_env` (`OPENAI_API_KEY`, `GROQ_API_KEY`), `language` (empty: detected), `timeout` (120) |
 | `identity` | `person` (`local`), `team`, `company`: opaque ids for the journal's actor and scope, never a name or an e-mail address |
 | `plugins` | `{name: {use: "module:attr", options}}` |
+| `passages` | `backend` (`sqlite`, or `pgvector`), `path` (`passages.db`, in the workspace), `dsn_env` (`NEURONIUM_PG_DSN`: the variable that holds the PostgreSQL connection string), `min_similarity` (the embedder's) |
 | `security` | `probe_skill_edits` (true), `max_probes` (8) |
 | `processes` | `min_shadow` (5), `drift_window` (10), `repair` (false) |
 | `records` | `schema` (none; `demo` or a file), `k` (8), `min_grounded` (0.8), `noisy_at` (0.7) |

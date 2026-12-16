@@ -6,6 +6,7 @@ integration tests fail when a copy drifts.
 
 * ``neurograd.journal/1`` — one decision: who decided what about which result, why, and by which checklist.
 * ``neurograd.artifact/1`` — what a plug-in (an Adapter, a Simulator) asks the host to put into service.
+* ``neurograd.retrieval/1`` — a passage of a plug-in's own data, indexed in the host's search.
 
 ``validate`` checks an instance against a schema. It implements the part of JSON Schema these contracts use
 (``type``, ``required``, ``properties``, ``enum``, ``const``, ``items``, ``minimum``, ``maximum``,
@@ -21,7 +22,8 @@ from typing import Any
 
 JOURNAL = "neurograd.journal/1"
 ARTIFACT = "neurograd.artifact/1"
-_FILES = {JOURNAL: "journal-1.schema.json", ARTIFACT: "artifact-1.schema.json"}
+RETRIEVAL = "neurograd.retrieval/1"
+_FILES = {JOURNAL: "journal-1.schema.json", ARTIFACT: "artifact-1.schema.json", RETRIEVAL: "retrieval-1.schema.json"}
 _TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "null": type(None)}
 
 

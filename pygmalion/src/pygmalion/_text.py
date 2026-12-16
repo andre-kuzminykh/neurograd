@@ -45,6 +45,68 @@ def mentions(text: str, topic: str) -> bool:
     return bool(ft) and len(ft & features(text)) / len(ft) >= 0.5
 
 
+_FIRST_PERSON_RU = frozenset(w.replace("ё", "е") for w in (
+    "я меня мне мной мною мой моя моё мои моего моей моему моим моих моими мою "
+    "мы нас нам нами наш наша наше наши нашего нашей нашему нашим наших нашими нашу").split())
+_FIRST_PERSON_EN = frozenset("me my mine myself we our ours ourselves".split())
+
+
+_CYRILLIC = re.compile(r"[а-яё]", re.IGNORECASE)
+_LATIN = re.compile(r"[a-z]", re.IGNORECASE)
+# capitalized, words after which a capital I is the numeral one: "Part I", "Type I", "World War I"
+_NUMBERED = frozenset("part type phase stage level class grade act book volume vol chapter season epoch era "
+                      "article section appendix category tier war round group division league".split())
+
+
+def first_person(text: str) -> list[str]:
+    """The first-person words in ``text`` ("I", "my", "we", "я", "мне", "наш" …), in order, each once.
+
+    A record about a persona is kept in the third person; this is how a first-person one is caught. Russian is
+    compared without regard to case, and these are not pronouns:
+
+    * a word in capitals, which is an acronym: "US", "ME Corp", "MY-2020";
+    * "I" as the Roman numeral one: in a text written mostly in Cyrillic ("Пётр I", "занял I место"), after a
+      capitalized word that takes a number ("Part I", "World War I"; "in part I said" stays the pronoun), or after
+      a name within a sentence at the end of a clause ("Elizabeth I," "Peter I.");
+    * "Я" followed by a full stop, which is an initial ("Я. Иванов").
+
+    It is a word check, not a parser: "Peter I founded the city" is still taken for the pronoun, and "us" counts
+    only in lower case."""
+    text = text or ""
+    cyrillic = len(_CYRILLIC.findall(text)) > len(_LATIN.findall(text))
+    tokens = list(_WORD.finditer(text))
+    found: list[str] = []
+    for i, match in enumerate(tokens):
+        token = match.group()
+        if len(token) > 1 and token.isupper():
+            continue
+        if token == "I":
+            if _numeral_one(text, tokens, i, cyrillic):
+                continue
+        elif token == "Я" and text[match.end():match.end() + 1] == ".":
+            continue
+        elif not (token == "us" or token.lower().replace("ё", "е") in _FIRST_PERSON_EN | _FIRST_PERSON_RU):
+            continue
+        if token not in found:
+            found.append(token)
+    return found
+
+
+def _numeral_one(text: str, tokens: list[re.Match[str]], i: int, cyrillic: bool) -> bool:
+    """Whether the capital I at ``tokens[i]`` is the Roman numeral one rather than the pronoun."""
+    if cyrillic:
+        return True
+    if i == 0:
+        return False
+    prev, here = tokens[i - 1], tokens[i]
+    if prev.group()[:1].isupper() and prev.group().lower() in _NUMBERED:
+        return True
+    before = text[:prev.start()].rstrip()
+    after = text[here.end():].lstrip()
+    return (prev.group()[:1].isupper() and not text[prev.end():here.start()].strip()
+            and bool(before) and before[-1] not in ".!?" and (not after or after[0] in ".,;:)!?"))
+
+
 def clip(text: str, n: int) -> str:
     text = " ".join(str(text or "").split())
     return text if len(text) <= n else text[: n - 1].rstrip() + "…"

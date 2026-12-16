@@ -18,7 +18,8 @@ def copies() -> list[Path]:
 
 
 def test_the_canonical_contracts_are_there() -> None:
-    assert [p.name for p in CONTRACTS] == ["artifact-1.schema.json", "journal-1.schema.json"]
+    assert [p.name for p in CONTRACTS] == ["artifact-1.schema.json", "journal-1.schema.json",
+                                           "retrieval-1.schema.json"]
 
 
 def test_every_contract_copy_is_byte_identical() -> None:
@@ -34,13 +35,14 @@ def test_every_contract_copy_is_byte_identical() -> None:
 @pytest.mark.parametrize("framework", FRAMEWORKS)
 def test_licence_and_notice_travel_with_each_framework(framework: str) -> None:
     """The licence is the same file everywhere. Each NOTICE names its own framework, shares the family's
-    copyright and licence lines, and states its own dependencies (only Neuronium has an optional extra)."""
+    copyright and licence lines, and states its own dependencies (only Neuronium has optional extras)."""
     assert (ROOT / framework / "LICENSE").read_bytes() == (ROOT / "LICENSE").read_bytes()
     notice = (ROOT / framework / "NOTICE").read_text(encoding="utf-8").splitlines()
     root = (ROOT / "NOTICE").read_text(encoding="utf-8").splitlines()
     assert notice[0] == framework.capitalize(), f"{framework}/NOTICE does not name {framework}"
     assert notice[1:4] == root[1:4], f"{framework}/NOTICE differs from the family's copyright and licence lines"
     assert ("pypdf" in "\n".join(notice)) == (framework == "neuronium"), "only Neuronium has the pdf extra"
+    assert ("psycopg" in "\n".join(notice)) == (framework == "neuronium"), "only Neuronium has the pgvector extra"
 
 
 def imported_roots(path: Path) -> set[str]:
@@ -74,16 +76,26 @@ def test_the_scan_would_catch_an_import(tmp_path) -> None:
     assert imported_roots(bad) == {"os", "syntropy", "importlib", "pygmalion"}
 
 
-def test_both_validators_read_the_contracts_alike() -> None:
-    """Syntropy's validator is a copy of the host's: on the same instances they must report the same problems."""
-    from neuronium.contracts import ARTIFACT, JOURNAL
+def test_the_validators_read_the_contracts_alike() -> None:
+    """Syntropy's and Pygmalion's validators are copies of the host's: on the same instances and schemas they must
+    report the same problems."""
+    from neuronium.contracts import ARTIFACT, JOURNAL, RETRIEVAL, schema
     from neuronium.contracts import validate as host_validate
+    from pygmalion.contracts import validate as pygmalion_validate
     from syntropy.contracts import validate as syntropy_validate
 
+    passage = {"format": RETRIEVAL, "id": "e1", "owner": "u_1", "group": "", "at": "2026-12-09T10:00:00.000000",
+               "text": "A made-up record", "kind": None}
     samples = [({"format": JOURNAL}, JOURNAL),
                ({"format": JOURNAL, "id": "jr_1", "ts": "2026-12-09T10:00:00", "actor": {"kind": "person"},
                  "action": "accept", "target": {"kind": "run"}, "origin": "human", "rating": 2}, JOURNAL),
                ({"format": ARTIFACT, "id": "a1", "kind": "spell", "producer": {"framework": "x", "component": "y"},
-                 "created": "2026-12-09T10:00:00", "payload": {}}, ARTIFACT)]
+                 "created": "2026-12-09T10:00:00", "payload": {}}, ARTIFACT),
+               ({**passage, "owner": ""}, RETRIEVAL),
+               ({**passage, "at": "2026-12-09"}, RETRIEVAL),
+               ({k: v for k, v in passage.items() if k != "group"}, RETRIEVAL)]
     for instance, contract in samples:
-        assert syntropy_validate(instance, contract) == host_validate(instance, contract) != []
+        sch = schema(contract)
+        assert syntropy_validate(instance, sch) == pygmalion_validate(instance, sch) == host_validate(
+            instance, contract) != []
+    assert pygmalion_validate(passage, RETRIEVAL) == host_validate(passage, RETRIEVAL) == []

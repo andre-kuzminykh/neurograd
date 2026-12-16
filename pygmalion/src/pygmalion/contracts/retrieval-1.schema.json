@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/andre-kuzminykh/neurograd/contracts/retrieval-1.schema.json",
+  "title": "neurograd.retrieval/1 — a passage a plug-in gives the host's search",
+  "description": "One passage of a plug-in's own data, indexed in the host's search (a Retriever) under a namespace of the plug-in's, apart from the host's own data. A search names whose passages it wants (`owner`), which groups of them (`group`) and up to when (`at`); the host applies these filters before it ranks and returns ids and scores only. The plug-in keeps the passages themselves, and checks every id it gets back against what it may show.",
+  "type": "object",
+  "required": ["format", "id", "owner", "group", "at", "text"],
+  "properties": {
+    "format": {"const": "neurograd.retrieval/1"},
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique within its owner and namespace; indexing the same id again replaces the passage."
+    },
+    "owner": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Whose data it is: an opaque id, never a name or an e-mail address (Pygmalion: the persona's id). Every search names one owner, and only that owner's passages are candidates."
+    },
+    "group": {
+      "type": "string",
+      "description": "Who else the passage was shared with, as the plug-in writes it; empty for the owner's own (Pygmalion: the ids of the linked personas, sorted and comma-joined). A search may name the groups it wants."
+    },
+    "at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}$",
+      "description": "When it began, naive UTC with microseconds, so that text order is time order. A search `before` a moment sees only the passages that began strictly before it."
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "description": "What the passage is found by."
+    },
+    "kind": {"type": ["string", "null"]}
+  }
+}

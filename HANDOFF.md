@@ -36,6 +36,33 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
   `docs/ARCHITECTURE.md` describes it; `CHANGELOG.md` (Unreleased) lists every change.
 * `syntropy/`, `pygmalion/` — skeleton frameworks (learning from corrections; synthetic personas). Not in scope
   now. `syntropy/README.md` holds the instruction for a dataset and a fine-tune, which the owner asked for earlier.
+* **Pygmalion, 2026-12-16, at the owner's request** (branch `claude/optimistic-johnson-5na57g`): a persona is
+  Human + Self + Social as of a date, and the persona-time prompt assembles it per moment; Ryzhov's periodization is
+  encoded from the 2012 article (`pygmalion/src/pygmalion/stages.py`); records are kept in the third person.
+  Then, also at the owner's request, a memory of an AI assistant, its users and their relationships
+  (`pygmalion/src/pygmalion/memory.py`): every life is cut into a pyramid of calendar periods
+  (`periods.py`), summarized when a period closes and reflected on later, every version kept with when it was
+  written (`summaries.py`); relations link personas by id and change over time; scopes keep one user's records
+  out of another's context; `forget` cascades. Summaries are extractive offline; a model writes them only through
+  a function the host passes, and no paid model was called. The research is in `pygmalion/LITERATURE.md`.
+  `pygmalion/CHANGELOG.md` (Unreleased) lists it all. The owner will move `pygmalion/` to its own repository; the
+  name stays Pygmalion (the owner's answer). Ryzhov's motivation test (СПМ, Ryzhov 2010) is not read or encoded yet.
+* **Pygmalion at scale, 2026-12-16, at the owner's request** ("pgvector as in Neuronium, and Neuronium's RAG"),
+  same branch: `pygmalion/src/pygmalion/store.py` keeps a memory in SQLite and reads one scope at a time, with
+  `Memory`'s methods and texts (a differential test in `pygmalion/tests/test_pygmalion_store.py`; the long runs
+  were scratch scripts); a new family contract, `neurograd.retrieval/1` with the Retriever protocol
+  (`contracts/README.md`), through which Pygmalion's records are searched by the host
+  (`pygmalion/src/pygmalion/retrieval.py`); Neuronium's side is `neuronium/src/neuronium/data/passages.py`
+  (SQLite, or PostgreSQL with pgvector as the extra `pgvector`; its tests run against PostgreSQL only when
+  `NEURONIUM_TEST_PG_DSN` is set). A scratch load test at a million interactions (figures in `pygmalion/README.md`)
+  found that forgetting a user read every summary in the file (1.1 s); it reads by index now (4 ms), with a
+  regression test. Measured offline (`benchmarks/RESULTS.md` section 8): LoCoMo evidence recall
+  and a thirty-year compressed-time bench. Their findings are the next work, none of it started: the summaries
+  carry almost none of the details questions need; Pygmalion's recency weighting costs recall against the host's
+  BM25; a change of state written as an ordinary event leaves the context after a year (preferences do not);
+  a context reads every record of its scope. The owner's image of "a Turing test that lasts thirty years" is
+  figurative: the aim is one continuous personality, not passing for a person. LoCoMo's answers and LongMemEval
+  need a model run, which is the owner's, on their machine, after they say yes.
 * `integration/` — tests across the frameworks. `contracts/`, `reports/`.
 * `benchmarks/` — every benchmark driver and its tests. `README.md` says how each runs; `RESULTS.md` is the
   write-up (section 7 is τ²-bench). τ²: `tau2_agent.py` (the driver: Neuronium arm and τ²'s standard arm),
