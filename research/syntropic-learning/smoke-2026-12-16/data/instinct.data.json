@@ -1,0 +1,71 @@
+{
+  "format": "syntropy.data/1",
+  "role": "instinct",
+  "producer": {
+    "framework": "syntropy",
+    "version": "0.2.0",
+    "component": "build"
+  },
+  "created": "2026-12-16T16:51:39+00:00",
+  "options": {
+    "min_real": 0.0,
+    "eval_share": 0.1,
+    "seed": 0
+  },
+  "files": {
+    "sft": "sft.jsonl",
+    "pairs": "pairs.jsonl",
+    "binary": "binary.jsonl",
+    "rl": "rl.jsonl",
+    "eval": "eval.jsonl"
+  },
+  "counts": {
+    "sft": {
+      "synthetic": 83
+    },
+    "pairs": {
+      "synthetic": 63
+    },
+    "binary": {
+      "synthetic": 231
+    },
+    "rl": {
+      "synthetic": 83
+    },
+    "eval": {}
+  },
+  "real_share": {
+    "sft": 0.0,
+    "pairs": 0.0,
+    "binary": 0.0
+  },
+  "dropped_synthetic": {
+    "sft": 0,
+    "pairs": 0,
+    "binary": 0
+  },
+  "held_out_overlap": {
+    "sft": 6,
+    "pairs": 5,
+    "binary": 17,
+    "rl": 6
+  },
+  "held_out_given": 60,
+  "synthetic_only": true,
+  "rl": {
+    "tasks": 83,
+    "mixed": 44,
+    "unsampled": 0
+  },
+  "synthesis": {
+    "seed": 0,
+    "teacher": "base",
+    "families": [
+      "refund_decision"
+    ]
+  },
+  "warnings": [
+    "no people's examples held out: nothing to measure the trained model on; the gate cannot admit it by measurement",
+    "left out as the same prompt as a held-out example: sft 6, pairs 5, binary 17, rl 6"
+  ]
+}

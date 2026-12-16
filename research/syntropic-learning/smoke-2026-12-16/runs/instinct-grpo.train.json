@@ -1,0 +1,91 @@
+{
+  "format": "syntropy.train/1",
+  "role": "instinct",
+  "method": "grpo",
+  "recipe": {
+    "format": "syntropy.recipe/1",
+    "role": "instinct",
+    "method": "grpo",
+    "base": "../models/qwen3.5-0.8b",
+    "seed": 0,
+    "template": {
+      "enable_thinking": false
+    },
+    "adapter": {
+      "kind": "lora",
+      "r": 16,
+      "alpha": 32,
+      "dropout": 0.05,
+      "target_modules": "all-linear"
+    },
+    "start": null,
+    "data": {
+      "train": "data/instinct/rl.jsonl",
+      "eval": "data/instinct/eval.jsonl",
+      "summary": "data/instinct/data.json"
+    },
+    "train": {
+      "epochs": 1,
+      "lr": 2e-05,
+      "batch": 4,
+      "grad_accum": 1,
+      "warmup": 0.03,
+      "max_length": 512,
+      "max_completion": 24,
+      "bf16": true,
+      "beta": 0.0,
+      "generations": 4,
+      "temperature": 1.0,
+      "max_steps": 10
+    },
+    "out": "runs/instinct-grpo",
+    "serve": {
+      "engine": "llama.cpp",
+      "quantization": "gguf-q4_k_m",
+      "merge": true,
+      "name": "instinct"
+    }
+  },
+  "data": {
+    "train": {
+      "path": "data/instinct/rl.jsonl",
+      "sha256": "e6633d1e9ee385c3b2e7915903a85ad9ba5f6df5b82bdc58d4bca2777b288b76"
+    },
+    "eval": {
+      "path": "data/instinct/eval.jsonl",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "summary": {
+      "path": "data/instinct/data.json",
+      "sha256": "a401ad5766c86df23b9e33ed57691d3ca4c64c825ace1c2aa666b7869348c846"
+    }
+  },
+  "examples": 83,
+  "skipped_by_template": 0,
+  "too_long": 0,
+  "without_reasoning": 0,
+  "method_options": {},
+  "libraries": {
+    "torch": "2.15.0+cpu",
+    "transformers": "5.27.1",
+    "trl": "1.20.0",
+    "peft": "0.22.0",
+    "datasets": "5.2.0"
+  },
+  "syntropy": "0.2.0",
+  "device": "cpu",
+  "steps": 10,
+  "loss": {
+    "first": 0.0,
+    "last": 0.0
+  },
+  "reward": {
+    "first": 0.25,
+    "last": 1.0,
+    "groups_without_signal": 0.7
+  },
+  "eval": null,
+  "adapter": "runs/instinct-grpo/adapter",
+  "merged": "runs/instinct-grpo/merged",
+  "seconds": 187.1
+}

@@ -1,0 +1,89 @@
+{
+  "format": "syntropy.train/1",
+  "role": "reflex",
+  "method": "sft",
+  "recipe": {
+    "format": "syntropy.recipe/1",
+    "role": "reflex",
+    "method": "sft",
+    "base": "../models/qwen3.5-0.8b",
+    "seed": 0,
+    "template": {
+      "enable_thinking": false,
+      "reasoning_effort": "off"
+    },
+    "adapter": {
+      "kind": "lora",
+      "r": 16,
+      "alpha": 32,
+      "dropout": 0.05,
+      "target_modules": "all-linear"
+    },
+    "start": null,
+    "data": {
+      "train": "data/reflex/sft.jsonl",
+      "eval": "data/reflex/eval.jsonl",
+      "summary": "data/reflex/data.json"
+    },
+    "train": {
+      "epochs": 1,
+      "lr": 0.0002,
+      "batch": 4,
+      "grad_accum": 1,
+      "warmup": 0.03,
+      "max_length": 1024,
+      "max_completion": 1024,
+      "bf16": true,
+      "completion_only": true,
+      "max_steps": 25
+    },
+    "out": "runs/reflex-sft",
+    "serve": {
+      "engine": "vllm",
+      "quantization": "fp8",
+      "merge": false,
+      "name": "reflex"
+    }
+  },
+  "data": {
+    "train": {
+      "path": "data/reflex/sft.jsonl",
+      "sha256": "db91a750e72377a6f7094b78c1b6456f16e0e803db1cfa1d4e7fdf01ed05ae10"
+    },
+    "eval": {
+      "path": "data/reflex/eval.jsonl",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "summary": {
+      "path": "data/reflex/data.json",
+      "sha256": "4b6b39ac164aa2bc5fe22c9856724cbe5d4ccddf4565e7ff387b787a445ef3d4"
+    }
+  },
+  "examples": 207,
+  "skipped_by_template": 0,
+  "too_long": 0,
+  "without_reasoning": 0,
+  "method_options": {},
+  "libraries": {
+    "torch": "2.15.0+cpu",
+    "transformers": "5.27.1",
+    "trl": "1.20.0",
+    "peft": "0.22.0",
+    "datasets": "5.2.0"
+  },
+  "syntropy": "0.2.0",
+  "device": "cpu",
+  "steps": 25,
+  "loss": {
+    "first": 0.4754961431026459,
+    "last": 0.0007435212028212845
+  },
+  "reward": {
+    "first": null,
+    "last": null
+  },
+  "eval": null,
+  "adapter": "runs/reflex-sft/adapter",
+  "merged": null,
+  "seconds": 1424.8
+}

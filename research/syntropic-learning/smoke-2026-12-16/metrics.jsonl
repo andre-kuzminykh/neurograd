@@ -1,0 +1,2 @@
+{"format": "syntropy.metric/1", "role": "instinct", "slice": "refunds.decide", "passed": 32, "total": 60, "source": "base model on rule-labelled held-out cases"}
+{"format": "syntropy.metric/1", "role": "reflex", "slice": "refunds.execute", "passed": 1, "total": 30, "source": "base model on rule-labelled held-out cases"}

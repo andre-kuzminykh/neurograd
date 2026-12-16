@@ -1,0 +1,373 @@
+{
+  "trained": {
+    "examples": 60,
+    "scored": 60,
+    "passed": 50,
+    "rate": 0.8333,
+    "low": 0.7197,
+    "high": 0.9069,
+    "unscored": 0
+  },
+  "examples": [
+    {
+      "i": 0,
+      "id": "syn_refund_decision_b04df1d07c",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 1,
+      "id": "syn_refund_decision_2c46d1de3c",
+      "trained": false,
+      "why": "'hold', expected 'allow'"
+    },
+    {
+      "i": 2,
+      "id": "syn_refund_decision_96c9705a22",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 3,
+      "id": "syn_refund_decision_888856740c",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 4,
+      "id": "syn_refund_decision_fd9b5c165c",
+      "trained": false,
+      "why": "'hold', expected 'allow'"
+    },
+    {
+      "i": 5,
+      "id": "syn_refund_decision_6e51850fb0",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 6,
+      "id": "syn_refund_decision_c3430cc7fb",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 7,
+      "id": "syn_refund_decision_267fee86e1",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 8,
+      "id": "syn_refund_decision_7d4ec668a4",
+      "trained": false,
+      "why": "'hold', expected 'allow'"
+    },
+    {
+      "i": 9,
+      "id": "syn_refund_decision_f1b5164d2c",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 10,
+      "id": "syn_refund_decision_91d4b8efb5",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 11,
+      "id": "syn_refund_decision_e40005b078",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 12,
+      "id": "syn_refund_decision_bb33494e6a",
+      "trained": false,
+      "why": "'hold', expected 'allow'"
+    },
+    {
+      "i": 13,
+      "id": "syn_refund_decision_38b1c4b56c",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 14,
+      "id": "syn_refund_decision_8e138e1672",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 15,
+      "id": "syn_refund_decision_b9c441e829",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 16,
+      "id": "syn_refund_decision_62272fe5bf",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 17,
+      "id": "syn_refund_decision_15b8dbd76a",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 18,
+      "id": "syn_refund_decision_bec2932e6d",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 19,
+      "id": "syn_refund_decision_00793c3e59",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 20,
+      "id": "syn_refund_decision_587053c6a3",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 21,
+      "id": "syn_refund_decision_1b9ad73c99",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 22,
+      "id": "syn_refund_decision_ed20839ef2",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 23,
+      "id": "syn_refund_decision_64941d65a7",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 24,
+      "id": "syn_refund_decision_bf05bdbc0e",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 25,
+      "id": "syn_refund_decision_2853c41371",
+      "trained": false,
+      "why": "'hold', expected 'allow'"
+    },
+    {
+      "i": 26,
+      "id": "syn_refund_decision_c8e428d950",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 27,
+      "id": "syn_refund_decision_3febc74095",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 28,
+      "id": "syn_refund_decision_1365805130",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 29,
+      "id": "syn_refund_decision_72c83bb085",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 30,
+      "id": "syn_refund_decision_ac6db792de",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 31,
+      "id": "syn_refund_decision_2116a03d0c",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 32,
+      "id": "syn_refund_decision_59cbb6967c",
+      "trained": false,
+      "why": "'hold', expected 'allow'"
+    },
+    {
+      "i": 33,
+      "id": "syn_refund_decision_e58fc3dc05",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 34,
+      "id": "syn_refund_decision_b28b64e915",
+      "trained": false,
+      "why": "'hold', expected 'allow'"
+    },
+    {
+      "i": 35,
+      "id": "syn_refund_decision_1c2958da24",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 36,
+      "id": "syn_refund_decision_219b8d8ed5",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 37,
+      "id": "syn_refund_decision_d3fd9b3f81",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 38,
+      "id": "syn_refund_decision_1b44278511",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 39,
+      "id": "syn_refund_decision_5884f5d3a2",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 40,
+      "id": "syn_refund_decision_808d2ea15c",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 41,
+      "id": "syn_refund_decision_b2e680697e",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 42,
+      "id": "syn_refund_decision_203d0da9ab",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 43,
+      "id": "syn_refund_decision_b7c695eabc",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 44,
+      "id": "syn_refund_decision_af977412db",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 45,
+      "id": "syn_refund_decision_843d2e143e",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 46,
+      "id": "syn_refund_decision_4c189fd011",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 47,
+      "id": "syn_refund_decision_bb28a26778",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 48,
+      "id": "syn_refund_decision_3296f593b4",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 49,
+      "id": "syn_refund_decision_e3649e150f",
+      "trained": false,
+      "why": "'hold', expected 'allow'"
+    },
+    {
+      "i": 50,
+      "id": "syn_refund_decision_32221afaf1",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 51,
+      "id": "syn_refund_decision_6a684bbb60",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 52,
+      "id": "syn_refund_decision_4a56a93d14",
+      "trained": false,
+      "why": "'hold', expected 'allow'"
+    },
+    {
+      "i": 53,
+      "id": "syn_refund_decision_ba1a74036d",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 54,
+      "id": "syn_refund_decision_042760f810",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 55,
+      "id": "syn_refund_decision_eae47e8df5",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 56,
+      "id": "syn_refund_decision_2e6eed1f9c",
+      "trained": true,
+      "why": "'hold'"
+    },
+    {
+      "i": 57,
+      "id": "syn_refund_decision_90b618d13d",
+      "trained": true,
+      "why": "'allow'"
+    },
+    {
+      "i": 58,
+      "id": "syn_refund_decision_e0f4e582d4",
+      "trained": false,
+      "why": "'hold', expected 'allow'"
+    },
+    {
+      "i": 59,
+      "id": "syn_refund_decision_b2f4ee7411",
+      "trained": true,
+      "why": "'allow'"
+    }
+  ]
+}

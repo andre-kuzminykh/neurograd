@@ -28,14 +28,17 @@ words in the conversation.
      (section 8.2), then a full test pass. The bot's open items and the sandbox come after.
   2. The owner's live test on their VM (section 6). Fix what it finds.
   3. The totals of the honest τ² retail measure on the 19 unseen tasks (the owner launched it, section 7).
-  4. The local series on the owner's GPU (section 8.2), then the owner's own model (section 10). Data comes first.
+  4. The local series on the owner's GPU (section 8.2), then the owner's Work Models (section 10). Data comes first.
 
 ## 1. Where to work
 
 * **Repository:** `andre-kuzminykh/neurograd` (**public**). Default branch `main`.
-* **Branch:** each session commits and pushes on its own branch only (the session of 2026-12-16:
-  `claude/zen-cori-yz95ff`, which holds both earlier branches) and opens a draft PR for it; never merge, the owner
-  does.
+* **Branch:** each session commits and pushes on its own branch only and opens a draft PR for it; never merge, the
+  owner does. Sessions of 2026-12-16: `claude/optimistic-johnson-5na57g` (Pygmalion; merged as #9 and #11),
+  `claude/happy-hopper-8suhbx` (Syntropy 0.2 and the Work Models, section 10, and the research in
+  `research/syntropic-learning/`; its draft PR #8 is open) and `claude/zen-cori-yz95ff` (merged as #10). The last
+  now holds every open branch: `claude/neuronium-after-pr7-179734042330979` and `claude/happy-hopper-8suhbx` are
+  merged into it.
   * PRs #1 to #7 came from `claude/cool-feynman-5v6tc7` and are merged. Push nothing more to it, nor to
     `claude/neuronium-after-pr7-179734042330979`: its commits are in this branch.
   * A merged PR takes no later pushes: check `gh api repos/andre-kuzminykh/neurograd/pulls/<n> --jq .merged` before
@@ -92,8 +95,13 @@ words in the conversation.
     * `docs/ARCHITECTURE.md`, with the config table and the security notes;
     * `docs/BACKLOG-deepseek.md`, the DeepSeek Harness backlog with each item's status (section 9);
     * `CHANGELOG.md`, which lists every change under Unreleased.
-* `syntropy/`: learning from people's corrections. Its `README.md` holds the dataset export and the provenance rule
-  (section 10).
+* `syntropy/`: learning from people's corrections (few-shot packs) and, since 0.2 (PR #8), the Work Models' loop:
+  metrics → data plan → verified synthetic tasks → training files → recipe → trainer (TRL, PEFT) → held-out
+  comparison → manifest. `syntropy/README.md#work-models` describes it; section 10 says where it stands.
+* `research/syntropic-learning/`: the research on evaluation-guided data synthesis for the Work Models: a paper
+  draft, an experiment plan, a reviewer's report, a Russian summary with the owner's open questions, and the smoke
+  run's record. No experiment has been run; the experiment goes on a branch of its own once the owner agrees. The
+  owner writes the paper separately (2026-12-16): `paper.md` stays as it is, as material; do not rewrite it.
 * `pygmalion/` (PR #9, at the owner's request): a persona is Human + Self + Social as of a date, and the
   persona-time prompt assembles it per moment; Ryzhov's periodization is encoded from the 2012 article
   (`stages.py`); records are kept in the third person.
@@ -193,8 +201,14 @@ python3 -m pytest -q integration benchmarks/tests
 
 1. **Show, with an existing model, that the harness itself is strong** on business-operations benchmarks.
    Now: τ²-bench (airline, retail; telecom not yet supported).
-2. Then train the owner's models (nr-1-cortex for planning, nr-1-reflex for execution) and take the benchmarks
-   with them.
+2. Then train the owner's models on synthetic business tasks, and take the benchmarks with them. On 2026-12-16
+   the owner asked for Syntropy now, in this repository until it moves to its own: "нейроний как ос и синтропия
+   которая на основе метрик собирает датасеты нужные синтетические и из них можно обучать RL/SFT/LoRA модели и
+   квантованные"; the newest Qwen; **Work Models** for business processes while Neuronium creates **Work
+   Graphs**. First three (cortex, reflex, instinct); the same day the owner made it two: "а может сделаем только
+   кортекс и рефлекс? типа рассуждает и исполняет, решение - это тоже исполнение, но без действий (Вызова
+   инструментов)", then "инстикт модели не будет". So **cortex** reasons and **reflex** carries out, decisions
+   inside a graph included; checks stay with Neuronium's critic. Section 10.
 
 **The approved plan of 2026-12-11** («связка лучших приёмов, бьём бенчмарки, потом тренируем модели»), with statuses:
 
@@ -353,7 +367,8 @@ Fix with regression tests; the bot's code is in section 2.
 The owner's request of 2026-12-16 ("закрыть полностью весь код, чтобы потом ты протестил и потом я уже буду
 гонять"), their choice "everything the measures need":
 
-1. Merge the open branches into this one (both branches above, then Syntropy's PR #8 branch).
+1. Merge the open branches into this one. **Done:** the backlog branch, `main` after PRs #10 and #11, and
+   Syntropy's PR #8 branch.
 2. Context compaction, NG-401…406 (section 9): it matters for the owner's models with small windows.
 3. Telecom in the τ² driver (plan item 4), both arms, with the offline check and the runbook.
 4. Self-improvement from the train split, measured on test (plan item 5).
@@ -449,14 +464,82 @@ The owner's backlog of 79 items, NG-001 to NG-1112, about 165 person-days, read 
 
 **Never:** its session-log upload to the provider, which is on by default there.
 
-## 10. The owner's own model: how to build it
+## 10. The owner's own models: Syntropy and the Work Models
 
 **The aim:** the owner's Qwen drives Neuronium and does better than the API model it replaces, at lower cost.
 
-* **nr-1-cortex** plans and judges: roles `planner`, `critic`, `guard`, `learner`.
-* **nr-1-reflex** acts: roles `worker`, `extractor`, `summarizer`, the loop.
+* **cortex** reasons: plan, replan, repair (Neuronium's `planner`).
+* **reflex** carries out: the worker's steps and tool calls, the loop, and the decisions inside a graph (a branch,
+  one option of several, allow or hold) as steps without an action.
+* The critic's calls (verify, guard, checklist, eval, security) and the learner's belong to no Work Model; a
+  manifest aimed at the critic is refused by the gate. A model is not trained to grade itself.
 
 Neuronium already routes by role (`roles` in the config), so each model is one config entry.
+
+### Where Syntropy stands (0.2.0, PR #8, merged into this branch)
+
+**Done in code:** the loop of `syntropy/README.md#work-models`: `roles` (which of Neuronium's purposes each Work
+Model serves), `needs` (metrics → plan), `verify` (deterministic verifiers; a judge is refused), `synth` (task
+families, a teacher behind any OpenAI-compatible server, every answer verified), `real` (the journal and Neuronium's
+trajectories of accepted runs), `build` (files per Work Model, people's and reference data at 20% or more,
+evaluation on people's held-out examples only), `recipes` (a mixture-of-experts Qwen base for cortex and reflex as
+two adapters on one base; a small dense base as GGUF for a cheap reflex), `train` (TRL + PEFT, SFT/DPO/KTO/GRPO, the
+verifier as GRPO's reward), `evaluate`, `artifacts`, the `syntropy` command and `examples/business_families.py`. A
+small reflex served as GGUF (`syntropy recipe --serve gguf-q4_k_m`) is a way to serve reflex, not a third model;
+whether a separate decision adapter does better is an ablation to measure. The family's rule 5 now reads "synthetic
+judgements never train": synthetic *tasks* with a result computed by code may.
+
+**What was checked:** the core's tests (standard library, offline); the trainer end to end on a tiny random model
+on a CPU (`syntropy/tests/test_syntropy_train.py`, skipped without the `train` extra, so CI skips it: run it in a
+venv with PyTorch, Transformers, TRL, PEFT and Datasets); `integration/`: the host's gate refuses a manifest aimed
+at the critic's purposes (the yardstick) and leaves cortex and reflex `pending` (no plug-in serves a model).
+
+**Tried on a real model (2026-12-16, on the session's CPU, no GPU, nothing paid):** a 0.8B Qwen from Hugging Face,
+the example families, every step through the `syntropy` command. Held-out tasks were drawn from the same families
+with their own seed and decided by the rule (synthetic, not people's: the numbers prove the plumbing, not a Work
+Model). The run came before the two-model change: what it calls *instinct* is reflex's decision family
+(`refund_decision`), trained as an adapter of its own. Evidence and scripts:
+`research/syntropic-learning/smoke-2026-12-16/`.
+
+1. Base measured with `syntropy eval`: instinct 32/60, reflex 1/30 → `metrics.jsonl` → `syntropy plan --budget 300`
+   (instinct 89 tasks, reflex 211).
+2. `syntropy synth`: instinct with the base as the teacher (2 samples) plus the rule's answers; reflex with a
+   reference call built by the rule (added to the family for the run only; the shipped one has none).
+3. `syntropy build --min-real 0 --held-out heldout.jsonl`: 6 instinct and 4 reflex tasks repeated held-out ones and
+   were left out.
+4. `syntropy recipe … --adapter lora --rank 16` and `syntropy train`: instinct SFT 2 epochs (42 steps, 11 min);
+   reflex SFT 25 steps (24 min); GRPO 6 steps on reflex from the SFT adapter and 10 on instinct from the base.
+5. `syntropy eval --model <adapter> --base-model base`: instinct 47/60 (19 wins, 4 losses, p = 0.003); reflex
+   27/30 (its 3 misses: the full price where the fee applied).
+6. `serve.sh` as written: the merged model converted to GGUF, `Q4_K_M` (535 MB), `llama-server --jinja`;
+   `syntropy eval` against it: 50/60.
+
+GRPO: on reflex after SFT every group was all right, so no gradient; on instinct from the base the reward rose
+(0.25 → 1 over 10 one-prompt steps, too few to measure). **Fixed from it:** the verifier read JSON tool calls only
+(the model writes XML); nothing guarded held-out tasks from training (`build`'s `held_out`); an unknown
+hyperparameter was ignored (now refused); `eval` kept no per-example verdicts; the trainer said nothing of answers
+without reasoning for cortex or of GRPO groups without signal; the example family rounded money as floats do.
+**Not checked:** a GPU, bf16, bitsandbytes and QLoRA, vLLM with two adapters, DPO and KTO on real weights, cortex
+with reasoning on, the newest Qwen's chat template and its reasoning switch (check the model card), a measurement
+on people's data. On a GPU, install `flash-linear-attention` and `causal-conv1d`: without them the linear-attention
+layers of the newer Qwen run on slow reference code.
+
+**Next for Syntropy, in order (each needs the owner's word):**
+
+1. **The loop once on a GPU** with a small base (cortex and reflex as two adapters; one reflex adapter on decisions
+   and tool calls together, against two separate adapters), with the example families. On the owner's RTX 8000
+   (Turing) train in fp16 (`"bf16": false`) and serve GGUF: no bf16, no FP8 in vLLM. Rented GPU time is a paid
+   run: the owner's yes first.
+2. **Task families from real processes.** τ²'s retail and airline policies as families for both Work Models, from
+   τ²'s **train** split only. Never a task, a conversation or a policy detail read from the test split: the 19
+   unread retail tasks (section 8.2) stay unread, and a model trained on τ² is measured on the test split.
+3. **Neuronium: serving a Work Model through the gate**: a `model`/`lora` artifact that routes a role's calls to a
+   served model once measured. An engine change: `CHANGELOG.md`, docs, regression tests.
+4. **`neurograd.trajectory/1`** in `contracts/`, so `syntropy.real.from_trajectories` reads a versioned format.
+5. **Multi-turn families** (a simulated customer, as APIGen-MT, arXiv 2504.03601, does for τ-bench), with the
+   result checked on the environment's final state.
+
+The steps below are the method around that loop.
 
 ### Step 0. Baseline, before any training
 
@@ -496,7 +579,8 @@ GEPA-style reflective prompt evolution beat GRPO with up to 35× fewer rollouts 
 
 ### Step 3. SFT
 
-* Train a LoRA adapter first: it learns less and forgets less. Use TRL's SFTTrainer, LLaMA-Factory or Unsloth.
+* Train a LoRA adapter first: it learns less and forgets less. `syntropy recipe` and `syntropy train` (TRL + PEFT)
+  do it; LLaMA-Factory or Unsloth also read the files `syntropy build` writes.
 * A start point to tune: rank 16 to 64, learning rate about 1e-4, 1 to 3 epochs, context up to 16k.
 * One 24 to 48 GB GPU is enough for 4B to 8B.
 
@@ -516,7 +600,7 @@ GEPA-style reflective prompt evolution beat GRPO with up to 35× fewer rollouts 
 
 Measure on the 19 unseen retail tasks, and then on the large measurement of plan item 6, with both arms.
 
-**What this repository lacks for it:** a training loop, which Syntropy deliberately does not have; a rollout server; and an adapter plug-in that serves a `lora`. Write them as a new framework folder or in the owner's training repository. They must not be imported by Neuronium; integration goes through `contracts/`.
+**What this repository lacks for it:** a rollout server for RL through Neuronium's own loop, and an adapter plug-in that serves a `lora` (Syntropy's next item 3). Syntropy has the training loop now. None of it may be imported by Neuronium; integration goes through `contracts/`.
 
 ## 11. How paid runs happen (the owner's VM)
 

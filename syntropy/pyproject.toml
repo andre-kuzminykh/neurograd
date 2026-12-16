@@ -5,13 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "syntropy-learn"
 dynamic = ["version"]
-description = "Syntropy: learning from people's corrections. Compiles a decision journal into few-shot packs for API models and exports fine-tuning data for a closed perimeter. A plug-in for Neuronium that also works alone. Offline, standard library only."
+description = "Syntropy: learning from people's corrections, and the Work Models (cortex, reflex) trained from metrics, people's data and verified synthetic tasks. Few-shot packs for API models; SFT, DPO, KTO and GRPO recipes with LoRA or QLoRA for a closed perimeter. A plug-in for Neuronium that also works alone; the core is offline and standard library only."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.10"
 authors = [{ name = "The Neurograd Authors" }]
-keywords = ["llm", "few-shot", "feedback", "corrections", "fine-tuning", "preference-data", "kto", "dpo", "neuronium"]
+keywords = ["llm", "few-shot", "feedback", "corrections", "fine-tuning", "preference-data", "kto", "dpo", "grpo",
+            "lora", "synthetic-data", "verifiable-rewards", "neuronium"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -24,6 +25,12 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
+# the trainer only (syntropy.train); everything else runs on the standard library
+train = ["torch>=2.4", "transformers>=5.0", "trl>=1.0", "peft>=0.17", "datasets>=3.0", "accelerate>=1.0"]
+qlora = ["syntropy-learn[train]", "bitsandbytes>=0.45"]
+
+[project.scripts]
+syntropy = "syntropy.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/andre-kuzminykh/neurograd"

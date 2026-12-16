@@ -1,0 +1,45 @@
+{
+  "format": "syntropy.recipe/1",
+  "role": "reflex",
+  "method": "grpo",
+  "base": "../models/qwen3.5-0.8b",
+  "seed": 0,
+  "template": {
+    "enable_thinking": false,
+    "reasoning_effort": "off"
+  },
+  "adapter": {
+    "kind": "lora",
+    "r": 16,
+    "alpha": 32,
+    "dropout": 0.05,
+    "target_modules": "all-linear"
+  },
+  "start": "runs/reflex-sft/adapter",
+  "data": {
+    "train": "data/reflex/rl.jsonl",
+    "eval": "data/reflex/eval.jsonl",
+    "summary": "data/reflex/data.json"
+  },
+  "train": {
+    "epochs": 1,
+    "lr": 5e-06,
+    "batch": 4,
+    "grad_accum": 1,
+    "warmup": 0.03,
+    "max_length": 1024,
+    "max_completion": 96,
+    "bf16": true,
+    "beta": 0.0,
+    "generations": 4,
+    "temperature": 1.0,
+    "max_steps": 6
+  },
+  "out": "runs/reflex-grpo",
+  "serve": {
+    "engine": "vllm",
+    "quantization": "fp8",
+    "merge": false,
+    "name": "reflex"
+  }
+}
