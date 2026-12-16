@@ -11,7 +11,9 @@ It checks what a pilot's numbers rest on: a row for each arm, tokens and prompt-
 side, the driver's prices equal to τ²'s own for the calls τ² prices, a budget that stops before the next task, and,
 with ``--guard``, a call to change τ²'s database that Neuronium's check holds back never reaching it. Then the
 settings of a second-round run (``--checklist --handoff --confirm-writes --verify-after writes --trials 2``), and
-retail, whose reward asks τ²'s judge (scripted here too) and whose judge calls are priced apart, and the turns a
+retail, whose reward asks τ²'s judge (scripted here too) and whose judge calls are priced apart, telecom (dual
+control), learning on the train split and measuring what was learned on the test split (``--learn``, ``--lessons``),
+and the turns a
 stronger model is asked again for (``--write-model``; ``--cascade``, for a call the agent's server wrote out as
 text that Neuronium's reader of such calls could not take; one it could take costs no second call). Last, a retail
 run
@@ -50,6 +52,7 @@ USAGE = {"prompt_tokens": 3000, "completion_tokens": 30, "prompt_tokens_details"
 PASS = {"pass": True, "score": 0.9, "issues": []}
 SERVED_AGENT, SERVED = "local-agent", "local-7b"  # models "served locally": the agent's; the customer's and the judge's
 MET = {"results": [{"expectedOutcome": "the assertion", "reasoning": "scripted", "metExpectation": True}]}
+LESSON = "Before a change, read the reservation and tell the customer what it will cost."  # the reflector's
 
 
 class FakeOpenAI(BaseHTTPRequestHandler):
@@ -61,6 +64,7 @@ class FakeOpenAI(BaseHTTPRequestHandler):
     BODIES: list[dict[str, Any]] = []  # each check's request, as the provider receives it
     READERS: list[dict[str, Any]] = []  # each request for a checklist of the rules
     CODERS: list[dict[str, Any]] = []  # each request for the checklist's tests (--rules-code)
+    REFLECTORS: list[dict[str, Any]] = []  # each request for lessons from a failed train conversation (--learn)
     LOOPS: list[dict[str, Any]] = []  # each request of the agent's loop (it offers tools)
     SERVED: list[tuple[str | None, dict[str, Any]]] = []  # each request to a model "served locally", with its key
     WRITE_OUT = ""  # a model whose first turn writes its call out as text, as a server whose tool parser missed it
@@ -92,9 +96,14 @@ class FakeOpenAI(BaseHTTPRequestHandler):
                 FakeOpenAI.READERS.append(body)
             if "RULES CODER" in system:
                 FakeOpenAI.CODERS.append(body)
+            reflector = "You are the REFLECTOR" in system
+            if reflector:
+                FakeOpenAI.REFLECTORS.append(body)
             judge = "expectedOutcomes" in json.dumps(messages)  # τ²'s judge of a conversation's assertions
             message["content"] = json.dumps(HOLD if guard else CHECKLIST if "RULES READER" in system
-                                            else CODE if "RULES CODER" in system else MET if judge else PASS)
+                                            else CODE if "RULES CODER" in system else MET if judge
+                                            else {"lessons": [{"section": "pitfall", "text": LESSON}]} if reflector
+                                            else PASS)
         elif body.get("model") == SERVED and not body.get("tools"):  # the customer, as scripted_completion's
             message["content"] = "Hi, please look up my profile. My user id is noah_brown_6181." \
                 if len(messages) <= 3 else "Thank you. ###STOP###"
@@ -353,6 +362,64 @@ def main() -> int:
         shown = tau2_show.show("telecom", "telecom", list(tau2_agent.ARMS), [tid], out, 120, 80, brief=True)
         expect(shown.count("customer call: check_status_bar") == 2 and "not run" not in shown,
                "telecom: tau2_show finds both conversations by the task's id and marks the customer's own calls")
+        # --learn on the train split: the verdict of τ²'s checks that code computes teaches the playbook, kept in
+        # the label's lessons file; --lessons then gives the lessons, frozen, to a conversation on the test split
+        FakeOpenAI.FIRST = LOOKUP
+        train = next(t for t in get_tasks("airline", task_split_name="train")
+                     if any(a.name.startswith(("book_", "cancel_", "update_")) for a in
+                            t.evaluation_criteria.actions or []))
+        tau2_agent.main(["--arm", "neuronium", "--split", "train"] + common[2:] + [
+            "--tasks", str(train.id), "--trials", "2", "--learn", "--label", "learn"])
+        rows = tau2_agent.read_rows(out / "tau2-airline-learn-neuronium.jsonl")
+        book = json.loads((out / "tau2-airline-learn-lessons.json").read_text())
+        [lesson] = book["lessons"]
+        asked = str((FakeOpenAI.REFLECTORS[:1] or [{}])[0].get("messages"))
+        first, second = rows
+        expect(len(rows) == 2 and first["learn"]["verdict"] == 0.0 and not first.get("lessons_shown")
+               and [p["status"] for p in first["learn"]["proposals"]] == ["applied"]
+               and lesson["text"] == LESSON and lesson["status"] == "active"
+               and book["learned_on"] == [str(train.id)] * 2 and (first.get("purposes") or {}).get("reflect") == 1,
+               "--learn: a train conversation the database check fails teaches a lesson, through the learner's gate, "
+               "and the row pays for the reflection")
+        expect("The checks computed by code found: the records at the end are not what the task required" in asked
+               and "One sequence of calls that reaches the right end state" in asked
+               and f"agent: {train.evaluation_criteria.actions[0].name}(" in asked and "Airline Agent Policy" in asked,
+               "--learn: the reflector reads the policy, the conversation, what the checks found and τ²'s reference "
+               "calls")
+        expect(second.get("lessons_shown") == [lesson["id"]] and second["learn"].get("counted") == [lesson["id"]]
+               and lesson["harmful"] == 1,
+               "--learn: the next conversation is shown the lesson, and its failed verdict counts against it")
+        report = json.loads((out / "tau2-airline-learn.summary.json").read_text())
+        expect(report.get("learn") is True and report["lessons"]["active"] == 1
+               and report["arms"]["neuronium"]["learned"] == {"verdicts": 2, "failed": 2, "lessons_proposed": 2,
+                                                              "lessons_applied": 2, "retired": 0, "errors": 0},
+               "--learn: the summary counts the verdicts, the lessons and the lessons file")
+        reflected, before = len(FakeOpenAI.REFLECTORS), (out / "tau2-airline-learn-lessons.json").read_bytes()
+        FakeOpenAI.LOOPS.clear()
+        test = str(get_tasks("airline", task_split_name="test")[0].id)
+        lessons = str(out / "tau2-airline-learn-lessons.json")
+        tau2_agent.main(["--split", "test"] + common + ["--tasks", test, "--lessons", lessons, "--label", "learned"])
+        [m] = tau2_agent.read_rows(out / "tau2-airline-learned-neuronium.jsonl")
+        [st] = tau2_agent.read_rows(out / "tau2-airline-learned-standard.jsonl")
+        told = [str(msg.get("content")) for b in FakeOpenAI.LOOPS for msg in b.get("messages") or []]
+        report = json.loads((out / "tau2-airline-learned.summary.json").read_text())
+        expect(m.get("lessons_shown") == [lesson["id"]] and "learn" not in m and any(LESSON in t for t in told)
+               and "lessons_shown" not in st and len(FakeOpenAI.REFLECTORS) == reflected
+               and (out / "tau2-airline-learn-lessons.json").read_bytes() == before
+               and report["lessons"]["active"] == 1 and report.get("learn") is False,
+               "--lessons: a test conversation's agent is given the lessons, frozen: nothing is counted or learned, "
+               "and the standard arm is untouched")
+        refused = []
+        for args in (["--split", "train", "--tasks", str(train.id), "--lessons", lessons],
+                     ["--split", "test", "--tasks", test, "--learn"]):
+            try:
+                tau2_agent.main(["--arm", "neuronium"] + common[2:] + args + ["--label", "refused"])
+                refused.append("")
+            except SystemExit as exc:
+                refused.append(str(exc))
+        expect("learned on τ²'s train split" in refused[0] and "test split stays unseen" in refused[1]
+               and not (out / "tau2-airline-refused-neuronium.jsonl").exists(),
+               "lessons are never measured on a train task, and --learn never runs on the test split")
         # --compute: Neuronium's calculator beside the domain's tools; its calls stay inside Neuronium
         FakeOpenAI.FIRST = {"name": "calc", "arguments": json.dumps({"expression": "min(46.85, 46.66)"})}
         FakeOpenAI.LOOPS.clear()

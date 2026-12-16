@@ -160,6 +160,34 @@ class Playbook:
         self.store.update("playbook", {"id": pid}, {"status": status, "updated": now()})
         return True
 
+    def export(self) -> list[dict[str, Any]]:
+        """Every lesson, retired ones too, with its counters: what :meth:`load` takes in another workspace."""
+        keys = ("id", "section", "text", "helpful", "harmful", "status", "source", "created", "updated")
+        return [{k: i.get(k) for k in keys} for i in self.list(None)]
+
+    def load(self, items: Iterable[dict[str, Any]], *, source: str) -> int:
+        """Take in lessons exported from another workspace, with their ids, counters and status; ``source`` says
+        where they came from. A lesson from elsewhere has no run here to be similar to, so it applies to every
+        task, as a person's rule does, and its counters keep its trust. An id already here is left as it is.
+        Returns how many were taken in."""
+        if not source or source.startswith("run_"):
+            raise ValueError("a loaded lesson's source names where it came from, not a run of this workspace")
+        taken = 0
+        for i in items:
+            text = " ".join(str(i.get("text") or "").split())
+            pid = str(i.get("id") or "")
+            if not text or not pid.startswith("pb-") or self.get(pid):
+                continue
+            ts = now()
+            self.store.insert("playbook", {
+                "id": pid, "section": i.get("section") if i.get("section") in SECTIONS else "strategy",
+                "text": clip(text, 600), "helpful": max(0, int(i.get("helpful") or 0)),
+                "harmful": max(0, int(i.get("harmful") or 0)),
+                "status": "retired" if i.get("status") == "retired" else "active", "source": source,
+                "created": str(i.get("created") or ts), "updated": ts})
+            taken += 1
+        return taken
+
 
 # --- case memory ---------------------------------------------------------------------------------------------
 

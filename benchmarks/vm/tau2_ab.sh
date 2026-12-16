@@ -7,6 +7,7 @@
 #   benchmarks/vm/tau2_ab.sh smoke     the pilot's first task, both arms                                 (cents)
 #   benchmarks/vm/tau2_ab.sh pilot     the other tasks; stops before a task that could pass $BUDGET      (≤ $BUDGET)
 #   benchmarks/vm/tau2_ab.sh rules     RULES_CODE=1: the policy's tests, written from the train split and pruned (cents)
+#   benchmarks/vm/tau2_ab.sh learn     LEARN=1: Neuronium learns on τ²'s train split, for the pilot      (≤ $LEARN_BUDGET)
 #   benchmarks/vm/tau2_ab.sh report    both arms' summaries and the paired comparison
 #   benchmarks/vm/tau2_ab.sh replay    the check before writes, put again to recorded writes          (≤ 3 × $REPLAY_BUDGET)
 #
@@ -46,6 +47,14 @@
 # RULES_CODE=1: with V2=1, the policy's checklist is also written once as tests Neuronium evaluates with no model over
 # the call and what the tools returned; a test they show false holds the call back (label -code). Before a run that
 # counts, `tau2_rules_check` replays the expected actions of τ²'s train split through the tests it wrote.
+# LEARN=1: self-improvement, learned on τ²'s train split and measured on its test split. `learn` runs Neuronium alone
+# on the train split (TRAIN_N tasks, all by default; TRAIN_TRIALS passes over them; LEARN_BUDGET, default BUDGET):
+# each conversation's verdict from τ²'s checks that code computes (the end state, the expected actions, airline's
+# information as substrings; never τ²'s LLM judge, so retail learns from its database alone) counts for the lessons it
+# was shown, one that keeps hurting retires itself, and a failed conversation teaches new ones through Neuronium's
+# reflector and its learner's gate. They are kept in tau2-$DOMAIN-$LABEL-train-lessons.json. smoke and pilot then
+# give every Neuronium conversation those lessons, frozen, on SPLIT (test; a draw with a train task is refused).
+# Labels get -learned: compare with the same settings without LEARN, on the same tasks (TASKS), for what was learned.
 # TRIALS=4: each task that many times, a trial at a time over the draw; the report gives pass^k.
 # TASKS=5,9,17: exactly these tasks instead of a draw (to run another setting on the tasks an earlier one ran).
 # LOCAL_BASE=http://localhost:8000/v1: every model on an OpenAI-compatible server of your own (vLLM, llama.cpp,
@@ -135,8 +144,14 @@ V2TAG=""; if [ "$V2" = 1 ]; then V2TAG="-v2"; fi
 if [ "$COMPUTE" = 1 ]; then V2TAG="$V2TAG-calc"; fi
 RULES_CODE="${RULES_CODE:-0}"                           # 1: the checklist's conditions as tests (see above)
 if [ "$RULES_CODE" = 1 ]; then V2TAG="$V2TAG-code"; fi
-if [ "$GUARD" = 1 ]; then LABEL="${LABEL:-ab-$(slug "$AGENT_MODEL")-guard$TAG$WTAG$KTAG$CTAG$V2TAG$MTAG$HELD}"
-else LABEL="${LABEL:-ab-$(slug "$AGENT_MODEL")$WTAG$KTAG$CTAG$MTAG$HELD}"; fi
+LEARN="${LEARN:-0}"                                     # 1: lessons learned on the train split (see above)
+TRAIN_N="${TRAIN_N:-1000}"                              # the train tasks `learn` draws: all of them by default
+TRAIN_TRIALS="${TRAIN_TRIALS:-1}"                       # passes over them
+LEARN_BUDGET="${LEARN_BUDGET:-$BUDGET}"                 # dollars `learn` may spend
+LTAG=""; if [ "$LEARN" = 1 ]; then LTAG="-learned"; fi
+if [ "$GUARD" = 1 ]; then LABEL="${LABEL:-ab-$(slug "$AGENT_MODEL")-guard$TAG$WTAG$KTAG$CTAG$V2TAG$MTAG$HELD$LTAG}"
+else LABEL="${LABEL:-ab-$(slug "$AGENT_MODEL")$WTAG$KTAG$CTAG$MTAG$HELD$LTAG}"; fi
+LESSONS="$REPO/benchmarks/results/pilot/tau2-$DOMAIN-$LABEL-train-lessons.json"  # what `learn` writes
 PY="$WORK/venv/bin/python"
 CONF="$WORK/configs"
 LOGS="$WORK/logs"
@@ -167,6 +182,10 @@ need_models() {  # every model named, and trials that can differ from one anothe
   if [ ${#missing[@]} -gt 0 ]; then
     echo "name ${missing[*]} as your server names them: with LOCAL_BASE there is no default" \
       "(GRADER_BASE=openai keeps τ²'s own judge)" >&2
+    exit 1
+  fi
+  if [ "$LEARN" = 1 ] && { [ "$HELD_OUT" = 1 ] || [ "$SPLIT" != test ]; }; then
+    echo "LEARN=1 measures the lessons on τ²'s test split: leave SPLIT and HELD_OUT unset (they draw train tasks)" >&2
     exit 1
   fi
   if [ -n "$CUSTOMER_BASE" ] && [ "$TRIALS" -gt 1 ] && zero "$CUSTOMER_TEMPERATURE"; then
@@ -262,7 +281,7 @@ rules() {  # RULES_CODE=1: the policy's tests, written from τ²'s train split a
 }
 
 drive() {  # the driver, with the key passed to Neuronium by name and τ²'s log in $LOGS
-  local log="$LOGS/$1.log"
+  local log="$LOGS/$1.log" phase="$1"
   shift
   local extra=()
   [ "$GUARD" = 1 ] && extra+=(--guard)
@@ -274,6 +293,7 @@ drive() {  # the driver, with the key passed to Neuronium by name and τ²'s log
   [ -n "$CASCADE" ] && extra+=(--cascade)
   [ "$RULES_CODE" = 1 ] && extra+=(--rules-code)
   [ -n "$GRADER" ] && extra+=(--judge-config "$CONF/judge.json")
+  [ "$LEARN" = 1 ] && [ "$phase" != learn ] && extra+=(--lessons "$LESSONS")  # learn's own run writes them
   if on_openai; then extra+=(--budget "$BUDGET"); fi  # every model yours: nothing to pay, no budget to keep
   cd "$REPO"
   NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY LITELLM_LOCAL_MODEL_COST_MAP=True \
@@ -284,8 +304,15 @@ drive() {  # the driver, with the key passed to Neuronium by name and τ²'s log
   echo "τ²'s log: $log"
 }
 
+need_lessons() {  # LEARN=1: the lessons `learn` wrote, before a run that measures them
+  if [ "$LEARN" = 1 ] && [ ! -f "$LESSONS" ]; then
+    echo "LEARN=1: no lessons yet ($LESSONS): run '$0 learn' first" >&2
+    exit 1
+  fi
+}
+
 report() {
-  local summary="$REPO/benchmarks/results/pilot/tau2-$DOMAIN-$LABEL.summary.json"
+  local summary="$REPO/benchmarks/results/pilot/tau2-$DOMAIN-${1:-$LABEL}.summary.json"
   if [ ! -f "$summary" ]; then
     echo "no summary yet: $summary" >&2
     exit 1
@@ -315,6 +342,16 @@ for arm, s in r["arms"].items():
     if s.get("failed_conversations"):
         print(f"  {arm:9} {s['failed_conversations']} conversations failed (τ²'s log says why); the same command "
               "runs them again")
+lessons = r.get("lessons")
+if lessons:
+    print(f"  lessons: {lessons['active']} active, {lessons['retired']} retired, learned on {lessons['learned_on']} "
+          f"train conversations ({lessons['file']}, {'learning' if r.get('learn') else 'frozen'})")
+for arm, s in r["arms"].items():
+    if s.get("learned"):
+        t = s["learned"]
+        print(f"  {arm:9} verdicts by code {t['verdicts']} ({t['failed']} failed): lessons proposed "
+              f"{t['lessons_proposed']}, applied {t['lessons_applied']}, retired {t['retired']}"
+              + (f", reflections failed {t['errors']}" if t["errors"] else ""))
 p = r.get("paired")
 if p:
     print(f"  paired on {p['tasks']} tasks: both {p['both']}, only {p['first']} {p['only_first']}, "
@@ -345,7 +382,7 @@ case "${1:-}" in
     "$PY" -m benchmarks.tau2_offline_check 2>>"$LOGS/check.log" | grep -E '^(ok|FAIL|all|[0-9]+ checks)'
     ;;
   smoke)
-    need_setup; need_models; need_key; configs; rules
+    need_setup; need_models; need_key; configs; rules; need_lessons
     drive smoke --limit 1
     report
     if on_openai; then
@@ -356,7 +393,7 @@ case "${1:-}" in
     fi
     ;;
   pilot)
-    need_setup; need_models; need_key; configs; rules
+    need_setup; need_models; need_key; configs; rules; need_lessons
     drive pilot
     report
     ;;
@@ -365,6 +402,14 @@ case "${1:-}" in
     need_setup; need_models; need_key; configs; rules
     echo "the tests: $REPO/benchmarks/results/pilot/tau2-$DOMAIN-$LABEL-checklists; the report beside them" \
       "(…-rules-check.json); τ²'s log: $LOGS/rules.log"
+    ;;
+  learn)
+    if [ "$LEARN" != 1 ]; then echo "set LEARN=1, as the pilot that will read the lessons" >&2; exit 1; fi
+    need_setup; need_models; need_key; configs
+    TASKS="" BUDGET="$LEARN_BUDGET" drive learn --arm neuronium --split train --n "$TRAIN_N" \
+      --trials "$TRAIN_TRIALS" --learn --label "$LABEL-train"
+    report "$LABEL-train"
+    echo "the lessons: $LESSONS; next: $0 smoke, then $0 pilot (LEARN=1, the same settings)"
     ;;
   report)
     need_setup

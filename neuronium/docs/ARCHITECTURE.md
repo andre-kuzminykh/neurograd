@@ -173,7 +173,10 @@ sequenceDiagram
     what it will be judged by;
   * the playbook bullets most relevant to the task. A bullet learned from a run reaches only tasks similar to the
     one it came from, or tasks its own text matches (`learn.lesson_min_relevance`); a bullet added by hand
-    reaches every task. Relevance is weighed with the bullet's trust (helpful against harmful);
+    reaches every task. Relevance is weighed with the bullet's trust (helpful against harmful). A playbook moves
+    to another workspace with `Playbook.export` and `Playbook.load(items, source=...)`, ids, counters and status
+    kept; a loaded bullet has no run there to be similar to, so it reaches every task, as one added by hand does
+    (the τ² driver learns on the train split this way and measures each test task in a fresh workspace);
   * up to three similar past cases (successes guide, failures warn);
   * a bundle from the [skill graph](#finding-skills-agentic-graphrag-over-the-skill-graph): the skills that fit,
     each with its inputs, its output and the skills it needs, within `harness.skill_tokens`;

@@ -177,6 +177,24 @@ for τ² to give a slow answerer the time it needs. Read their numbers with thes
   agent asks, and the agent has the operator's tools only; the reward is the end state of the phone and the records,
   with no LLM judge. Its long task ids become safe file names (`file_name`), and `tau2_show` marks the customer's own
   calls. `tau2_offline_check` runs one telecom conversation of each arm.
+* **Self-improvement is learned on τ²'s train split and measured on its test split.** `tau2_agent --learn` (with
+  `--split train --arm neuronium`) runs each train conversation in a fresh workspace that takes in the label's
+  lessons file (`…-lessons.json`, beside its results). After the conversation, τ²'s checks that code computes give
+  the verdict: the database's end state, the environment's assertions, the expected actions, and airline's
+  information matched as substrings. τ²'s LLM judge never counts, so retail learns from its database alone. The
+  verdict counts for each lesson the conversation was shown, and one that keeps hurting retires itself. A failed
+  conversation goes to Neuronium's reflector with the policy, the conversation, what the checks found and one
+  sequence of calls that reaches the right end state, and each lesson it writes is a proposal the learner's gate
+  decides. The file is written back after each conversation, and the row pays for the reflection.
+  `--lessons FILE` gives every Neuronium conversation those lessons frozen: nothing is counted or learned, a draw
+  with a train task is refused, and each row lists the lessons it was shown (`lessons_shown`).
+  `benchmarks/vm/tau2_ab.sh learn` with `LEARN=1` does the first half:
+  * it runs `TRAIN_N` train tasks (all by default) for `TRAIN_TRIALS` passes, within `LEARN_BUDGET`, under the
+    label `<label>-train`;
+  * `smoke` and `pilot` with `LEARN=1` then read its lessons on the test split, under labels ending in `-learned`.
+
+  Compare them with the same settings without `LEARN`, on the same `TASKS`. `tau2_offline_check` learns a lesson
+  from a failed train conversation and finds it in a test conversation's prompt.
   What the agent had to tell the customer is matched as substrings (as in the published airline entries) unless
   `--communicate semantic` asks τ²'s LLM judge (which needs that judge's key); retail's written assertions are
   always judged by it.

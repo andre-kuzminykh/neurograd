@@ -62,6 +62,11 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **A playbook moves between workspaces.** `Playbook.export()` gives every lesson with its counters and status, and
+  `Playbook.load(items, source=...)` takes them into another workspace, ids kept and an id already there left
+  alone. A loaded lesson has no run of that workspace to be similar to, so it reaches every task, as a person's
+  rule does, ranked by the trust its counters give it; a retired one stays retired. The τ² driver's `--learn` and
+  `--lessons` use it to learn on τ²'s train split and measure on its test split.
 * **The loop's context follows the model** (DeepSeek Harness backlog NG-401…406). The transcript's limit comes from
   the model's window (`context_window` in the model or role section: `min(0.8·W, W − max_tokens −
   min(65536, 0.1·W))`) when `harness.context_tokens` is not set, which is now the default (0; 24,000 for

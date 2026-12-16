@@ -67,10 +67,24 @@ judges). ``--write-model`` asks a turn that changes the database again of ``role
 a call written as text, a tool not offered, arguments missing or of the wrong type); each row counts the turns the
 cascade sent on and keeps the faults that sent them (``cascaded``, ``cascades``), and the summary counts them by
 kind (``cascade_faults``).
+
+``--learn`` teaches Neuronium on τ²'s train split, and ``--lessons`` measures what it learned on tasks it never
+saw. Each conversation still runs in a fresh workspace; the lessons go from one to the next in a file beside the
+label's results (``…-lessons.json``), with their counters. After a train conversation, τ²'s checks that code
+computes give the verdict: the database's end state, the assertions on the environment, the expected actions, and
+airline's information matched as substrings; an assertion or a piece of information that τ²'s LLM judge decides
+does not count (retail's verdict is its database alone: a model's judgement never teaches). The lessons the
+conversation was shown are counted as helping or hurting, and one that keeps hurting retires itself; a failed
+conversation goes to Neuronium's reflector with what the checks found and one sequence of calls that reaches the
+right end state, and each lesson it writes is a proposal Neuronium's learner passes through its gate. ``--lessons
+FILE`` gives every conversation those lessons, frozen: no verdict counts, nothing is learned, and a draw with a train
+task in it is refused. Each row records the lessons it was shown (``lessons_shown``) and, under ``--learn``, what
+its verdict did (``learn``).
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import queue
@@ -257,8 +271,11 @@ def engine_usage(db: Path) -> dict[str, Any]:
     errors: list[dict[str, Any]] = []
     cascades: list[dict[str, Any]] = []  # each turn the cascade sent on, or tried to (harness.cascade)
     checklists: set[str] = set()
+    shown: set[str] = set()  # the lessons the turns were given (--lessons, --learn)
     for kind, raw in events:
         data = json.loads(raw or "{}")
+        if kind == "context":
+            shown.update(str(p) for p in data.get("playbook") or [])
         if kind == "llm.call":
             purposes[str(data.get("purpose"))] += 1
         elif kind == "llm.result":  # what the provider reported; nothing, from a relay
@@ -293,7 +310,8 @@ def engine_usage(db: Path) -> dict[str, Any]:
             **({"guards": guards} if guards else {}), **({"checks_skipped": skipped} if skipped else {}),
             **({"code_blocked": by_code, "tests": tests} if tests else {}),
             **({"checklists": sorted(checklists)} if checklists else {}), **({"errors": errors} if errors else {}),
-            **({"cascaded": sum("calls" in c for c in cascades), "cascades": cascades} if cascades else {})}
+            **({"cascaded": sum("calls" in c for c in cascades), "cascades": cascades} if cascades else {}),
+            **({"lessons_shown": sorted(shown)} if shown else {})}
 
 
 FAULT_KINDS = [(kind, re.compile(rx)) for kind, rx in (  # the faults Neuronium's cascade names, by their words
@@ -487,15 +505,175 @@ def tau2_commit() -> str:
             return "unknown"
 
 
+CODE_CHECKS = ("DB", "ENV_ASSERTION", "ACTION", "COMMUNICATE")  # the parts of τ²'s reward code computes
+
+
+def code_verdict(info: Any, communicate: str = "substring") -> tuple[float | None, list[str], list[str]]:
+    """τ²'s verdict on a conversation from the checks code computes alone (1.0 or 0.0; None with no such check),
+    what they found wrong, and the parts of the task's reward left out because a model decides them: an assertion
+    about the conversation (retail's), and the information the agent had to give when ``--communicate semantic``
+    asks τ²'s judge. Rule 5 of the family: a model's judgement never teaches."""
+    met: list[bool] = []
+    failed: list[str] = []
+    judged: list[str] = []
+    coded = False  # whether a part of the reward was decided by code here
+    for part in [str(getattr(b, "value", b)) for b in (info.reward_basis or [])]:
+        if part == "DB" and info.db_check is not None:
+            coded = True
+            met.append(bool(info.db_check.db_match))
+            if not info.db_check.db_match:
+                failed.append("the records at the end are not what the task required")
+        elif part == "ENV_ASSERTION" and info.env_assertions is not None:
+            coded = True
+            for c in info.env_assertions:
+                met.append(bool(c.met))
+                if not c.met:
+                    a = c.env_assertion
+                    failed.append(f"on the {a.env_type}'s side, {a.func_name}"
+                                  f"({json.dumps(a.arguments or {}, ensure_ascii=False)}) should be "
+                                  f"{a.assert_value}" + (f" ({a.message})" if a.message else ""))
+        elif part == "ACTION" and info.action_checks is not None:
+            coded = True
+            for c in info.action_checks:
+                met.append(bool(c.action_match))
+                if not c.action_match:
+                    failed.append(f"the expected call {c.action.name}"
+                                  f"({json.dumps(c.action.arguments or {}, ensure_ascii=False)}) was not made")
+        elif part == "COMMUNICATE" and communicate == "substring" and info.communicate_checks is not None:
+            coded = True
+            for c in info.communicate_checks:
+                met.append(bool(c.met))
+                if not c.met:
+                    failed.append(f"the customer was not told: {c.info}")
+        elif part not in CODE_CHECKS or (part == "COMMUNICATE" and communicate != "substring"):
+            judged.append(part)
+    if not coded:
+        return None, failed, judged
+    return (1.0 if all(met) else 0.0), failed, judged
+
+
+def reference_calls(task: Any) -> str:
+    """One sequence of calls that reaches the end state a train task asks for (τ²'s reference; another path may
+    reach it too), each with who makes it: the agent, or the customer on their own device."""
+    lines = []
+    for a in (task.evaluation_criteria.actions or []) if task.evaluation_criteria else []:
+        who = "customer" if str(getattr(a.requestor, "value", a.requestor)) == "user" else "agent"
+        lines.append(f"{who}: {a.name}({json.dumps(a.arguments or {}, ensure_ascii=False)})")
+    return "\n".join(lines)
+
+
+class Lessons:
+    """The lessons a label learned on τ²'s train tasks, in a file beside its results. Each conversation's fresh
+    workspace takes them in (``seed``); with ``learn``, the workspace's playbook after a train conversation is
+    written back (``keep``), its counters and any lesson the conversation added included."""
+
+    def __init__(self, path: Path, domain: str, *, learn: bool) -> None:
+        self.path, self.domain, self.learn = path, domain, learn
+        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        if data and data.get("domain") != domain:
+            raise SystemExit(f"tau2_agent: {path.name} holds {data.get('domain')}'s lessons, not {domain}'s")
+        self.items: list[dict[str, Any]] = list(data.get("lessons") or [])
+        self.learned_on: list[str] = list(data.get("learned_on") or [])
+        self.source = f"tau2:{domain}:train"
+
+    def seed(self, engine: Any) -> None:
+        engine.playbook.load(self.items, source=self.source)
+
+    def keep(self, engine: Any, run: str) -> None:
+        self.items = engine.playbook.export()
+        self.learned_on.append(run)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"domain": self.domain, "learned_on": self.learned_on, "lessons": self.items},
+                                  ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        tmp.replace(self.path)
+
+    def digest(self) -> dict[str, Any]:
+        """What the summary says of them: the file, its hash, and the lessons active and retired."""
+        raw = self.path.read_bytes() if self.path.exists() else b""
+        return {"file": self.path.name, "sha256": hashlib.sha256(raw).hexdigest()[:16] if raw else None,
+                "active": sum(i.get("status") != "retired" for i in self.items),
+                "retired": sum(i.get("status") == "retired" for i in self.items),
+                "learned_on": len(self.learned_on)}
+
+
+def learn_from(agent: Any, task: Any, sim: Any, domain: str, communicate: str) -> dict[str, Any]:
+    """What a train conversation teaches Neuronium: its verdict from τ²'s checks that code computes counts for each
+    lesson its turns were shown (one that keeps hurting retires itself), and a failed one goes to the reflector with
+    what the checks found and τ²'s reference calls; each lesson the reflector writes is a proposal the learner's
+    gate decides. A conversation in which content addressed the agent teaches nothing, as in Neuronium's own
+    learner."""
+    e = agent.engine
+    runs = [r.run_id for r in agent.results if getattr(r, "run_id", None)]
+    verdict, failed, judged = code_verdict(sim.reward_info, communicate) if sim.reward_info else (None, [], [])
+    out: dict[str, Any] = {"verdict": verdict, **({"judged_apart": judged} if judged else {})}
+    if verdict is None:
+        out["skipped"] = "no check of this task is computed by code"
+        return out
+    used = sorted({str(p) for rid in runs for ev in e.events.of_run(rid, ("context",))
+                   for p in ev["data"].get("playbook") or []})
+    if used:
+        out["counted"] = used
+        retired = e.playbook.mark(used, helpful=verdict == 1.0)
+        if retired:
+            out["retired"] = retired
+    if verdict == 1.0 or not runs:
+        return out
+    if any(e.events.of_run(rid, ("integrity.suspect",)) for rid in runs):
+        out["held"] = "content addressed the agent in this conversation: no lesson is learned from it"
+        return out
+    final = next((text for who, text in reversed(agent.entries) if who == "agent"), "")
+    ctx = e.open_run(f"learn from τ² {domain} train task {task.id}", kind="learn", record=False)
+    try:
+        conversation = (f"A customer-service conversation under this policy:\n{clip_text(agent.domain_policy, 8000)}"
+                        f"\n\nThe conversation:\n{clip_text(render(agent.entries), 12000)}")
+        signal = {"reward": 0.0, "comment": "The checks computed by code found: " + "; ".join(failed or ["a fault"]),
+                  "correction": "One sequence of calls that reaches the right end state (another may too):\n"
+                                + (reference_calls(task) or "none given"), "node": None}
+        lessons = e.learner.reflect({"task": conversation, "output": final}, signal, {}, ctx)
+        decided = [e.learner.submit({"kind": "playbook_add", "target": lesson["section"], "run_id": runs[0],
+                                     "payload": lesson}, ctx) for lesson in lessons]
+        out["proposals"] = [{"status": d["status"], "text": d["change"]} for d in decided]
+        e.close_run(ctx, "ok", output=f"{len(decided)} lesson(s) proposed")
+    except Exception as exc:  # a failed reflection costs this conversation its lessons, not the run
+        e.close_run(ctx, "failed", error=str(exc))
+        out["error"] = redact(f"{type(exc).__name__}: {exc}")[:300]
+    return out
+
+
+def taught(learned: dict[str, Any]) -> str:
+    """One line on what a train conversation taught, for the driver's output."""
+    if learned.get("error"):
+        return f"learned nothing: {learned['error'][:120]}"
+    if learned.get("verdict") is None:
+        return "learned nothing: " + str(learned.get("skipped") or "no verdict")
+    parts = [f"verdict {learned['verdict']:.0f} by code"]
+    if learned.get("counted"):
+        parts.append(f"{len(learned['counted'])} lesson(s) counted")
+    if learned.get("retired"):
+        parts.append(f"{len(learned['retired'])} retired")
+    if learned.get("proposals") is not None:
+        applied = sum(p.get("status") == "applied" for p in learned["proposals"])
+        parts.append(f"{applied} of {len(learned['proposals'])} new lesson(s) applied")
+    if learned.get("held"):
+        parts.append("held: " + learned["held"])
+    return ", ".join(parts)
+
+
+def clip_text(text: str, limit: int) -> str:
+    """``text`` at most ``limit`` characters: its start and its end, with a mark where the middle went."""
+    return text if len(text) <= limit else text[:limit // 2] + "\n[…]\n" + text[-(limit // 2):]
+
+
 def run_task(domain: str, task: Any, config: dict[str, Any], user: dict[str, Any], home: Path, *, arm: str,
              agent_llm: dict[str, Any] | None, table: dict[str, Any], max_steps: int, max_errors: int, seed: int,
              communicate: str = "substring", guard: bool = False, handoff: bool = False,
-             harness: dict[str, Any] | None = None, judge: dict[str, Any] | None = None
-             ) -> tuple[dict[str, Any], Any]:
+             harness: dict[str, Any] | None = None, judge: dict[str, Any] | None = None,
+             lessons: Lessons | None = None) -> tuple[dict[str, Any], Any]:
     """One conversation of one arm. A failure inside τ² still gives a row, with what its calls cost. ``guard``:
     Neuronium checks each call of a tool that τ² marks as changing its database before it runs; ``handoff``: and
     each hand-off to a human. ``harness``: Neuronium's other settings for each turn. ``judge``: the model of τ²'s
-    LLM judges, ``{"llm": ..., "llm_args": {...}}``, in place of τ²'s own."""
+    LLM judges, ``{"llm": ..., "llm_args": {...}}``, in place of τ²'s own. ``lessons``: what Neuronium's workspace
+    starts with, and, when they ``learn``, what the conversation's verdict teaches them (the row's ``learn``)."""
     from tau2.data_model.message import AssistantMessage
     from tau2.data_model.semantic_communication import CommunicateScoring, SemanticCommunicateSettings
     from tau2.evaluator import evaluator_communicate, evaluator_nl_assertions
@@ -531,13 +709,15 @@ def run_task(domain: str, task: Any, config: dict[str, Any], user: dict[str, Any
             settings["confirm_writes"] = changes   # hand-off: that one is only checked
         agent = agent_class()(env.get_tools(), env.get_policy(), config=config, home=home, guard=writes,
                               harness=settings)
+        if lessons is not None:
+            lessons.seed(agent.engine)
     else:
         agent = build_agent("llm_agent", env, llm=agent_llm["llm"], llm_args=dict(agent_llm.get("llm_args") or {}))
         agent.generate_next_message = meter.agent(agent.generate_next_message)
     simulator = build_user("user_simulator", env, task, llm=user.get("llm"), llm_args=dict(user.get("llm_args") or {}))
     orch = Orchestrator(domain=domain, agent=agent, user=simulator, environment=env, task=task, max_steps=max_steps,
                         max_errors=max_errors, seed=seed)
-    sim, error = None, ""
+    sim, error, learned = None, "", None
     try:
         sim = run_simulation(orch, evaluation_type=EvaluationType.ALL, communicate_scoring=scoring)
     except Exception as exc:  # the row says so, and keeps what was spent
@@ -547,7 +727,14 @@ def run_task(domain: str, task: Any, config: dict[str, Any], user: dict[str, Any
         for module, name, value in saved:
             setattr(module, name, value)
         if arm == "neuronium":
-            agent.engine.close()
+            try:  # what a finished train conversation teaches, before its workspace closes
+                if sim is not None and lessons is not None and lessons.learn:
+                    learned = learn_from(agent, task, sim, domain, communicate)
+                    lessons.keep(agent.engine, str(task.id))
+            except Exception as exc:  # the conversation's row stands; its lessons are lost, and the row says so
+                learned = {"error": redact(f"{type(exc).__name__}: {exc}")[:300]}
+            finally:
+                agent.engine.close()
     reward = sim.reward_info.reward if sim is not None and sim.reward_info else None
     row: dict[str, Any] = {"id": str(task.id), "domain": domain, "arm": arm, "reward": reward,
                            "passed": reward == 1.0, "termination": str(getattr(sim.termination_reason, "value",
@@ -555,6 +742,8 @@ def run_task(domain: str, task: Any, config: dict[str, Any], user: dict[str, Any
                            if sim is not None else "driver_error", "messages": len(sim.messages) if sim else 0}
     if error:
         row["error"] = error
+    if learned is not None:
+        row["learn"] = learned
     if arm == "neuronium":
         usage = engine_usage(home / ".neuronium" / "neuronium.db")
         failed = [r for r in agent.results if not getattr(r, "ok", False)]
@@ -616,6 +805,17 @@ def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         out["cascaded"] = sum(r.get("cascaded") or 0 for r in done)
         out["cascade_faults"] = dict(Counter(fault_kind(f) for r in done for c in r.get("cascades") or []
                                              for f in c.get("faults") or []).most_common())
+    if any("learn" in r for r in rows):  # what the train conversations taught (--learn)
+        taught = [r["learn"] for r in rows if "learn" in r]
+        out["learned"] = {"verdicts": sum(t.get("verdict") is not None for t in taught),
+                          "failed": sum(t.get("verdict") == 0.0 for t in taught),
+                          "lessons_proposed": sum(len(t.get("proposals") or []) for t in taught),
+                          "lessons_applied": sum(p.get("status") == "applied" for t in taught
+                                                 for p in t.get("proposals") or []),
+                          "retired": sum(len(t.get("retired") or []) for t in taught),
+                          "errors": sum(bool(t.get("error")) for t in taught)}
+    if any("lessons_shown" in r for r in done):  # the distinct lessons the conversations were given
+        out["lessons_shown"] = len({p for r in done for p in r.get("lessons_shown") or []})
     if any(r.get("error") for r in rows):  # conversations τ² could not finish, run again on the next call
         out["failed_conversations"] = sum(bool(r.get("error")) for r in rows)
     if any("tau2_commit" in r for r in rows):
@@ -670,8 +870,6 @@ def file_name(run: str) -> str:
     short hash of the name, so two ids never share a file and a shell needs no quotes."""
     if re.fullmatch(r"[\w.-]+", run, re.ASCII):
         return run
-    import hashlib
-
     safe = re.sub(r"[^\w.-]+", "_", run, flags=re.ASCII).strip("_")[:120]
     return f"{safe}-{hashlib.sha256(run.encode('utf-8')).hexdigest()[:8]}"
 
@@ -772,6 +970,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="which turns Neuronium's check after a turn judges (harness.verify_after): every turn, one "
                     "with a tool call, or one with a call the check before actions covers (--guard; without it, "
                     "any call: the bridged tools all count as acting)")
+    ap.add_argument("--learn", action="store_true", help="on --split train: each conversation's verdict from τ²'s "
+                    "checks that code computes teaches Neuronium's playbook, kept in the label's lessons file")
+    ap.add_argument("--lessons", help="a lessons file a --learn label wrote: every conversation of Neuronium's arm "
+                    "starts with those lessons, frozen; a draw with a train task in it is refused")
     ap.add_argument("--label", required=True)
     a = ap.parse_args(argv)
     if (a.checklist or a.handoff) and not a.guard:
@@ -783,6 +985,13 @@ def main(argv: list[str] | None = None) -> int:
     arms = [x.strip() for x in a.arm.split(",") if x.strip()]
     if not arms or any(x not in ARMS for x in arms) or len(set(arms)) != len(arms):
         raise SystemExit(f"tau2_agent: --arm takes {' or '.join(ARMS)}, or both")
+    if a.learn and (a.split != "train" or arms != ["neuronium"]):
+        raise SystemExit("tau2_agent: --learn runs Neuronium's arm alone on τ²'s train split (--split train "
+                         "--arm neuronium): the test split stays unseen")
+    if a.learn and a.lessons:
+        raise SystemExit("tau2_agent: --learn keeps its own lessons file; --lessons is for a run that measures them")
+    if a.lessons and not Path(a.lessons).is_file():
+        raise SystemExit(f"tau2_agent: no lessons file {a.lessons}")
     if "neuronium" in arms and not a.config:
         raise SystemExit("tau2_agent: the neuronium arm needs --config")
     if "standard" in arms and not a.agent_config:
@@ -807,6 +1016,8 @@ def main(argv: list[str] | None = None) -> int:
     table = {**litellm.model_cost, **(json.loads(Path(a.prices).read_text(encoding="utf-8")) if a.prices else {})}
     tasks = {str(t.id): t for t in get_tasks(a.domain, task_split_name=a.split)}
     base = f"tau2-{a.domain}-{a.label}"
+    lessons = Lessons(PILOT / f"{base}-lessons.json", a.domain, learn=True) if a.learn else \
+        Lessons(Path(a.lessons), a.domain, learn=False) if a.lessons else None
     files = {arm: PILOT / f"{base}-{arm}.jsonl" for arm in arms}
     rows = {arm: read_rows(path) for arm, path in files.items()}
     harness = tau2_commit()
@@ -831,6 +1042,12 @@ def main(argv: list[str] | None = None) -> int:
     stop = ""
     ran = 0
     draw = choose(list(tasks), a.n, a.seed, a.tasks, excluded(a.exclude_dev, a.exclude_pilot, a.domain))
+    if lessons is not None and not lessons.learn:  # lessons are measured on tasks they were not learned on
+        seen = ({str(t.id) for t in get_tasks(a.domain, task_split_name="train")} | set(lessons.learned_on)) \
+            & set(draw)
+        if seen:
+            raise SystemExit(f"tau2_agent: the lessons were learned on τ²'s train split, and the draw holds "
+                             f"{len(seen)} of its tasks ({', '.join(sorted(seen)[:5])}): measure them on --split test")
     for trial, tid in ((t, tid) for t in range(a.trials) for tid in draw):  # a whole trial before the next
         todo = pending(rows, arms, tid, trial)
         if not todo:
@@ -846,7 +1063,8 @@ def main(argv: list[str] | None = None) -> int:
                 row, sim = run_task(a.domain, tasks[tid], config, user, Path(home), arm=arm, agent_llm=agent_llm,
                                     table=table, max_steps=a.max_steps, max_errors=a.max_errors,
                                     seed=a.sim_seed + trial, communicate=a.communicate, guard=a.guard,
-                                    handoff=a.handoff, harness=settings, judge=judge)
+                                    handoff=a.handoff, harness=settings, judge=judge,
+                                    lessons=lessons if arm == "neuronium" else None)
             row.update(commit=commit, tau2_commit=harness, **({"trial": trial} if trial else {}))
             if sim is not None:
                 (PILOT / f"{base}-{arm}" / f"{file_name(run_name(tid, trial))}.json").write_text(
@@ -857,8 +1075,8 @@ def main(argv: list[str] | None = None) -> int:
             cost = "no price" if row.get("cost") is None else f"${row['cost']:.4f}"
             print(f"{a.domain} {run_name(tid, trial)} {arm}: reward {row['reward']} ({row['termination']}), "
                   f"{row.get('model_calls')} model calls, {row.get('cached_tokens')}/{row.get('input_tokens')} "
-                  f"prompt tokens cached, {cost}" + (f"; failed: {row['error'][:200]}" if row.get("error") else ""),
-                  flush=True)
+                  f"prompt tokens cached, {cost}" + (f"; failed: {row['error'][:200]}" if row.get("error") else "")
+                  + (f"; {taught(row['learn'])}" if "learn" in row else ""), flush=True)
     if stop:
         print(f"tau2_agent: stopped before the next task: {stop}", flush=True)
     prices = {m: [rates(table, m).get(k) for k in ("input_cost_per_token", "cache_read_input_token_cost",
@@ -869,7 +1087,8 @@ def main(argv: list[str] | None = None) -> int:
               "trials": a.trials, "max_steps": a.max_steps, "max_errors": a.max_errors, "communicate": a.communicate,
               "guard": a.guard, "handoff": a.handoff, "checklist": a.checklist, "confirm_writes": a.confirm_writes,
               "verify_after": a.verify_after, "compute": a.compute, "write_model": a.write_model,
-              "rules_code": a.rules_code, "cascade": a.cascade,
+              "rules_code": a.rules_code, "cascade": a.cascade, "learn": a.learn,
+              "lessons": lessons.digest() if lessons is not None else None,
               "budget": a.budget, "stopped": stop or None,
               "user_simulator": public(user), "standard_agent": public(agent_llm) if agent_llm else None,
               "judge": public(judge) if judge else None,

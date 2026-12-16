@@ -146,3 +146,24 @@ def test_the_runbook_hands_the_driver_each_setting_it_names(tmp_path: Path) -> N
     run, _ = ab(tmp_path, {}, 'configs\nPY=echo\ndrive smoke')
     line = run.stdout.splitlines()[0].split()
     assert "--cascade" not in line and "--write-model" not in line and line[line.index("--budget") + 1] == "3"
+
+
+def test_learn_writes_lessons_on_the_train_split_and_the_pilot_reads_them_on_the_test_split(tmp_path: Path) -> None:
+    """LEARN=1: ``learn`` runs Neuronium alone on τ²'s train split with --learn, under the label's -train label, and
+    no TASKS of the pilot's reach it; smoke and pilot give the driver the lessons file it wrote, under -learned."""
+    env = {"LOCAL_BASE": LOCAL, "AGENT_MODEL": "small", "CUSTOMER_MODEL": "c", "LEARN": "1", "TASKS": "5,9"}
+    run, _ = ab(tmp_path, env, 'configs\nPY=echo\nTASKS="" BUDGET="$LEARN_BUDGET" drive learn --arm neuronium '
+                '--split train --n "$TRAIN_N" --trials "$TRAIN_TRIALS" --learn --label "$LABEL-train"\n'
+                'drive smoke --limit 1\necho "$LESSONS"')
+    assert run.returncode == 0, run.stderr
+    learn, smoke, lessons = (line.split() for line in run.stdout.splitlines() if not line.startswith("τ²'s log"))
+    label = "ab-small-customer-c-learned"
+    last = {flag: learn[len(learn) - 1 - learn[::-1].index(flag) + 1] for flag in ("--split", "--arm", "--label")}
+    assert last == {"--split": "train", "--arm": "neuronium", "--label": f"{label}-train"}
+    assert "--learn" in learn and "--lessons" not in learn and "--tasks" not in learn
+    assert smoke[smoke.index("--lessons") + 1] == lessons[0] and lessons[0].endswith(
+        f"tau2-airline-{label}-train-lessons.json") and smoke[smoke.index("--label") + 1] == label
+    run, _ = ab(tmp_path, {**env, "HELD_OUT": "1"}, "need_models")
+    assert run.returncode == 1 and "test split" in run.stderr
+    run, _ = ab(tmp_path, {**env, "LEARN": "0"}, 'configs\nPY=echo\ndrive smoke\necho "$LABEL"')
+    assert "--lessons" not in run.stdout and run.stdout.split()[-1] == "ab-small-customer-c"

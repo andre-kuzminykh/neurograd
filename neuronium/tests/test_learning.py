@@ -289,6 +289,33 @@ def test_a_lesson_reaches_the_tasks_like_the_one_it_came_from(make_engine) -> No
     assert shown("Summarize this customer email in one sentence.") == [rule]  # shares words, not the kind
     assert set(shown("List five uses of embeddings in search")) == {learned, rule}
 
+def test_lessons_move_to_another_workspace_with_their_trust(make_engine) -> None:
+    """A playbook exported from one workspace is taken into another with its ids, counters and status (a
+    benchmark learns on its train tasks and measures each test task in a fresh workspace). A lesson from
+    elsewhere has no run here, so it applies to every task, as a person's rule does; a retired one stays out."""
+    a, _ = make_engine(LIST_SCRIPT, NO_EXPLORE)
+    origin = a.run("List three uses of graphs in retrieval")
+    good, _ = a.playbook.add("format", "Give exactly N numbered lines for 'list N uses' tasks.", source=origin.run_id)
+    bad, _ = a.playbook.add("strategy", "Answer in one word.", source=origin.run_id)
+    a.playbook.mark([good], helpful=True)
+    for _ in range(3):
+        a.playbook.mark([bad], helpful=False)
+    assert a.playbook.get(bad)["status"] == "retired"
+    items = a.playbook.export()
+    assert {i["id"] for i in items} == {good, bad}
+
+    b, _ = make_engine(LIST_SCRIPT, NO_EXPLORE)
+    assert b.playbook.load(items, source="tau2:train") == 2
+    assert b.playbook.load(items, source="tau2:train") == 0  # an id already here is left as it is
+    moved = b.playbook.get(good)
+    assert (moved["helpful"], moved["harmful"], moved["status"], moved["source"]) == (1, 0, "active", "tau2:train")
+    assert b.playbook.get(bad)["status"] == "retired"
+    r = b.run("Write the weekly digest of my meeting notes")
+    assert next(ev["data"]["playbook"] for ev in b.events.of_run(r.run_id) if ev["type"] == "context") == [good]
+    with pytest.raises(ValueError):
+        b.playbook.load(items, source=origin.run_id)
+
+
 def test_feedback_recurses_into_sub_agents(make_engine) -> None:
     parent_plan = {"steps": [{"id": "a", "kind": "agent", "task": "Research {{task}} history"},
                              {"id": "b", "kind": "llm", "prompt": "Write up {{a}}", "after": ["a"]}], "output": "b"}
