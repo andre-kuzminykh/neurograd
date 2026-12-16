@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import math
 import re
+from collections import Counter
+from itertools import chain
+from typing import Iterable
 
 _WORD = re.compile(r"\w+")
 STEM = 5  # words are cut to their first five letters: a crude stem that works the same in every script
@@ -33,10 +36,36 @@ def features(text: str) -> set[str]:
 
 def similarity(a: str, b: str) -> float:
     """How much two texts share, in [0, 1]: |A∩B| / sqrt(|A|·|B|) over their features."""
-    fa, fb = features(a), features(b)
+    return overlap(features(a), features(b))
+
+
+def overlap(fa: set[str] | frozenset[str], fb: set[str] | frozenset[str]) -> float:
+    """``similarity`` of two texts whose features are already cut."""
     if not fa or not fb:
         return 0.0
     return len(fa & fb) / math.sqrt(len(fa) * len(fb))
+
+
+class Lexicon:
+    """What each feature weighs among a set of texts: one that few of them use tells more than one that most use
+    (the inverse document frequency, counted as BM25 counts it: ln(1 + (N − n + ½) / (n + ½)) for a feature in n
+    of N texts). ``similarity`` is then the cosine of two feature sets, each feature weighted so; a feature that
+    none of the texts has weighs nothing."""
+
+    def __init__(self, texts: Iterable[set[str] | frozenset[str]]) -> None:
+        sets = list(texts)
+        counts = Counter(chain.from_iterable(sets))
+        n = self.n = len(sets)
+        self.idf = {f: math.log(1.0 + (n - c + 0.5) / (c + 0.5)) for f, c in counts.items()}
+
+    def similarity(self, query: set[str] | frozenset[str], text: set[str] | frozenset[str]) -> float:
+        """In [0, 1]: the weight of the features shared, over the root of the two texts' weights."""
+        shared = query & text
+        if not shared:
+            return 0.0
+        idf = self.idf
+        q, t = sum(idf.get(f, 0.0) for f in query), sum(idf.get(f, 0.0) for f in text)
+        return 0.0 if q <= 0 or t <= 0 else sum(idf.get(f, 0.0) for f in shared) / math.sqrt(q * t)
 
 
 def mentions(text: str, topic: str) -> bool:

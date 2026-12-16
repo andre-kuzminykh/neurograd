@@ -56,7 +56,7 @@ ops.age("2026-12-01")         # 36.638…
 ops.stage("2026-12-01")       # "young adulthood": Ryzhov's epoch III (see Periodization)
 ops.epoch("2026-12-01")       # {"number": "III", "motivation": "reproductive", "from_age": 25.0, "until_age": 37.0, …}
 ops.big5("2026-12-01")        # {"O": 0.6006, "C": 0.7305, "E": 0.4, "A": 0.6011, "N": 0.3704}
-ops.recall("2026-12-01", "notifications on the phone", k=3)   # the "spam" event: relevance × recency × salience
+ops.recall("2026-12-01", "notifications on the phone", k=3)   # the "spam" event: relevance, salience, recency
 ops.preferences("2026-12-01")  # {"push notifications": {... "dislikes" ...}, "email digest": {... "likes" ...}}
 ops.preferences("2025-02-01")  # only "push notifications": the digest was said on that day, not before it
 ops.look("2026-12-01")        # {"appearance": [{"layer": "look", "text": "Tall, …"}], "voice": [...], "style": []}
@@ -89,14 +89,20 @@ ops.circle("2026-12-01")      # [{"id": "colleague_1", "role": "colleague", "int
 
 ### Memory, preferences and the Big Five
 
-* **`recall(as_of, query, k=5)`** returns at most `k` memories — a bounded working memory — ranked by relevance ×
-  recency × salience. Relevance is lexical (shared word stems; 1 for an empty query). Recency halves every
-  `memory_half_life_days` (five years by default), counted from the event, or from the end of an interval that
-  ended. The three are multiplied, so a memory that shares nothing with the query never comes back, however
-  salient.
+* **`recall(as_of, query, k=5)`** returns at most `k` memories — a bounded working memory — ranked by relevance,
+  recency and salience multiplied. Relevance is lexical (shared word stems; 1 for an empty query). Recency halves
+  every `memory_half_life_days` (five years by default), counted from the event, or from the end of an interval that
+  ended. A memory that shares nothing with the query never comes back, however salient. With no question recency
+  counts in full: what comes to mind unasked is the recent and the salient. Asked something, it counts half
+  (`relevance × salience × (½ + ½ × recency)`): a question about something long ago finds it as readily as a weaker
+  match from last week, and of two memories that match alike the later still comes first.
 * **`preferences(as_of)`** gives the latest stated value per topic (topics compared case-insensitively), with when
   and in which event it was said. A later statement supersedes an earlier one. Only explicit statements count:
   nothing is inferred from events.
+* **`facts(as_of)`** gives how things stand: for each topic a persona stated a fact about (an event's `facts`,
+  `[{"topic": "city", "value": "Kazan"}]`), the latest value, with when and in which event. A later fact on a topic
+  replaces an earlier one; `None` as the value says it no longer holds, and the topic is left out. A move or a new
+  job is kept current this way, not found by searching the records.
 * **`big5(as_of)`** = the baseline (describing the persona at `baseline_age`, 30 by default) + the mean age drift
   from that age to the age then + the shifts of the events before the date. An event's shift holds while an
   interval lasts and fades with `half_life_days` after the moment or the end (without a half-life it stays). Each
@@ -162,8 +168,10 @@ me.search("2026-12-01", "", k=5, epochs=["III"])  # only what spans epoch III
 me.by_epoch("2026-12-01", k=2)                    # the life so far: I and II empty, III with 3 memories
 ```
 
-* **`search`** is `recall` with the Self's relevance. `epochs` keeps the memories that span one of the epochs named
-  (an interval can span two). `recall(..., epochs=...)` does the same lexically.
+* **`search`** is `recall` with the Self's relevance: each word stem shared with the question weighs by how rare
+  it is among the persona's records known as of the date (BM25's inverse document frequency; nothing later counts),
+  so a name every record carries tells little and a rare word much. `epochs` keeps the memories that span one of the
+  epochs named (an interval can span two). `recall(..., epochs=...)` does the same, counting words alike.
 * **`by_epoch`** lists every epoch from I to the current one, with the ages it spans for this persona, how many
   memories began in it and the `k` most salient. It does not fade with recency: it is the biography, not working
   memory. An epoch with nothing remembered is listed empty.
@@ -267,6 +275,11 @@ Reason about this person in the third person. Everything above holds as of 2026-
   Without stored summaries (`summaries=`), each period gets the reference summary, made on the spot; the example
   above has none. `history="epochs"` shows the life epoch by epoch instead, with each epoch's most salient
   memories.
+* **What holds now, and what defined the life.** `## Current facts` lists the facts in force (`facts`), and
+  `## Defining moments` the most salient records of the whole life (salience 0.8 and up, at most `k_defining`, 10:
+  the most salient, then the latest), in time order — the memories a person tells their life by (Singer et al.,
+  2013). Both stay in every prompt however long ago they were; a defining moment is not repeated under its summary.
+  The example above has neither.
 * **Nothing from later.** Only what began before the moment is in it. Asked about another moment, it is assembled
   again and never stored: the persona as of 2016 is another prompt.
 * **Traceable.** The same persona, date and options give the same text and SHA-256; `used` lists every event,
@@ -278,9 +291,10 @@ Reason about this person in the third person. Everything above holds as of 2026-
 * **Scope:** `scope` narrows the persona to what may be shown: `all`, `self` (nothing shared with a linked
   persona), `with:<id>` (only what was shared with that persona alone) or `self+<id>` (both). An assistant speaking
   with one user is shown in `self`, so nothing it did with another user is in its prompt.
-* **Budget:** `max_chars` (6000). Lines go from the least needed up: years, preferences beyond the first five and
-  further memories of each epoch; then months, weeks, epochs, further people and memories, the oldest periods
-  first; then the days, the life, the Big Five and traits. The core and the use section are never dropped; if they
+* **Budget:** `max_chars` (6000). Lines go from the least needed up: years, preferences beyond the first five,
+  facts beyond the first eight and further memories of each epoch; then defining moments beyond the fifth, months,
+  weeks, epochs, further people and memories, the oldest periods first; then the first five defining moments, the
+  days, the life, the Big Five and traits. The core and the use section are never dropped; if they
   alone exceed the budget, `over_budget` says so.
 * Its order, budget and wording are chosen, not measured: how well a model reasons about or speaks as a persona
   from it is untested.
@@ -370,13 +384,14 @@ ctx = mem.context("assistant", "user_17", "2026-12-16T12:00")
   `synthetic: false` and carries their consent.
 * **Both sides of everything.** `meet` links the two by persona id on both sides; `change` records how a relation
   moved; `interact` records one interaction on both sides, each in its own words, under one `interaction` id, at
-  the same moment. A memory refuses a link to a persona it does not hold, and an interaction recorded twice on one
+  the same moment, with what each side said of itself then (`facts_b=[{"topic": "city", "value": "Kazan"}]`,
+  `preferences_b=`). A memory refuses a link to a persona it does not hold, and an interaction recorded twice on one
   side or at two different moments.
 * **`context(speaker, listener, as_of)`** is what the assistant needs to talk with one user then: its own prompt to
   speak from (`embody`), the user's as it knows them (`observe`), and their relationship — both sides as of the
   date, the changes so far, and the pyramid of what they did together, with today's exchanges as they are. Of
-  `max_chars` (9000), the speaker's prompt gets 40%, the user's 35% and the relationship 25%; over it, the oldest
-  periods go first, then today's earliest exchanges; if what is never dropped (each prompt's core, the two sides
+  `max_chars` (9000), the speaker's prompt gets up to 40%, the user's up to 35% and the relationship 25%, each part
+  passing on what it leaves; over it, the oldest periods go first, then today's earliest exchanges; if what is never dropped (each prompt's core, the two sides
   of the relation) does not fit, `over_budget` says so. `relationship(a, b, as_of)` gives both sides as data;
   `pyramid(id, as_of)` each period with the summary in force.
 * **Nothing from another user.** The speaker is shown in its `self` scope, the user in `self+<speaker>`, the
@@ -441,8 +456,9 @@ consolidation about 4% slower (old against new code at 2,000 users, twice each);
 The assistant's consolidation of the million ran in two parts: the first was stopped at a time limit, and the second
 went on from the queue.
 
-One long relationship costs more: a context reads every record of its scope. After thirty simulated years of
-near-daily talk (13,000 records on the two sides) it takes 0.18 s (`benchmarks/continuity.py`).
+One long relationship costs more: a context reads every record of its scope. A record's row never changes once
+written, so a `Store` parses each record it reads once and keeps it (the 100,000 read last); after thirty simulated
+years of near-daily talk (13,000 records on the two sides) a context takes 0.07 s (`benchmarks/continuity.py`).
 
 ## Searched by the host
 
@@ -482,13 +498,37 @@ comparable with the accuracy or judge scores memory systems report:
 |---|---|---|---|
 | the most recent turns | 0.010 | — | — |
 | the pyramid of summaries alone | — | 0.003 | 0.003 |
-| Pygmalion's search (words × recency × salience) | 0.446 | 0.448 | 0.527 |
+| Pygmalion's search, as first measured (words alike, recency in full) | 0.446 | 0.448 | 0.527 |
+| Pygmalion's search (rare words weigh more; recency counts half when asked) | 0.560 | 0.562 | 0.645 |
 | the host's search (Neuronium, BM25) | 0.600 | — | — |
-| Pygmalion's search with the host's | 0.562 | 0.600 | 0.675 |
+| Pygmalion's search with the host's | 0.592 | 0.601 | 0.677 |
 
-What it shows: the summaries alone do not carry details a question needs; a question must be searched for, and
-the host's ranking finds a third more of the evidence than Pygmalion's own. Pygmalion's recency weighting costs
-recall here (0.562 against the host's 0.600 at 10), because the questions are about the whole history.
+What it shows: the summaries alone do not carry details a question needs; a question must be searched for. The
+first measurement found two faults in Pygmalion's own search, both fixed: it counted a word every record carries
+as much as a rare one, and recency in full let a newer, weaker match push the evidence out of the top five. The
+host's BM25 still finds a little more (0.600 at 10).
+
+## Try it with your own model
+
+Pygmalion calls no model itself. `examples/chat.py` puts one around it: an assistant that remembers, on any
+OpenAI-compatible server (a local one is enough):
+
+```bash
+python examples/chat.py --base-url http://127.0.0.1:8000/v1 --model <model> --user me --name Ada --born 1990 --lang ru
+```
+
+Each message is answered from `Store.context` as of that moment, then written down by the same model: two records
+in the third person, one on each side, the user's words as the quote, with the facts and preferences the user
+stated (`facts_b`, `preferences_b`). What the model writes in the first person, or not as asked, is recorded
+plainly instead. `/context` shows what the assistant was given, `/facts` what it holds true of the user now,
+`/sleep` writes the summaries of the periods that have closed (by the model; by `Extractive` where the model's
+cannot be kept), `/forget` removes the user and everything that names them. The memory is one file (`--db`); the
+user is a real person, kept with their consent. A key, if the server wants one, is read from the variable named by
+`--key-env`.
+
+`python -m benchmarks.locomo_qa` measures it on LoCoMo: the same questions answered by a model from Pygmalion's
+prompt, from Pygmalion's prompt with Neuronium's search, and from the whole conversation, scored as the dataset's
+authors score them (see [benchmarks](../benchmarks/README.md)).
 
 ## The personas file
 
@@ -688,19 +728,18 @@ consolidation and reconsolidation, reflection, relationships over time, memory f
 * **Influence between personas**: an interaction is recorded on both sides under one id, each in its own words;
   one persona's events do not change another's Big Five or preferences, and what the two sides say happened is
   not reconciled.
-* **Measured answers**: on LoCoMo only whether the evidence reaches the prompt is measured, offline (above);
-  whether a model answers better from the pyramid than from the raw records, and LongMemEval, need a model run on
-  the owner's machine. The reference summarizer's summaries carry almost none of the details questions ask about
-  (0.3% of the evidence): a question has to be searched for.
-* **Current facts**: a stated preference is always current (the latest per topic, never an earlier one), but a
-  change of state written as an ordinary record (moved to another city, a new job) is shown only when asked
-  about once it is more than a year old: in the thirty-year bench (`benchmarks/continuity.py`) a direct question
-  finds the present city and work at every probe, the context without one at year 10 only. Half of the life's
-  highlights are in a context without a question after thirty years (4 of 8); all 8 are found when asked.
+* **Measured answers**: on LoCoMo only whether the evidence reaches the prompt is measured (above). The harness
+  for the answers is ready (`benchmarks/locomo_qa.py`: the authors' F1, an optional judge, any OpenAI-compatible
+  server) and tested with a made-up model; no model's answers have been scored yet. LongMemEval is not wired. The
+  reference summarizer's summaries carry almost none of the details questions ask about (0.3% of the evidence): a
+  question has to be searched for.
+* **Facts from plain records**: a fact stays current only when a record states it (`facts`); nothing reads a
+  change of state out of an ordinary record's text. The chat example asks the model to state the facts at intake;
+  how reliably a model does so is not measured.
 * **Automatic consolidation**: nothing runs on a clock; the host calls `consolidate` and `reflect` when it wants.
-* **Reading less at scale**: `Store` reads one scope, but all of it: a context for a relationship of thirty years
-  of near-daily talk takes 0.18 s, and grows with the relationship. Reading only what a prompt shows (the
-  summaries in force, today, the salient records and the search's hits) is not done.
+* **Reading less at scale**: `Store` reads one scope, but all of it (each record parsed once and kept): a context
+  for a relationship of thirty years of near-daily talk takes 0.07 s, and grows with the relationship. Reading only
+  what a prompt shows (the summaries in force, today, the salient records and the search's hits) is not done.
 * **A measured persona-time prompt**: its order, budget and wording are chosen; how well a model reasons about or
   speaks as a persona from it is untested.
 * **Learned calibration**: the weights are chosen, not fitted to anyone's choices, and nothing is measured

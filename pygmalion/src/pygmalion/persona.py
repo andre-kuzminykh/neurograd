@@ -53,7 +53,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from ._text import first_person, similarity
+from ._text import features, first_person, overlap
 from ._time import When, days_between, parse_time, years_between
 from .human import HUMAN_KINDS, Layer
 from .social import Relation
@@ -83,7 +83,7 @@ AGE_TRENDS: dict[str, tuple[tuple[float, float, float], ...]] = {
 _PERSONA_KEYS = {"id", "name", "kind", "born", "synthetic", "consent", "traits", "big5", "big5_age", "memory_half_life_days",
                  "periodization", "epochs", "human", "relations", "events"}
 _EVENT_KEYS = {"id", "kind", "text", "at", "start", "end", "salience", "valence", "big5", "half_life_days",
-               "preferences", "source", "quote", "motivations", "people", "interaction"}
+               "preferences", "facts", "source", "quote", "motivations", "people", "interaction"}
 _CONSENT_KEYS = ("by", "at", "scope")
 
 Relevance = Callable[[str, "Event"], float]
@@ -103,7 +103,9 @@ class Event:
     (−1…1) how it felt, which the reference simulator reads as a lean towards or away from what resembles it.
     ``big5`` shifts traits from the event on; with ``half_life_days`` the shift fades — from the moment for an
     event, from the end for an interval (while an interval lasts, its shift holds). ``preferences`` are statements
-    made then, ``{"topic", "value"}``; a later statement on the same topic supersedes an earlier one.
+    made then, ``{"topic", "value"}``; a later statement on the same topic supersedes an earlier one. ``facts`` are
+    how things stand from then on — where the person lives, their work, who they live with — also ``{"topic",
+    "value"}``: a later fact on a topic replaces an earlier one, and a value of ``None`` says it no longer holds.
 
     ``source`` says who knows it: ``self`` (the person said so), a relation's id (someone close said so),
     ``record`` (a document), ``model`` (a model inferred it) — or any other short label. ``quote`` is the person's
@@ -123,11 +125,13 @@ class Event:
     big5: dict[str, float] = field(default_factory=dict)
     half_life_days: float | None = None
     preferences: list[dict[str, Any]] = field(default_factory=list)
+    facts: list[dict[str, Any]] = field(default_factory=list)
     source: str | None = None
     quote: str | None = None
     motivations: list[str] = field(default_factory=list)
     people: list[str] = field(default_factory=list)
     interaction: str | None = None
+    _terms: frozenset[str] | None = field(default=None, init=False, repr=False, compare=False)
     begins: datetime = field(init=False, repr=False, compare=False)
     ends: datetime | None = field(init=False, repr=False, compare=False)
 
@@ -158,6 +162,13 @@ class Event:
         for p in self.preferences:
             if not isinstance(p, dict) or not str(p.get("topic") or "").strip() or "value" not in p:
                 raise ValueError(f"{label}: a preference is {{'topic': ..., 'value': ...}}, not {p!r}")
+        for f in self.facts:
+            if (not isinstance(f, dict) or set(f) != {"topic", "value"} or not str(f["topic"]).strip()
+                    or (f["value"] is not None and not str(f["value"]).strip())):
+                raise ValueError(f"{label}: a fact is {{'topic': ..., 'value': ...}} (None when it no longer holds), "
+                                 f"not {f!r}")
+        if len({" ".join(str(f["topic"]).lower().split()) for f in self.facts}) != len(self.facts):
+            raise ValueError(f"{label}: a topic repeats among its facts")
         for m in self.motivations:
             if m not in MOTIVATIONS:
                 raise ValueError(f"{label}: {m!r} is not a kind of motivation ({', '.join(MOTIVATIONS)})")
@@ -169,6 +180,12 @@ class Event:
             raise ValueError(f"{label}: people repeat")
         if self.interaction is not None and not str(self.interaction).strip():
             raise ValueError(f"{label}: an interaction, when given, is its id")
+
+    def terms(self) -> frozenset[str]:
+        """The features a memory is found by (``memory_text`` cut by ``_text.features``), cut once."""
+        if self._terms is None:
+            self._terms = frozenset(features(memory_text(self)))
+        return self._terms
 
     @property
     def when(self) -> str:
@@ -199,6 +216,8 @@ class Event:
             d["big5"] = dict(self.big5)
         if self.preferences:
             d["preferences"] = [dict(p) for p in self.preferences]
+        if self.facts:
+            d["facts"] = [dict(f) for f in self.facts]
         for key in ("source", "quote"):
             if getattr(self, key) is not None:
                 d[key] = getattr(self, key)
@@ -220,6 +239,7 @@ class Event:
                    big5={str(k): float(v) for k, v in (data.get("big5") or {}).items()},
                    half_life_days=None if data.get("half_life_days") is None else float(data["half_life_days"]),
                    preferences=[dict(p) for p in data.get("preferences") or []],
+                   facts=[dict(f) for f in data.get("facts") or []],
                    source=None if data.get("source") is None else str(data["source"]),
                    quote=None if data.get("quote") is None else str(data["quote"]),
                    motivations=[str(m) for m in data.get("motivations") or []],
@@ -375,30 +395,39 @@ class Persona:
         moment = self.moment(as_of)
         age = years_between(self.birth, moment)
         out: dict[str, float] = {}
+        moving = [e for e in self.events if e.big5]
         for trait in TRAITS:
             value = self.baseline[trait]
             if self.kind == "human":
                 value += age_trend(trait, age) - age_trend(trait, self.baseline_age)
-            value += sum(e.shift(trait, moment) for e in self.events)
+            value += sum(e.shift(trait, moment) for e in moving)
             out[trait] = round(min(1.0, max(0.0, value)), 4)
         return out
 
     def known(self, as_of: When) -> list[Event]:
         """The events that began strictly before ``as_of``, oldest first."""
         moment = self.moment(as_of)
-        order = sorted(range(len(self.events)), key=lambda i: (self.events[i].begins, i))
-        return [self.events[i] for i in order if self.events[i].begins < moment]
+        return sorted((e for e in self.events if e.begins < moment), key=_begins)  # stable: ties keep their order
 
     def recall(self, as_of: When, query: str = "", k: int = 5, *, epochs: Iterable[str] | None = None,
                motivation_boost: float = 0.0, relevance: Relevance | None = None) -> list[dict[str, Any]]:
-        """At most ``k`` memories (bounded working memory), ranked by relevance to ``query`` × recency × salience.
+        """At most ``k`` memories (bounded working memory), by relevance to ``query``, recency and salience.
 
         Only events that began before ``as_of`` are candidates; with ``epochs`` (``["II", "III"]``), only those
         that span one of them. Relevance is lexical (1 for an empty query) unless a ``relevance`` function is
-        given (``Selfhood`` passes one with an embedder); recency halves every ``memory_half_life_days`` from the
-        event — from its end for an interval that ended, and not at all for one still going on, whose end is then
-        not revealed. The three are multiplied, so a memory that shares nothing with the query never comes back,
-        however salient (Generative Agents, arXiv 2304.03442, adds them instead).
+        given (``Selfhood`` passes one weighted by how rare each word is, and with an embedder); recency halves
+        every ``memory_half_life_days`` from the event — from its end for an interval that ended, and not at all
+        for one still going on, whose end is then not revealed. The memories are ranked by ``score``, the three
+        multiplied, so a memory that shares nothing with the query never comes back, however salient (Generative
+        Agents, arXiv 2304.03442, adds them instead).
+
+        With no query (free recall) recency counts in full: what comes to mind unprompted is the recent and the
+        salient. Asked something (cued recall), it counts half — ``score = relevance × salience × (½ + ½ ×
+        recency)`` — so a question about something long ago finds it as readily as a weaker match from last week,
+        and among memories that match alike the latest still comes first (where someone works now, not where they
+        worked ten years ago). Recency counted in full let a newer, weaker match push the evidence a question asked
+        for out of the top five; not at all, it put an old state above the present one (both measured:
+        ``benchmarks/RESULTS.md``).
 
         ``motivation_boost`` multiplies by 1 + the boost the score of a memory that touches the leading motivation
         of the persona's epoch as of the date. It is a hypothesis — what a person attends to follows the motivation
@@ -414,15 +443,23 @@ class Persona:
         if wanted is not None and wanted - set(NUMBERS):
             raise ValueError(f"no epoch(s) {sorted(wanted - set(NUMBERS))}; the epochs are {', '.join(NUMBERS)}")
         leading = epoch_at(years_between(self.birth, moment), self.starts).motivation if self.kind == "human" else None
-        relevance = relevance or _lexical
+        asked = bool(query.strip())
+        if relevance is None:
+            cue = features(query)
+
+            def relevance(_query: str, e: Event) -> float:
+                return overlap(cue, e.terms())
         found = []
         for e in self.known(moment):
-            spans = self.epochs_of(e, moment)
-            if wanted is not None and not wanted & set(spans):
-                continue
-            rel = relevance(query, e) if query.strip() else 1.0
+            if wanted is not None:
+                spans = self.epochs_of(e, moment)
+                if not wanted & set(spans):
+                    continue
+            rel = relevance(query, e) if asked else 1.0
             if rel <= 0 or e.salience <= 0:
                 continue
+            if wanted is None:
+                spans = self.epochs_of(e, moment)
             ref = e.ends if e.ended_before(moment) else moment
             recency = 0.5 ** (days_between(ref, moment) / float(self.memory_half_life_days))  # type: ignore[arg-type]
             boost = 1.0 + motivation_boost if leading in e.motivations else 1.0
@@ -431,9 +468,10 @@ class Persona:
                           "ongoing": e.start is not None and not e.ended_before(moment),
                           "epoch": spans[0] if spans else None, "relevance": round(rel, 4), "recency": round(recency, 4),
                           "salience": e.salience, "valence": e.valence, "boost": round(boost, 4),
-                          "score": round(rel * recency * e.salience * boost, 6), "source": e.source,
-                          "quote": e.quote, "motivations": list(e.motivations), "people": list(e.people),
-                          "_age": days_between(e.begins, moment)})
+                          "score": round(rel * e.salience * boost * (_ASKED + (1 - _ASKED) * recency if asked
+                                                                     else recency), 6),
+                          "source": e.source, "quote": e.quote, "motivations": list(e.motivations),
+                          "people": list(e.people), "_age": days_between(e.begins, moment)})
         found.sort(key=lambda m: (-m["score"], m["_age"], m["event"]))
         return [{k_: v for k_, v in m.items() if k_ != "_age"} for m in found[:k]]
 
@@ -445,6 +483,19 @@ class Persona:
             for p in e.preferences:
                 topic = " ".join(str(p["topic"]).lower().split())
                 out[topic] = {"topic": str(p["topic"]).strip(), "value": p["value"], "since": e.when, "event": e.id}
+        return out
+
+    def facts(self, as_of: When) -> dict[str, dict[str, Any]]:
+        """How things stand before ``as_of``: the latest fact per topic (topics compared case-insensitively), each
+        with when it was stated and in which event. A topic whose latest fact is ``None`` no longer holds and is
+        left out."""
+        out: dict[str, dict[str, Any]] = {}
+        for e in self.known(as_of):
+            for f in e.facts:
+                topic = " ".join(str(f["topic"]).lower().split())
+                out.pop(topic, None)  # a restatement moves the topic to when it was last stated
+                if f["value"] is not None:
+                    out[topic] = {"topic": str(f["topic"]).strip(), "value": f["value"], "since": e.when, "event": e.id}
         return out
 
     def look(self, as_of: When) -> dict[str, list[dict[str, Any]]]:
@@ -503,16 +554,20 @@ class Persona:
         stay in every scope."""
         if scope == "all":
             return self
+        links = self.linked()
+
+        def shared(e: Event) -> set[str]:
+            return {links[p] for p in e.people if p in links} if e.people else set()
         if scope == "self":
-            keep, other = (lambda e: not self.shared_with(e)), None
+            keep, other = (lambda e: not shared(e)), None
         elif scope.startswith(("with:", "self+")):
             other = scope.split(":", 1)[1] if scope.startswith("with:") else scope[len("self+"):]
-            if other not in self.linked().values():
+            if other not in links.values():
                 raise ValueError(f"persona {self.id!r}: no relation links to persona {other!r}")
             if scope.startswith("with:"):
-                keep = (lambda e: self.shared_with(e) == {other})
+                keep = (lambda e: shared(e) == {other})
             else:
-                keep = (lambda e: self.shared_with(e) <= {other})
+                keep = (lambda e: shared(e) <= {other})
         else:
             raise ValueError(f"a scope is all, self, with:<persona id> or self+<persona id>, not {scope!r}")
         return dataclasses.replace(self, events=[e for e in self.events if keep(e)],
@@ -587,7 +642,8 @@ class Persona:
                    traits=str(data.get("traits") or ""),
                    baseline={str(k): float(v) for k, v in (data.get("big5") or {t: 0.5 for t in TRAITS}).items()},
                    baseline_age=float(data.get("big5_age", 30.0)),
-                   events=[Event.from_dict(e, f"e{i}") for i, e in enumerate(data.get("events") or [], 1)],
+                   events=[e if isinstance(e, Event) else Event.from_dict(e, f"e{i}")
+                           for i, e in enumerate(data.get("events") or [], 1)],
                    human=[Layer.from_dict(x, f"h{i}") for i, x in enumerate(data.get("human") or [], 1)],
                    relations=[Relation.from_dict(r) for r in data.get("relations") or []],
                    epochs={str(k): float(v) for k, v in (data.get("epochs") or {}).items()},
@@ -645,14 +701,18 @@ def stored_records() -> Any:
         _STORED.reset(token)
 
 
+_ASKED = 0.5  # the part of a memory's weight that recency does not touch when a question is asked
+
+
+def _begins(e: Event) -> datetime:
+    return e.begins
+
+
 def memory_text(e: Event) -> str:
     """What a memory can be found by: its kind, its text, the person's words and what was said in it."""
-    said = " ".join(f"{p['topic']} {p['value']}" for p in e.preferences)
+    said = " ".join([*(f"{p['topic']} {p['value']}" for p in e.preferences),
+                     *(f"{f['topic']} {f['value']}" for f in e.facts if f["value"] is not None)])
     return " ".join(x for x in (e.kind, e.text, e.quote or "", said) if x)
-
-
-def _lexical(query: str, e: Event) -> float:
-    return similarity(query, memory_text(e))
 
 
 def _within(value: Any, low: float, high: float, label: str) -> None:

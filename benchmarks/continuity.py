@@ -12,7 +12,9 @@ user lives, what they do) and of stated preferences (how they take their coffee,
 What each probe measures, in the context of one conversation at a budget of characters:
 
 * ``identity`` — the assistant's name and character are in it, the same at every probe;
-* ``current`` — the user's present city and work are in it with no question asked, and come first when asked;
+* ``current`` — the user's present city and work are in it with no question asked, and come first when asked
+  (a move or a new job is written as a fact on the user's side, ``Event.facts``; with ``facts=False`` as an
+  ordinary record only, which is how the first version of this bench wrote it);
 * ``preferences`` — every stated preference shows its latest value, and none an earlier one;
 * ``highlights`` — the share of past highlights in it with no question, and when asked about each;
 * ``fading`` — the share of small-talk details older than a year still in it (it should be small), and of the
@@ -109,15 +111,17 @@ def life(years: float, *, seed: int = 7, start: datetime = datetime(2026, 1, 15,
     return ops
 
 
-def write(store: Store, ops: Iterable[dict[str, Any]], start: datetime) -> None:
-    """The assistant and the user, met the day the assistant started, and their history."""
+def write(store: Store, ops: Iterable[dict[str, Any]], start: datetime, *, facts: bool = True) -> None:
+    """The assistant and the user, met the day the assistant started, and their history. With ``facts``, a change
+    of state is also written as a fact on the user's side."""
     store.add(Persona(id="asst", name="Aide", kind="assistant", born=start.isoformat(), traits=TRAITS))
     store.add(Persona(id="user", name="the user", born="1990-04-12", traits="A synthetic hydrologist."))
     store.meet("asst", "user", at=(start + timedelta(hours=1)).isoformat(), role_a="user", role_b="assistant")
     for i, op in enumerate(ops):
         if op["op"] == "interact":
+            said = {"facts_b": [{"topic": op["state"][0], "value": op["state"][1]}]} if facts and "state" in op else {}
             store.interact("asst", "user", at=op["at"].isoformat(), kind=op["kind"], text_a=op["text_a"],
-                           text_b=op["text_b"], salience=op["salience"], interaction=f"i{i}")
+                           text_b=op["text_b"], salience=op["salience"], interaction=f"i{i}", **said)
         else:
             store.record(op["persona"], {**op["event"], "id": f"r{i}", "at": op["at"].isoformat()})
 
@@ -183,7 +187,7 @@ def _bearing(ctx: dict[str, Any]) -> list[str]:
 
 def run(years: float = 30, *, probes: Iterable[float] = (1, 10, 30), seed: int = 7, budget: int = 9000,
         path: str | Path | None = None, judge: Callable[[str, str, Any], float] | None = None,
-        progress: Callable[[str], None] | None = None) -> dict[str, Any]:
+        progress: Callable[[str], None] | None = None, facts: bool = True) -> dict[str, Any]:
     """Write the life into a store (a file at ``path``, else a temporary one), consolidate up to each probe and
     measure there."""
     start = datetime(2026, 1, 15, 9)
@@ -192,7 +196,7 @@ def run(years: float = 30, *, probes: Iterable[float] = (1, 10, 30), seed: int =
     with tempfile.TemporaryDirectory() as tmp:
         file = Path(path) if path else Path(tmp) / "continuity.db"
         with Store(file) as store:
-            write(store, ops, start)
+            write(store, ops, start, facts=facts)
             wrote = timer.seconds()
             if progress:
                 progress(f"wrote {len(ops)} operations over {years} years in {wrote}s")
@@ -210,7 +214,7 @@ def run(years: float = 30, *, probes: Iterable[float] = (1, 10, 30), seed: int =
                     progress(f"year {y}: {result}")
             size = file.stat().st_size
             summaries = len(store.summaries)
-    return {"years": years, "seed": seed, "budget": budget, "operations": len(ops),
+    return {"years": years, "seed": seed, "budget": budget, "facts": facts, "operations": len(ops),
             "interactions": sum(o["op"] == "interact" for o in ops), "write_seconds": wrote,
             "summaries": summaries, "file_mb": round(size / 1e6, 1), "probes": results, "seconds": timer.seconds()}
 
@@ -224,10 +228,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--probes", default="1,10,30")
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--budget", type=int, default=9000, help="characters of context")
+    ap.add_argument("--no-facts", action="store_true", help="write a change of state as an ordinary record only")
     ap.add_argument("--label", default="offline")
     args = ap.parse_args(argv)
     result = run(args.years, probes=[float(x) for x in args.probes.split(",")], seed=args.seed, budget=args.budget,
-                 progress=lambda m: print(m, flush=True))
+                 progress=lambda m: print(m, flush=True), facts=not args.no_facts)
     print(json.dumps({k: v for k, v in result.items() if k != "probes"}))
     print("wrote", save(f"continuity-{args.label}", result))
     return 0

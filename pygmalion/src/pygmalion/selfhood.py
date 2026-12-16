@@ -4,13 +4,16 @@ The store is the persona's own timeline (``Persona.events``): every record in th
 began, the epoch it began in, the kinds of motivation it touches, who knows it (``source``) and the person's own
 words (``quote``). ``Selfhood`` searches it two ways:
 
-* ``search(as_of, query)`` — the memories that bear on a question, as working memory: relevance × recency ×
-  salience, at most ``k``, only what began before the date; ``epochs`` narrows it to epochs of life.
+* ``search(as_of, query)`` — the memories that bear on a question, as working memory: relevance × salience, with
+  recency counting half (``Persona.recall``), at most ``k``, only what began before the date; ``epochs`` narrows it
+  to epochs of life.
 * ``by_epoch(as_of)`` — the life so far, epoch by epoch: for each epoch the persona has lived through, its most
   salient memories. This is the biography the persona-time prompt carries; it does not fade with recency, because
   a life's turning points are remembered for life.
 
-**Relevance.** Without an embedder it is lexical: the stems a query shares with a memory, the same in every
+**Relevance.** Without an embedder it is lexical: the stems a query shares with a memory, each weighted by how
+rare it is among the persona's memories known as of the date (BM25's inverse document frequency; nothing from after
+the date counts), so "the" or a name every record carries tells little and a rare word much. It is the same in every
 language and deterministic. With an embedder — any object with ``embed(texts) -> list[vector]`` — it is the larger
 of the lexical score and the cosine of the two vectors, a cosine counting only from ``min_similarity`` up (the
 embedder's own ``min_similarity`` when it has one, else 0). Unrelated cosines differ between models, so no single
@@ -20,8 +23,8 @@ floor fits all; with a floor of 0 any memory may come back, bounded by ``k``. Ve
 a namespace) the host searches the persona's passages — only its own, in the scope's ``groups``, begun before the
 date — and its hits count too. A host's scores order one search and mean nothing beyond it, so a hit's relevance
 follows its rank: 1 for the first of *n* hits, falling by 1/*n* a place; the larger of that and the lexical score
-is kept. Ranking stays Pygmalion's (relevance × recency × salience), and only records of this Self
-as of the date can come back: a hit that is not one of them is dropped and counted in ``foreign``.
+is kept, and salience and recency (counting half) weigh it as any other. Only records of this Self as of the date
+can come back: a hit that is not one of them is dropped and counted in ``foreign``.
 
 Pygmalion imports no other framework: the host's search reaches it only through the family's Retriever protocol.
 """
@@ -30,7 +33,7 @@ from __future__ import annotations
 import math
 from typing import Any, Iterable, Protocol
 
-from ._text import similarity
+from ._text import Lexicon, features
 from ._time import When, years_between
 from .persona import Event, Persona, memory_text
 from .stages import NUMBERS, RYZHOV_EPOCHS, epoch_at
@@ -56,6 +59,7 @@ class Selfhood:
             raise ValueError("min_similarity must be within [0, 1]")
         self.min_similarity = float(floor or 0.0)
         self._vectors: dict[str, list[float]] = {}
+        self._lexicons: dict[tuple[str, ...], Lexicon] = {}
 
     # -- relevance ----------------------------------------------------------------------------------------------
     def _vector(self, text: str) -> list[float]:
@@ -72,13 +76,25 @@ class Selfhood:
                 raise ValueError(f"the embedder returned {len(vectors)} vectors for {len(missing)} texts")
             self._vectors.update({t: [float(x) for x in v] for t, v in zip(missing, vectors)})
 
-    def relevance(self, query: str, event: Event) -> float:
-        """How much a memory bears on ``query``, in [0, 1]: lexical, or the larger of that and the cosine."""
-        text = memory_text(event)
-        lexical = similarity(query, text)
+    def lexicon(self, as_of: When | None = None) -> Lexicon:
+        """How rare each word is among the memories known as of a date (all of them with no date). Kept while the
+        same memories are known."""
+        events = self.persona.known(as_of) if as_of is not None else self.persona.events
+        key = tuple(e.id for e in events)
+        if key not in self._lexicons:
+            if len(self._lexicons) > 8:
+                self._lexicons.clear()
+            self._lexicons[key] = Lexicon(e.terms() for e in events)
+        return self._lexicons[key]
+
+    def relevance(self, query: str, event: Event, *, lexicon: Lexicon | None = None) -> float:
+        """How much a memory bears on ``query``, in [0, 1]: lexical, its words weighted by ``lexicon`` (by default
+        how rare they are among all this Self's memories), or the larger of that and the cosine."""
+        lexicon = lexicon if lexicon is not None else self.lexicon()
+        lexical = lexicon.similarity(features(query), event.terms())
         if self.embedder is None:
             return lexical
-        cos = _cosine(self._vector(query), self._vector(text))
+        cos = _cosine(self._vector(query), self._vector(memory_text(event)))
         return max(lexical, cos if cos >= self.min_similarity else 0.0)
 
     # -- search -------------------------------------------------------------------------------------------------
@@ -87,7 +103,13 @@ class Selfhood:
         """The memories that bear on ``query`` as of a date (``Persona.recall`` with this Self's relevance)."""
         if self.embedder is not None and query.strip():
             self._warm([query] + [memory_text(e) for e in self.persona.known(as_of)])
-        relevance = self.relevance
+        lexicon = self.lexicon(self.persona.moment(as_of)) if query.strip() else None
+        cue = features(query)
+
+        def relevance(q: str, e: Event) -> float:
+            if self.embedder is not None:
+                return self.relevance(q, e, lexicon=lexicon)
+            return lexicon.similarity(cue, e.terms())  # type: ignore[union-attr]
         self.foreign = []
         if self.retriever is not None and query.strip() and k:
             moment = self.persona.moment(as_of)
@@ -98,8 +120,10 @@ class Selfhood:
             mine = [h["id"] for h in found if h["id"] in known]
             hits = {eid: 1.0 - i / len(mine) for i, eid in reversed(list(enumerate(mine)))}  # a repeat keeps its best
 
+            own = relevance
+
             def relevance(q: str, e: Event) -> float:
-                return max(self.relevance(q, e), hits.get(e.id, 0.0))
+                return max(own(q, e), hits.get(e.id, 0.0))
         return self.persona.recall(as_of, query, k, epochs=epochs, motivation_boost=motivation_boost,
                                    relevance=relevance)
 

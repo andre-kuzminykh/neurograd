@@ -10,14 +10,14 @@ words in the conversation.
   person before acting, checks results, remembers and learns. Any OpenAI-compatible model can drive it, the
   owner's own model included; Claude Code and Codex are its tools for code. It ships as an open-source product:
   **your own agent in Telegram, installed with one command** (`install.sh`, `neuronium setup`).
-* **State:** PRs #1 to #7 and #9 (Pygmalion) are merged into `main`. Everything newer is on one branch,
-  `claude/zen-cori-yz95ff`, in draft [PR #10](https://github.com/andre-kuzminykh/neurograd/pull/10):
+* **State:** PRs #1 to #7 and #9 to #11 are merged into `main`; #10 brought the τ² runbook per role for models
+  the owner serves, the cheap-first cascade, and backlog items NG-004, 005 and 507. What is newer is on the branch
+  `claude/zen-cori-yz95ff`, for a new PR:
   * the five commits after PR #7 (the setup key fix, Claude Code and Codex as tools, a model of your own on any
     server, the fixes a real Qwen found, the DeepSeek backlog), merged in from
     `claude/neuronium-after-pr7-179734042330979`;
-  * the τ² runbook per role for models the owner serves, the cheap-first cascade, and backlog items NG-004, 005
-    and 507.
-  * Until PR #10 is merged, `install.sh` from `main` installs the version without them: install from the branch
+  * the work of section 8.2 as it lands.
+  * Until that PR is merged, `install.sh` from `main` installs the version without them: install from the branch
     (section 6).
   * Run live in a cloud session: a real Qwen3 (1.7B and 4B) on llama.cpp's server, on a CPU; a real
     `neuronium telegram run` against a local stand-in for the Bot API; the real Claude Code and Codex programs
@@ -50,10 +50,10 @@ words in the conversation.
   | b41dfc6, a336bde, 8903fb8 | a stronger model for the loop turns that change records (`harness.write_model`); the rules as code (`harness.guard_code`); the runbook |
   | b9fa2ce | the Telegram bot: `neuronium telegram check \| pair \| run` |
   | ebab48f | `install.sh`, `neuronium setup`, `web_search`, the Telegram status, voice messages, files both ways, Docker |
-  | **after #7, in PR #10:** 6a040bf | `setup` saves a key kept from the shell, so the bot's service sees it |
+  | **after #7, not in `main` yet:** 6a040bf | `setup` saves a key kept from the shell, so the bot's service sees it |
   | b4d778a, a1bbb33 | Claude Code and Codex as tools; a model of your own on any server; `export trajectories` carries the tools |
   | ff84283 | found with a real Qwen: a tool call's turn is sent with empty content, not null; the bot says when its check did not pass |
-  | 45039f5 | the τ² runbook per role on models the owner serves (`LOCAL_BASE`, `CRITIC`, `GRADER`, `CUSTOMER_TEMPERATURE`) |
+  | **PR #10, merged:** 45039f5 | the τ² runbook per role on models the owner serves (`LOCAL_BASE`, `CRITIC`, `GRADER`, `CUSTOMER_TEMPERATURE`) |
   | ac9065b | the cheap-first cascade (`harness.cascade`, `roles.cascade`, `CASCADE=`) |
   | cd5c2b9 | NG-005 (a cancel ends a retry's wait), NG-507 (a time limit on every tool), NG-004 (`cache_ratio`) |
 
@@ -108,9 +108,18 @@ words in the conversation.
     or PostgreSQL with pgvector as the extra `pgvector`; its tests run against PostgreSQL only when
     `NEURONIUM_TEST_PG_DSN` is set).
   * Measured offline (`benchmarks/RESULTS.md` section 8): LoCoMo evidence recall and a thirty-year compressed-time
-    bench. Their findings are the next work there, none of it started: the summaries carry almost none of the
-    details questions need; recency weighting costs recall against the host's BM25; a change of state written as
-    an ordinary event leaves the context after a year; a context reads every record of its scope.
+    bench (PR #9).
+  * What those measures found, fixed (PR #11, the owner: "fix everything that is bad, test it, then I will"):
+    current facts (`Event.facts`, `Persona.facts`, a `## Current facts` section; `interact(facts_b=…)`), defining
+    moments above the pyramid, a context that passes unused budget on and keeps to it, the Self's search weighing
+    words by rarity, recency counting half when a question is asked (chosen on LoCoMo's first five conversations
+    and the thirty-year bench, reported on all ten and on the other five), a `Store` that parses each record once.
+  * The owner's kit: `benchmarks/locomo_qa.py` (LoCoMo answers scored as the authors score them, against any
+    OpenAI-compatible server) and `pygmalion/examples/chat.py` (a chat that remembers). Both are tested with
+    made-up models only; the owner runs them on their own GPU.
+  * Still open: the summaries carry almost none of the details questions need; a context reads every record of
+    its scope; LongMemEval is not wired. "A Turing test that lasts thirty years" is the owner's figure of speech:
+    one continuous personality, not passing for a person.
   * The owner will move `pygmalion/` to its own repository; the name stays Pygmalion. `pygmalion/LITERATURE.md`
     holds the research, `pygmalion/CHANGELOG.md` the changes.
 * `integration/`: tests across the frameworks. `contracts/`, `reports/`.
@@ -254,7 +263,7 @@ python3 -m pytest -q integration benchmarks/tests
 
 ## 6. What the owner does next: the live test on their VM
 
-Give them these, each in its own block. While PR #10 is not in `main`, install from the branch:
+Give them these, each in its own block. While the branch is not in `main`, install from it:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/claude/zen-cori-yz95ff/install.sh | NEURONIUM_REF=claude/zen-cori-yz95ff sh

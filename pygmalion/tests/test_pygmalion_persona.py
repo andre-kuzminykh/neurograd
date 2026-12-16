@@ -115,12 +115,17 @@ def test_recall_never_returns_future_events(persona) -> None:
 
 
 def test_recall_is_bounded_and_ranked_by_relevance_recency_and_salience(persona) -> None:
-    assert len(persona.recall("2026-12-01", "", k=3)) == 3
+    free = persona.recall("2026-12-01", "", k=3)
+    assert len(free) == 3 and free == sorted(free, key=lambda m: -m["score"])  # unasked: the recent and salient
     assert persona.recall("2026-12-01", "", k=0) == []
     ranked = persona.recall("2026-12-01", "push notifications app", k=5)
-    assert [m["event"] for m in ranked[:2]] == ["quiet_app", "spam"]  # the newer memory of the two apps first
+    assert [m["event"] for m in ranked[:2]] == ["spam", "quiet_app"]  # the vivid one first, though seven years older
+    assert [m["event"] for m in free[:2]] == ["digest", "quiet_app"]  # unasked, the recent come to mind
+    # asked: recency counts half
     assert ranked == sorted(ranked, key=lambda m: -m["score"])
-    assert all(m["score"] == pytest.approx(m["relevance"] * m["recency"] * m["salience"], abs=2e-4) for m in ranked)
+    assert all(m["score"] == pytest.approx(m["relevance"] * m["salience"] * (0.5 + 0.5 * m["recency"]), abs=2e-4)
+               for m in ranked)
+    assert all(m["score"] == pytest.approx(m["recency"] * m["salience"], abs=2e-4) for m in free)  # unasked: in full
     # nothing shares a word with the query: nothing comes back, however salient
     assert persona.recall("2026-12-01", "quantum chromodynamics", k=5) == []
 

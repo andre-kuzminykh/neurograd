@@ -126,8 +126,9 @@ class Reading:
         persona-time prompt to speak from (``embody``, scope ``self``), the user's as it knows them (``observe``,
         scope ``self+<speaker>``) and their relationship (both sides, and the pyramid of ``with:<listener>``).
         Nothing shared with anyone else is in it. ``options`` go to ``persona_time_prompt``. Of ``max_chars``, the
-        speaker's prompt gets 40%, the listener's 35% and the relationship 25%; ``over_budget`` says when the parts
-        that are never dropped (each prompt's core, the two sides of the relation) do not fit."""
+        speaker's prompt gets up to 40%, the listener's 35% and the relationship 25%, and what one part leaves
+        unused goes to the next (the speaker's to the listener's, then to the relationship); ``over_budget`` says
+        when the parts that are never dropped (each prompt's core, the two sides of the relation) do not fit."""
         if not self._linked(speaker, listener):
             raise ValueError(f"{speaker!r} has no relation linked to {listener!r}: they have not met")
         scope_l = f"self+{speaker}" if self._linked(listener, speaker) else "self"
@@ -138,15 +139,26 @@ class Reading:
         t = _T[lang]
         if self.index is not None and "selfhood" not in options:
             options.setdefault("retriever", self.index)
-        mine = persona_time_prompt(ps, as_of, query=query, mode="embody", lang=lang, summaries=self.summaries,
-                                   scope="self", max_chars=int(max_chars * _SHARES["speaker"]), **options)
-        theirs = persona_time_prompt(pl, as_of, query=query, mode="observe", lang=lang, summaries=self.summaries,
-                                     scope=scope_l, max_chars=int(max_chars * _SHARES["listener"]), **options)
+        title = t["title"].format(speaker=ps.name or ps.id, listener=pl.name or pl.id, as_of=day)
+        room = max_chars - len(title) - 6  # the title, and the blank lines between the parts
+
+        def fit(who: Persona, mode: str, scope: str, share: int) -> dict[str, Any]:
+            """A prompt that fits ``share`` once its headings go a level down inside the context."""
+            def build(n: int) -> dict[str, Any]:
+                return persona_time_prompt(who, as_of, query=query, mode=mode, lang=lang, summaries=self.summaries,
+                                           scope=scope, max_chars=max(1, n), **options)
+            out = build(share)
+            extra = sum(line.startswith("#") for line in out["text"].splitlines())
+            return build(share - extra) if out["chars"] + extra > share else out
+
+        share = int(room * _SHARES["speaker"])
+        mine = fit(ps, "embody", "self", share)
+        share = int(room * _SHARES["listener"]) + max(0, share - len(_demote(mine["text"])))
+        theirs = fit(pl, "observe", scope_l, share)
+        share = int(room * _SHARES["relationship"]) + max(0, share - len(_demote(theirs["text"])))
         rel = self._relationship(ps, pl, as_of)
-        rel_lines, rel_used = self._relationship_lines(ps, listener, rel, moment, day, lang,
-                                                       int(max_chars * _SHARES["relationship"]))
-        text = "\n".join([t["title"].format(speaker=ps.name or ps.id, listener=pl.name or pl.id, as_of=day), "",
-                          _demote(mine["text"]), "", _demote(theirs["text"]), "", *rel_lines])
+        rel_lines, rel_used = self._relationship_lines(ps, listener, rel, moment, day, lang, max(1, share))
+        text = "\n".join([title, "", _demote(mine["text"]), "", _demote(theirs["text"]), "", *rel_lines])
         return {"format": CONTEXT_FORMAT, "speaker": speaker, "listener": listener, "as_of": day, "lang": lang,
                 "query": query, "text": text, "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
                 "chars": len(text), "over_budget": len(text) > max_chars, "speaker_prompt": mine,
@@ -279,9 +291,14 @@ class Memory(Reading):
 
     def interact(self, a: str, b: str, *, at: When, kind: str, text_a: str, text_b: str, interaction: str | None = None,
                  salience: float = 0.5, valence_a: float = 0.0, valence_b: float = 0.0, quote_a: str | None = None,
-                 quote_b: str | None = None, source: str | None = None) -> tuple[Event, Event]:
+                 quote_b: str | None = None, source: str | None = None,
+                 facts_a: Iterable[Mapping[str, Any]] = (), facts_b: Iterable[Mapping[str, Any]] = (),
+                 preferences_a: Iterable[Mapping[str, Any]] = (),
+                 preferences_b: Iterable[Mapping[str, Any]] = ()) -> tuple[Event, Event]:
         """Record one interaction on both sides under one id: ``text_a`` in ``a``'s timeline, ``text_b`` in
-        ``b``'s, each naming the other. They must have met (``meet``)."""
+        ``b``'s, each naming the other. They must have met (``meet``). ``facts_b`` and ``preferences_b`` are what
+        ``b`` said of themselves then (``Event.facts``, ``Event.preferences``), kept on ``b``'s side; likewise
+        ``facts_a`` and ``preferences_a``."""
         pa, pb = self.persona(a), self.persona(b)
         rel_a = next((r for r in pa.relations if r.persona == b), None)
         rel_b = next((r for r in pb.relations if r.persona == a), None)
@@ -298,9 +315,11 @@ class Memory(Reading):
         elif interaction in used:
             raise ValueError(f"interaction {interaction!r} is already recorded")
         ea = Event(id=interaction, kind=kind, text=text_a, at=when, salience=salience, valence=valence_a,
-                   quote=quote_a, people=[rel_a.id], interaction=interaction, source=source)
+                   quote=quote_a, people=[rel_a.id], interaction=interaction, source=source,
+                   facts=[dict(f) for f in facts_a], preferences=[dict(x) for x in preferences_a])
         eb = Event(id=interaction, kind=kind, text=text_b, at=when, salience=salience, valence=valence_b,
-                   quote=quote_b, people=[rel_b.id], interaction=interaction, source=source)
+                   quote=quote_b, people=[rel_b.id], interaction=interaction, source=source,
+                   facts=[dict(f) for f in facts_b], preferences=[dict(x) for x in preferences_b])
         self._replace(a, events=pa.events + [ea])
         try:
             self._replace(b, events=pb.events + [eb])

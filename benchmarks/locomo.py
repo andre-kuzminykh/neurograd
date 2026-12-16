@@ -149,7 +149,8 @@ def build(sample: dict[str, Any]) -> dict[str, Any]:
             dropped += 1
             continue
         questions.append({"id": f"{sample.get('sample_id', '')}#{i}", "category": int(qa["category"]),
-                          "question": str(qa["question"]), "evidence": gold})
+                          "question": str(qa["question"]), "evidence": gold,
+                          "answer": None if qa.get("answer") is None else str(qa["answer"])})
     return {"memory": Memory(personas), "as_of": (last + timedelta(days=1)).isoformat(), "turns": turns,
             "questions": questions, "dropped": dropped}
 
@@ -256,13 +257,14 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m benchmarks.locomo", description=__doc__.splitlines()[0])
     ap.add_argument("--data", default=None, help="a local copy of locomo10.json (default: download into the cache)")
     ap.add_argument("--limit", type=int, default=None, help="conversations (default: all ten)")
+    ap.add_argument("--start", type=int, default=0, help="skip this many conversations first (5: the held-out half)")
     ap.add_argument("--ks", default=",".join(map(str, KS)))
     ap.add_argument("--budgets", default=",".join(map(str, BUDGETS)))
     ap.add_argument("--config", default=None, help="a JSON file with Neuronium's \"embeddings\" config: the host "
                                                    "ranks with that model's vectors too")
     ap.add_argument("--label", default="offline", help="a name for the configuration, kept with the result")
     args = ap.parse_args(argv)
-    samples = load(args.data)[:args.limit]
+    samples = load(args.data)[args.start:][:args.limit]
     embedder = None
     if args.config:
         from neuronium.models.embed import build_embedder
@@ -275,6 +277,7 @@ def main(argv: list[str] | None = None) -> int:
     result = run(samples, ks=[int(x) for x in args.ks.split(",")], budgets=[int(x) for x in args.budgets.split(",")],
                  embedder=embedder, progress=lambda m: print(m, flush=True))
     data = Path(args.data) if args.data else CACHE / "locomo" / "locomo10.json"
+    result["first"] = args.start
     result["data"] = {"url": URL, "sha256": hashlib.sha256(data.read_bytes()).hexdigest(), "licence": "CC BY-NC 4.0"}
     print(table(result))
     print("wrote", save(f"locomo-{args.label}", result))
