@@ -32,6 +32,7 @@ from typing import Any, Iterable, Mapping
 from ._text import clip, mentions
 from .persona import Persona, load_personas
 from .prompt import persona_time_prompt
+from .retrieval import NAMESPACE, Index
 from .selfhood import Embedder, Selfhood
 
 SEQ_PRIOR = 5  # the ease given to a step nothing informs: a neutral prior, not a measurement
@@ -80,8 +81,10 @@ class PersonaSimulator:
 
     ``k`` bounds working memory: at most that many memories are recalled per candidate or step (5). A memory
     counts as evidence only when its lexical relevance is at least ``min_relevance`` (0.1). ``embedder`` (any
-    object with ``embed(texts)``) is used by the persona-time prompt's search; predictions stay lexical, so that
-    every reason can be traced to the words that caused it.
+    object with ``embed(texts)``) is used by the persona-time prompt's search, and so is ``retriever``, a host's
+    search (the family's Retriever: Neuronium passes its own when it loads the plug-in): the personas' records are
+    indexed there under ``namespace`` when the simulator is built. Predictions stay lexical, so that every reason
+    can be traced to the words that caused it.
 
     A deterministic reference simulator for wiring and tests, not a validated model of a person."""
 
@@ -89,7 +92,7 @@ class PersonaSimulator:
 
     def __init__(self, personas: Mapping[str, Any] | Iterable[Any] | str | Path, *, k: int = 5,
                  min_relevance: float = 0.1, root: str | Path | None = None,
-                 embedder: Embedder | None = None) -> None:
+                 embedder: Embedder | None = None, retriever: Any = None, namespace: str = NAMESPACE) -> None:
         """``personas``: a file, the file format as a dict, or personas by id. ``root``: where a relative file
         path is found (a host passes its project folder; by default, the current directory)."""
         if int(k) < 1:
@@ -102,6 +105,11 @@ class PersonaSimulator:
         self.k = int(k)
         self.min_relevance = float(min_relevance)
         self.embedder = embedder
+        self.index = Index(retriever, namespace) if retriever is not None else None
+        if self.index is not None:
+            for p in self.personas.values():  # the host's passages follow the file: none left of a removed record
+                self.index.forget(p.id)
+                self.index.add(p, p.events)
         self._selves: dict[str, Selfhood] = {}
 
     def persona(self, persona_id: str) -> Persona:
@@ -114,7 +122,7 @@ class PersonaSimulator:
     def selfhood(self, persona_id: str) -> Selfhood:
         """The persona's Self, with this simulator's embedder; built once per persona."""
         if persona_id not in self._selves:
-            self._selves[persona_id] = Selfhood(self.persona(persona_id), self.embedder)
+            self._selves[persona_id] = Selfhood(self.persona(persona_id), self.embedder, retriever=self.index)
         return self._selves[persona_id]
 
     # -- the persona-time prompt ------------------------------------------------------------------------------

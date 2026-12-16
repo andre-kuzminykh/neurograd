@@ -54,6 +54,27 @@ of periods that are summarized when they close and looked back on later.
   `reflect` per scope, `forget` and `forget_events` (with everything about them held elsewhere), and the
   `pygmalion.memory/1` file.
 * [LITERATURE.md](LITERATURE.md): the research behind the memory, each work with its place here.
+* **`Store`** (`pygmalion.store`): what a `Memory` holds, in one SQLite file (the standard library's), read one
+  scope at a time — a context for one user reads nothing of any other user's. The same methods and the same texts
+  as `Memory` (both read through `Reading`); consolidation of the periods that have fallen due since the last
+  time; forgetting by index; `vacuum`, `from_memory`, `to_memory`, `to_dict`, `load`, `reindex`. Its own file
+  format, `pygmalion.store/1`. A differential test runs the same random operations on both and compares every
+  answer, error and state.
+* **Search through the host** (`pygmalion.retrieval`): a record as a `neurograd.retrieval/1` passage (`passage`,
+  `passages`) in a host's Retriever, bound to a namespace by `Index`. `Store(retriever=...)` keeps the passages in
+  step with the records; `Selfhood(..., retriever=, groups=)` takes the host's ranking into its own, keeps only the
+  records of its scope as of the date and lists the others it was given in `foreign`;
+  `persona_time_prompt(..., retriever=)`; `PersonaSimulator(..., retriever=)`, which Neuronium fills with its own.
+  A byte-identical copy of the contract, and a copy of the host's validator, are in `pygmalion.contracts`.
+* `Persona.group_of(event)` (who a record was shared with, as one string) and `Persona.groups(scope)` (the groups
+  a scope keeps).
+
+### Fixed
+
+* **A meeting links both sides or neither.** When the second side of `Memory.meet` was refused, the first kept its
+  new relation.
+* **A consolidation that cannot finish writes nothing.** Consolidating up to a date before one persona's birth
+  wrote the summaries of the personas added before it, then failed.
 
 ### Changed
 

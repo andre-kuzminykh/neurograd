@@ -177,10 +177,11 @@ DOI. Where a summary here and the paper disagree, the paper wins.
 * **LaMP** — Salemi et al., 2023, [arXiv 2304.11406](https://arxiv.org/abs/2304.11406): a benchmark for
   personalizing a model from a user's profile. **Not here:** nothing is measured on it.
 * **LoCoMo** — Maharana et al., 2024, [arXiv 2402.17753](https://arxiv.org/abs/2402.17753): very long-term
-  conversations, with questions on events and their timing. **Not here:** what a measurement of the memory would
-  use.
+  conversations, with questions on events and their timing. **Used:** `benchmarks/locomo.py` measures, offline,
+  whether the turns that answer its questions reach the persona-time prompt; answering them needs a model.
 * **LongMemEval** — Wu et al., 2024, [arXiv 2410.10813](https://arxiv.org/abs/2410.10813): long-term memory of
-  chat assistants, including temporal reasoning and knowledge updates. **Not here:** likewise.
+  chat assistants, including temporal reasoning and knowledge updates. **Not here:** not run; its knowledge
+  updates are what the continuity bench probes with stated preferences.
 * **Using LLMs to simulate multiple humans** — Aher, Arriaga & Kalai, 2022,
   [arXiv 2208.10264](https://arxiv.org/abs/2208.10264): replicating human-subject studies with a model.
   **Background.**
@@ -200,3 +201,21 @@ DOI. Where a summary here and the paper disagree, the paper wins.
   [doi:10.1038/s41586-023-06647-8](https://doi.org/10.1038/s41586-023-06647-8) — a dialogue agent is best seen as
   playing a role, not as having one. **Used:** an assistant's prompt says it is an assistant, not a person, and a
   persona-time prompt says it is a summary as of a date, not the person.
+
+## Continuity: a conversation that lasts years
+
+The image behind the memory of an assistant: a conversation partner who stays the same someone over decades. It is
+an image, not a goal of passing for a person — the assistant's prompt says it is an assistant.
+
+* **Turing (1950).** Computing machinery and intelligence. *Mind* 59(236), 433–460.
+  [doi:10.1093/mind/LIX.236.433](https://doi.org/10.1093/mind/LIX.236.433) — the imitation game: a judge
+  converses in text with a machine and a person. **Background:** the image of a test that, here, would last years.
+* **Harnad (1991).** Other bodies, other minds: A machine incarnation of an old philosophical problem. *Minds and
+  Machines* 1(1), 43–54. [doi:10.1007/BF00360578](https://doi.org/10.1007/BF00360578) — the Total Turing Test:
+  indistinguishable in everything a person can do, not only in a short exchange of text. **Background:** why
+  continuity over time, not one conversation, is the measure that matters for a persona.
+* **Large language models pass the Turing test** — Jones & Bergen, 2025,
+  [arXiv 2503.23674](https://arxiv.org/abs/2503.23674): in pre-registered three-party tests with five-minute
+  conversations, a model prompted to adopt a humanlike persona was judged the human 73% of the time, more often
+  than the real person. **Background:** five minutes is now passed; what is not measured is the same personality
+  across years, which `benchmarks/continuity.py` probes offline.

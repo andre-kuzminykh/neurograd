@@ -162,7 +162,7 @@ def persona_time_prompt(persona: Persona, as_of: When, *, query: str = "", mode:
                         selfhood: Selfhood | None = None, k_epoch: int = 2, k_query: int = 5, k_circle: int = 8,
                         k_today: int = 12, motivation_boost: float = 0.0, max_chars: int = 6000,
                         history: str = "pyramid", summaries: Summaries | None = None,
-                        scope: str = "all") -> dict[str, Any]:
+                        scope: str = "all", retriever: Any = None) -> dict[str, Any]:
     """The persona as of ``as_of``, as a prompt: ``{"format", "persona", "as_of", "mode", "lang", "query", "scope",
     "history", "text", "sha256", "chars", "epoch", "used": {"events", "layers", "relations", "summaries"},
     "assets", "dropped", "over_budget"}``.
@@ -170,8 +170,9 @@ def persona_time_prompt(persona: Persona, as_of: When, *, query: str = "", mode:
     ``history`` is ``pyramid`` (the life from the whole down to yesterday, and today's records; at most ``k_today``
     of them) or ``epochs`` (``k_epoch`` memories per epoch of life). ``summaries`` holds the summaries written so
     far. ``query`` adds the memories that bear on it (at most ``k_query``); ``k_circle`` people are shown at most.
-    ``selfhood`` brings an embedder for the search (lexical without one); ``motivation_boost`` is passed to it (see
-    ``Persona.recall``). ``scope`` narrows the persona (``Persona.view``)."""
+    ``selfhood`` brings an embedder for the search (lexical without one); ``retriever`` (a ``retrieval.Index``) has
+    the host search too, within the scope; ``motivation_boost`` is passed to the search (see ``Persona.recall``).
+    ``scope`` narrows the persona (``Persona.view``)."""
     if mode not in MODES:
         raise ValueError(f"mode is one of {', '.join(MODES)}, not {mode!r}")
     if lang not in LANGS:
@@ -183,9 +184,12 @@ def persona_time_prompt(persona: Persona, as_of: When, *, query: str = "", mode:
     t = _T[lang]
     full = persona
     p = persona.view(scope)
-    me = selfhood if selfhood is not None else Selfhood(p)
+    if selfhood is not None and retriever is not None:
+        raise ValueError("give the retriever to the Self or to the prompt, not to both")
+    me = selfhood if selfhood is not None else Selfhood(p, retriever=retriever, groups=Persona.groups(scope))
     if me.persona is full and p is not full:
-        me = Selfhood(p, me.embedder, min_similarity=me.min_similarity)
+        me = Selfhood(p, me.embedder, min_similarity=me.min_similarity, retriever=me.retriever,
+                      groups=Persona.groups(scope))
     elif me.persona is not p:
         raise ValueError("the Self given belongs to another persona")
     moment = p.moment(as_of)

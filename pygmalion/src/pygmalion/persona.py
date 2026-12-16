@@ -43,9 +43,11 @@ reproduce that mean shift but not its spread across people (arXiv 2608.06485).
 """
 from __future__ import annotations
 
+import contextvars
 import dataclasses
 import json
 import math
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -133,7 +135,7 @@ class Event:
         label = f"event {self.id!r}"
         if not str(self.id).strip() or not str(self.text).strip():
             raise ValueError(f"{label}: an event needs an id and a text")
-        said = first_person(self.text)
+        said = [] if _STORED.get() else first_person(self.text)
         if said:
             raise ValueError(f"{label}: a record is kept in the third person, but its text says {said}; "
                              f"put the person's own words in 'quote'")
@@ -516,6 +518,25 @@ class Persona:
         return dataclasses.replace(self, events=[e for e in self.events if keep(e)],
                                    relations=[r for r in self.relations if r.persona is None or r.persona == other])
 
+    def group_of(self, event: Event) -> str:
+        """Who an event was shared with, as one text: the linked personas' ids, sorted and comma-joined; empty for
+        the persona's own. The ``group`` of its passage (``neurograd.retrieval/1``) and of its row in a ``Store``."""
+        return ",".join(sorted(self.shared_with(event)))
+
+    @staticmethod
+    def groups(scope: str) -> list[str] | None:
+        """The groups (``group_of``) a scope keeps — ``None`` for ``all``, which keeps every one. ``with:<id>``
+        keeps only what was shared with that persona alone, never a group conversation."""
+        if scope == "all":
+            return None
+        if scope == "self":
+            return [""]
+        if scope.startswith("with:"):
+            return [scope[len("with:"):]]
+        if scope.startswith("self+"):
+            return ["", scope[len("self+"):]]
+        raise ValueError(f"a scope is all, self, with:<persona id> or self+<persona id>, not {scope!r}")
+
     def scope_key(self, scope: str) -> str:
         """The scope as stored summaries are keyed: ``all`` when the scope leaves nothing out (``self`` with no linked
         persona, ``self+<id>`` when that is the only one)."""
@@ -608,6 +629,20 @@ def save_personas(personas: Mapping[str, Persona] | Iterable[Persona], path: str
     items = list(personas.values()) if isinstance(personas, Mapping) else list(personas)
     data = {"format": FORMAT, "personas": [p.to_dict() for p in items]}
     Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+_STORED: contextvars.ContextVar[bool] = contextvars.ContextVar("pygmalion_stored", default=False)
+
+
+@contextmanager
+def stored_records() -> Any:
+    """Records read back from a store that checked them when they were written (``Store``): their wording is not
+    checked for the first person again, which is most of what reading them costs. Every other check still runs."""
+    token = _STORED.set(True)
+    try:
+        yield
+    finally:
+        _STORED.reset(token)
 
 
 def memory_text(e: Event) -> str:

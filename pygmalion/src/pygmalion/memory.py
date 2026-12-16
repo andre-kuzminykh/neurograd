@@ -27,10 +27,11 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from ._time import When, stamp
+from ._time import When, parse_time, stamp
 from .periods import Period, pyramid
 from .persona import Event, Persona
 from .prompt import _T as _PROMPT_T
@@ -59,7 +60,144 @@ _T = {
 }
 
 
-class Memory:
+class Reading:
+    """Reading a memory as of a date: the pyramid of a persona, a relationship, an assistant's context. How the
+    personas and the summaries are fetched is the memory's: ``Memory`` holds them all, a ``Store`` reads one scope
+    of one persona at a time. Either way the text is the same."""
+
+    summaries: Any
+    index: Any = None  # a retrieval.Index: the host's search, given to every persona-time prompt of a context
+
+    def _scoped(self, persona_id: str, scope: str, *, end: datetime | None = None) -> Persona:
+        """A persona whose view in ``scope`` — and, for ``self+<id>``, in ``self`` and ``with:<id>`` too — and whose
+        scope keys there are the whole persona's; for ``core``, one with the core alone. With ``end``, records that
+        begin at or after it may be left out (nothing as of ``end`` shows them)."""
+        raise NotImplementedError
+
+    def _linked(self, persona_id: str, other: str) -> bool:
+        """Whether a relation of ``persona_id`` links to ``other``."""
+        raise NotImplementedError
+
+    # -- reading as of a date -------------------------------------------------------------------------------------
+    def pyramid(self, persona_id: str, as_of: When, *, scope: str = "all", lang: str = "en") -> list[dict[str, Any]]:
+        """The pyramid of a persona as of a date, with the summary in force for each period (``None`` where nothing
+        is in it), and today's records."""
+        p = self._scoped(persona_id, scope)
+        view = p.view(scope)
+        moment = p.moment(as_of)
+        pyr = pyramid(view, moment)
+        out = []
+        timeline = Timeline(p, p.scope_key(scope))
+        for period in [pyr.life, *pyr.parts]:
+            s = (in_force(p, self.summaries, period, moment, scope=scope, lang=lang, timeline=timeline)
+                 if period.start < moment else None)
+            out.append({**period.to_dict(), "summary": s.to_dict() if s else None})
+        out.append({**pyr.today.to_dict(), "events": [e.id for e in view.known(moment) if e.begins >= pyr.today.start]})
+        return out
+
+    def relationship(self, a: str, b: str, as_of: When) -> dict[str, Any]:
+        """Both sides of the relation between ``a`` and ``b`` as of a date — role, closeness, since when, the
+        changes so far — and how many times they were together before it, and the last."""
+        pa = self._scoped(a, f"with:{b}" if self._linked(a, b) else "core")
+        pb = self._scoped(b, f"with:{a}" if self._linked(b, a) else "core")
+        return self._relationship(pa, pb, as_of)
+
+    @staticmethod
+    def _relationship(pa: Persona, pb: Persona, as_of: When) -> dict[str, Any]:
+        a, b = pa.id, pb.id
+        moment = max(pa.moment(as_of), pb.moment(as_of))
+
+        def side(p: Persona, other: str) -> dict[str, Any] | None:
+            r = next((r for r in p.relations if r.persona == other), None)
+            if r is None or not r.begun(moment, p.birth):
+                return None
+            return {"persona": p.id, "relation": r.id, "role": r.role_at(moment), "closeness": r.closeness_at(moment),
+                    "since": r.start or p.born, "until": r.end if r.ended_before(moment) else None,
+                    "changes": r.changes_before(moment), "text": r.text}
+
+        together = pa.view(f"with:{b}").known(moment) if b in pa.linked().values() else []
+        last = together[-1] if together else None
+        return {"as_of": stamp(moment), "a": side(pa, b), "b": side(pb, a), "together": len(together),
+                "last": {"event": last.id, "when": last.when, "text": last.text} if last else None}
+
+    def context(self, speaker: str, listener: str, as_of: When, *, query: str = "", lang: str = "en",
+                max_chars: int = 9000, **options: Any) -> dict[str, Any]:
+        """What ``speaker`` (an assistant) needs to talk with ``listener`` (a user) as of a date: its own
+        persona-time prompt to speak from (``embody``, scope ``self``), the user's as it knows them (``observe``,
+        scope ``self+<speaker>``) and their relationship (both sides, and the pyramid of ``with:<listener>``).
+        Nothing shared with anyone else is in it. ``options`` go to ``persona_time_prompt``. Of ``max_chars``, the
+        speaker's prompt gets 40%, the listener's 35% and the relationship 25%; ``over_budget`` says when the parts
+        that are never dropped (each prompt's core, the two sides of the relation) do not fit."""
+        if not self._linked(speaker, listener):
+            raise ValueError(f"{speaker!r} has no relation linked to {listener!r}: they have not met")
+        scope_l = f"self+{speaker}" if self._linked(listener, speaker) else "self"
+        until = parse_time(as_of)  # records from then on are not known as of then: a store need not read them
+        ps, pl = self._scoped(speaker, f"self+{listener}", end=until), self._scoped(listener, scope_l, end=until)
+        moment = max(ps.moment(as_of), pl.moment(as_of))
+        day = str(as_of)
+        t = _T[lang]
+        if self.index is not None and "selfhood" not in options:
+            options.setdefault("retriever", self.index)
+        mine = persona_time_prompt(ps, as_of, query=query, mode="embody", lang=lang, summaries=self.summaries,
+                                   scope="self", max_chars=int(max_chars * _SHARES["speaker"]), **options)
+        theirs = persona_time_prompt(pl, as_of, query=query, mode="observe", lang=lang, summaries=self.summaries,
+                                     scope=scope_l, max_chars=int(max_chars * _SHARES["listener"]), **options)
+        rel = self._relationship(ps, pl, as_of)
+        rel_lines, rel_used = self._relationship_lines(ps, listener, rel, moment, day, lang,
+                                                       int(max_chars * _SHARES["relationship"]))
+        text = "\n".join([t["title"].format(speaker=ps.name or ps.id, listener=pl.name or pl.id, as_of=day), "",
+                          _demote(mine["text"]), "", _demote(theirs["text"]), "", *rel_lines])
+        return {"format": CONTEXT_FORMAT, "speaker": speaker, "listener": listener, "as_of": day, "lang": lang,
+                "query": query, "text": text, "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                "chars": len(text), "over_budget": len(text) > max_chars, "speaker_prompt": mine,
+                "listener_prompt": theirs, "relationship": rel,
+                "used": {speaker: mine["used"], listener: theirs["used"], "relationship": rel_used}}
+
+    def _relationship_lines(self, ps: Persona, listener: str, rel: dict[str, Any], moment: Any, day: str, lang: str,
+                            budget: int) -> tuple[list[str], dict[str, list[str]]]:
+        t = _T[lang]
+        lines = [t["relationship"].format(as_of=day)]
+        for key, a, b in (("a", ps.id, listener), ("b", listener, ps.id)):
+            side = rel[key]
+            if side is None:
+                lines.append(t["none"].format(a=a, b=b))
+                continue
+            lines.append(t["side"].format(a=a, b=b, role=side["role"], since=side["since"],
+                                          closeness=f"{side['closeness']:.2f}"))
+            for c in side["changes"]:
+                what = ", ".join(t[k].format(value=c[k]) for k in ("closeness", "role") if k in c)
+                lines.append(t["changed"].format(at=c["at"], what=what + (f" — {c['note']}" if c.get("note") else "")))
+        lines.append(t["count"].format(n=rel["together"], as_of=day))
+        scope = f"with:{listener}"
+        view = ps.view(scope)
+        pyr = pyramid(view, moment)
+        history: list[tuple[str, str]] = []  # (line, the summary's ref); the life first, then oldest to newest
+        timeline = Timeline(ps, ps.scope_key(scope))
+        for period in [pyr.life, *pyr.parts]:
+            if not period.start < moment:
+                continue
+            s = in_force(ps, self.summaries, period, moment, scope=scope, lang=lang, timeline=timeline)
+            if s is not None:
+                label = t["life"] if period.level == "life" else _period_label(_PROMPT_T[lang], period, ps, lang)
+                history.append((f"- {label}: {s.text}{_reflected(_PROMPT_T[lang], s)}", f"{s.key}@{s.written}"))
+        today = [e for e in view.known(moment) if e.begins >= pyr.today.start]
+
+        def build() -> list[str]:
+            told = ["", t["history"], *[line for line, _ in history]] if history else []
+            now = (["", t["today"].format(day=moment.date().isoformat())]
+                   + [f"- {e.when} · {e.kind}: {e.text}" for e in today]) if today else []
+            return lines + told + now
+
+        # Over the budget, the oldest periods go first and the whole life last; then today's earliest exchanges.
+        # The latest exchange and the two sides of the relation always stay.
+        while history and len("\n".join(build())) > budget:
+            history.pop(1 if len(history) > 1 else 0)
+        while len(today) > 1 and len("\n".join(build())) > budget:
+            today.pop(0)
+        return build(), {"events": [e.id for e in today], "summaries": [ref for _, ref in history]}
+
+
+class Memory(Reading):
     """Personas and the summaries of their lives, kept together so that links between them hold."""
 
     def __init__(self, personas: Iterable[Persona] = (), summaries: Iterable[Summary] = ()) -> None:
@@ -80,6 +218,12 @@ class Memory:
         except KeyError:
             raise KeyError(f"no persona {persona_id!r} in this memory") from None
 
+    def _scoped(self, persona_id: str, scope: str, *, end: datetime | None = None) -> Persona:
+        return self.persona(persona_id)  # the whole persona: each of its views is its own
+
+    def _linked(self, persona_id: str, other: str) -> bool:
+        return other in self.persona(persona_id).linked().values()
+
     def add(self, persona: Persona) -> Persona:
         """Add a persona; a relation in it may link only to personas already here (or added later with ``meet``)."""
         if persona.id in self.personas:
@@ -99,8 +243,13 @@ class Memory:
         start = stamp(max(self.persona(a).moment(at), self.persona(b).moment(at)))
         ra = Relation(id=b, role=role_a, text=text_a, start=start, closeness=closeness_a, persona=b)
         rb = Relation(id=a, role=role_b, text=text_b, start=start, closeness=closeness_b, persona=a)
-        self._replace(a, relations=self.persona(a).relations + [ra])
-        self._replace(b, relations=self.persona(b).relations + [rb])
+        before = self.persona(a)
+        self._replace(a, relations=before.relations + [ra])
+        try:
+            self._replace(b, relations=self.persona(b).relations + [rb])
+        except ValueError:
+            self.personas[a] = before  # both sides, or neither
+            raise
         return ra, rb
 
     def change(self, persona_id: str, relation_id: str, *, at: When, closeness: float | None = None,
@@ -161,115 +310,6 @@ class Memory:
             raise
         return ea, eb
 
-    # -- reading as of a date -------------------------------------------------------------------------------------
-    def pyramid(self, persona_id: str, as_of: When, *, scope: str = "all", lang: str = "en") -> list[dict[str, Any]]:
-        """The pyramid of a persona as of a date, with the summary in force for each period (``None`` where nothing
-        is in it), and today's records."""
-        p = self.persona(persona_id)
-        view = p.view(scope)
-        moment = p.moment(as_of)
-        pyr = pyramid(view, moment)
-        out = []
-        timeline = Timeline(p, p.scope_key(scope))
-        for period in [pyr.life, *pyr.parts]:
-            s = (in_force(p, self.summaries, period, moment, scope=scope, lang=lang, timeline=timeline)
-                 if period.start < moment else None)
-            out.append({**period.to_dict(), "summary": s.to_dict() if s else None})
-        out.append({**pyr.today.to_dict(), "events": [e.id for e in view.known(moment) if e.begins >= pyr.today.start]})
-        return out
-
-    def relationship(self, a: str, b: str, as_of: When) -> dict[str, Any]:
-        """Both sides of the relation between ``a`` and ``b`` as of a date — role, closeness, since when, the
-        changes so far — and how many times they were together before it, and the last."""
-        pa, pb = self.persona(a), self.persona(b)
-        moment = max(pa.moment(as_of), pb.moment(as_of))
-
-        def side(p: Persona, other: str) -> dict[str, Any] | None:
-            r = next((r for r in p.relations if r.persona == other), None)
-            if r is None or not r.begun(moment, p.birth):
-                return None
-            return {"persona": p.id, "relation": r.id, "role": r.role_at(moment), "closeness": r.closeness_at(moment),
-                    "since": r.start or p.born, "until": r.end if r.ended_before(moment) else None,
-                    "changes": r.changes_before(moment), "text": r.text}
-
-        together = pa.view(f"with:{b}").known(moment) if b in pa.linked().values() else []
-        last = together[-1] if together else None
-        return {"as_of": stamp(moment), "a": side(pa, b), "b": side(pb, a), "together": len(together),
-                "last": {"event": last.id, "when": last.when, "text": last.text} if last else None}
-
-    def context(self, speaker: str, listener: str, as_of: When, *, query: str = "", lang: str = "en",
-                max_chars: int = 9000, **options: Any) -> dict[str, Any]:
-        """What ``speaker`` (an assistant) needs to talk with ``listener`` (a user) as of a date: its own
-        persona-time prompt to speak from (``embody``, scope ``self``), the user's as it knows them (``observe``,
-        scope ``self+<speaker>``) and their relationship (both sides, and the pyramid of ``with:<listener>``).
-        Nothing shared with anyone else is in it. ``options`` go to ``persona_time_prompt``. Of ``max_chars``, the
-        speaker's prompt gets 40%, the listener's 35% and the relationship 25%; ``over_budget`` says when the parts
-        that are never dropped (each prompt's core, the two sides of the relation) do not fit."""
-        ps, pl = self.persona(speaker), self.persona(listener)
-        if listener not in ps.linked().values():
-            raise ValueError(f"{speaker!r} has no relation linked to {listener!r}: they have not met")
-        moment = max(ps.moment(as_of), pl.moment(as_of))
-        day = str(as_of)
-        t = _T[lang]
-        mine = persona_time_prompt(ps, as_of, query=query, mode="embody", lang=lang, summaries=self.summaries,
-                                   scope="self", max_chars=int(max_chars * _SHARES["speaker"]), **options)
-        scope_l = f"self+{speaker}" if speaker in pl.linked().values() else "self"
-        theirs = persona_time_prompt(pl, as_of, query=query, mode="observe", lang=lang, summaries=self.summaries,
-                                     scope=scope_l, max_chars=int(max_chars * _SHARES["listener"]), **options)
-        rel = self.relationship(speaker, listener, as_of)
-        rel_lines, rel_used = self._relationship_lines(ps, listener, rel, moment, day, lang,
-                                                       int(max_chars * _SHARES["relationship"]))
-        text = "\n".join([t["title"].format(speaker=ps.name or ps.id, listener=pl.name or pl.id, as_of=day), "",
-                          _demote(mine["text"]), "", _demote(theirs["text"]), "", *rel_lines])
-        return {"format": CONTEXT_FORMAT, "speaker": speaker, "listener": listener, "as_of": day, "lang": lang,
-                "query": query, "text": text, "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
-                "chars": len(text), "over_budget": len(text) > max_chars, "speaker_prompt": mine,
-                "listener_prompt": theirs, "relationship": rel,
-                "used": {speaker: mine["used"], listener: theirs["used"], "relationship": rel_used}}
-
-    def _relationship_lines(self, ps: Persona, listener: str, rel: dict[str, Any], moment: Any, day: str, lang: str,
-                            budget: int) -> tuple[list[str], dict[str, list[str]]]:
-        t = _T[lang]
-        lines = [t["relationship"].format(as_of=day)]
-        for key, a, b in (("a", ps.id, listener), ("b", listener, ps.id)):
-            side = rel[key]
-            if side is None:
-                lines.append(t["none"].format(a=a, b=b))
-                continue
-            lines.append(t["side"].format(a=a, b=b, role=side["role"], since=side["since"],
-                                          closeness=f"{side['closeness']:.2f}"))
-            for c in side["changes"]:
-                what = ", ".join(t[k].format(value=c[k]) for k in ("closeness", "role") if k in c)
-                lines.append(t["changed"].format(at=c["at"], what=what + (f" — {c['note']}" if c.get("note") else "")))
-        lines.append(t["count"].format(n=rel["together"], as_of=day))
-        scope = f"with:{listener}"
-        view = ps.view(scope)
-        pyr = pyramid(view, moment)
-        history: list[tuple[str, str]] = []  # (line, the summary's ref); the life first, then oldest to newest
-        timeline = Timeline(ps, ps.scope_key(scope))
-        for period in [pyr.life, *pyr.parts]:
-            if not period.start < moment:
-                continue
-            s = in_force(ps, self.summaries, period, moment, scope=scope, lang=lang, timeline=timeline)
-            if s is not None:
-                label = t["life"] if period.level == "life" else _period_label(_PROMPT_T[lang], period, ps, lang)
-                history.append((f"- {label}: {s.text}{_reflected(_PROMPT_T[lang], s)}", f"{s.key}@{s.written}"))
-        today = [e for e in view.known(moment) if e.begins >= pyr.today.start]
-
-        def build() -> list[str]:
-            told = ["", t["history"], *[line for line, _ in history]] if history else []
-            now = (["", t["today"].format(day=moment.date().isoformat())]
-                   + [f"- {e.when} · {e.kind}: {e.text}" for e in today]) if today else []
-            return lines + told + now
-
-        # Over the budget, the oldest periods go first and the whole life last; then today's earliest exchanges.
-        # The latest exchange and the two sides of the relation always stay.
-        while history and len("\n".join(build())) > budget:
-            history.pop(1 if len(history) > 1 else 0)
-        while len(today) > 1 and len("\n".join(build())) > budget:
-            today.pop(0)
-        return build(), {"events": [e.id for e in today], "summaries": [ref for _, ref in history]}
-
     # -- consolidation and reflection -----------------------------------------------------------------------------
     def scopes(self, persona_id: str) -> list[str]:
         """The scopes a persona's summaries are kept in: ``all`` for a persona linked to nobody; otherwise ``self``
@@ -284,7 +324,10 @@ class Memory:
         """Write the summaries of every period that has closed by ``until``, for each persona in each of its scopes
         (``scopes``). Periods already summarized are left as they are."""
         out: list[Summary] = []
-        for pid in personas or list(self.personas):
+        chosen = list(personas or self.personas)
+        for pid in chosen:
+            self.persona(pid).moment(until)  # every persona is born by then, or nothing is written
+        for pid in chosen:
             for scope in self.scopes(pid):
                 out += consolidate(self.persona(pid), self.summaries, until, summarizer=summarizer, scope=scope,
                                    lang=lang)

@@ -3,4 +3,5 @@ Copyright 2026 The Neurograd Authors
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 The frameworks have no third-party runtime dependencies. Neuronium's optional "pdf" extra
-installs pypdf, which is distributed under its own license.
+installs pypdf, which is distributed under its own license; its optional "pgvector" extra
+installs psycopg, distributed under the GNU Lesser General Public License v3.

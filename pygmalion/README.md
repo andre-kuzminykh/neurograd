@@ -390,6 +390,95 @@ ctx = mem.context("assistant", "user_17", "2026-12-16T12:00")
   `{"format", "personas": [...as in pygmalion.personas/1...], "summaries": [...]}`. It is not a family contract
   and may change before 1.0.
 
+## At scale: one file, read a scope at a time
+
+`Memory` holds every persona in RAM and copies a timeline on every write: fine for thousands of records, not for an
+assistant with a million users. `Store` keeps the same personas, relations, records and summaries in one SQLite file
+(the standard library's), with the same methods and the same texts — the pyramid, the relationship and the context
+are assembled by the same code from the same records:
+
+```python
+from pygmalion import Store
+
+with Store("memory.db") as mem:          # or Store.from_memory(memory, "memory.db")
+    mem.add(...); mem.meet(...); mem.interact(...)          # as with Memory
+    mem.consolidate("2026-12-16")         # only the periods that have closed since the last time
+    ctx = mem.context("assistant", "user_17", "2026-12-16T12:00", query="digest")
+    mem.forget("user_42")                 # every row about them, and their passages in the host's search
+```
+
+* **A context reads one scope.** Each record keeps who it was shared with, so a scope is a condition on an index:
+  a context for one user reads the assistant's own records and its records with that user, the user's own and
+  theirs with the assistant — never a row of anyone else's, however many users there are.
+* **Consolidation as it falls due.** Each record queues its day in each scope it is summarized in;
+  `consolidate(until)` writes the periods that have closed by then and have no summary, reading each scope only
+  across those periods. A late record, a forgotten one, a first or second user met: the queue follows each.
+* **Forgetting by index.** `forget` and `forget_events` remove what `Memory`'s remove, found through the record's
+  links and the time a summary covers. `vacuum()` rewrites the file without the freed pages.
+* **Checked against `Memory`.** A differential test runs the same random operations — additions, meetings,
+  interactions (late ones, repeated ids), records, changes, consolidations, reflections, forgetting — on both and
+  compares every answer, error and state. It found three differences while `Store` was written, each fixed; since
+  then 0 in 770 runs of 100 operations and 40 of 500, the last 150 on the code as it is. A short run is in the
+  suite. `to_memory()`, `to_dict()` (`pygmalion.memory/1`) and `load()` move between the two.
+
+Measured on 4 CPUs (`Store` on a local disk, the reference summarizer; one assistant, every user met once):
+
+| | 2,000 users × 20 interactions | 50,000 users × 20 (1,000,000 interactions) |
+|---|---|---|
+| record an interaction (both sides) | p50 0.31 ms, p99 10 ms; 1,945/s | p50 0.43 ms, p99 15 ms; 1,176/s |
+| a context for one user, before consolidation | p50 7 ms | p50 23 ms |
+| consolidate 200 users | 21,360 summaries in 3.6 s | 20,862 summaries in 3.5 s |
+| the file | 49 MB after the interactions | 1.3 GB after the interactions |
+
+One long relationship costs more: a context reads every record of its scope. After thirty simulated years of
+near-daily talk (13,000 records on the two sides) it takes 0.18 s (`benchmarks/continuity.py`).
+
+## Searched by the host
+
+Pygmalion's own search is lexical. At scale the host searches: with a `retriever` — any object with the family's
+Retriever methods (`index`, `search`, `forget`; see [contracts](../contracts/README.md)), Neuronium's among them —
+`Store` indexes every record as a `neurograd.retrieval/1` passage under the namespace `pygmalion` when it is
+written, removes it when it is forgotten, and a context with a question asks the host for the records of its
+scope before the date:
+
+```python
+from neuronium.data.passages import SqlitePassages      # the host's; Pygmalion imports nothing of it
+
+mem = Store("memory.db", retriever=SqlitePassages("passages.db", embedder))
+ctx = mem.context("assistant", "user_17", "2026-12-16T12:00", query="newsletter")   # finds the "digest"
+```
+
+* **The host filters, Pygmalion checks.** A search names the persona, the groups its scope keeps and the moment,
+  and the host applies them before it ranks, so the top hits are the scope's own. Pygmalion still takes from the
+  answer only the records it may show as of the date, and counts what it dropped (`Selfhood.foreign`): what one
+  user shared never reaches another, even through a host that ignores a filter.
+* **Ranks, not scores.** A host's scores mean nothing across searches, so a hit's rank becomes a relevance
+  (1 for the first), taken with the words' own; recency and salience weigh it as before.
+* **In Neuronium** a plug-in whose constructor names `retriever` is given the engine's (`engine.passages`):
+  `PersonaSimulator` indexes its personas' records there when it is loaded. The passages live apart from the data
+  graph, in SQLite by default or in PostgreSQL with pgvector (Neuronium's `passages` config).
+* `persona_time_prompt(..., retriever=Index(host))` does the same for one prompt; `reindex()` refills a host that
+  lost its index.
+
+### Measured on LoCoMo, offline
+
+[LoCoMo](https://arxiv.org/abs/2402.17753) (ten conversations, 5,882 turns, months of sessions) as two personas who
+met, each turn an interaction; whether the turns that answer a question reach the model, over the 1,535 questions of
+categories 1–4 (`benchmarks/locomo.py`, results in `benchmarks/RESULTS.md`). No model answers, so these are **not**
+comparable with the accuracy or judge scores memory systems report:
+
+| evidence turns found | recall@10 | in a prompt of 8,000 characters | of 16,000 |
+|---|---|---|---|
+| the most recent turns | 0.010 | — | — |
+| the pyramid of summaries alone | — | 0.003 | 0.003 |
+| Pygmalion's search (words × recency × salience) | 0.446 | 0.448 | 0.527 |
+| the host's search (Neuronium, BM25) | 0.600 | — | — |
+| Pygmalion's search with the host's | 0.562 | 0.600 | 0.675 |
+
+What it shows: the summaries alone do not carry details a question needs; a question must be searched for, and
+the host's ranking finds a third more of the evidence than Pygmalion's own. Pygmalion's recency weighting costs
+recall here (0.562 against the host's 0.600 at 10), because the questions are about the whole history.
+
 ## The personas file
 
 `load_personas` reads Pygmalion's own format, `pygmalion.personas/1`, and the first release's `/0`;
@@ -499,8 +588,11 @@ Name the plug-in in the workspace's `.neuronium/config.json`:
 ```
 
 * Neuronium loads it as a Simulator (it has `predict` and `simulate`). A relative `personas` path is read from the
-  process's current directory, not from the workspace: run Neuronium from the folder that holds the file, or give
-  an absolute path.
+  project folder, which Neuronium passes as `root`.
+* **Its search.** The simulator's constructor takes `retriever`, so Neuronium gives it the engine's passages store:
+  the personas' records are indexed there (under `pygmalion`, apart from the data graph) when the plug-in is
+  loaded, those no longer in the file are removed, and a persona-time prompt with a question searches them through
+  the host (see [Searched by the host](#searched-by-the-host)).
 * Predictions are reached through Neuronium's Python API, `engine.plugins.predict("pygmalion", persona, as_of,
   candidates)`; its CLI and HTTP API have no `predict` or `simulate` command yet. `simulate` is called on the
   plug-in itself (`engine.plugins.loaded["pygmalion"].simulate(...)`), and its trace is not journaled. So is
@@ -585,13 +677,19 @@ consolidation and reconsolidation, reflection, relationships over time, memory f
 * **Influence between personas**: an interaction is recorded on both sides under one id, each in its own words;
   one persona's events do not change another's Big Five or preferences, and what the two sides say happened is
   not reconciled.
-* **Measured summaries and reflection**: the pyramid's units, the reference summarizer and the weighing of
-  hindsight are chosen. Whether a model answers better about a person or a relationship from them than from the
-  raw records (LoCoMo, LongMemEval) is untested.
+* **Measured answers**: on LoCoMo only whether the evidence reaches the prompt is measured, offline (above);
+  whether a model answers better from the pyramid than from the raw records, and LongMemEval, need a model run on
+  the owner's machine. The reference summarizer's summaries carry almost none of the details questions ask about
+  (0.3% of the evidence): a question has to be searched for.
+* **Current facts**: a stated preference is always current (the latest per topic, never an earlier one), but a
+  change of state written as an ordinary record (moved to another city, a new job) is shown only when asked
+  about once it is more than a year old: in the thirty-year bench (`benchmarks/continuity.py`) a direct question
+  finds the present city and work at every probe, the context without one at year 10 only. Half of the life's
+  highlights are in a context without a question after thirty years (4 of 8); all 8 are found when asked.
 * **Automatic consolidation**: nothing runs on a clock; the host calls `consolidate` and `reflect` when it wants.
-* **Storage at scale**: a memory is held in RAM and saved as one JSON file. Recording an interaction checks both
-  personas again, about a millisecond with a few thousand records each and growing with them; consolidating ten
-  years of three records a day takes under a second. It suits thousands of records per persona, not millions.
+* **Reading less at scale**: `Store` reads one scope, but all of it: a context for a relationship of thirty years
+  of near-daily talk takes 0.18 s, and grows with the relationship. Reading only what a prompt shows (the
+  summaries in force, today, the salient records and the search's hits) is not done.
 * **A measured persona-time prompt**: its order, budget and wording are chosen; how well a model reasons about or
   speaks as a persona from it is untested.
 * **Learned calibration**: the weights are chosen, not fitted to anyone's choices, and nothing is measured
@@ -600,7 +698,9 @@ consolidation and reconsolidation, reflection, relationships over time, memory f
   template. There is no System Usability Scale, and no language model playing the persona through a real
   interface.
 * **Implicit preference updates**: preferences change only when stated; nothing is inferred from events.
-* **Meaning**: matching is lexical (shared word stems), so negation and paraphrase are missed.
+* **Meaning**: Pygmalion's own matching is lexical (shared word stems), so negation and paraphrase are missed;
+  through the host's search with an embedding model, records are found by meaning too. Neither is measured with
+  a model yet: the LoCoMo figures above are BM25.
 
 ## License
 

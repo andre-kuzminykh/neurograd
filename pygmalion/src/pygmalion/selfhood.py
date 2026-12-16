@@ -16,7 +16,14 @@ of the lexical score and the cosine of the two vectors, a cosine counting only f
 embedder's own ``min_similarity`` when it has one, else 0). Unrelated cosines differ between models, so no single
 floor fits all; with a floor of 0 any memory may come back, bounded by ``k``. Vectors are computed once per text.
 
-Pygmalion imports no other framework, so this is its own search, not Neuronium's GraphRAG.
+**Through the host.** With a ``retriever`` (``retrieval.Index``: the host's search, Neuronium's or another, bound to
+a namespace) the host searches the persona's passages — only its own, in the scope's ``groups``, begun before the
+date — and its hits count too. A host's scores order one search and mean nothing beyond it, so a hit's relevance
+follows its rank: 1 for the first of *n* hits, falling by 1/*n* a place; the larger of that and the lexical score
+is kept. Ranking stays Pygmalion's (relevance × recency × salience), and only records of this Self
+as of the date can come back: a hit that is not one of them is dropped and counted in ``foreign``.
+
+Pygmalion imports no other framework: the host's search reaches it only through the family's Retriever protocol.
 """
 from __future__ import annotations
 
@@ -37,9 +44,13 @@ class Selfhood:
     """A persona's Self: its memories, searched as of a date, cut by epochs. ``embedder`` is optional."""
 
     def __init__(self, persona: Persona, embedder: Embedder | None = None, *,
-                 min_similarity: float | None = None) -> None:
+                 min_similarity: float | None = None, retriever: Any = None,
+                 groups: list[str] | None = None) -> None:
         self.persona = persona
         self.embedder = embedder
+        self.retriever = retriever  # a retrieval.Index, or None
+        self.groups = None if groups is None else list(groups)
+        self.foreign: list[str] = []  # the host's hits in the last search that were not this Self's to show
         floor = min_similarity if min_similarity is not None else getattr(embedder, "min_similarity", 0.0)
         if not 0.0 <= float(floor or 0.0) <= 1.0:
             raise ValueError("min_similarity must be within [0, 1]")
@@ -76,8 +87,21 @@ class Selfhood:
         """The memories that bear on ``query`` as of a date (``Persona.recall`` with this Self's relevance)."""
         if self.embedder is not None and query.strip():
             self._warm([query] + [memory_text(e) for e in self.persona.known(as_of)])
+        relevance = self.relevance
+        self.foreign = []
+        if self.retriever is not None and query.strip() and k:
+            moment = self.persona.moment(as_of)
+            found = self.retriever.search(query, owner=self.persona.id, k=max(4 * k, 20), groups=self.groups,
+                                          before=moment)
+            known = {e.id for e in self.persona.known(moment)}
+            self.foreign = [h["id"] for h in found if h["id"] not in known]
+            mine = [h["id"] for h in found if h["id"] in known]
+            hits = {eid: 1.0 - i / len(mine) for i, eid in reversed(list(enumerate(mine)))}  # a repeat keeps its best
+
+            def relevance(q: str, e: Event) -> float:
+                return max(self.relevance(q, e), hits.get(e.id, 0.0))
         return self.persona.recall(as_of, query, k, epochs=epochs, motivation_boost=motivation_boost,
-                                   relevance=self.relevance)
+                                   relevance=relevance)
 
     def by_epoch(self, as_of: When, k: int = 2) -> list[dict[str, Any]]:
         """The life so far, epoch by epoch: every epoch from I to the current one, with the ages it spans for this

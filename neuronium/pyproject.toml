@@ -25,6 +25,7 @@ dependencies = []
 
 [project.optional-dependencies]
 pdf = ["pypdf>=4"]
+pgvector = ["psycopg[binary]>=3.1"]
 dev = ["pytest>=7"]
 
 [project.scripts]

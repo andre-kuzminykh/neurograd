@@ -39,6 +39,9 @@ version = { attr = "pygmalion._version.__version__" }
 where = ["src"]
 include = ["pygmalion*"]
 
+[tool.setuptools.package-data]
+"pygmalion.contracts" = ["*.schema.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

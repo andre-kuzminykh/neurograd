@@ -116,6 +116,7 @@ class Summaries:
 
     def __init__(self, items: Iterable[Summary] = ()) -> None:
         self._items: dict[tuple[str, str, str], list[Summary]] = {}
+        self._life: dict[tuple[str, str], list[Summary]] = {}  # the reflections on the whole life, by when written
         for s in items:
             self.add(s)
 
@@ -126,6 +127,10 @@ class Summaries:
                              f"{summary.scope!r} was already written at {summary.written}")
         versions.append(summary)
         versions.sort(key=lambda v: v.at)
+        if summary.level == "life":
+            lives = self._life.setdefault((summary.persona, summary.scope), [])
+            lives.append(summary)
+            lives.sort(key=lambda v: v.at)
         return summary
 
     def latest(self, persona: str, scope: str, key: str, as_of: datetime) -> Summary | None:
@@ -135,9 +140,8 @@ class Summaries:
 
     def latest_life(self, persona: str, scope: str, as_of: datetime) -> Summary | None:
         """The latest reflection on the whole life written at or before ``as_of``."""
-        found = [v for (p, sc, _), vs in self._items.items() if p == persona and sc == scope
-                 for v in vs if v.level == "life" and v.at <= as_of]
-        return max(found, key=lambda v: v.at) if found else None
+        found = [v for v in self._life.get((persona, scope), ()) if v.at <= as_of]
+        return found[-1] if found else None
 
     def versions(self, persona: str, scope: str, key: str) -> list[Summary]:
         return list(self._items.get((persona, scope, key), []))
@@ -159,6 +163,12 @@ class Summaries:
                 self._items[key] = kept
             else:
                 del self._items[key]
+        for key in list(self._life):
+            kept = [v for v in self._life[key] if not drop(v)]
+            if kept:
+                self._life[key] = kept
+            else:
+                del self._life[key]
         return gone
 
 

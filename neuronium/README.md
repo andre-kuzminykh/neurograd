@@ -83,7 +83,7 @@ pip install .            # or: pip install -e '.[dev]' to run the tests
 neuronium --version      # also available as `nrn`
 ```
 
-Optional: `pip install '.[pdf]'` adds PDF ingestion.
+Optional: `pip install '.[pdf]'` adds PDF ingestion; `pip install '.[pgvector]'` keeps plug-ins' passages in PostgreSQL.
 
 ## Five minutes, offline
 
@@ -301,6 +301,12 @@ neuronium plugins predict personas RUN_ID --persona persona_buyer --as-of 2026-0
 An Adapter's artifact goes live only through the gate and changes only the worker's requests, never the
 critic's or the learner's. A Simulator's predictions are journaled as `simulated`; nothing compiled from them is
 admitted unless `learn.train_on_simulated` is on.
+
+A plug-in that keeps data of its own (Pygmalion: personas' records) gets Neuronium's search for it when its
+constructor names `retriever`: passages under its namespace, apart from the data graph, filtered by owner, group and
+date before they are ranked. They are kept in SQLite in the workspace, or in PostgreSQL with pgvector
+(`pip install 'neuronium[pgvector]'`, `"passages": {"backend": "pgvector"}`, the connection string in
+`NEURONIUM_PG_DSN`).
 
 ## Serve it: HTTP API and MCP
 
