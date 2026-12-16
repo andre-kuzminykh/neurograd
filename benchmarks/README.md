@@ -77,6 +77,7 @@ pip install fastembed
 python -m benchmarks.embed_server --model BAAI/bge-small-en-v1.5 --port 8089 &
 echo '{"embeddings": {"provider": "openai", "name": "bge-small", "base_url": "http://127.0.0.1:8089/v1"}}' > /tmp/bge.json
 python -m benchmarks.retrieval --config /tmp/bge.json --label bge-small
+python -m benchmarks.locomo --config /tmp/bge.json --label bge-small   # about 30 minutes on 4 CPUs
 ```
 
 ### Pygmalion with a local model: LoCoMo answers

@@ -138,7 +138,7 @@ class Passages:
         scores: dict[int, float] = defaultdict(float)
         for term in terms:
             needle = f" {term} "
-            hits = [(i, r[1].count(needle)) for i, r in enumerate(rows) if needle in r[1]]
+            hits = [(i, _count(r[1], needle)) for i, r in enumerate(rows) if needle in r[1]]
             if not hits:
                 continue
             idf = math.log(1 + (count - len(hits) + 0.5) / (len(hits) + 0.5))
@@ -336,6 +336,16 @@ def _namespace(namespace: str) -> str:
 def _terms(text: str) -> tuple[str, int]:
     words = stems(text)
     return " " + " ".join(words) + " ", len(words)
+
+
+def _count(terms: str, needle: str) -> int:
+    """How often `` term `` occurs in a passage's padded terms. ``str.count`` misses a repeat right after it: the two
+    share the space between them, so " rain rain " held one " rain " for it."""
+    n, at = 0, terms.find(needle)
+    while at >= 0:
+        n += 1
+        at = terms.find(needle, at + len(needle) - 1)
+    return n
 
 
 def _pgvector(v: list[float] | None) -> str | None:

@@ -70,6 +70,16 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
   carry almost none of the details questions need; a context reads every record of its scope; LongMemEval is not
   wired. The owner's image of "a Turing test that lasts thirty years" is figurative: one continuous personality,
   not passing for a person.
+* **Pygmalion searches as Neuronium does (2026-12-16, owner: "take the RAG search from Neuronium, make it exact,
+  BM25 and all; check everything else")**: `_text.stems` and `_text.BM25` are a copy of Neuronium's tokenizer,
+  stemmer and BM25 (the integration tests keep them equal and check both rank a persona alike); an embedder's
+  ranking is fused by RRF, an offline embedder only adds; a host's ranking is taken whole (fused as an equal, the
+  words counted twice). Found and fixed on the way: Neuronium's passages counted a word repeated right after itself
+  once; a host hit's relevance depended on `k`; the prompt said "in 0.0 years" at an epoch's end. LoCoMo with
+  bge-small through the host: `results/locomo-bge-small.json`. The owner then asked to measure personality
+  consistency and "a Turing test over time" rather than fact recall; a design was proposed in chat (offline checks,
+  a life told as conversations so the bench does not test its own format, a model judge with controls on the
+  owner's GPU, people to calibrate the judge), awaiting their answer.
 * `integration/` — tests across the frameworks. `contracts/`, `reports/`.
 * `benchmarks/` — every benchmark driver and its tests. `README.md` says how each runs; `RESULTS.md` is the
   write-up (section 7 is τ²-bench). τ²: `tau2_agent.py` (the driver: Neuronium arm and τ²'s standard arm),

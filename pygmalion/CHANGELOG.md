@@ -29,7 +29,8 @@ of periods that are summarized when they close and looked back on later.
 * **Real people**: `synthetic: false` requires the person's `consent` (`by`, `at`, `scope`).
 * **The persona-time prompt** (`pygmalion.prompt.persona_time_prompt`, `PersonaSimulator.persona_prompt`): core,
   Human, Self and Social as of a date, in English or Russian, for `observe` or `embody`, within a character
-  budget, with its SHA-256 and every record it used.
+  budget, with its SHA-256 and every record it used. The time left until the crisis that closes the epoch is in
+  years, then months, then days ("in 0.0 years" in an epoch's last days).
 * `name` for a persona; `PersonaSimulator(..., embedder=...)`; the simulator's report gives the epoch.
 * **`PersonaSimulator(..., root=...)`**: where a relative personas path is found. Neuronium passes its project
   folder, so `"options": {"personas": "personas.json"}` works wherever the process was started.
@@ -96,13 +97,21 @@ of periods that are summarized when they close and looked back on later.
 * **Asked something, recency counts half.** `recall` and `Selfhood.search` rank by `relevance × salience ×
   (½ + ½ × recency)` when there is a question, and by `relevance × recency × salience` as before when there is
   none. With recency in full, a newer and weaker match pushed the evidence a question asked for out of the top
-  five: on LoCoMo the search with Neuronium's ranking fell to 0.413 at 5, below Neuronium's alone (0.525); it is
-  0.496 now, and 0.473 on the five conversations the weight was not chosen on (0.390 before). With relevance alone
-  first, an old job came before the present one in the thirty-year bench.
-* **`Selfhood.search` weighs a word by how rare it is** among the persona's records known as of the date (BM25's
-  inverse document frequency), so a name every record carries tells little. `Persona.recall` still counts words
-  alike: the simulator's `min_relevance` is set on that scale. On LoCoMo, Pygmalion's own search finds 0.474 of
-  the evidence in the top five (0.385 before), and the persona-time prompt of 8,000 characters 0.562 (0.448).
+  five: on LoCoMo the search with Neuronium's ranking fell to 0.413 at 5, below Neuronium's alone (0.525). With
+  relevance alone first, an old job came before the present one in the thirty-year bench.
+* **`Selfhood` searches as Neuronium does.** Okapi BM25 over the persona's records known as of the date, with a
+  copy of Neuronium's tokenizer, stemmer and constants (`_text.stems`, `_text.BM25`; the family's integration tests
+  keep the copy equal and check that the two rank a persona alike), and an embedder's ranking fused with it by
+  reciprocal rank; an embedder marked `offline` only adds what the words missed. With a host, its ranking (its own
+  fusion of words and vectors) is taken whole and the words add what it did not return: fused as an equal, they
+  counted twice. `Selfhood.relevance(as_of, query)` gives each memory's relevance, the BM25 score at its place in
+  the fused order over the best, so it no longer depends on how many memories are asked for (a host's hit counted
+  1 − i/n over its n hits, so a larger `k` reordered the top); `Selfhood.index(as_of)`. Words had counted alike,
+  then by rarity alone; the embedder's cosine was taken as is, beside the words' score. `Persona.recall` still
+  counts shared words alike: the simulator's `min_relevance` is set on that scale. On LoCoMo, offline, Pygmalion's
+  own search finds 0.528 of the evidence in the top five (0.385 as first measured; Neuronium's 0.525), 0.517 on the
+  five conversations nothing was chosen on (0.369), and the persona-time prompt of 8,000 characters shows 0.599
+  (0.448).
 * **The persona-time prompt shows the life as a pyramid** of summaries, from the whole life down to yesterday, and
   today's records as they are; `history="epochs"` gives the life epoch by epoch as before. It takes `summaries=`
   (the summaries in force as of the date) and `scope=`, and lists the summaries it used. An assistant's prompt says

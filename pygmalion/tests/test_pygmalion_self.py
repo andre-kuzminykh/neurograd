@@ -159,26 +159,83 @@ def test_how_rare_a_word_is_is_counted_only_among_what_was_known_then() -> None:
     then = Persona.from_dict({**p.to_dict(), "events": [e.to_dict() for e in p.events if e.at < "2021"]})
     question = "Anna's Kyoto plans"
     assert Selfhood(p).search("2021-12-01", question, k=5) == Selfhood(then).search("2021-12-01", question, k=5)
-    assert Selfhood(p).lexicon("2021-12-01").n == 2 and Selfhood(p).lexicon().n == 8
+    assert Selfhood(p).index("2021-12-01").n == 2 and Selfhood(p).index().n == 8
+
+
+class _Host:
+    """A host that returns the hits it was given, in order."""
+
+    def __init__(self, ids):
+        self.ids = ids
+
+    def search(self, query, *, owner, k, groups=None, before=None):
+        return [{"id": i} for i in self.ids][:k]
 
 
 def test_a_hosts_hit_counts_by_its_rank_and_old_ones_keep_half_their_weight() -> None:
     p = _life(("old", "2010-01-01", "Signed the lease on the flat by the river", 0.5),
               ("new", "2026-01-01", "Repainted the flat", 0.5),
               ("other", "2026-02-01", "Bought a kettle", 0.5))
+    found = Selfhood(p, retriever=_Host(["old", "new"])).search("2026-12-01", "where do they live", k=3)
+    assert [m["event"] for m in found] == ["old", "new"]  # the first hit, sixteen years old, stays first
+    assert [m["relevance"] for m in found] == [1.0, 0.5]  # no word in common: 1/rank
 
-    class Host:
-        def __init__(self, ids):
-            self.ids = ids
 
-        def search(self, query, *, owner, k, groups=None, before=None):
-            return [{"id": i} for i in self.ids]
+def test_a_hosts_hit_counts_the_same_however_many_hits_it_returns() -> None:
+    """Regression: a host's hit counted 1 − i/n over the n hits it returned, so asking for more memories (a larger
+    k, so more hits) changed the relevance of the first ones and the order of the top five."""
+    p = _life(*((f"e{i}", f"2026-0{1 + i % 9}-0{1 + i // 9}", f"Note number {i}", 0.5) for i in range(30)))
+    ids = [f"e{i}" for i in range(30)]
+    few = Selfhood(p, retriever=_Host(ids)).relevance("2026-12-01", "where do they live", k=1)
+    many = Selfhood(p, retriever=_Host(ids)).relevance("2026-12-01", "where do they live", k=10)
+    assert len(few) == 20 and len(many) == 30
+    assert all(many[eid] == value for eid, value in few.items())
 
-    two = Selfhood(p, retriever=Host(["old", "new"])).search("2026-12-01", "where do they live", k=3)
-    assert [m["event"] for m in two] == ["old", "new"]  # the first of two hits, sixteen years old, stays first
-    assert [m["relevance"] for m in two] == [1.0, 0.5]  # no word in common: the rank alone
-    three = Selfhood(p, retriever=Host(["old", "new", "other"])).search("2026-12-01", "where do they live", k=3)
-    assert [m["event"] for m in three] == ["new", "old", "other"]  # a close second, and recent, goes ahead
+
+def test_the_hosts_ranking_is_taken_whole_and_the_words_add_what_it_missed() -> None:
+    """Regression: fused with the host's ranking, which already counts the words, Pygmalion's BM25 counted them twice
+    and pushed down what the host found by meaning (on LoCoMo with an embedding model, 0.640 of the evidence in the
+    top ten against 0.646 for the host alone)."""
+    p = _life(("rent", "2024-01-01", "Paid the rent for the flat", 0.5),
+              ("lease", "2024-01-02", "Signed a lease on an apartment", 0.5),  # found by the host's vectors only
+              ("tidy", "2024-01-03", "Cleaned the flat", 0.5))
+    assert list(Selfhood(p).relevance("2024-06-01", "the flat")) == ["tidy", "rent"]
+    rel = Selfhood(p, retriever=_Host(["lease", "rent"])).relevance("2024-06-01", "the flat")
+    assert list(rel) == ["lease", "rent", "tidy"]  # the host's order, then the word match it did not return
+
+
+def test_a_short_memory_about_the_question_beats_a_long_one_that_mentions_it_in_passing() -> None:
+    """BM25's length normalization: the same word counts for more in a record that is about little else."""
+    p = _life(("long", "2024-01-01", "Mia listed her week: the dentist, a bank, a meeting, the garden, a film, "
+                                     "a concert, the gym, a dinner and the piano lesson", 0.5),
+              ("short", "2024-01-02", "Mia took her first piano lesson", 0.5),
+              ("none", "2024-01-03", "Mia fixed the fence", 0.5))
+    found = Selfhood(p).search("2024-06-01", "piano lesson", k=3)
+    assert [m["event"] for m in found] == ["short", "long"]
+    assert found[0]["relevance"] == 1.0 and 0 < found[1]["relevance"] < 1
+
+
+def test_a_word_repeated_counts_more_but_not_without_limit() -> None:
+    """BM25's term frequency saturates: twice the word is more evidence, not twice as much."""
+    p = _life(("once", "2024-01-01", "Mia sang a song about rain at the party", 0.5),
+              ("thrice", "2024-01-02", "Mia sang about rain, rain and more rain at the party", 0.5),
+              ("filler", "2024-01-03", "Mia cooked dinner at the party", 0.5))
+    rel = Selfhood(p).relevance("2024-06-01", "rain")
+    assert rel["thrice"] == 1.0 and 0.5 < rel["once"] < 1.0 and "filler" not in rel
+
+
+class _Hashing(Concepts):
+    """An embedder that knows words, not meanings, like Neuronium's offline hashing one."""
+
+    offline = True
+
+
+def test_an_offline_embedder_only_adds_what_the_words_missed(traveller) -> None:
+    me, words = Selfhood(traveller, _Hashing(), min_similarity=0.0), Selfhood(traveller)
+    both = "push alert vacation"
+    assert me.relevance("2021-01-01", both) == words.relevance("2021-01-01", both)  # BM25's order and weights
+    assert me.relevance("2021-01-01", "push alert") == {"alerts": 1.0, "sea": 0.5}  # added after BM25's match
+    assert me.relevance("2021-01-01", "holiday plans") == {"sea": 1.0, "alerts": 0.5}  # no word: the vectors' order
 
 
 def test_an_embedder_finds_a_memory_with_no_word_in_common_and_embeds_each_text_once(traveller) -> None:

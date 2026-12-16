@@ -81,6 +81,15 @@ def test_an_owner_gets_their_best_even_when_others_rank_higher(make) -> None:
     assert len(store.search("pyg", "invoice", owner="u_big", k=5)) == 5
 
 
+def test_a_word_repeated_right_after_itself_counts_twice(make) -> None:
+    """Regression: the count of a word in a passage missed a repeat right after it (" rain rain " held one), so a
+    passage that said a word twice in a row ranked as if it had said it once."""
+    store = make()
+    store.index("pyg", [_p("x_adjacent", "rain rain wind"), _p("b_apart", "rain wind rain"),
+                        _p("a_once", "rain wind cloud")])
+    assert [h["id"] for h in store.search("pyg", "rain", owner="u_1", k=3)] == ["b_apart", "x_adjacent", "a_once"]
+
+
 def test_groups_and_time_narrow_the_candidates(make) -> None:
     store = make()
     store.index("pyg", [_p(f"shared{i}", "budget budget budget", group="u_2") for i in range(40)]

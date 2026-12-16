@@ -20,8 +20,8 @@ items (a hash of the id) and the numbers that judge it are from the other four f
 | Business Bench (desk track, 10 of 187 tasks) and τ²-bench (airline, 10 of 50), a coding agent as the model | the whole agent on business work | 9 of 10 and 10 of 10; the check of an answer saw only the task and the answer, then too little of the steps; plans saw results cut at 600 characters; a scanned page read as empty | ten bugs fixed; the check reads the context and every step |
 | τ²-bench A/B (airline, 10 of 50): Neuronium against τ²'s own agent, both on GPT-4.1 mini | the harness against a bare model loop | 3 of 10 each, the level of τ²'s own GPT-4.1 mini runs re-scored (13 of 40); Neuronium's agent calls cost 1.7 times as much; its check after each turn came after the wrong action it should have stopped | the loop's cache layout fixed (53% → 67% from the cache on one task) |
 | τ²-bench A/B on the 30 tasks no change was read from (airline), GPT-4.1 mini, Neuronium's check before writes on GPT-5 mini | the harness with the check and two changes to the agent | 16 of 30 against 11; ten tasks only Neuronium passed, five only τ²'s; not beyond chance yet (p = 0.30); agent cost 2.1 times, 1.4 times per solved task | the check before writes; the agent looks before it asks; the check of a reply catches unsupported refusals |
-| LoCoMo (10 conversations, 1,535 questions of categories 1–4), offline | Pygmalion's memory with Neuronium's search of its passages | the summaries carry 0.3% of the evidence; Pygmalion's own search counted every word alike, and recency in full let newer, weaker matches push the evidence out of the top five | words weighed by rarity, recency counting half when asked: Pygmalion's own search 0.385 → 0.474 at 5, with Neuronium's 0.413 → 0.496 (the host alone 0.525); the prompt at 8,000 characters shows 0.562 of the evidence (0.448) |
-| thirty simulated years, one assistant and one user | continuity: identity, updates, highlights, fading | identity and preferences hold; old small talk fades; a move or new job written as an event left the context after a year; 4 of 8 highlights unasked at year 30; a context re-checked every stored record's wording, then parsed every record again | current facts and defining moments: the present city and work, and 8 of 8 highlights, at year 30 without a question; records not checked again (0.45 s → 0.18 s), then parsed once and kept (0.07 s) |
+| LoCoMo (10 conversations, 1,535 questions of categories 1–4), offline and with a small embedding model | Pygmalion's memory with Neuronium's search of its passages | the summaries carry 0.3% of the evidence; Pygmalion's own search counted every word alike, recency in full let newer, weaker matches push the evidence out of the top five, and fused with the host's ranking its words counted twice; Neuronium's passages counted a word repeated right after itself once | Neuronium's search ported whole (BM25, stemmer), recency counting half when asked, the host's ranking taken whole: Pygmalion's own search 0.385 → 0.528 at 5 (the host alone 0.525); the prompt at 8,000 characters shows 0.599 of the evidence (0.448), and 0.650 with bge-small in the host |
+| thirty simulated years, one assistant and one user | continuity: identity, updates, highlights, fading | identity and preferences hold; old small talk fades; a move or new job written as an event left the context after a year; 4 of 8 highlights unasked at year 30; a context re-checked every stored record's wording, then parsed every record again | current facts and defining moments: the present city and work, and 8 of 8 highlights, at year 30 without a question; records not checked again (0.45 s → 0.18 s), then parsed once and kept (0.07 s; 0.06 s in the last run) |
 
 ## 1. Retrieval: MuSiQue, 2WikiMultiHopQA, HotpotQA, and PopQA and NQ as controls
 
@@ -874,28 +874,40 @@ categories 1–4 (1,535 questions), as most papers leave the adversarial fifth o
 |---|---|---|---|---|
 | the most recent turns | 0.002 | 0.010 [0.006, 0.015] | 0.034 | 0.078 |
 | Pygmalion's search, as first measured (words alike × recency × salience) | 0.385 | 0.446 | 0.551 | 0.640 |
-| Pygmalion's search (rare words weigh more; recency counts half when asked) | 0.474 [0.450, 0.501] | 0.560 [0.538, 0.584] | 0.664 | 0.729 |
-| Neuronium's search of the passages (BM25 among them) | 0.525 [0.501, 0.550] | 0.600 [0.577, 0.625] | 0.696 | 0.753 |
+| then: rare words weigh more, recency counts half when asked | 0.474 | 0.560 | 0.664 | 0.729 |
+| Pygmalion's search: Neuronium's BM25, ported (recency half when asked) | 0.528 [0.505, 0.552] | 0.599 [0.577, 0.623] | 0.695 | 0.750 |
+| Neuronium's search of the passages (BM25 among them) | 0.525 [0.500, 0.549] | 0.600 [0.577, 0.625] | 0.696 | 0.753 |
 | Pygmalion's search with Neuronium's ranking, as first measured | 0.413 | 0.562 | 0.685 | 0.751 |
-| Pygmalion's search with Neuronium's ranking | 0.496 [0.472, 0.521] | 0.592 [0.567, 0.616] | 0.690 | 0.751 |
+| Pygmalion's search with Neuronium's ranking | 0.528 [0.505, 0.552] | 0.599 [0.577, 0.623] | 0.695 | 0.750 |
+| *with an embedding model in the host (bge-small-en-v1.5, on the CPU)* | | | | |
+| Neuronium's search: BM25 and vectors, fused by rank | 0.558 [0.536, 0.582] | 0.651 [0.629, 0.675] | 0.732 | 0.818 |
+| Pygmalion's search with Neuronium's ranking | 0.558 [0.535, 0.582] | 0.650 [0.628, 0.673] | 0.750 | 0.833 |
 
 | evidence in the persona-time prompt, categories 1–4 | 4,000 characters | 8,000 | 16,000 |
 |---|---|---|---|
 | the pyramid of summaries alone | 0.003 | 0.003 | 0.003 |
 | with the question searched by Pygmalion, as first measured | 0.362 | 0.448 | 0.527 |
-| with the question searched by Pygmalion | 0.441 | 0.562 [0.540, 0.586] | 0.645 [0.625, 0.667] |
-| with the question searched through Neuronium too | 0.492 | 0.601 [0.578, 0.625] | 0.677 [0.656, 0.700] |
+| then: rare words weigh more, recency counts half when asked | 0.441 | 0.562 | 0.645 |
+| with the question searched by Pygmalion (Neuronium's BM25, ported) | 0.495 | 0.599 [0.577, 0.624] | 0.675 [0.654, 0.698] |
+| with the question searched through Neuronium too, offline | 0.495 | 0.599 | 0.675 |
+| with the question searched through Neuronium too, with the embedding model | 0.505 | 0.650 [0.628, 0.673] | 0.726 [0.705, 0.748] |
 
-Per category, Neuronium's recall@10: single-hop 0.686 (841 questions), temporal 0.700 (320), multi-hop 0.320
-(282), open-domain 0.323 (92), adversarial 0.722 (446); Pygmalion's with Neuronium's, 0.681, 0.690, 0.306,
-0.309 and 0.711.
+The embedding model's run: `python -m benchmarks.embed_server --model BAAI/bge-small-en-v1.5 --port 8089` (fastembed,
+on the CPU) and `python -m benchmarks.locomo --config bge.json --label bge-small`
+([results/locomo-bge-small.json](results/locomo-bge-small.json); the config is in the
+[README](README.md#with-a-local-embedding-model-at-no-cost)). Pygmalion's own search has no embedder there: the
+host has it, as at scale.
 
-The weight of recency when a question is asked (half) was chosen on the first five conversations and the
-thirty-year bench below, so the table above includes what it was chosen on. On the other five alone
-(`--start 5`, [results/locomo-offline-held-out.json](results/locomo-offline-held-out.json), 775 questions):
-Pygmalion's own search 0.463 at 5 and 0.550 at 10, with Neuronium's 0.473 and 0.579, Neuronium's alone 0.514 and
-0.584; the old ranking, recomputed on the same five, gave 0.369 and 0.429 on its own and 0.390 and 0.539 with
-Neuronium's.
+Per category, recall@10 offline and with the embedding model, Pygmalion's search with Neuronium's ranking:
+single-hop 0.690 and 0.726 (841 questions), temporal 0.696 and 0.753 (320), multi-hop 0.310 and 0.402 (282),
+open-domain 0.323 and 0.365 (92), adversarial 0.727 and 0.712 (446).
+
+Nothing in the ported search was chosen on these data: its constants are Neuronium's. The weight of recency when a
+question is asked (half) was chosen on the first five conversations and the thirty-year bench below. On the other
+five alone (`--start 5`, [results/locomo-offline-held-out.json](results/locomo-offline-held-out.json), 775
+questions), offline: Pygmalion's search 0.517 at 5 and 0.584 at 10, the same with Neuronium's ranking, and
+Neuronium's alone 0.514 and 0.584; the first ranking, recomputed on the same five, gave 0.369 and 0.429 on its own and
+0.390 and 0.539 with Neuronium's; the prompt of 8,000 characters shows 0.584.
 
 What it shows:
 
@@ -903,14 +915,24 @@ What it shows:
   moment and its end; the turns that answer LoCoMo's questions are almost never among them (0.3%). A question has to
   be searched for; the pyramid gives the shape of a life, not its facts.
 * **Pygmalion's own search counted every word alike.** A word that every record carries — a speaker's name,
-  "said" — counted as much as a rare one. Weighed by how rare it is among the records known as of the date (BM25's
-  inverse document frequency), its own search finds 0.560 of the evidence in the top 10 (0.446 before); the host's
-  BM25 still finds more (0.600).
+  "said" — counted as much as a rare one. Weighed by how rare it is, its own search found 0.560 of the evidence in
+  the top 10 (0.446 before); the host's BM25 still found more (0.600). Ported whole — Neuronium's tokenizer, stemmer
+  and BM25, with a word's count saturating and a record measured against the average length — it finds what the
+  host finds (0.599), and the family's integration tests keep the two equal.
 * **Recency in full cost recall when a question is asked.** Taken with the host's ranking, the search fell below
   the host alone at 5 (0.413 against 0.525): a newer, weaker match pushed the evidence out. Ranking by relevance
   alone first fixed that and broke something else: in the thirty-year bench a question about the user's work then
   put an old job first. With recency counting half when a question is asked (`relevance × salience × (½ + ½ ×
-  recency)`), both hold: 0.496 at 5 here, and the present job first there. Unasked, recency still counts in full.
+  recency)`), both hold. Unasked, recency still counts in full.
+* **Fused as equals, the words counted twice.** With the embedding model, Pygmalion's BM25 fused with the host's
+  ranking (itself words and vectors) found 0.640 at 10 against the host's 0.646, in a run outside this harness (the
+  same model through onnxruntime directly, not through fastembed's copy); taking the host's
+  ranking whole and adding only what it did not return gives 0.650 here (0.651 for the host) and more further down
+  (0.750 against 0.732 at 25). A host hit's relevance had also depended on how many hits were asked for (1 − i/n);
+  it is now the BM25 score at the hit's place, the same for any `k`.
+* **Meaning adds what words miss.** The small embedding model in the host lifts the evidence in a prompt of 8,000
+  characters from 0.599 to 0.650, most for multi-hop questions (0.310 to 0.402 at 10), whose evidence shares the
+  fewest words with the question.
 * **Not comparable with published LoCoMo scores**, which are answer accuracy (F1, or a model judge) with a model
   answering from what the memory gave it. This measures only what an answering model would be shown.
 
@@ -932,10 +954,10 @@ seven statements of preference over three topics. The store is consolidated up t
 | highlights found when asked | 1 of 1 | 4 of 4 | 8 of 8 |
 | small-talk details older than a year still shown | — | 13 of 1,957 | 10 of 6,315 |
 | the last week's details shown | 4 of 5 | 3 of 4 | 4 of 4 |
-| context: characters, time to build | 5,138, 8 ms | 8,923, 33 ms | 8,961, 70 ms |
+| context: characters, time to build | 5,137, 5 ms | 8,923, 25 ms | 8,961, 63 ms |
 | summaries written up to the probe | 1,212 | 10,516 | 23,193 |
 
-Writing the thirty years took 2.7 s; the file is 31 MB with 34,921 summaries. Each move and new job is written with
+Writing the thirty years took 2.5 s; the file is 31 MB with 34,921 summaries. Each move and new job is written with
 the fact it states (`facts_b`), as an assistant's intake would. What it shows: identity, stated preferences and the
 present city and work hold at every probe, all eight highlights are in the context after thirty years without a
 question, old small talk fades while the last week stays, and the context fills its budget without going over.
@@ -946,9 +968,11 @@ it after thirty years; current facts (`## Current facts`) and defining moments (
 salient records of the life) fixed both. It found that a context spent three quarters of its time re-checking the
 wording of records already checked when written (0.45 s at year 30, then 0.18 s without the check), and then most
 of the rest parsing the same records again on every read; a `Store` now parses a record once and keeps it
-(0.07 s). And it found that a context could run a few characters over its budget, its parts' headings uncounted;
+(0.07 s; 0.06 s in the last run, with the search ported from Neuronium). And it found that a context could run a few characters over its budget, its parts' headings uncounted;
 the parts now pass on what they leave and the whole keeps to the budget. `python -m benchmarks.continuity
---no-facts` runs the bench with every change of state written as an ordinary record only. A context still reads every record of its scope (13,000 at year 30), so it costs more as the relationship
+--no-facts` writes every change of state as an ordinary record only: asked, the search still puts the present city
+and work first at every probe, but without a question they are in the context only at year 10, not at years 1 and
+30. A context still reads every record of its scope (13,000 at year 30), so it costs more as the relationship
 grows.
 
 ## 9. What the benchmarks found

@@ -81,3 +81,44 @@ def test_an_engine_hands_pygmalion_its_search(tmp_path) -> None:
         assert [h["id"] for h in engine.passages.search("pygmalion", "digest", owner="persona_buyer")] == ["e1"]
         found = sim.selfhood("persona_buyer").search("2026-01-01", "weekly digest")
         assert [m["event"] for m in found] == ["e1"]
+
+
+# == the same words on both sides ======================================================================================
+
+TEXTS = [
+    "Founded the company in 2019; the founders met at a hackathon",
+    "Running, runner, runs and ran: the stemmer's light hand",
+    "Studies, studied and studying the policies of cities",
+    "Ромашку и Ромашка, Ромашкой: переехала в Казань, переехали в Москву",
+    "Её муж — ёлочный мастер; её брат ничего не знает",
+    "The US office of ME Corp and a CEO's e-mail: don't, won't, isn't",
+    "Numbers 42, 2023rd, 3.14 and snake_case_words stay as they are",
+    "Пётр I и World War I; a an the of to — только служебные слова",
+]
+
+
+def test_pygmalion_counts_words_as_neuronium_does() -> None:
+    """Pygmalion's tokenizer and stemmer are a copy of Neuronium's, so that its own search and the host's rank by
+    the same words; this fails when one of them changes and the other does not."""
+    from neuronium.util import stems as neuronium_stems
+    from pygmalion._text import stems as pygmalion_stems
+
+    for text in TEXTS:
+        assert pygmalion_stems(text) == neuronium_stems(text), text
+
+
+def test_pygmalion_ranks_a_persona_as_neuroniums_passages_do() -> None:
+    """With no vectors, Pygmalion's own BM25 and the host's give the same order, over the same records known as of
+    the date: the two searches differ only in what the host adds (vectors) and in what Pygmalion adds (time)."""
+    from pygmalion import Selfhood, passages
+
+    p = Persona.from_dict({"id": "p", "born": "1985-01-01", "events": [
+        {"id": f"e{i}", "at": f"20{10 + i}-03-01", "kind": "life", "text": text, "salience": 0.5}
+        for i, text in enumerate(TEXTS + ["Ran a marathon in the rain, then ran it again next year",
+                                          "Rain, rain and more rain; the marathon went on"])]})
+    host = SqlitePassages(":memory:")
+    host.index("pygmalion", passages(p))
+    for query in ("who founded the company", "ran a marathon in the rain", "переехала в Казань", "policies"):
+        own = list(Selfhood(p).relevance("2026-01-01", query))
+        theirs = [h["id"] for h in host.search("pygmalion", query, owner="p", k=50)]
+        assert own == theirs, query

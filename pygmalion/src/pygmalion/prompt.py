@@ -43,6 +43,7 @@ and it says so.
 from __future__ import annotations
 
 import hashlib
+import math
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -75,7 +76,7 @@ _T: dict[str, dict[str, Any]] = {
         "epoch": "Epoch {number}, {name} (from {a}{to}), in the era of {era} ({phase}); leading motivation: "
                  "{motivation} — {sense}. Ryzhov's systemic periodization, 2012.",
         "to": " to {b}",
-        "crisis": "The epoch closes with {crisis}, in {left} years.",
+        "crisis": "The epoch closes with {crisis}, in {left}.",
         "stage": "Stage in the persona's own periodization: {stage}.",
         "traits": "Traits: {traits}",
         "big5": "Big Five (0–1; a mean age drift and the shifts of events): {values}.",
@@ -125,7 +126,7 @@ _T: dict[str, dict[str, Any]] = {
         "epoch": "Эпоха {number}, {name} (с {a}{to} лет), {era} ({phase}); ведущая мотивация — {motivation}: "
                  "{sense}. Системная периодизация Рыжова, 2012.",
         "to": " до {b}",
-        "crisis": "Эпоху завершает {crisis}; до него {left} г.",
+        "crisis": "Эпоху завершает {crisis}; до него {left}",  # {left} ends with its abbreviation's dot
         "stage": "Стадия в собственной периодизации персоны: {stage}.",
         "traits": "Черты: {traits}",
         "big5": "Большая пятёрка (0–1; средний возрастной дрейф и сдвиги событий): {values}.",
@@ -225,7 +226,7 @@ def persona_time_prompt(persona: Persona, as_of: When, *, query: str = "", mode:
                                                                            scope=consent.get("scope")))
         add(0, "core", t["born"].format(born=p.born, age=f"{p.age(moment):.1f}", as_of=day))
     if ep is not None:
-        _core_epoch(add, t, ep, lang)
+        _core_epoch(add, t, ep, lang, p.age(moment))
     if p.periodization is not None and not assistant:
         add(1, "core", t["stage"].format(stage=p.stage(moment)))
     if p.traits.strip():
@@ -272,7 +273,7 @@ def persona_time_prompt(persona: Persona, as_of: When, *, query: str = "", mode:
     return _finish(lines, t, p, query, mode, lang, scope, history, day, ep, shown, max_chars)
 
 
-def _core_epoch(add: Any, t: dict[str, Any], ep: dict[str, Any], lang: str) -> None:
+def _core_epoch(add: Any, t: dict[str, Any], ep: dict[str, Any], lang: str, age: float) -> None:
     name = ep["name"] if lang == "en" else ep["name_ru"]
     add(0, "core", t["epoch"].format(
         number=ep["number"], name=name, a=_n(ep["from_age"]),
@@ -282,7 +283,18 @@ def _core_epoch(add: Any, t: dict[str, Any], ep: dict[str, Any], lang: str) -> N
         sense=ep["sense"] if lang == "en" else ep["sense_ru"]))
     if ep["crisis"]:
         add(0, "core", t["crisis"].format(crisis=ep["crisis"] if lang == "en" else ep["crisis_ru"],
-                                          left=f"{ep['years_left']:.1f}"))
+                                          left=_left(ep["until_age"] - age, lang)))
+
+
+def _left(years: float, lang: str) -> str:
+    """The time left until an age: years from one up, then months, then days (never "0.0 years")."""
+    if years >= 1:
+        return f"{years:.1f} years" if lang == "en" else f"{years:.1f} г."
+    months = int(years * 12)
+    if months >= 1:
+        return (f"{months} month{'s' if months > 1 else ''}" if lang == "en" else f"{months} мес.")
+    days = max(1, math.ceil(years * 365.25))
+    return f"{days} day{'s' if days > 1 else ''}" if lang == "en" else f"{days} дн."
 
 
 def _human(add: Any, t: dict[str, Any], p: Persona, moment: datetime) -> None:
