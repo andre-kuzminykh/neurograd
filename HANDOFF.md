@@ -72,6 +72,7 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
 * `research/syntropic-learning/` — the research on evaluation-guided data synthesis for the Work Models: a paper
   draft, an experiment plan, a reviewer's report, a Russian summary with the owner's open questions, and the smoke
   run's record. No experiment has been run; the experiment goes on a branch of its own once the owner agrees.
+  The owner writes the paper separately (2026-12-16): `paper.md` stays as it is, as material; do not rewrite it.
 * `benchmarks/` — every benchmark driver and its tests. `README.md` says how each runs; `RESULTS.md` is the
   write-up (section 7 is τ²-bench). τ²: `tau2_agent.py` (the driver: Neuronium arm and τ²'s standard arm),
   `tau2_show.py` (reads a pilot's conversations), `tau2_guard_replay.py` (the check again on recorded writes),

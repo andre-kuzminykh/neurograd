@@ -6,7 +6,7 @@ First iteration, December 2026. **No experiment has been run**; every results ta
 | File | What it is |
 |---|---|
 | [summary.ru.md](summary.ru.md) | a short summary in Russian: hypothesis, novelty, closest work, limitations, the lean experiment, questions for the owner |
-| [paper.md](paper.md) | the paper draft: formal model, method, related work, protocol, pending results, references, divergences from the brief (Appendix C) |
+| [paper.md](paper.md) | the paper draft: formal model, method, related work, protocol, pending results, references, divergences from the brief (Appendix C). The owner writes the paper separately; this file stays as it is, as material, and is not rewritten |
 | [plan.md](plan.md) | the implementation plan for a separate experiment branch: sandbox, data, arms, statistics, the lean first experiment |
 | [review.md](review.md) | a critical reviewer's report: what would falsify each claim, what remains without the name, what is missing |
 | [smoke-2026-12-16/](smoke-2026-12-16/README.md) | the record of a plumbing check on a 0.8B base on a CPU; not evidence for any hypothesis |
