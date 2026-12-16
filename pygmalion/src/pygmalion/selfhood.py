@@ -82,11 +82,14 @@ class Selfhood:
     def by_epoch(self, as_of: When, k: int = 2) -> list[dict[str, Any]]:
         """The life so far, epoch by epoch: every epoch from I to the current one, with the ages it spans for this
         persona and at most ``k`` of the memories that began in it, the most salient first (then the earlier).
-        An epoch with nothing remembered is listed with no memories: an empty stretch is part of the picture."""
+        An epoch with nothing remembered is listed with no memories: an empty stretch is part of the picture.
+        Empty for an assistant."""
         if k < 0:
             raise ValueError("k must not be negative")
         p = self.persona
         moment = p.moment(as_of)
+        if p.kind != "human":
+            return []  # an assistant has no Ryzhov epochs; its life is read by the pyramid
         current = epoch_at(years_between(p.birth, moment), p.starts).number
         lived = RYZHOV_EPOCHS[:NUMBERS.index(current) + 1]
         memories: dict[str, list[Event]] = {e.number: [] for e in lived}

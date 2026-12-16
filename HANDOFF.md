@@ -39,8 +39,15 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
 * **Pygmalion, 2026-12-16, at the owner's request** (branch `claude/optimistic-johnson-5na57g`): a persona is
   Human + Self + Social as of a date, and the persona-time prompt assembles it per moment; Ryzhov's periodization is
   encoded from the 2012 article (`pygmalion/src/pygmalion/stages.py`); records are kept in the third person.
+  Then, also at the owner's request, a memory of an AI assistant, its users and their relationships
+  (`pygmalion/src/pygmalion/memory.py`): every life is cut into a pyramid of calendar periods
+  (`periods.py`), summarized when a period closes and reflected on later, every version kept with when it was
+  written (`summaries.py`); relations link personas by id and change over time; scopes keep one user's records
+  out of another's context; `forget` cascades. Summaries are extractive offline; a model writes them only through
+  a function the host passes, and no paid model was called. The research is in `pygmalion/LITERATURE.md`.
   `pygmalion/CHANGELOG.md` (Unreleased) lists it all. The owner will move `pygmalion/` to its own repository and
-  may rename it `pygma`; Ryzhov's motivation test (СПМ, Ryzhov 2010) is not read or encoded yet.
+  may rename it `pygma` (asked, not answered); Ryzhov's motivation test (СПМ, Ryzhov 2010) is not read or encoded
+  yet; nothing measures whether the summaries help a model (LoCoMo, LongMemEval would).
 * `integration/` — tests across the frameworks. `contracts/`, `reports/`.
 * `benchmarks/` — every benchmark driver and its tests. `README.md` says how each runs; `RESULTS.md` is the
   write-up (section 7 is τ²-bench). τ²: `tau2_agent.py` (the driver: Neuronium arm and τ²'s standard arm),

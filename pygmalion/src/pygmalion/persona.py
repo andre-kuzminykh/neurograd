@@ -20,6 +20,18 @@ does not claim). Its starts are defaults that a persona can shift (``epochs``). 
 life: Ryzhov's epoch unless a persona gives its own ``periodization``. Memories carry the epoch they began in, so
 the Self can be cut by epochs (``recall(..., epochs=...)``, ``Selfhood.by_epoch``).
 
+**People and assistants.** ``kind`` is ``human`` (the default) or ``assistant``: an AI assistant kept as a persona
+too, so that it has a Self, a look and voice, and a circle of its own, and can be personalized over time. An
+assistant is not a person: it has no age-bound periodization (Ryzhov's epochs and the Big Five's age drift are a
+person's; an assistant's own ``periodization``, if any, names its stages), it is never "built from a real person",
+and it needs no consent. Its ``born`` is when it started.
+
+**Scopes.** A relation can link to another persona in the same memory (``Relation.persona``): an assistant to its
+users. What the persona shared with one of them must not reach another. ``view(scope)`` gives the persona with only
+the events and relations of a scope: ``all``; ``self`` (nothing shared with a linked persona); ``with:<id>`` (what
+was shared with that persona alone); ``self+<id>`` (both). An event that names two linked personas belongs to
+neither ``with:`` scope, so a group conversation is never shown to one member as theirs alone.
+
 **Big Five over age.** ``big5(as_of)`` = the baseline + an age drift + the shifts of past events. The drift
 approximates the *mean-level* trends of Roberts, Walton & Viechtbauer (2006, Psychological Bulletin 132(1)):
 conscientiousness rises and neuroticism falls (emotional stability rises) with age, most between 20 and 40;
@@ -31,6 +43,7 @@ reproduce that mean shift but not its spread across people (arXiv 2608.06485).
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 from dataclasses import dataclass, field
@@ -47,6 +60,7 @@ from .stages import MOTIVATIONS, NUMBERS, RYZHOV_EPOCHS, describe, epoch_at, epo
 FORMAT = "pygmalion.personas/1"  # Pygmalion's own file format (documented in the README), not a family contract
 FORMAT_0 = "pygmalion.personas/0"  # read too: the first release's format, whose default stages were generic
 TRAITS = ("O", "C", "E", "A", "N")
+KINDS = ("human", "assistant")
 
 # A coarse, generic division of the life course, the kind found in introductory textbooks: the default of the
 # first release's file format, kept for its files and for anyone who passes it as ``periodization``.
@@ -64,10 +78,10 @@ AGE_TRENDS: dict[str, tuple[tuple[float, float, float], ...]] = {
     "N": ((-0.10, 30.0, 5.0), (-0.02, 55.0, 8.0)),  # down (emotional stability up), most between 20 and 40
 }
 
-_PERSONA_KEYS = {"id", "name", "born", "synthetic", "consent", "traits", "big5", "big5_age", "memory_half_life_days",
+_PERSONA_KEYS = {"id", "name", "kind", "born", "synthetic", "consent", "traits", "big5", "big5_age", "memory_half_life_days",
                  "periodization", "epochs", "human", "relations", "events"}
 _EVENT_KEYS = {"id", "kind", "text", "at", "start", "end", "salience", "valence", "big5", "half_life_days",
-               "preferences", "source", "quote", "motivations", "people"}
+               "preferences", "source", "quote", "motivations", "people", "interaction"}
 _CONSENT_KEYS = ("by", "at", "scope")
 
 Relevance = Callable[[str, "Event"], float]
@@ -92,7 +106,9 @@ class Event:
     ``source`` says who knows it: ``self`` (the person said so), a relation's id (someone close said so),
     ``record`` (a document), ``model`` (a model inferred it) — or any other short label. ``quote`` is the person's
     own words at the time, verbatim, first person allowed. ``motivations`` are the kinds of motivation it touches
-    (``stages.MOTIVATIONS``). ``people`` are the relations who took part, by id: an interaction."""
+    (``stages.MOTIVATIONS``). ``people`` are the relations who took part, by id: an interaction. ``interaction``
+    is an id shared by the records of one interaction on both sides (the assistant's and its user's), so that
+    both can be found, and forgotten, together."""
 
     id: str
     kind: str
@@ -109,6 +125,7 @@ class Event:
     quote: str | None = None
     motivations: list[str] = field(default_factory=list)
     people: list[str] = field(default_factory=list)
+    interaction: str | None = None
     begins: datetime = field(init=False, repr=False, compare=False)
     ends: datetime | None = field(init=False, repr=False, compare=False)
 
@@ -148,6 +165,8 @@ class Event:
             raise ValueError(f"{label}: a quote, when given, has words")
         if len(set(self.people)) != len(self.people):
             raise ValueError(f"{label}: people repeat")
+        if self.interaction is not None and not str(self.interaction).strip():
+            raise ValueError(f"{label}: an interaction, when given, is its id")
 
     @property
     def when(self) -> str:
@@ -184,6 +203,8 @@ class Event:
         for key in ("motivations", "people"):
             if getattr(self, key):
                 d[key] = list(getattr(self, key))
+        if self.interaction is not None:
+            d["interaction"] = self.interaction
         return d
 
     @classmethod
@@ -200,7 +221,8 @@ class Event:
                    source=None if data.get("source") is None else str(data["source"]),
                    quote=None if data.get("quote") is None else str(data["quote"]),
                    motivations=[str(m) for m in data.get("motivations") or []],
-                   people=[str(p) for p in data.get("people") or []])
+                   people=[str(p) for p in data.get("people") or []],
+                   interaction=None if data.get("interaction") is None else str(data["interaction"]))
 
 
 @dataclass
@@ -218,6 +240,7 @@ class Persona:
     id: str
     born: str
     name: str = ""
+    kind: str = "human"
     synthetic: bool = True
     consent: dict[str, Any] | None = None
     traits: str = ""
@@ -243,8 +266,14 @@ class Persona:
             _within(self.baseline[trait], 0.0, 1.0, f"{label}: big5 {trait}")
         if not float(self.memory_half_life_days) > 0:
             raise ValueError(f"{label}: memory_half_life_days must be positive")
+        if self.kind not in KINDS:
+            raise ValueError(f"{label}: the kind is one of {', '.join(KINDS)}, not {self.kind!r}")
         if not isinstance(self.synthetic, bool):
             raise ValueError(f"{label}: synthetic is true or false, not {self.synthetic!r}")
+        if self.kind == "assistant" and (not self.synthetic or self.consent is not None):
+            raise ValueError(f"{label}: an assistant is not a person: it is not built from one and needs no consent")
+        if self.kind == "assistant" and self.epochs:
+            raise ValueError(f"{label}: Ryzhov's epochs are a person's; an assistant names its own periodization")
         if self.synthetic and self.consent is not None:
             raise ValueError(f"{label}: a synthetic persona needs no consent; a real person's says synthetic: false")
         if not self.synthetic:
@@ -261,6 +290,8 @@ class Persona:
             stages = sorted((float(a), str(n)) for a, n in self.periodization)
             if not stages or stages[0][0] > 0:
                 raise ValueError(f"{label}: the periodization must start at age 0")
+            if len({n for _, n in stages}) != len(stages):
+                raise ValueError(f"{label}: the periodization's stage names repeat")
             self.periodization = tuple(stages)
         for kind, items in (("event", self.events), ("layer", self.human), ("relation", self.relations)):
             ids = [x.id for x in items]
@@ -269,6 +300,11 @@ class Persona:
             for x in items:
                 if x.begins is not None and x.begins < self.birth:
                     raise ValueError(f"{label}: {kind} {x.id!r} begins before the persona is born")
+        linked = [r.persona for r in self.relations if r.persona is not None]
+        if self.id in linked:
+            raise ValueError(f"{label}: a relation links to the persona itself")
+        if len(linked) != len(set(linked)):
+            raise ValueError(f"{label}: two relations link to the same persona")
         known = {r.id for r in self.relations}
         for e in self.events:
             unknown = [p for p in e.people if p not in known]
@@ -289,40 +325,58 @@ class Persona:
 
     @property
     def stages(self) -> tuple[tuple[float, str], ...]:
-        """The stage names ``stage`` reads: the persona's own periodization, or Ryzhov's epochs at its starts."""
+        """The stage names ``stage`` reads: the persona's own periodization, or Ryzhov's epochs at its starts (an
+        assistant without a periodization is "in service" throughout)."""
         if self.periodization is not None:
             return self.periodization
+        if self.kind == "assistant":
+            return ((0.0, "in service"),)
         return tuple((self.starts[e.number], e.name) for e in RYZHOV_EPOCHS)
+
+    def eras(self) -> list[tuple[str, str, float]]:
+        """The largest periods of the life, the top of its pyramid of summaries: ``(key, name, from_age)``.
+        Ryzhov's epochs for a person; for an assistant, the stages of its periodization, or none."""
+        if self.kind == "human":
+            return [(e.number, e.name, self.starts[e.number]) for e in RYZHOV_EPOCHS]
+        return [(name, name, start) for start, name in self.periodization or ()]
 
     def stage(self, as_of: When) -> str:
         """The period of life as of a date: Ryzhov's epoch, unless the persona gives its own ``periodization``."""
         age = self.age(as_of)
         return [name for start, name in self.stages if age >= start][-1]
 
-    def epoch(self, as_of: When) -> dict[str, Any]:
+    def epoch(self, as_of: When) -> dict[str, Any] | None:
         """Ryzhov's epoch as of a date: its number, names, era, the era's phase, the leading motivation and what it
-        is for, the crisis that closes it, the ages it spans for this persona and the years left in it."""
-        return describe(self.age(as_of), self.starts)
+        is for, the crisis that closes it, the ages it spans for this persona and the years left in it. None for an
+        assistant, which has no such epochs."""
+        age = self.age(as_of)
+        return describe(age, self.starts) if self.kind == "human" else None
 
-    def epoch_of(self, event: Event) -> str:
-        """The number of the epoch an event began in."""
+    def epoch_of(self, event: Event) -> str | None:
+        """The number of the epoch an event began in (None for an assistant)."""
+        if self.kind != "human":
+            return None
         return epoch_at(years_between(self.birth, event.begins), self.starts).number
 
     def epochs_of(self, event: Event, moment: datetime) -> list[str]:
         """The epochs an event spans as of ``moment``: from the one it began in to the one it ended in (or the
-        current one, while it lasts)."""
+        current one, while it lasts). None for an assistant."""
+        if self.kind != "human":
+            return []
         last = event.ends if event.ended_before(moment) else moment
         first, final = self.epoch_of(event), epoch_at(years_between(self.birth, last), self.starts).number
-        return list(NUMBERS[NUMBERS.index(first):NUMBERS.index(final) + 1])
+        return list(NUMBERS[NUMBERS.index(first):NUMBERS.index(final) + 1])  # type: ignore[arg-type]
 
     def big5(self, as_of: When) -> dict[str, float]:
-        """The Big Five as of a date: the baseline, moved along the mean age trends from ``baseline_age``, plus the
-        shifts of the events before that date; each trait kept within [0, 1]."""
+        """The Big Five as of a date: the baseline, moved along the mean age trends from ``baseline_age`` (a person's
+        only), plus the shifts of the events before that date; each trait kept within [0, 1]."""
         moment = self.moment(as_of)
         age = years_between(self.birth, moment)
         out: dict[str, float] = {}
         for trait in TRAITS:
-            value = self.baseline[trait] + age_trend(trait, age) - age_trend(trait, self.baseline_age)
+            value = self.baseline[trait]
+            if self.kind == "human":
+                value += age_trend(trait, age) - age_trend(trait, self.baseline_age)
             value += sum(e.shift(trait, moment) for e in self.events)
             out[trait] = round(min(1.0, max(0.0, value)), 4)
         return out
@@ -353,9 +407,11 @@ class Persona:
             raise ValueError("motivation_boost must not be negative")
         moment = self.moment(as_of)
         wanted = set(epochs) if epochs is not None else None
+        if wanted is not None and self.kind != "human":
+            raise ValueError(f"persona {self.id!r} is an assistant: it has no Ryzhov epochs to narrow recall to")
         if wanted is not None and wanted - set(NUMBERS):
             raise ValueError(f"no epoch(s) {sorted(wanted - set(NUMBERS))}; the epochs are {', '.join(NUMBERS)}")
-        leading = epoch_at(years_between(self.birth, moment), self.starts).motivation
+        leading = epoch_at(years_between(self.birth, moment), self.starts).motivation if self.kind == "human" else None
         relevance = relevance or _lexical
         found = []
         for e in self.known(moment):
@@ -371,7 +427,7 @@ class Persona:
             found.append({"event": e.id, "kind": e.kind, "text": e.text, "when": e.when,
                           "until": e.end if e.start is not None and e.ended_before(moment) else None,
                           "ongoing": e.start is not None and not e.ended_before(moment),
-                          "epoch": spans[0], "relevance": round(rel, 4), "recency": round(recency, 4),
+                          "epoch": spans[0] if spans else None, "relevance": round(rel, 4), "recency": round(recency, 4),
                           "salience": e.salience, "valence": e.valence, "boost": round(boost, 4),
                           "score": round(rel * recency * e.salience * boost, 6), "source": e.source,
                           "quote": e.quote, "motivations": list(e.motivations), "people": list(e.people),
@@ -402,8 +458,9 @@ class Persona:
 
     def circle(self, as_of: When, *, include_ended: bool = False) -> list[dict[str, Any]]:
         """The people around the persona as of a date: the relations that have begun and not ended (with
-        ``include_ended``, the ended ones too), each with the interactions before the date — how many, and the
-        last. Closest first, then the most recently met. An ongoing relation's end is not revealed."""
+        ``include_ended``, the ended ones too), each with its role and closeness as of the date, the changes before
+        it, the linked persona if any, and the interactions before the date — how many, and the last. Closest
+        first, then the most recently met. An ongoing relation's end is not revealed, nor any later change."""
         moment = self.moment(as_of)
         met: dict[str, list[Any]] = {}  # relation id -> [how many times, the last event]
         for e in self.known(moment):
@@ -419,20 +476,63 @@ class Persona:
             if ended and not include_ended:
                 continue
             count, last = met.get(r.id, (0, None))
-            out.append({"id": r.id, "role": r.role, "text": r.text, "since": r.start or self.born,
-                        "until": r.end if ended else None, "ongoing": not ended, "closeness": r.closeness,
-                        "interactions": count,
+            out.append({"id": r.id, "role": r.role_at(moment), "text": r.text, "since": r.start or self.born,
+                        "until": r.end if ended else None, "ongoing": not ended, "closeness": r.closeness_at(moment),
+                        "persona": r.persona, "changes": r.changes_before(moment), "interactions": count,
                         "last": {"event": last.id, "when": last.when, "text": last.text} if last else None,
                         "_last": last.begins if last else None})
         out.sort(key=lambda c: (-c["closeness"], c["_last"] is None,
                                 -(days_between(self.birth, c["_last"]) if c["_last"] else 0.0), c["id"]))
         return [{k: v for k, v in c.items() if k != "_last"} for c in out]
 
+    # -- scopes -------------------------------------------------------------------------------------------------
+    def linked(self) -> dict[str, str]:
+        """The relations linked to another persona: relation id → that persona's id."""
+        return {r.id: r.persona for r in self.relations if r.persona is not None}
+
+    def shared_with(self, event: Event) -> set[str]:
+        """The linked personas an event was shared with."""
+        links = self.linked()
+        return {links[p] for p in event.people if p in links}
+
+    def view(self, scope: str = "all") -> "Persona":
+        """The persona with only the events and relations of a scope (see the module's docstring): ``all``,
+        ``self``, ``with:<persona id>`` or ``self+<persona id>``. Relations to people who are not linked personas
+        stay in every scope."""
+        if scope == "all":
+            return self
+        if scope == "self":
+            keep, other = (lambda e: not self.shared_with(e)), None
+        elif scope.startswith(("with:", "self+")):
+            other = scope.split(":", 1)[1] if scope.startswith("with:") else scope[len("self+"):]
+            if other not in self.linked().values():
+                raise ValueError(f"persona {self.id!r}: no relation links to persona {other!r}")
+            if scope.startswith("with:"):
+                keep = (lambda e: self.shared_with(e) == {other})
+            else:
+                keep = (lambda e: self.shared_with(e) <= {other})
+        else:
+            raise ValueError(f"a scope is all, self, with:<persona id> or self+<persona id>, not {scope!r}")
+        return dataclasses.replace(self, events=[e for e in self.events if keep(e)],
+                                   relations=[r for r in self.relations if r.persona is None or r.persona == other])
+
+    def scope_key(self, scope: str) -> str:
+        """The scope as stored summaries are keyed: ``all`` when the scope leaves nothing out (``self`` with no linked
+        persona, ``self+<id>`` when that is the only one)."""
+        links = set(self.linked().values())
+        if scope == "self" and not links:
+            return "all"
+        if scope.startswith("self+") and links <= {scope[len("self+"):]}:
+            return "all"
+        return scope
+
     # -- the file format ----------------------------------------------------------------------------------------
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {"id": self.id}
         if self.name:
             d["name"] = self.name
+        if self.kind != "human":
+            d["kind"] = self.kind
         d["born"] = self.born
         if not self.synthetic:
             d["synthetic"] = False
@@ -461,7 +561,7 @@ class Persona:
         if periodization is None and format == FORMAT_0:
             periodization = GENERIC_STAGES
         return cls(id=str(data.get("id") or ""), born=str(data.get("born") or ""), name=str(data.get("name") or ""),
-                   synthetic=data.get("synthetic", True),
+                   kind=str(data.get("kind") or "human"), synthetic=data.get("synthetic", True),
                    consent=dict(data["consent"]) if isinstance(data.get("consent"), Mapping) else data.get("consent"),
                    traits=str(data.get("traits") or ""),
                    baseline={str(k): float(v) for k, v in (data.get("big5") or {t: 0.5 for t in TRAITS}).items()},

@@ -2,10 +2,14 @@
 
 **Personas that live in time.** Pygmalion models a persona as of a date: an invariant core; how it looks, sounds
 and carries itself (**Human**); what it knows about itself — a dated biography in the third person, cut by the
-epochs of B. N. Ryzhov's systemic periodization of development (**Self**); and the people around it (**Social**).
-The **persona-time prompt** assembles all of it for one moment; another moment gives another prompt. On top of the
-personas, a simulator predicts how a persona would judge candidate results and how easy it would find each step of
-an app.
+epochs of B. N. Ryzhov's systemic periodization of development and by the calendar, summarized period by period
+and looked back on later (**Self**); and the people around it, linked by id, with roles and closeness that change
+(**Social**). The **persona-time prompt** assembles all of it for one moment; another moment gives another prompt.
+
+A **memory** keeps an AI assistant, its users and the relationships between them as personas of this kind, so that
+the assistant speaks with each user from what it has lived through with them, and from nothing it lived through
+with anyone else. On top of the personas, a simulator predicts how a persona would judge candidate results and how
+easy it would find each step of an app.
 
 > **A deterministic reference simulator for wiring and tests, not a validated model of a person.** Its verdicts
 > come from a transparent heuristic over stated preferences and remembered events, so every number can be traced
@@ -189,14 +193,24 @@ of one that lasts: glasses from 2015, a beard from 2016 to 2020.
 
 ## Social
 
-A relation is someone with a role in the persona's life, `{"id", "role", "text", "start", "end", "closeness"}`,
-named by an opaque id: another persona's id or a local one, never a real name. What they did together are the
-events that name them in `people`.
+A relation is someone with a role in the persona's life, `{"id", "role", "text", "start", "end", "closeness",
+"persona", "history"}`, named by an opaque id: another persona's id or a local one, never a real name. What they
+did together are the events that name them in `people`.
+
+* **Linked by persona id.** When the other person is a persona too (an assistant and its user, two users who know
+  each other), `persona` holds their id. Then, as of any date, both sides can be read — how each saw the relation
+  then — and both persona-time prompts assembled as of that date. A persona links to another at most once, and
+  never to itself.
+* **A relation changes.** `closeness` and `role` are where it starts; `history` holds the dated changes, oldest
+  first: `[{"at": "2026-10-01", "closeness": 0.7, "role": "regular user", "note": "Writes to it daily"}]`.
+  `closeness_at(as_of)` and `role_at(as_of)` give what holds then, `changes_before(as_of)` the changes so far; a
+  change at or after the date is not revealed. Closeness is on 0–1, read like the Inclusion of Other in the Self
+  scale (Aron, Aron & Smollan, 1992) rescaled; it is a recorded judgement, not a measurement.
 
 `circle(as_of)` assembles the circle for that date: the relations that have begun and not ended (`include_ended`
-adds the past ones), each with the interactions before the date — how many, and the last. Closest first, then the
-most recently met. An ongoing relation's end is not revealed. Asked about another date, the circle is assembled
-again.
+adds the past ones), each with its role and closeness as of the date, its `persona` and the changes so far, and the
+interactions before the date — how many, and the last. Closest first, then the most recently met. An ongoing
+relation's end is not revealed. Asked about another date, the circle is assembled again.
 
 ## The persona-time prompt
 
@@ -207,7 +221,7 @@ from pygmalion import persona_time_prompt
 
 out = persona_time_prompt(ops, "2026-12-01", query="notifications")   # lang="ru", mode="embody", max_chars=6000
 out["text"]                                    # below
-out["sha256"], out["used"], out["assets"]      # used: {"events": ["spam", "digest"], "layers": [...], ...}
+out["sha256"], out["used"], out["assets"]      # used: {"events": ["spam", "digest"], "summaries": [...], ...}
 ```
 
 ```
@@ -229,12 +243,13 @@ Big Five (0–1; a mean age drift and the shifts of events): O 0.60 · C 0.73 ·
 - push notifications: dislikes (since 2019-03-10)
 - email digest: likes (since 2025-02-01)
 
-## Life by epochs (Ryzhov, 2012)
-I. childhood, from 0 to 13 (nothing remembered)
-II. youth, from 13 to 25 (nothing remembered)
-III. young adulthood, from 25 to 37 — now (3 remembered)
-  - 2019-03-10 · notifications: An app flooded the phone with push notifications
-  - 2025-02-01 · email: Switched the team to a weekly email digest and liked it — “Finally nobody pings me” [source: self] (with colleague_1)
+## Life so far, from the whole down to yesterday
+- Life: 3 record(s) so far. Peak: An app flooded the phone with push notifications (2019-03-10); latest: Switched the team to a weekly email digest and liked it (2025-02-01).
+- Epoch I, childhood (0–13): nothing recorded
+- Epoch II, youth (13–25): nothing recorded
+- 2019: 1 record(s). Peak: An app flooded the phone with push notifications (2019-03-10).
+- 2020: 1 record(s). Peak: Lived in a small river town (2020-01-01).
+- 2025: 1 record(s). Peak: Switched the team to a weekly email digest and liked it (2025-02-01).
 
 ## Bearing on: notifications
 - 2019-03-10 · notifications: An app flooded the phone with push notifications
@@ -246,6 +261,12 @@ III. young adulthood, from 25 to 37 — now (3 remembered)
 Reason about this person in the third person. Everything above holds as of 2026-12-01; the person knows nothing later. Records are in the third person; quoted words are the person's own.
 ```
 
+* **The life as a pyramid.** The Self shows the whole life, then each completed epoch, the years of the current
+  one, the months of this year, the weeks of this month and the days of this week, each by its summary as of the
+  moment, and today's records as they are (see [Remembering](#remembering-the-pyramid-summaries-and-reflection)).
+  Without stored summaries (`summaries=`), each period gets the reference summary, made on the spot; the example
+  above has none. `history="epochs"` shows the life epoch by epoch instead, with each epoch's most salient
+  memories.
 * **Nothing from later.** Only what began before the moment is in it. Asked about another moment, it is assembled
   again and never stored: the persona as of 2016 is another prompt.
 * **Traceable.** The same persona, date and options give the same text and SHA-256; `used` lists every event,
@@ -254,11 +275,120 @@ Reason about this person in the third person. Everything above holds as of 2026-
   (reason about the person) or `embody` (speak as the person, in the first person, as of the date, knowing nothing
   later). Only that section differs.
 * **Languages:** `en` and `ru` for the prompt's own words; records stay as written.
-* **Budget:** `max_chars` (6000). Lines go from the least needed up: further memories of each epoch and preferences
-  beyond the first five, then further people and memories, then the Big Five and traits. The core and the use section are never dropped;
-  if they alone exceed the budget, `over_budget` says so.
+* **Scope:** `scope` narrows the persona to what may be shown: `all`, `self` (nothing shared with a linked
+  persona), `with:<id>` (only what was shared with that persona alone) or `self+<id>` (both). An assistant speaking
+  with one user is shown in `self`, so nothing it did with another user is in its prompt.
+* **Budget:** `max_chars` (6000). Lines go from the least needed up: years, preferences beyond the first five and
+  further memories of each epoch; then months, weeks, epochs, further people and memories, the oldest periods
+  first; then the days, the life, the Big Five and traits. The core and the use section are never dropped; if they
+  alone exceed the budget, `over_budget` says so.
 * Its order, budget and wording are chosen, not measured: how well a model reasons about or speaks as a persona
   from it is untested.
+
+## Remembering: the pyramid, summaries and reflection
+
+**The pyramid.** As of a moment, `pyramid(persona, as_of)` cuts the time from birth without gaps or overlaps:
+the completed epochs, the years of the current epoch before this year, the months of this year before this month,
+the weeks (Monday to Sunday) of this month before this week, the days of this week before today, and today so far.
+Each unit is cut at the edges of the larger ones, so the periods nest and each keeps one key (`year:2015-01-01/
+2016-01-01`) in the pyramid of every later moment. Yesterday is a day, last week a week, and further back the
+resolution keeps falling: the past costs at most forty summaries, however long it is. An assistant's eras are its
+own stages, when it names any. Days, weeks and months are UTC's. A record belongs to the period it began in.
+
+**Consolidation.** Once a period has closed, it can be summarized: `consolidate(persona, store, until)` writes the
+summary of every closed period that has none yet, from the days up, each *as of the period's end*, so it sees
+nothing later; a month is summarized from its records and the summaries of its weeks.
+
+**Reflection.** The view of the past changes. `reflect(persona, store, at, period=None)` writes a new summary of a
+closed period — of the whole life when no period is given — *as of a later moment*, weighing each record by how
+much of what came later bears on it, and saying what it led to. The earlier summary is kept: every summary keeps
+when it was `written`, and as of any date the latest one written by then is in force. So the persona as of 2016
+sees its 2015 as it saw it then; as of 2020 it sees it in the light of what followed.
+
+```python
+from pygmalion import Summaries, consolidate, reflect
+
+store = Summaries()
+consolidate(ops, store, "2026-12-01")       # every closed period, from the days up, each as of its end
+reflect(ops, store, "2026-12-01")           # the whole life, looked back on from that moment
+persona_time_prompt(ops, "2026-12-01", summaries=store)  # the summaries in force then
+```
+
+* **What a summary keeps.** The peak and the end of a period, not its average. The reference summarizer,
+  `Extractive`, is offline and deterministic: the most salient record, the most intense one if it is another, and
+  the last, in the records' own words. Records with salience 0.8 and up (`HIGHLIGHT`) are a summary's
+  `highlights`: the prompt shows them as they are under the summary, unless the summary already quotes them.
+* **Written by a model, if the host wants.** `ModelSummarizer(complete)` asks a language model through a function
+  the host passes, `complete(prompt) -> text`; `prompt(request)` shows what it would send. Pygmalion makes no model
+  call of its own, and assembling a prompt never asks a model for anything. A summary in the first person, or
+  empty, is refused, whoever wrote it.
+* **Traceable.** Every summary lists the records it `covers`; the prompt's `summaries` lists each one it showed,
+  with when and by whom it was written.
+
+## The memory of an assistant
+
+`Memory` keeps an assistant, its users and the relationships between them, and the summaries of their lives:
+
+```python
+from pygmalion import Memory, Persona
+
+mem = Memory()
+mem.add(Persona(id="assistant", name="Aide", kind="assistant", born="2026-01-15",
+                traits="Patient and brief; says when it does not know."))
+for user, met in (("user_17", "2026-02-01"), ("user_42", "2026-03-01")):
+    mem.add(Persona(id=user, born="1990-04-12", synthetic=False,
+                    consent={"by": user, "at": met, "scope": "assistant memory"}))
+    mem.meet("assistant", user, at=met, role_a="user", role_b="assistant", closeness_a=0.3)
+mem.interact("assistant", "user_17", at="2026-02-03T10:00", kind="chat", salience=0.6,
+             text_a="Helped user_17 plan a weekly email digest for the team",
+             text_b="Asked the assistant to plan a weekly email digest")
+mem.interact("assistant", "user_42", at="2026-03-05", kind="chat", salience=0.9,
+             text_a="Explained a property settlement to user_42", text_b="Asked about a property settlement")
+mem.change("assistant", "user_17", at="2026-10-01", closeness=0.7, role="regular user", note="Writes to it daily")
+
+written = mem.consolidate("2026-12-16")    # each closed period of each persona, in each scope, summarized once
+ctx = mem.context("assistant", "user_17", "2026-12-16T12:00")
+```
+
+```
+## The relationship as of 2026-12-16T12:00
+- assistant → user_17: regular user, since 2026-02-01, closeness 0.70
+  - 2026-10-01: closeness 0.7, role regular user — Writes to it daily
+- user_17 → assistant: assistant, since 2026-02-01, closeness 0.50
+- Together 1 time(s) before 2026-12-16T12:00
+
+## What they did together, from the whole down to yesterday
+- All: 1 record(s) so far. Peak: Helped user_17 plan a weekly email digest for the team (2026-02-03T10:00).
+- 2026-02: 1 record(s). Peak: Helped user_17 plan a weekly email digest for the team (2026-02-03T10:00).
+```
+
+* **An assistant is a persona** (`kind="assistant"`): a Self, a look and a voice (an avatar, a voice, a style of
+  writing), a circle. It is not a person, and its prompt says so: no Ryzhov epochs and no age drift of the Big Five;
+  it counts time in service, and its eras are its own `periodization`, if it names one (`pilot`, `general
+  availability`). It must be synthetic.
+* **A user is a persona** too: what the assistant knows of them, as of a date. A real person's persona is
+  `synthetic: false` and carries their consent.
+* **Both sides of everything.** `meet` links the two by persona id on both sides; `change` records how a relation
+  moved; `interact` records one interaction on both sides, each in its own words, under one `interaction` id, at
+  the same moment. A memory refuses a link to a persona it does not hold, and an interaction recorded twice on one
+  side or at two different moments.
+* **`context(speaker, listener, as_of)`** is what the assistant needs to talk with one user then: its own prompt to
+  speak from (`embody`), the user's as it knows them (`observe`), and their relationship — both sides as of the
+  date, the changes so far, and the pyramid of what they did together, with today's exchanges as they are. Of
+  `max_chars` (9000), the speaker's prompt gets 40%, the user's 35% and the relationship 25%; over it, the oldest
+  periods go first, then today's earliest exchanges; if what is never dropped (each prompt's core, the two sides
+  of the relation) does not fit, `over_budget` says so. `relationship(a, b, as_of)` gives both sides as data;
+  `pyramid(id, as_of)` each period with the summary in force.
+* **Nothing from another user.** The speaker is shown in its `self` scope, the user in `self+<speaker>`, the
+  relationship in `with:<user>`; summaries are written and kept per scope (`scopes(id)`). In the example,
+  `"user_42" in ctx["text"]` is false, and `ctx["used"]` names nothing of theirs.
+* **Forgetting.** `forget(id)` removes a persona and everything about it held elsewhere: the relations to it, its
+  interactions on the other side, every summary that covered them. `forget_events(id, ids)` removes single records,
+  with their other side. Both return what they removed. Copies outside the memory (backups, logs, prompts already
+  sent) are not Pygmalion's to reach.
+* **One file.** `save(path)` and `Memory.load(path)` use Pygmalion's own format, `pygmalion.memory/1`:
+  `{"format", "personas": [...as in pygmalion.personas/1...], "summaries": [...]}`. It is not a family contract
+  and may change before 1.0.
 
 ## The personas file
 
@@ -288,17 +418,18 @@ typo does not pass silently.
 
 | Persona field | Meaning (default) |
 |---|---|
-| `id`, `born` | unique id; ISO date of birth |
+| `id`, `born` | unique id; ISO date of birth (for an assistant, the date it started) |
 | `name` | a display name (the id); for a synthetic persona, a made-up one |
+| `kind` | `human` or `assistant` (`human`); an assistant is synthetic, has no Ryzhov epochs and no age drift |
 | `synthetic`, `consent` | true for a made-up persona (true); a real person's says false and carries `{"by", "at", "scope"}` |
 | `traits` | free text: the invariant core |
 | `big5` | O, C, E, A, N on 0–1, all five (0.5 each); `baseline` in Python |
 | `big5_age` | the age the `big5` describes (30); `baseline_age` in Python |
 | `memory_half_life_days` | how fast recall fades (1825) |
 | `epochs` | the persona's own starts of Ryzhov's epochs, `{"III": 27}` (the source's) |
-| `periodization` | `[[from_age, name], …]` starting at 0: the names `stage` gives (Ryzhov's epochs) |
+| `periodization` | `[[from_age, name], …]` starting at 0: the names `stage` gives (Ryzhov's epochs); an assistant's eras |
 | `human` | layers: `{"id", "kind", "text", "start", "end", "assets"}`; `kind` is `appearance`, `voice` or `style` |
-| `relations` | `{"id", "role", "text", "start", "end", "closeness"}` (closeness 0.5; start: birth) |
+| `relations` | `{"id", "role", "text", "start", "end", "closeness", "persona", "history"}` (closeness 0.5; start: birth); `persona` links another persona by id; `history` is `[{"at", "closeness", "role", "note"}]`, oldest first |
 | `events` | the timeline |
 
 | Event field | Meaning (default) |
@@ -314,6 +445,7 @@ typo does not pass silently.
 | `quote` | the persona's own words then, verbatim; the first person is allowed here (none) |
 | `motivations` | the kinds it touches: `vital`, `cognitive`, `reproductive`, `self_realization`, `moral`, `altruistic`, `self_defence`, `self_preservation` |
 | `people` | the relations who took part, by id: an interaction |
+| `interaction` | the id one interaction has on both sides, when both are personas (none) |
 
 ## The simulator
 
@@ -382,7 +514,9 @@ Name the plug-in in the workspace's `.neuronium/config.json`:
 
 ## Research it rests on
 
-One line each; the numbers are the authors' own.
+One line each; the numbers are the authors' own. The literature behind the memory — autobiographical memory,
+consolidation and reconsolidation, reflection, relationships over time, memory for language-model agents — is in
+[LITERATURE.md](LITERATURE.md).
 
 * **Systemic periodization of development** (B. N. Ryzhov, *Системная психология и социология*, 2012, No. 5 (I),
   pp. 5–24) — eight twelve-year epochs in four eras, each epoch with the motivation that leads in it, from a
@@ -448,8 +582,16 @@ One line each; the numbers are the authors' own.
   that measures a person's eight motivations, and the curves of all eight over age, are not.
 * **Pictures and voices**: Human is data, descriptions and references to files; nothing makes or checks a face
   or a voice.
-* **Influence between personas**: relations and interactions are recorded per persona; one persona's events do not
-  change another's, and two personas' records of one meeting are not reconciled.
+* **Influence between personas**: an interaction is recorded on both sides under one id, each in its own words;
+  one persona's events do not change another's Big Five or preferences, and what the two sides say happened is
+  not reconciled.
+* **Measured summaries and reflection**: the pyramid's units, the reference summarizer and the weighing of
+  hindsight are chosen. Whether a model answers better about a person or a relationship from them than from the
+  raw records (LoCoMo, LongMemEval) is untested.
+* **Automatic consolidation**: nothing runs on a clock; the host calls `consolidate` and `reflect` when it wants.
+* **Storage at scale**: a memory is held in RAM and saved as one JSON file. Recording an interaction checks both
+  personas again, about a millisecond with a few thousand records each and growing with them; consolidating ten
+  years of three records a day takes under a second. It suits thousands of records per persona, not millions.
 * **A measured persona-time prompt**: its order, budget and wording are chosen; how well a model reasons about or
   speaks as a persona from it is untested.
 * **Learned calibration**: the weights are chosen, not fitted to anyone's choices, and nothing is measured

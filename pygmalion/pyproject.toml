@@ -5,14 +5,15 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pygmalion-personas"
 dynamic = ["version"]
-description = "Pygmalion: personas that live in time — Human (look, voice, style), Self (a third-person biography cut by the epochs of Ryzhov's systemic periodization) and Social (the people around) as of a date, assembled into a persona-time prompt for each moment — and a deterministic reference simulator for wiring and tests, not a validated model of a person. A plug-in for Neuronium that also works alone. Offline, standard library only."
+description = "Pygmalion: personas that live in time — Human (look, voice, style), Self (a third-person biography cut by the epochs of Ryzhov's systemic periodization) and Social (the people around) as of a date, assembled into a persona-time prompt for each moment; a memory of an AI assistant, its users and their relationships, with lives summarized period by period and reflected on later; and a deterministic reference simulator for wiring and tests, not a validated model of a person. A plug-in for Neuronium that also works alone. Offline, standard library only."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.10"
 authors = [{ name = "The Neurograd Authors" }]
 keywords = ["personas", "user-simulation", "synthetic-personas", "digital-identity", "big-five", "memory",
-            "life-periodization", "persona-prompt", "usability", "neuronium"]
+            "agent-memory", "personalization", "reflection", "life-periodization", "persona-prompt", "usability",
+            "neuronium"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",

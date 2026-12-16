@@ -192,7 +192,7 @@ class PersonaSimulator:
         seqs = [t["seq"] for t in trace]
         lowest = min(seqs) if seqs else None
         report = {"persona": p.id, "as_of": as_of, "app": app.get("name"), "age": round(p.age(moment), 1),
-                  "stage": p.stage(moment), "epoch": p.epoch(moment)["number"], "big5": p.big5(moment),
+                  "stage": p.stage(moment), "epoch": (p.epoch(moment) or {}).get("number"), "big5": p.big5(moment),
                   "steps": len(trace),
                   "mean_seq": round(sum(seqs) / len(seqs), 2) if seqs else None,
                   "hardest": [t["step"] for t in trace if t["seq"] == lowest] if seqs else [],

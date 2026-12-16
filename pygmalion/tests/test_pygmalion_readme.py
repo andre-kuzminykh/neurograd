@@ -38,3 +38,29 @@ def test_the_readme_file_example_loads(name) -> None:
     assert data["format"] == "pygmalion.personas/1"
     persona = load_personas(data)["persona_ops"]
     assert persona.circle("2026-12-01")[0]["id"] == "colleague_1"
+
+
+@pytest.mark.parametrize("name", ["README.md", "README.ru.md"])
+def test_the_readme_memory_example_gives_what_it_shows(name) -> None:
+    text = (ROOT / name).read_text(encoding="utf-8")
+    code = next(block for block in re.findall(r"```python\n(.*?)```", text, re.S) if "Memory()" in block)
+    ns: dict = {}
+    exec(compile(code, name, "exec"), ns)  # noqa: S102 — the package's own documentation
+    ctx = ns["ctx"]
+    shown = re.search(r"```\n(## (?:The relationship|Отношения).*?)\n```", text, re.S).group(1)
+    assert ctx["text"].endswith("\n" + shown)
+    assert "user_42" not in ctx["text"] and "user_42" not in json.dumps(ctx["used"])
+    assert ns["mem"].forget("user_42")["events"] == 2
+
+
+@pytest.mark.parametrize("name", ["README.md", "README.ru.md"])
+def test_the_readme_summaries_example_runs(name) -> None:
+    text = (ROOT / name).read_text(encoding="utf-8")
+    blocks = re.findall(r"```python\n(.*?)```", text, re.S)
+    code = next(block for block in blocks if "Summaries()" in block)
+    ns: dict = {}
+    exec(compile(blocks[0] + blocks[2] + code, name, "exec"), ns)  # noqa: S102 — the package's own documentation
+    store = ns["store"]
+    assert len(store) > 0 and any(s.reflection and s.level == "life" for s in store)
+    out = ns["persona_time_prompt"](ns["ops"], "2026-12-01", summaries=store)
+    assert "[looking back from 2026-12-01]" in out["text"]

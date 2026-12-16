@@ -22,7 +22,7 @@ def test_it_is_deterministic_and_traceable(rich) -> None:
 
 
 def test_it_carries_the_core_human_self_and_social(rich) -> None:
-    text = persona_time_prompt(rich, "2026-12-01", query="push notifications")["text"]
+    text = persona_time_prompt(rich, "2026-12-01", query="push notifications", history="epochs")["text"]
     assert text.startswith("# Persona-time prompt: Ops lead (synthetic), as of 2026-12-01")
     assert "A synthetic persona: made up, not a real person." in text
     assert "Epoch III, young adulthood (from 25 to 37), in the era of flourishing (extensive development); " \
@@ -63,8 +63,11 @@ def test_it_speaks_russian_too(rich) -> None:
     text = persona_time_prompt(rich, "2026-12-01", lang="ru", mode="embody")["text"]
     assert "Эпоха III, молодость (с 25 до 37 лет), эра расцвета (экстенсивное развитие); " \
            "ведущая мотивация — репродуктивная: развитие вида." in text
-    assert "Эпоху завершает кризис 37 лет" in text and "## Жизнь по эпохам (Рыжов, 2012)" in text
+    assert "Эпоху завершает кризис 37 лет" in text and "## Жизнь до сегодняшнего дня: от целого к вчерашнему" in text
+    assert "- Эпоха I, детство (0–13 лет): Записей: 1. Главное: School in a river town" in text
     assert "## Облик" in text and "## Круг общения" in text and "Говорите от лица этого человека" in text
+    epochs = persona_time_prompt(rich, "2026-12-01", lang="ru", history="epochs")["text"]
+    assert "## Жизнь по эпохам (Рыжов, 2012)" in epochs
 
 
 def test_a_persona_from_a_real_person_says_so(ops_lead) -> None:
@@ -112,10 +115,13 @@ def test_a_flood_of_preferences_does_not_crowd_out_the_life_by_epochs() -> None:
     life = [Event(id="school", kind="study", text="Went to a school by the river", at="1997-09-01", salience=0.9),
             Event(id="university", kind="study", text="Studied physics", start="2008-09-01", end="2013-06-30")]
     persona = Persona(id="talker", born="1990-04-12", events=said + life)
-    result = persona_time_prompt(persona, "2026-12-01")
+    result = persona_time_prompt(persona, "2026-12-01", history="epochs")
     assert result["dropped"] > 0 and not result["over_budget"]
     assert "Went to a school by the river" in result["text"] and "Studied physics" in result["text"]
     assert "- topic 0: likes" in result["text"] and "- topic 299: likes" not in result["text"]
+    pyramid = persona_time_prompt(persona, "2026-12-01")["text"]
+    assert "- Epoch I, childhood (0–13): 1 record(s). Peak: Went to a school by the river" in pyramid
+    assert "- Epoch II, youth (13–25): 301 record(s)." in pyramid and "- topic 299: likes" not in pyramid
 
 
 def test_bad_options_are_refused(rich) -> None:
