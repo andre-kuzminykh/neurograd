@@ -34,7 +34,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "engine": "auto", "strategy": "cot", "k": 3, "verify": True, "max_depth": 1, "max_ops": 12,
         "max_total_ops": 60, "max_llm_calls": 80, "max_seconds": 900, "max_replans": 1,
         "max_edits": 3, "max_turns": 0, "parallel": 4, "tool_top_k": 12, "tool_show_all": 24,
-        "use_memory": True, "use_cases": True, "use_playbook": True, "skill_threshold": 0.55, "context_tokens": 24000,
+        "use_memory": True, "use_cases": True, "use_playbook": True, "skill_threshold": 0.55, "context_tokens": 0,
         "max_foreach": 20, "refine": True,
         # a task longer than one plan is planned in parts of at most max_ops steps, max_windows parts at most
         # (the budget above still caps the whole run); an answer cut off at the output limit is continued

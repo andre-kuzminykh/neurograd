@@ -369,7 +369,8 @@ The owner's request of 2026-12-16 ("закрыть полностью весь �
 
 1. Merge the open branches into this one. **Done:** the backlog branch, `main` after PRs #10 and #11, and
    Syntropy's PR #8 branch.
-2. Context compaction, NG-401…406 (section 9): it matters for the owner's models with small windows.
+2. Context compaction, NG-401…406 (section 9). **Done:** set `context_window` for a model you serve; it touches the
+   loop, so the next measure is of the new version.
 3. Telecom in the τ² driver (plan item 4), both arms, with the offline check and the runbook.
 4. Self-improvement from the train split, measured on test (plan item 5).
 5. A reference arm: τ²'s agent with Neuronium's check, on the same judge model.
@@ -412,6 +413,7 @@ The owner's backlog of 79 items, NG-001 to NG-1112, about 165 person-days, read 
 | NG-004 | DeepSeek's cache counted; `cache_ratio` in `llm.result` |
 | NG-005 | A cancel ends a retry's wait (`ModelRequest.cancel`, `Budget.stopped`) |
 | NG-006 / NG-301 | Atomic `fs_write` |
+| NG-401…406 | The loop's context: a stable prefix (`prefix_hash`), a summary the cache serves, the limit from `context_window`, one hard compaction after a refusal as too long, long output spilled to `.neuronium/spill/`, the size from the provider's count |
 | NG-507 | A time limit on every tool (`harness.tool_timeouts`, `tool.timeout`) |
 | NG-707 | An outside agent as a helper: `claude_code`, `codex` |
 | NG-901 | Web search |
@@ -422,17 +424,8 @@ The owner's backlog of 79 items, NG-001 to NG-1112, about 165 person-days, read 
 
 **Take next, in this order:**
 
-1. **NG-401…406, compaction** (section 8.2):
-   * a fixed prompt prefix;
-   * compaction that uses the cache;
-   * the threshold from the model's window (today 24k tokens for every model);
-   * a retry after a context overflow;
-   * long output to a file, with its head, tail and path for the model;
-   * the token count as the last prompt's plus an estimate of what was added.
-
-   This matters for the owner's own models with small windows, and for cost. It touches the loop: measure again.
-2. **NG-803:** a question to a person in loop mode, waiting, and taking a late answer. The bot needs it for long tasks.
-3. **NG-501…506, resume after a crash:**
+1. **NG-803:** a question to a person in loop mode, waiting, and taking a late answer. The bot needs it for long tasks.
+2. **NG-501…506, resume after a crash:**
    * the run's journal as the source of the request;
    * write barriers before the request and before an action;
    * closing the tail;
@@ -441,11 +434,11 @@ The owner's backlog of 79 items, NG-001 to NG-1112, about 165 person-days, read 
    * a schema version for the database.
 
    This is the product's reliability.
-4. **NG-302 and NG-303:** read before an edit, check it is not stale, and `fs_edit` for a targeted replacement. Cheaper and safer file work.
-5. **NG-306:** a summary of what changed in the folder after any run. `tools/agents.py` already has one to reuse.
-6. **NG-905:** pictures to the model (8.1 item 4).
-7. **NG-201…205:** the sandbox (bwrap or Landlock on Linux, the macOS sandbox), before strangers get `shell`.
-8. **NG-1111 and NG-1001:** a running task as a conversation that can be interrupted. **NG-1002:** schedules.
+3. **NG-302 and NG-303:** read before an edit, check it is not stale, and `fs_edit` for a targeted replacement. Cheaper and safer file work.
+4. **NG-306:** a summary of what changed in the folder after any run. `tools/agents.py` already has one to reuse.
+5. **NG-905:** pictures to the model (8.1 item 4).
+6. **NG-201…205:** the sandbox (bwrap or Landlock on Linux, the macOS sandbox), before strangers get `shell`.
+7. **NG-1111 and NG-1001:** a running task as a conversation that can be interrupted. **NG-1002:** schedules.
 
 **Later:**
 

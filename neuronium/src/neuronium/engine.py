@@ -43,13 +43,13 @@ from .processes import Processes
 from .security import Security, scan
 from .reason.thoughts import Reasoner
 from .records import Alarms, Records, RecordsRAG, Schema
-from .runctx import Ctx
+from .runctx import CONTEXT_TOKENS, Ctx
 from .skills.ir import SkillGraph
 from .skills.library import SkillLibrary
 from .skills.rag import SkillRAG
 from .skills.ops import CodeOps
 from .store import Store
-from .tools.base import Tool, ToolCtx, ToolError, ToolRegistry, schema
+from .tools.base import Tool, ToolCtx, ToolError, ToolRegistry, remove_spill, schema
 from .tools.builtin import builtin_tools
 from .tools.http_api import api_tools
 from .tools.agents import agent_tools
@@ -185,6 +185,9 @@ class Engine:
                   score: float | None = None) -> None:
         self.live.pop(ctx.run_id, None)
         self.runs.end(ctx.run_id, status, output=output, error=error, score=score)
+        run = self.runs.get(ctx.run_id)
+        if run is not None and run.get("root_id") in (None, run["id"]):  # the tree is done: its spilled outputs go
+            remove_spill(self.tools.root, ctx.run_id)
 
     def cancel(self, run_ref: str, reason: str = "cancelled by a person") -> bool:
         """Stop a running tree at its next model call or operation; False when it is not running here."""
@@ -219,7 +222,7 @@ class Engine:
         merged = {**self.workspace.config["harness"], **arm_config, **(harness or {})}
         # the context given with the task (a conversation so far, a policy, a ticket) may fill two thirds of the
         # context budget; a longer one loses its middle, never its start or its most recent end
-        limit = int(merged.get("context_tokens", 24000)) * 2
+        limit = int(merged.get("context_tokens") or CONTEXT_TOKENS) * 2
         if context:
             merged.update({"_context": head_tail(context, limit), "_context_title": "Context given with the task"})
         if checklist:

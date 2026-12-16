@@ -368,7 +368,7 @@ class Agent:
         if ctx.harness.get("_context"):
             title = str(ctx.harness.get("_context_title") or "Context from the parent agent")
             text = f"## {title}\n{ctx.harness['_context']}\n" + text
-        return clip(text, int(ctx.h("context_tokens", 24000)) * 3)
+        return clip(text, ctx.context_tokens() * 3)
 
     def records_note(self, task: str) -> str:
         """What the planner learns of the typed records: the schema of the types the task names, or, when it
@@ -523,7 +523,7 @@ class Agent:
         run (Business Bench pilot)."""
         shown = [i for i in graph.topo() if states.get(i) and states[i].status in ("done", "failed", "skipped")]
         results = {i: " ".join(as_text(states[i].output).split()) for i in shown if states[i].status == "done"}
-        each = max(80, share([len(r) for r in results.values()], int(ctx.h("context_tokens", 24000)) // 3))
+        each = max(80, share([len(r) for r in results.values()], ctx.context_tokens() // 3))
         lines = []
         for i in shown:
             op, st = graph.op(i), states[i]
@@ -756,7 +756,7 @@ class Agent:
         drawn from: "(13 earlier steps not shown)" hid the policy and five reports; and it cut every result past
         6,000 characters, so a dump of the input files lost the notes that held the task's rules, though the
         room left beside the short steps would have held them whole (Business Bench pilot)."""
-        budget = int(ctx.h("context_tokens", 24000))
+        budget = ctx.context_tokens()
         parts = []
         given = str(ctx.harness.get("_context") or "").strip()
         if given:  # bounded as the run's own context is (engine.run): the check reads what the run read
@@ -1065,7 +1065,7 @@ class Agent:
         parts = []
         given = str(ctx.harness.get("_context") or "").strip()
         if given:
-            parts.append("## Context given with the task\n" + head_tail(given, int(ctx.h("context_tokens", 24000)) * 2))
+            parts.append("## Context given with the task\n" + head_tail(given, ctx.context_tokens() * 2))
         held = [f"- {k}: {head_tail(as_text(v).strip(), EVIDENCE_STEP)}" for k, v in env.items()
                 if k not in ("task", "nodes") and v not in (None, "")]
         if held:

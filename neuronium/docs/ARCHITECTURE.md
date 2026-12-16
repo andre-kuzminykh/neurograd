@@ -719,9 +719,35 @@ benefits from depth 2 can learn it.
 * The prompt keeps what does not change first: the system prompt is the same for every task at a depth, the
   task and its context are the first user turn, and the tools come in name order, the skills matched for the task
   after them.
+* **The prefix stays the same.** Within a run the tools and the first two messages (the system prompt, the task)
+  are sent the same, byte for byte, on every call: what changes during a run (a reminder, a stop, a summary) goes in
+  new messages at the end. Every `llm.call` carries `prefix_hash`, a short hash of that prefix, beside
+  `cache_ratio` in `llm.result`, so a prefix that changes shows in the trace.
 * The transcript is kept small. Old tool outputs are elided by rule first, four at a time, or all at once when the
-  transcript is over `harness.context_tokens`: each rewrite of earlier text costs the provider's prompt cache from
-  that point on. Only if the transcript is still too long does a model summarize the middle (`loop.compacted`).
+  transcript is over its limit: each rewrite of earlier text costs the provider's prompt cache from that point on.
+  Only if the transcript is still over the limit is the middle summarized (`loop.compacted`: `how`,
+  `tokens_before`, `tokens_after`, `limit`, `limit_from`):
+  * **The limit** is `harness.context_tokens` when set; else, with `context_window` (tokens) in the loop's model or
+    role section, `min(0.8·W, W − max_tokens − min(65536, 0.1·W))`, never under a quarter of the window (128k and
+    8,192 give 102,400; 32k and 4,096 give 24,704); else 24,000. Set `context_window` for a model you serve: a
+    16k llama.cpp server and the old fixed 24,000 meant the server refused the request before the loop compacted.
+  * **The size** is the provider's own count of the last prompt (`usage`) plus an estimate of what came after it;
+    with no usage, or after the transcript was changed, the estimate of the whole (4 characters a token).
+  * **The summary** is asked of the loop's own model with the transcript up to the cut, the same tools, and a
+    request to summarize (`how: cache`): the provider's prompt cache serves all of it, so it costs little and sees
+    every detail. An answer with no text, or a refusal as too long, falls back to a summary of a short transcript
+    sent on its own (`how: transcript`). The task and about a fifth of the limit of recent turns stay word for word.
+  * **Over the window anyway:** a request the provider refuses as longer than its window (an HTTP 400, 413 or 422
+    that says so, `ContextOverflow`) is compacted hard once, every tool output shortened and the middle summarized
+    from a short transcript, and asked again (`loop.overflow`). Refused again, the run stops with
+    `context_overflow` and what to set.
+* **A long output is not lost.** Output a tool cuts (`shell`, `python` and `http_get` at 20,000 characters; any
+  other tool past 50,000) is written whole to `.neuronium/spill/<run>/<n>-<tool>.txt`, and the model reads its head,
+  its tail and the path, to read a part with `fs_read` (`offset`) or search it with `fs_grep`. A run's files go
+  when the run at its root ends.
+* **Neuronium's own folder is out of the tools' reach.** The file tools (and a coding agent's `folder`) refuse a
+  path in `.neuronium` (the settings, the keys in `secrets.env`, the records), but for the spilled outputs. `shell`
+  and `python` can still read it until the sandbox (DeepSeek backlog NG-201…205) is in.
 * A call made with the same arguments three turns running, with no other call between, is flagged as stuck
   (`loop.stuck`), and the model is told so. On the third such turn the loop stops. Reading a file again after
   changing it is not a repeat, and identical calls in one batch count once.
@@ -737,8 +763,8 @@ benefits from depth 2 can learn it.
   and no learned skill is offered. A call naming any other tool is refused in words the model reads
   (`tool.denied`, `reason: not granted`). A plan is validated against the grant, and a step outside it fails when
   it runs. Sub-agents and skill runs keep the grant.
-* The context given with the task may fill two thirds of `harness.context_tokens`; a longer one keeps its start and
-  its most recent end, and loses its middle (`context.clipped`).
+* The context given with the task may fill two thirds of `harness.context_tokens` (24,000 when not set); a longer
+  one keeps its start and its most recent end, and loses its middle (`context.clipped`).
 
 The loop's trajectory is saved as a realized graph, so verification, learning and crystallization treat both
 modes the same way.
@@ -1320,10 +1346,10 @@ router.
 
 | Section | Keys (defaults) |
 |---|---|
-| `model` | `provider` (`offline`; `openai`, `openai-compatible`, `vllm`, `sglang`, `llamacpp`, `ollama`, `lmstudio`, `anthropic`), `name`, `base_url`, `api_key_env`, `timeout` (120), `retries` (3), `json_mode` (true), `max_tokens` (2048), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
+| `model` | `provider` (`offline`; `openai`, `openai-compatible`, `vllm`, `sglang`, `llamacpp`, `ollama`, `lmstudio`, `anthropic`), `name`, `base_url`, `api_key_env`, `timeout` (120), `retries` (3), `json_mode` (true), `max_tokens` (2048), `context_window` (none: the window in tokens, which sets the loop's compaction threshold), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
 | `roles` | `{role: {…}}`: any key of `model`, per role; a role on another provider inherits nothing (see [Models and roles](#models-and-roles)) |
 | `embeddings` | `provider` (`hashing`), `dim` (1024), `name`, `base_url`, `api_key_env`, `min_similarity` (0.2 for hashing, 0 for models) |
-| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `cascade` (false: true asks the `cascade` role's model again for a loop turn whose answer has a fault of form), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `tool_timeouts` (`{"default": 300}`: seconds a tool with no time limit of its own may take; a tool's own entry wins; 0: none), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
+| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (0: the loop's transcript from the model's `context_window`, else 24000; the rest 24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `cascade` (false: true asks the `cascade` role's model again for a loop turn whose answer has a fault of form), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `tool_timeouts` (`{"default": 300}`: seconds a tool with no time limit of its own may take; a tool's own entry wins; 0: none), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
 | `ingest` | `extract` (`auto`), `chunk_chars` (1200), `overlap` (150), `max_llm_chunks` (200), `max_file_bytes` (5 MB) |
 | `memory` | `episodes` (true), `rag_types` (`chunk`, `note`), `links` (true), `link_seeds` (5) |
 | `trace` | `full` (true), `max_chars` (20000) |

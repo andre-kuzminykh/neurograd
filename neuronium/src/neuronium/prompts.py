@@ -611,6 +611,12 @@ def compact(transcript: str) -> str:
             "(with file names, numbers, ids), what failed and what remains. Be dense; no preamble.\n\n" + transcript)
 
 
+COMPACT_IN_PLACE = ("Stop the task for a moment. The messages above, after the task, will be replaced by a summary you "
+                    "write now, for yourself: the goal, what was done, every fact found (with file names, numbers, "
+                    "ids), what was agreed with the person, what failed and what remains. Do not call a tool. Be "
+                    "dense; no preamble.")
+
+
 # --- setup ------------------------------------------------------------------------------------------------
 
 PING = "This is a connectivity check from `neuronium doctor`. Reply with the single word: ok"

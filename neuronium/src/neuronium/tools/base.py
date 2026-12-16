@@ -6,13 +6,14 @@ says so, traced, and turned into a :class:`ToolResult` — a failure is an answe
 """
 from __future__ import annotations
 
+import itertools
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from ..models.base import ToolSpec
-from ..util import as_text, bm25, clip, stems
+from ..util import as_text, bm25, clip, head_tail, stems
 from .policy import Policy
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -22,6 +23,9 @@ Approver = Callable[[dict[str, Any]], Any]
 READ_LIMIT = 200_000  # the longest result kept for the rules' tests (harness.guard_code)
 READS_KEPT = 500  # results kept for them, the latest
 TOOL_TIMEOUT = 300.0  # seconds a tool without a time limit of its own may take (harness.tool_timeouts)
+SPILL_AT = 50_000  # characters: a longer result of any tool goes to a file of the run, the model gets head and tail
+SPILL_DIR = ".neuronium/spill"  # the one part of Neuronium's own folder tools may read
+_spilled = itertools.count(1)
 
 
 class ToolError(RuntimeError):
@@ -166,6 +170,8 @@ class ToolRegistry:
             emit("tool.result", tool=tool.name, ok=False, error=f"{type(exc).__name__}: {exc}")
             return ToolResult(False, error=f"{tool.name} failed: {type(exc).__name__}: {exc}")
         text = as_text(out)
+        if len(text) > SPILL_AT:  # a tool with no output limit of its own (an API, an MCP server, a skill)
+            text = spill(text, ToolCtx(self.root, ctx), tool.name, SPILL_AT // 2)
         emit("tool.result", tool=tool.name, ok=True, chars=len(text), preview=clip(text, 240))
         if ctx is not None and ctx.h("guard_code", False) and len(text) <= READ_LIMIT:
             ctx.reads.append({"tool": tool.name, "args": args, "result": out})  # what a rule's test may read
@@ -176,6 +182,44 @@ class ToolRegistry:
         if found:
             emit("integrity.suspect", source=f"tool:{tool.name}", findings=found[:3])
         return ToolResult(True, text, data=out)
+
+
+def spill(text: str, t: ToolCtx, tool: str, limit: int) -> str:
+    """A tool's output as the model reads it: whole when it fits ``limit`` characters; else its head and tail, and,
+    in a run, the whole of it in a file of the run (``.neuronium/spill/<run>/<n>-<tool>.txt``) that the model reads
+    with ``fs_read`` (``offset``) or searches with ``fs_grep``, so the middle is not lost (NG-405). The files go
+    when the run ends (``remove_spill``)."""
+    if len(text) <= limit:
+        return text
+    run_id = getattr(t.ctx, "run_id", None) if t.ctx is not None else None
+    if not run_id:
+        return head_tail(text, limit)
+    try:  # a sub-agent's spills belong to its whole tree: they go when the run at its root ends
+        run_id = (t.ctx.engine.runs.get(run_id) or {}).get("root_id") or run_id  # type: ignore[union-attr]
+    except Exception:  # pragma: no cover - a stand-in context with no run store
+        pass
+    folder = t.root / SPILL_DIR / _safe(str(run_id))
+    path = folder / f"{next(_spilled):04d}-{_safe(tool)}.txt"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    except OSError:
+        return head_tail(text, limit)
+    lines = text.count("\n") + 1
+    note = (f"\n[the whole output, {len(text)} characters in {lines} lines, is in {path.relative_to(t.root)}: read "
+            "a part of it with fs_read (offset, limit) or search it with fs_grep]")
+    return head_tail(text, max(1000, limit - len(note))) + note
+
+
+def remove_spill(root: Path, run_id: str) -> None:
+    """Remove a finished run's spilled outputs."""
+    import shutil
+
+    shutil.rmtree(root / SPILL_DIR / _safe(run_id), ignore_errors=True)
+
+
+def _safe(name: str) -> str:
+    return "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in name)[:80] or "_"
 
 
 def _time_limit(tool: Tool, ctx: "Ctx | None") -> float | None:

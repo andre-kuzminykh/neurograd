@@ -7,6 +7,11 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Security
 
+* **Tools no longer read or change Neuronium's own folder.** `fs_read` read `.neuronium/secrets.env`, and
+  `fs_write` could rewrite the config's permissions: a prompt injection had the keys and a way to allow itself
+  anything. The file tools and a coding agent's `folder` now refuse `.neuronium`, but for the run's spilled
+  outputs. `shell` and `python` can still read it until the sandbox is in. `fs_grep` skipped every file when the
+  workspace itself sat under a folder named like `build` or `dist`; it now looks only at the path under the search.
 * **`shell` and `python` no longer see the process's secrets.** `shell` passed its whole environment and
   `python` inherited it (`-I` drops only PYTHON* variables), so code a model wrote could read and print the
   provider's API key. They now get a short list of harmless variables, `NEURONIUM=1` and those
@@ -57,6 +62,17 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **The loop's context follows the model** (DeepSeek Harness backlog NG-401…406). The transcript's limit comes from
+  the model's window (`context_window` in the model or role section: `min(0.8·W, W − max_tokens −
+  min(65536, 0.1·W))`) when `harness.context_tokens` is not set, which is now the default (0; 24,000 for
+  everything else, as before); a 16k local server was refused requests before the loop compacted at 24,000. The
+  size is the provider's count of the last prompt plus an estimate of what came after it. The summary is asked of
+  the loop's own model with the same messages and tools, so the prompt cache serves it and it sees every detail
+  (`loop.compacted` says `how`, sizes and the limit). A request the provider refuses as over its window
+  (`ContextOverflow`, from an HTTP 400, 413 or 422 that says so) is compacted hard once and asked again
+  (`loop.overflow`); refused again, the run stops with `context_overflow`. `llm.call` carries `prefix_hash`, so a
+  prefix that changes from call to call shows. Output a tool cuts goes whole to `.neuronium/spill/<run>/`, and the
+  model gets its head, its tail and the path to read or search; the files go when the run ends.
 * **Plug-ins' own data in the search** (`data/passages.py`, `engine.passages`): the Retriever of the family's new
   contract `neurograd.retrieval/1`. Passages live under a plug-in's namespace, apart from the data graph; a search
   names an owner, and may name groups and a moment, and only the passages that pass are ranked (BM25 among them,

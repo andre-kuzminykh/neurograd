@@ -4,7 +4,11 @@ Good for exploratory work — code, files, systems — where the next step depen
 found. Every call still goes through the registry (policy, approvals, trace), independent read-only calls
 run in parallel, ``delegate`` spawns a sub-agent, matching skills appear as tools, and the transcript is
 kept small: old tool outputs are elided by rule first, then the middle is summarized by a model only when
-it is still too long. The loop's trajectory is recorded as a realized graph, like a plan's, so learning and
+it is still too long. "Too long" is ``harness.context_tokens`` when set, else a threshold from the model's window
+(``context_window`` of the loop's model or role: ``context_threshold``), else 24,000 tokens; the transcript's size
+is the provider's count of the last prompt plus an estimate of what came after it (``TokenMeter``). The summary
+is asked of the loop's own model with the same messages and tools, so the provider's prompt cache serves them, and
+a request the provider refuses as over the window is compacted hard once and asked again. The loop's trajectory is recorded as a realized graph, like a plan's, so learning and
 skill crystallization treat both modes the same way.
 
 The loop runs until the model answers or the run's budget (model calls, operations, time) is nearly spent; it
@@ -25,7 +29,8 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from .. import prompts
 from ..events import BudgetExceeded
-from ..models.base import Message, ModelError, ToolCall, ToolSpec
+from ..models.base import ContextOverflow, Message, ModelError, ModelResponse, ToolCall, ToolSpec
+from ..runctx import CONTEXT_TOKENS
 from ..skills.ir import Edge, Op, SkillGraph
 from ..skills.runtime import OpState, Outcome
 from ..util import as_text, canonical_json, clip, estimate_tokens, head_tail
@@ -60,6 +65,49 @@ WRITTEN_CALL = ("<tool_call>", "</tool_call>", "[TOOL_CALLS]", "<|python_tag|>",
                 "<|tool_call", "tool\u2581call", "<|action_start|>")
 FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.S)
 MAX_FAULTS = 5  # the faults a cascade event names
+DEFAULT_CONTEXT = CONTEXT_TOKENS  # the transcript's limit when neither context_tokens nor the model's window is set
+COMPACT_TAIL = 0.2  # of the limit, the recent turns a compaction keeps word for word: about 16% of the window
+SUMMARY = "Summary of the earlier work (for you):\n"
+
+
+def context_threshold(window: int, max_output: int) -> int:
+    """The transcript size, in tokens, at which the loop compacts, for a model with a context window of ``window``
+    tokens and an output limit of ``max_output``: ``min(0.8·W, W − max_output − margin)``, the margin
+    ``min(65536, 0.1·W)`` (a fixed 65,536 would leave nothing of a 32k window), and never under a quarter of the
+    window (an output limit that takes the whole window is a setting to fix, not a reason to compact every turn).
+    128,000 and 8,192 give 102,400; 32,000 and 4,096 give 24,704; 1,000,000 and 32,768 give 800,000."""
+    window, max_output = max(0, int(window)), max(0, int(max_output))
+    margin = min(65536, window // 10)
+    return max(window // 4, min(window * 8 // 10, window - max_output - margin))
+
+
+def message_tokens(m: Message) -> int:
+    """An estimate of one message's tokens: its words, the calls it makes and a little for its framing."""
+    calls = canonical_json([[c.name, c.arguments] for c in m.tool_calls]) if m.tool_calls else ""
+    return estimate_tokens(m.content) + estimate_tokens(calls) + 4
+
+
+class TokenMeter:
+    """The size of the next request: the provider's count of the last prompt (``usage.input_tokens``) as the anchor,
+    and an estimate of only the messages added after it (NG-406). An estimate by characters is off by a fifth either
+    way on its own; most of a transcript is then counted exactly. A change to the messages it counted (elision,
+    compaction) or a provider that reports no usage leaves the estimate of the whole."""
+
+    def __init__(self) -> None:
+        self.base = self.upto = 0
+
+    def anchor(self, messages: list[Message], prompt_tokens: int) -> None:
+        """Call right after a request, before its answer is added: ``messages`` as they were sent."""
+        if prompt_tokens > 0:
+            self.base, self.upto = int(prompt_tokens), len(messages)
+
+    def reset(self) -> None:
+        self.base = self.upto = 0
+
+    def count(self, messages: list[Message]) -> int:
+        if self.upto and len(messages) >= self.upto:
+            return self.base + sum(message_tokens(m) for m in messages[self.upto:])
+        return sum(message_tokens(m) for m in messages)
 
 
 class ToolLoop:
@@ -113,11 +161,14 @@ class ToolLoop:
         last_sig, streak, streak_turn = "", 0, 0  # the same call made turn after turn, with no other between
         prev: str | None = None
         turns, cap, repeats = 0, int(ctx.h("max_turns", 0) or 0), 0
+        limit, meter = self._context_limit(ctx), TokenMeter()
         while not (why := self._stop_reason(ctx, turns, cap)):
             turns += 1
-            self._elide(messages, int(ctx.h("context_tokens", 24000)))
-            self._compact(messages, ctx)
-            first = ctx.call("loop", messages=messages, tools=specs)
+            if self._elide(messages, limit, meter):
+                meter.reset()
+            if self._compact(messages, specs, ctx, limit, meter):
+                meter.reset()
+            first = self._ask(messages, specs, ctx, limit, meter)
             resp, who = self._stronger(first, messages, specs, ctx, writer=writer, cascade=cascade)
             if not resp.tool_calls:  # an answer cut off at the output limit is asked to go on (Ctx.continued)
                 more = {} if who == "loop" else {"role": who}  # a stronger model's words go on on its model
@@ -154,7 +205,7 @@ class ToolLoop:
         ctx.emit("loop.turn_limit", turns=turns, reason=why)
         messages.append(Message("user", f"{STOPPED[why]} Give the best final answer now from what you have, and "
                                         "say plainly what is unfinished."))
-        resp = ctx.call("loop", messages=messages)
+        resp = self._ask(messages, None, ctx, limit, meter)
         return self._finish(graph, states, prev, ctx.continued("loop", messages, resp).strip(),
                             "answer at the turn limit")
 
@@ -295,32 +346,101 @@ class ToolLoop:
             ctx.emit("tool.error", tool=call.name, error=clip(f"{type(exc).__name__}: {exc}", 300))
             return f"ERROR: {type(exc).__name__}: {exc}", False
 
-    def _elide(self, messages: list[Message], limit: int = 24000) -> None:
+    @staticmethod
+    def _context_limit(ctx: "Ctx") -> tuple[int, str]:
+        """The transcript's limit in tokens, and where it comes from: ``harness.context_tokens`` when set; else the
+        loop's model's window (``context_window`` in its model or role section) through ``context_threshold``;
+        else ``DEFAULT_CONTEXT``."""
+        explicit = ctx.h("context_tokens", 0)
+        if explicit:
+            return int(explicit), "context_tokens"
+        window = ctx.engine.router.settings(ctx.role_for("loop")).get("context_window")
+        try:
+            window = int(window or 0)
+        except (TypeError, ValueError):
+            window = 0
+        if window > 0:
+            return context_threshold(window, ctx.max_tokens_for("loop")), "context_window"
+        return DEFAULT_CONTEXT, "default"
+
+    def _ask(self, messages: list[Message], specs: list[ToolSpec] | None, ctx: "Ctx", limit: tuple[int, str],
+             meter: TokenMeter) -> ModelResponse:
+        """The loop's model call. A request the provider refuses as over its window (``ContextOverflow``) is
+        compacted hard once, every tool output shortened and the middle summarized from a short transcript, and
+        asked again; refused again, the run stops with ``context_overflow`` (NG-404)."""
+        try:
+            resp = ctx.call("loop", messages=messages, tools=specs or None)
+        except ContextOverflow as exc:
+            before = meter.count(messages)
+            self._elide(messages, limit, meter, hard=True)
+            self._compact(messages, specs or [], ctx, limit, meter, hard=True)
+            meter.reset()
+            ctx.emit("loop.overflow", error=clip(str(exc), 300), tokens_before=before,
+                     tokens_after=meter.count(messages), limit=limit[0], limit_from=limit[1])
+            try:
+                resp = ctx.call("loop", messages=messages, tools=specs or None)
+            except ContextOverflow as again:
+                raise ContextOverflow(f"context_overflow: the conversation is over the model's context window even "
+                                      f"after compacting it hard ({clip(str(again), 200)}); set context_window "
+                                      "for the model, or give it a larger window") from None
+        meter.anchor(messages, resp.usage.input_tokens)
+        return resp
+
+    def _elide(self, messages: list[Message], limit: "tuple[int, str] | int", meter: TokenMeter | None = None, *,
+               hard: bool = False) -> bool:
         """Rule-based elision first: old, long tool outputs keep only their head and tail. Shortening one rewrites
         earlier text, and a provider's prompt cache serves a prefix only up to the first change, so they are
-        shortened in batches (or at once when the transcript is over the context budget)."""
+        shortened in batches (or at once when the transcript is over the context budget). ``hard`` (after the
+        provider refused the request as too long): every long output, the recent ones too. True when it changed
+        anything."""
         tool_idx = [i for i, m in enumerate(messages) if m.role == "tool"]
-        due = [i for i in tool_idx[:-KEEP_RECENT_TOOL_RESULTS]
-               if len(messages[i].content) > ELIDE_ABOVE and not messages[i].content.endswith("[elided]")]
-        if len(due) < ELIDE_BATCH and sum(estimate_tokens(m.content) for m in messages) <= limit:
-            return
+        old = tool_idx if hard else tool_idx[:-KEEP_RECENT_TOOL_RESULTS]
+        due = [i for i in old if len(messages[i].content) > ELIDE_ABOVE and not messages[i].content.endswith("[elided]")]
+        most = limit[0] if isinstance(limit, tuple) else int(limit)
+        if not due or (not hard and len(due) < ELIDE_BATCH and (meter or TokenMeter()).count(messages) <= most):
+            return False
         for i in due:
             messages[i].content = head_tail(messages[i].content, 600) + "\n[elided]"
+        return True
 
-    def _compact(self, messages: list[Message], ctx: "Ctx") -> None:
-        """Summarize the middle of the transcript only when it is still over the context budget."""
-        limit = int(ctx.h("context_tokens", 24000))
-        if sum(estimate_tokens(m.content) for m in messages) <= limit or len(messages) < 8:
-            return
-        cut = next((i for i in range(len(messages) - 4, 2, -1) if messages[i].role == "assistant"), None)
-        if cut is None:
-            return
+    def _compact(self, messages: list[Message], specs: list[ToolSpec], ctx: "Ctx", limit: tuple[int, str],
+                 meter: TokenMeter, *, hard: bool = False) -> bool:
+        """Summarize the middle of the transcript when it is still over the limit, keeping the task and about a
+        fifth of the limit of recent turns word for word. The summary is asked of the loop's own model with the
+        transcript up to the cut and the same tools, plus a request to summarize: the provider's prompt cache
+        serves all of it (NG-402). An answer with no text (a tool call instead), a refusal as too long, and a
+        ``hard`` compaction use a short transcript sent on its own instead. True when it compacted."""
+        before = meter.count(messages)
+        if not hard and (before <= limit[0] or len(messages) < 8):
+            return False
+        keep = int(limit[0] * COMPACT_TAIL / (2 if hard else 1))
+        starts = [i for i in range(3, len(messages)) if messages[i].role == "assistant"]
+        if not starts:
+            return False
+        cut = next((i for i in starts if sum(message_tokens(m) for m in messages[i:]) <= keep), starts[-1])
         middle = messages[2:cut]
-        transcript = "\n".join(f"{m.role}: {clip(m.content, 2000)}" + (
-            f" [calls: {', '.join(c.name for c in m.tool_calls)}]" if m.tool_calls else "") for m in middle)
-        summary = ctx.text("compact", None, prompts.compact(transcript))
-        messages[2:cut] = [Message("user", "Summary of the earlier work (for you):\n" + summary)]
-        ctx.emit("loop.compacted", removed=len(middle))
+        summary, how = ("", "transcript") if hard else (self._summary(messages[:cut], specs, ctx), "cache")
+        if not summary:
+            how = "transcript"
+            transcript = "\n".join(f"{m.role}: {clip(m.content, 2000)}" + (
+                f" [calls: {', '.join(c.name for c in m.tool_calls)}]" if m.tool_calls else "") for m in middle)
+            summary = ctx.text("compact", None, prompts.compact(transcript))
+        messages[2:cut] = [Message("user", SUMMARY + summary.strip())]
+        ctx.emit("loop.compacted", removed=len(middle), how=how, tokens_before=before,
+                 tokens_after=sum(message_tokens(m) for m in messages), limit=limit[0], limit_from=limit[1])
+        return True
+
+    @staticmethod
+    def _summary(head: list[Message], specs: list[ToolSpec], ctx: "Ctx") -> str:
+        role = ctx.role_for("loop")
+        ask = head + [Message("user", prompts.COMPACT_IN_PLACE)]
+        try:
+            resp = ctx.call("compact", messages=ask, tools=specs or None, role=role)
+        except ContextOverflow:
+            return ""
+        if resp.tool_calls or not (resp.text or "").strip():
+            return ""
+        return ctx.continued("compact", ask, resp, role=role).strip()
 
 
 def faults(resp: Any, specs: list[ToolSpec]) -> list[str]:
