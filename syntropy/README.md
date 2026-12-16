@@ -15,8 +15,9 @@ can use:
 
 Syntropy is a plug-in ("perk") for Neuronium and also works alone. The core is pure Python ≥ 3.10 with no
 dependencies, offline and deterministic; only the trainer needs PyTorch, Transformers, TRL and PEFT (the `train`
-extra). Version 0.2.0: the few-shot similarity is lexical, and the trainer has run end to end on a tiny model on a
-CPU, not yet on a Qwen model on a GPU (see [Not yet](#not-yet)).
+extra). Version 0.2.0: the few-shot similarity is lexical, and the trainer has run end to end on a tiny model and
+on Qwen3.5-0.8B on a CPU ([Tried on a small Qwen](#tried-on-a-small-qwen)), not yet on a GPU (see
+[Not yet](#not-yet)).
 
 *[Русская версия](README.ru.md)*
 
@@ -127,7 +128,8 @@ adapters (`--enable-lora --lora-modules cortex=… reflex=…`), quantized to FP
 instinct, trained as QLoRA, merged and quantized to GGUF Q4_K_M for llama.cpp, so a decision costs little and runs
 on a CPU. Check each model card before a run: size, licence, the chat template's reasoning switch (the recipe's
 `template`), and that your stack supports the architecture. Try the loop on a small base first, where a mistake
-in the data costs minutes, not a GPU-day.
+in the data costs minutes, not a GPU-day. Qwen3.5's linear-attention layers run on slow reference code unless
+`flash-linear-attention` and `causal-conv1d` are installed: put them on the GPU machine.
 
 `recipes.neuronium_roles()` gives the `roles` block of a Neuronium config that sends each Work Model its calls
 (planner → cortex, worker and writer → reflex, guard and checklist → instinct). A person puts it in; the gate does
@@ -139,6 +141,29 @@ is aimed at the yardstick's own calls; cortex and reflex pass those checks and s
 of the host can serve a model yet. Admitting instinct needs a gate of its own — measured by agreement with
 people's held-out verdicts, never judging itself — which is not built.
 
+
+### Tried on a small Qwen
+
+The loop has run once end to end on **Qwen3.5-0.8B on a CPU** (four cores, no GPU) through the `syntropy` command,
+with the example families: the base measured, the measurement turned into a plan, tasks drawn and verified, data
+built, adapters trained, served and measured again. The held-out tasks come from the same families and are
+decided by the rule — synthetic tasks, not people's examples — so the numbers show that the parts work together on
+real weights, not what a Work Model will do on your process. The steps are in the family's `HANDOFF.md`.
+
+| Work Model | Data | Training | Base | Trained |
+|---|---|---|---|---|
+| instinct (allow or hold) | 83 tasks: the rule's answers and the base's own right ones | SFT, LoRA r16, 2 epochs, 11 min | 32 of 60 (53%) | 47 of 60 (78%): 19 wins, 4 losses, p = 0.003 |
+| the same, merged, GGUF Q4_K_M (535 MB), llama-server | | | | 50 of 60 (83%), under half a second an answer |
+| reflex (a tool call) | 100 of 207 calls built by the rule | SFT, LoRA r16, 25 steps, 24 min | 1 of 30 (3%) | 27 of 30 (90%) |
+
+GRPO ran too, with the verifier as its reward: on instinct from the base, groups whose samples disagreed gave a
+gradient and the reward rose; on reflex after SFT every sample was right, so it had nothing to learn from.
+
+What the run found, now fixed: Qwen3.5 writes tool calls as XML, not JSON, and the verifier read none of them —
+GRPO's reward would have been 0 on every reflex task; drawn tasks repeated 6 of the 60 held-out ones — `build` now
+leaves out anything with a held-out prompt (`--held-out`); a misspelt hyperparameter was ignored — a recipe now
+refuses it; GRPO with no signal ended in silence — the trainer now says so; the example rounded money as floats do,
+not as people do.
 
 ## With Neuronium
 
@@ -311,9 +336,12 @@ For the Work Models:
 
 ## Not yet
 
-* **Not run on a real base or a GPU.** The trainer has run end to end on a tiny random model on a CPU (every
-  method, the adapter, the merge, the held-out comparison); a Qwen model, bf16 on a GPU, QLoRA with bitsandbytes
-  and the quantizing commands in `serve.sh` have not been run here.
+* **Not run on a GPU.** The trainer has run on a tiny random model (every method) and on Qwen3.5-0.8B on a CPU
+  (SFT, GRPO, the merge, the GGUF commands of `serve.sh`; [above](#tried-on-a-small-qwen)). bf16 on a GPU, QLoRA
+  with bitsandbytes, vLLM with two adapters, DPO and KTO on real weights, and cortex with its reasoning on have not
+  been run.
+* **No measurement on people's data yet.** The run above measured on rule-labelled synthetic tasks; a manifest
+  records a held-out comparison only from people's examples (`eval.jsonl`), so it has none.
 * **Neuronium cannot serve a Work Model through its gate.** cortex and reflex manifests stay `pending`; instinct
   is refused as aimed at the yardstick. A model is put in service by a person, in the config's `roles`.
 * **The trajectory format is not a contract yet.** `real.from_trajectories` reads what `neuronium export

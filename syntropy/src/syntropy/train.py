@@ -22,7 +22,8 @@ imported when a recipe runs, never on ``import syntropy``, so the rest of the pa
    evaluation and the time it took.
 
 The suite runs it end to end on a tiny random model on a CPU (``tests/test_syntropy_train.py``, skipped when the
-libraries are missing); it has not been run here on a Qwen model or a GPU.
+libraries are missing). It has also run on Qwen3.5-0.8B on a CPU (SFT, GRPO, the merge; the README's "Tried on a
+small Qwen"), not on a GPU and not with QLoRA.
 """
 from __future__ import annotations
 
@@ -32,7 +33,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from . import evaluate, recipes, verify
+from . import evaluate, recipes, roles, verify
 from ._version import __version__
 
 NEEDS = ("torch", "transformers", "trl", "peft", "datasets")
@@ -109,6 +110,16 @@ def render(tokenizer: Any, record: dict[str, Any], method: str, template: dict[s
     raise ValueError(f"unknown method {method!r}")
 
 
+def without_reasoning(r: dict[str, Any], rows: list[dict[str, Any]]) -> int:
+    """How many answers to learn have no reasoning, for a Work Model that reasons with thinking on (0 otherwise).
+    A ``grpo`` run has none to count: the model writes its own."""
+    if not (roles.get(r["role"]).reasoning and r["template"].get("enable_thinking")) or r["method"] == "grpo":
+        return 0
+    side = {"sft": lambda x: x["messages"][-1:], "dpo": lambda x: x["chosen"][-1:],
+            "kto": lambda x: x["completion"][-1:] if x.get("label") else []}[r["method"]]
+    return sum(1 for x in rows for m in side(x) if not str(m.get("reasoning_content") or "").strip())
+
+
 def verifier_reward(prompts: list[Any], completions: list[Any], verify: list[str], **_: Any) -> list[float]:
     """GRPO's reward: each completion checked by its task's verifier (``syntropy.verify``), 1.0 or 0.0."""
     out = []
@@ -181,6 +192,11 @@ def run(recipe: dict[str, Any] | str | Path, *, log: Callable[[str], None] = pri
         raise RuntimeError(f"nothing to train on in {r['data']['train']} ({len(rows)} record(s): {skipped} the "
                            f"template could not split, {too_long} whose prompt alone fills max_length)")
     log(f"{r['role']} {method}: {len(rendered)} example(s), {skipped} skipped by the template, {too_long} too long")
+    bare = without_reasoning(r, rows)
+    if bare:
+        log(f"warning: {bare} of {len(rows)} answer(s) to learn have no reasoning, and the template renders each with "
+            f"an empty think block: that teaches {r['role']} to answer without thinking. Give the teacher's reasoning "
+            f"(reasoning_content), or train such tasks with grpo, where the model reasons on its own")
     data = datasets.Dataset.from_list(rendered)
 
     load: dict[str, Any] = {"dtype": torch.bfloat16 if bf16 else torch.float32}
@@ -234,6 +250,12 @@ def run(recipe: dict[str, Any] | str | Path, *, log: Callable[[str], None] = pri
     result = trainer.train()
     losses = [h["loss"] for h in trainer.state.log_history if "loss" in h]
     rewards = [h["reward"] for h in trainer.state.log_history if "reward" in h]
+    flat = [float(h["frac_reward_zero_std"]) for h in trainer.state.log_history if "frac_reward_zero_std" in h]
+    flat_share = round(sum(flat) / len(flat), 4) if flat else None
+    if flat_share is not None and flat_share >= 0.9:
+        log(f"warning: in {flat_share:.0%} of grpo's groups every sample got the same reward, so they taught nothing "
+            f"(mean reward {sum(rewards) / len(rewards):.2f}): give tasks the model passes only sometimes — "
+            f"rl.jsonl's teacher_pass tells which — or start from a model that still fails some")
     trained = trainer.model
     trained.save_pretrained(str(out / "adapter"))
     tokenizer.save_pretrained(str(out / "adapter"))
@@ -271,11 +293,13 @@ def run(recipe: dict[str, Any] | str | Path, *, log: Callable[[str], None] = pri
     report = {
         "format": "syntropy.train/1", "role": r["role"], "method": method, "recipe": r,
         "data": {k: {"path": v, "sha256": sha256(v)} for k, v in r["data"].items()},
-        "examples": len(rendered), "skipped_by_template": skipped, "too_long": too_long, "method_options": extra,
+        "examples": len(rendered), "skipped_by_template": skipped, "too_long": too_long,
+        "without_reasoning": bare, "method_options": extra,
         "libraries": {n: getattr(libs[n], "__version__", "?") for n in NEEDS}, "syntropy": __version__,
         "device": "cuda" if cuda else "cpu", "steps": int(result.global_step),
         "loss": {"first": losses[0] if losses else None, "last": losses[-1] if losses else None},
-        "reward": {"first": rewards[0] if rewards else None, "last": rewards[-1] if rewards else None},
+        "reward": {"first": rewards[0] if rewards else None, "last": rewards[-1] if rewards else None,
+                   "groups_without_signal": flat_share},
         "eval": report_eval, "adapter": str(out / "adapter"),
         "merged": str(out / "merged") if (out / "merged").exists() else None,
         "seconds": round(time.time() - started, 1),

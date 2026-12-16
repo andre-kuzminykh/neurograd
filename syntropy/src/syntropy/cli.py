@@ -113,7 +113,8 @@ def cmd_build(a: argparse.Namespace) -> None:
         raise ValueError("trajectories are used only with the journal that says which runs people accepted")
     s = json.loads(Path(a.synthesis).read_text(encoding="utf-8")) if a.synthesis else None
     summary = build.build(a.role, a.output, real=people, reference=_read_jsonl(a.reference), synthesis=s,
-                          min_real=a.min_real, eval_share=a.eval_share, seed=a.seed)
+                          held_out=_read_jsonl(a.held_out), min_real=a.min_real, eval_share=a.eval_share,
+                          seed=a.seed)
     _err(f"{a.role}: " + ", ".join(f"{k} {sum(v.values())}" for k, v in summary["counts"].items()))
     for w in summary["warnings"]:
         _err("warning: " + w)
@@ -121,8 +122,11 @@ def cmd_build(a: argparse.Namespace) -> None:
 
 def cmd_recipe(a: argparse.Namespace) -> None:
     overrides = json.loads(a.set) if a.set else {}
+    adapter = {"kind": a.adapter} if a.adapter else {}
+    if a.rank:
+        adapter["r"], adapter["alpha"] = a.rank, 2 * a.rank
     r = recipes.recipe(a.role, a.method, data=a.data, out=a.out, base=a.base, start=a.start, seed=a.seed,
-                       **overrides)
+                       adapter=adapter or None, **overrides)
     if a.output:
         recipes.save(r, a.output)
     else:
@@ -148,9 +152,14 @@ def cmd_eval(a: argparse.Namespace) -> None:
 
     trained = evaluate.score(model(a.model), rows, limit=a.limit)
     out: dict[str, Any] = {"trained": {k: v for k, v in trained.items() if k != "results"}}
+    each = {r["i"]: {"i": r["i"], "id": rows[r["i"]].get("id") or rows[r["i"]].get("source"), "trained": r["ok"],
+                     "why": r["why"]} for r in trained["results"]}
     if a.base_model:
         base = evaluate.score(model(a.base_model), rows, limit=a.limit)
         out = evaluate.compare(base, trained)
+        for r in base["results"]:
+            each[r["i"]].update(base=r["ok"], base_why=r["why"])
+    out["examples"] = list(each.values())  # which example passed and why, to look into
     _write(out, a.output)
     _err(json.dumps({k: out[k] for k in ("wins", "losses", "p", "verdict") if k in out} or out["trained"]))
 
@@ -203,6 +212,7 @@ def parser() -> argparse.ArgumentParser:
     sp.add_argument("--journal")
     sp.add_argument("--trajectories", help="`neuronium export trajectories` output")
     sp.add_argument("--reference", help="reference records as JSON lines")
+    sp.add_argument("--held-out", help="examples measured elsewhere, as JSON lines: their prompts are not trained on")
     sp.add_argument("--min-real", type=float, default=0.2)
     sp.add_argument("--eval-share", type=float, default=0.1)
     sp.add_argument("--seed", type=int, default=0)
@@ -213,6 +223,9 @@ def parser() -> argparse.ArgumentParser:
     sp.add_argument("--data", required=True)
     sp.add_argument("--base")
     sp.add_argument("--start", help="an adapter to continue from")
+    sp.add_argument("--adapter", choices=recipes.ADAPTERS, help="the adapter kind, instead of the role's default "
+                    "(qlora needs a CUDA GPU)")
+    sp.add_argument("--rank", type=int, help="the adapter's rank r (alpha is set to 2r)")
     sp.add_argument("--out", help="where the run writes its adapter (runs/ROLE-METHOD)")
     sp.add_argument("--seed", type=int, default=0)
     sp.add_argument("--set", help='hyperparameters as JSON, e.g. {"epochs": 3, "lr": 5e-5}')

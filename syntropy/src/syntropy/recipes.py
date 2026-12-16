@@ -64,6 +64,11 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     },
 }
 
+# Every hyperparameter the trainer reads; a recipe with any other key is refused, so a misspelt one is never ignored.
+TRAIN_KEYS = ("epochs", "lr", "batch", "grad_accum", "warmup", "max_length", "max_completion", "bf16",
+              "completion_only", "beta", "generations", "temperature", "max_steps", "evaluate", "eval_limit",
+              "eval_new_tokens")
+
 METHOD_DEFAULTS: dict[str, dict[str, Any]] = {
     "sft": {"epochs": 2, "lr": 1e-4, "completion_only": True},
     "dpo": {"epochs": 1, "lr": 1e-5, "beta": 0.1},
@@ -122,6 +127,9 @@ def check(r: Any) -> list[str]:
     elif a["kind"] != "full" and not (isinstance(a.get("r"), int) and a["r"] > 0):
         out.append("a low-rank adapter has a rank r > 0")
     t = r.get("train") or {}
+    unknown = sorted(set(t) - set(TRAIN_KEYS))
+    if unknown:
+        out.append(f"unknown train key(s) {', '.join(unknown)}; known: {', '.join(TRAIN_KEYS)}")
     for key in ("epochs", "batch", "grad_accum", "max_length"):
         if not (isinstance(t.get(key), (int, float)) and t[key] > 0):
             out.append(f"train.{key} must be positive")

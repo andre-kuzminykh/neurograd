@@ -124,6 +124,24 @@ def test_tool_calls_from_a_message_and_from_a_raw_completion() -> None:
     assert verify.check(unordered, {"tool_calls": [{"name": "a", "arguments": {}}, {"name": "b", "arguments": {}}]})["ok"]
 
 
+def test_tool_calls_in_the_xml_format_of_newer_qwen_templates() -> None:
+    """Qwen3.5 (and Qwen3-Coder) templates write a call as XML, one ``<parameter>`` per argument, values as text."""
+    spec = {"kind": "tool_calls", "expect": [{"name": "refund", "arguments": {"order": "123", "amount": 129.5}}]}
+    raw = ("Within 30 days and delivered.\n</think>\n\n<tool_call>\n<function=refund>\n<parameter=order>\n123\n"
+           "</parameter>\n<parameter=amount>\n129.50\n</parameter>\n<parameter=note>\nfull refund, damaged\n"
+           "</parameter>\n</function>\n</tool_call>")
+    msg = verify.as_message(raw)
+    assert msg["content"] == ""
+    assert msg["tool_calls"] == [{"name": "refund", "arguments": {"order": 123, "amount": 129.5,
+                                                                  "note": "full refund, damaged"}}]
+    assert verify.check(spec, raw)["ok"]  # the order id read as a number still matches the expected text
+    wrong = verify.check(spec, raw.replace("129.50", "130"))
+    assert not wrong["ok"] and "amount=130" in wrong["why"]
+    assert not verify.check(spec, raw.replace("129.50", "abc"))["ok"]  # text against a number, no recursion
+    assert verify.reward({"kind": "json", "equals": {"n": 5}}, '{"n": "5.0"}') == 1.0
+    assert verify.reward({"kind": "json", "equals": {"n": 5}}, '{"n": "nan"}') == 0.0
+
+
 def test_a_python_verifier_is_registered_in_code_never_carried_in_data() -> None:
     assert "no verifier function" in verify.check_spec({"kind": "python", "fn": "even"})[0]
     verify.register("even", lambda spec, msg: int(msg["content"]) % 2 == 0)
@@ -235,6 +253,39 @@ def test_the_openai_compatible_teacher(monkeypatch: pytest.MonkeyPatch) -> None:
         server.shutdown()
 
 
+def test_eval_from_the_command_line_compares_and_keeps_each_verdict(tmp_path: Path) -> None:
+    class Handler(http.server.BaseHTTPRequestHandler):  # "base" always holds; "trained" reads the rule's label
+        def do_POST(self) -> None:  # noqa: N802
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            asked = body["messages"][-1]["content"]
+            text = "hold" if body["model"] == "base" else asked.split()[0]
+            data = json.dumps({"choices": [{"message": {"content": text}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *a: Any) -> None:
+            pass
+
+    held = tmp_path / "held.jsonl"
+    held.write_text("".join(json.dumps({"id": f"h{i}", "messages": [
+        {"role": "user", "content": f"{label} case {i}"}, {"role": "assistant", "content": label}]}) + "\n"
+        for i, label in enumerate(["allow"] * 8 + ["hold"] * 2)))
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/v1"
+        assert main(["eval", "--data", str(held), "--url", url, "--model", "trained", "--base-model", "base",
+                     "-o", str(tmp_path / "e.json")]) == 0
+    finally:
+        server.shutdown()
+    e = json.loads((tmp_path / "e.json").read_text())
+    assert (e["wins"], e["losses"], e["verdict"]) == (8, 0, "better") and e["base"]["passed"] == 2
+    assert e["examples"][0] == {"i": 0, "id": "h0", "trained": True, "why": "'allow'", "base": False,
+                                "base_why": "'hold', expected 'allow'"}
+
+
 # == real =============================================================================================================
 def test_peoples_data_per_work_model(entry: Any) -> None:
     item = {"id": "c1", "text": "names the amount", "must": True, "verdict": "no", "by": "person",
@@ -330,6 +381,25 @@ def test_reference_data_counts_as_real(tmp_path: Path) -> None:
     assert summary["counts"]["eval"] == {}  # reference data is trained on; only people's is held out
 
 
+def test_nothing_with_a_held_out_prompt_is_trained_on(tmp_path: Path) -> None:
+    s = _synthesis()
+    probe = s["records"][0]["instance"]  # a team's benchmark happens to hold a task the synthesis drew again
+    bench = [{"messages": [{**m, "content": "  " + m["content"].upper()} for m in probe["messages"]]
+              + [{"role": "assistant", "content": ""}]}]
+    people = _people(10)
+    twice = {**people[3], "source": {"entry": "jr_again"}}  # the same question asked twice by people
+    held = build.build("instinct", tmp_path / "probe", real=people + [twice], synthesis=s, min_real=0.0,
+                       eval_share=0.3, held_out=bench)
+    trained = [r for k in ("sft", "pairs", "binary", "rl") for r in _lines(tmp_path / "probe" / f"{k}.jsonl")]
+    held_keys = {build.prompt_key(r) for r in _lines(tmp_path / "probe" / "eval.jsonl") + bench}
+    assert held_keys and not any(build.prompt_key(r) in held_keys for r in trained)
+    assert held["held_out_overlap"]["rl"] >= 1 and held["held_out_overlap"]["sft"] >= 1
+    assert any("same prompt as a held-out example" in w for w in held["warnings"])
+    plain = build.build("instinct", tmp_path / "plain", synthesis=s, min_real=0.0)
+    assert plain["held_out_overlap"] == {"sft": 0, "pairs": 0, "binary": 0, "rl": 0}
+    assert plain["counts"]["rl"] == {"synthetic": 20}
+
+
 # == evaluate =========================================================================================================
 def test_held_out_scoring_needs_no_judge() -> None:
     rows = [{"messages": [{"role": "user", "content": f"q{i}"}, {"role": "assistant", "content": lab}]}
@@ -358,6 +428,8 @@ def test_recipes_per_work_model() -> None:
         recipes.recipe("cortex", "grpo", generations=1)
     with pytest.raises(ValueError, match="merge"):
         recipes.recipe("instinct", serve={"merge": False})
+    with pytest.raises(ValueError, match="unknown train key.*batch_size"):
+        recipes.recipe("instinct", batch_size=4)  # the key is "batch": a misspelt one is refused, not ignored
     both = recipes.serve_commands(c, adapters={"cortex": "runs/c/adapter", "reflex": "runs/r/adapter"})
     assert "--lora-modules cortex=runs/c/adapter reflex=runs/r/adapter" in both[0] and "--quantization fp8" in both[0]
     cfg = recipes.neuronium_roles()
@@ -390,9 +462,23 @@ def test_the_whole_loop_from_the_command_line(tmp_path: Path, capsys: pytest.Cap
     assert main(["build", "--role", "instinct", "--synthesis", str(tmp_path / "s.json"), "--min-real", "0",
                  "-o", str(tmp_path / "data" / "instinct")]) == 0
     assert main(["recipe", "--role", "instinct", "--data", str(tmp_path / "data" / "instinct"), "--set",
-                 '{"epochs": 3}', "-o", str(tmp_path / "recipe.json")]) == 0
+                 '{"epochs": 3}', "--adapter", "lora", "--rank", "8", "-o", str(tmp_path / "recipe.json")]) == 0
     r = recipes.load(tmp_path / "recipe.json")
     assert r["train"]["epochs"] == 3 and _lines(tmp_path / "data" / "instinct" / "sft.jsonl")
+    assert r["adapter"]["kind"] == "lora" and (r["adapter"]["r"], r["adapter"]["alpha"]) == (8, 16)
     err = capsys.readouterr().err
     assert "weak" in err and "made" in err and "warning: no people's examples held out" in err
     assert main(["build", "--role", "reflex", "--trajectories", "t.jsonl", "-o", str(tmp_path / "x")]) != 0
+
+
+def test_a_reasoning_model_is_warned_about_answers_without_reasoning() -> None:
+    from syntropy import train  # its heavy libraries load only when a recipe runs
+
+    ask = [{"role": "user", "content": "How much is refunded?"}]
+    rows = [{"messages": ask + [{"role": "assistant", "content": "44.55", "reasoning_content": "49.5 less 10%"}]},
+            {"messages": ask + [{"role": "assistant", "content": "44.55"}]}]
+    assert train.without_reasoning(recipes.recipe("cortex", "sft"), rows) == 1  # an empty think block would be learnt
+    assert train.without_reasoning(recipes.recipe("reflex", "sft"), rows) == 0  # thinking off: nothing to warn of
+    assert train.without_reasoning(recipes.recipe("cortex", "grpo"), [{"prompt": ask, "verify": {}}]) == 0
+    kto = [{"prompt": ask, "completion": rows[1]["messages"][-1:], "label": False}]
+    assert train.without_reasoning(recipes.recipe("cortex", "kto"), kto) == 0  # a bad answer is not learnt as is

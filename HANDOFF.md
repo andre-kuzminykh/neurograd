@@ -7,7 +7,9 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
 
 * **Repository:** `andre-kuzminykh/neurograd` (public). Default branch `main`.
 * **Branch (2026-12-16):** `claude/happy-hopper-8suhbx`, from `main` after PR #7 (the τ² and Telegram work of
-  `claude/cool-feynman-5v6tc7`) was merged. It holds Syntropy 0.2, the Work Models (section 9).
+  `claude/cool-feynman-5v6tc7`) was merged. It holds Syntropy 0.2, the Work Models (section 9). Its draft PR,
+  https://github.com/andre-kuzminykh/neurograd/pull/8, was opened at the owner's ask; never merge it unless the
+  owner asks.
 * **Earlier branch:** `claude/cool-feynman-5v6tc7`. PRs #1 to #7 from it are merged into `main`. The table below
   is what it held before #7:
 
@@ -23,7 +25,7 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
   | 62fd588 | the cause of the retail failures (GPT-5 mini withdrawn, 404); `JUDGE=gpt-5.4-mini` in the docs |
   | 630e5c8 | the check counts only calls that worked and each action on its own (`prompts.COUNTS`); errors marked |
 
-  No PR is open. Do not open one, and never merge, unless the owner asks.
+  No PR from that branch is open. Do not open one, and never merge, unless the owner asks.
 * **A cloud session that starts in another of the owner's repositories** (a different project, with its own
   rules): attach this one with `add_repo` (push access), clone it, and check out the branch. This work changes
   nothing in the other repository.
@@ -247,13 +249,43 @@ SFT/DPO/KTO/GRPO, the verifier as GRPO's reward), `evaluate`, `artifacts`, the `
 on a CPU (`syntropy/tests/test_syntropy_train.py`, skipped without the `train` extra, so CI skips it: run it in a
 venv with PyTorch, Transformers, TRL, PEFT and Datasets); `integration/`: the host's gate refuses an instinct
 manifest (aimed at the yardstick) and leaves cortex and reflex `pending` (no plug-in serves a model).
-**Not checked:** a Qwen base, a GPU, bitsandbytes, the quantizing commands in `serve.sh`, the Qwen4 chat
-template's reasoning switch (the recipes pass `enable_thinking` and `reasoning_effort`; check the model card).
+**Tried on a real model (2026-12-16, on the session's CPU, no GPU, nothing paid):** Qwen3.5-0.8B from Hugging
+Face, the example families, every step through the `syntropy` command. Held-out tasks were drawn from the same
+families with their own seed and decided by the rule (synthetic, not people's: the numbers prove the plumbing, not
+a Work Model). The models were served for `synth` and `eval` by a throwaway OpenAI-compatible server over
+Transformers (base plus LoRA adapters by name; vLLM needs a GPU), and the merged instinct by llama-server.
+
+1. Base measured with `syntropy eval`: instinct 32/60, reflex 1/30 → `metrics.jsonl` → `syntropy plan --budget 300`
+   (instinct 89 tasks, reflex 211).
+2. `syntropy synth`: instinct with the base as the teacher (2 samples) plus the rule's answers; reflex with a
+   reference call built by the rule (added to the family for the run only; the shipped one has none).
+3. `syntropy build --min-real 0 --held-out heldout.jsonl`: 6 instinct and 4 reflex tasks repeated held-out ones and
+   were left out.
+4. `syntropy recipe --base <local path> --adapter lora --rank 16 --set '{"batch": 4, "grad_accum": 1, …}'` and
+   `syntropy train`: instinct SFT 2 epochs (42 steps, 11 min); reflex SFT 25 steps (24 min); GRPO 6 steps on
+   reflex from the SFT adapter and 10 on instinct from the base.
+5. `syntropy eval --model <adapter> --base-model base`: instinct 47/60 (19 wins, 4 losses, p = 0.003); reflex
+   27/30 (its 3 misses: the full price where the fee applied).
+6. `serve.sh` as written: `convert_hf_to_gguf.py` on the merged model, `llama-quantize … Q4_K_M` (535 MB),
+   `llama-server --jinja`; `syntropy eval` against it: 50/60.
+
+GRPO: the verifier read the model's own XML tool calls (reward 1 where right); on reflex after SFT every group was
+all right, so no gradient; on instinct from the base, the groups that disagreed gave one and the reward rose
+(0.25 → 1 over 10 one-prompt steps, too few to measure).
+**Fixed from it:** the verifier read JSON tool calls only (Qwen3.5 writes XML), so GRPO's reward on reflex would
+have been 0; nothing guarded held-out tasks from training (`build`'s `held_out`); an unknown hyperparameter was
+ignored (now refused); `eval` kept no per-example verdicts; the trainer said nothing of answers without reasoning
+for cortex or of GRPO groups without signal; the example family rounded money as floats do (1017.765 → .76).
+**Not checked:** a GPU, bf16, bitsandbytes and QLoRA, vLLM with two adapters, DPO and KTO on real weights, cortex
+with reasoning on, Qwen4's chat template and its `reasoning_effort` switch (check the model card), a measurement
+on people's data. On a GPU, install `flash-linear-attention` and `causal-conv1d`: without them Qwen3.5's
+linear-attention layers run on slow reference code.
 
 **Next, in the order that makes sense (each needs the owner's word):**
 
-1. **The loop once on a small base** (a few billion parameters) on the owner's GPU, with the example families: it
-   proves the plumbing on real weights for little money. GPU time is a paid run: the owner's yes first.
+1. **The loop once on a GPU** with a small base (Qwen3.5-4B for instinct as QLoRA; a few-billion base for cortex
+   and reflex as two adapters in vLLM), with the example families: what the CPU run above could not check. GPU time
+   is a paid run: the owner's yes first.
 2. **Task families from real processes.** τ²'s retail and airline policies as families for all three Work
    Models, from τ²'s **train** split only. Never a task, a conversation or a policy detail read from the test
    split: section 6's 19 unread retail tasks stay unread, and a model trained on τ² is measured on the test split.

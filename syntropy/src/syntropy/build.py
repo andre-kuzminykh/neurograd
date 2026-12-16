@@ -23,6 +23,11 @@ lines hold tasks and verifiers, not answers, and the model learns from its own s
 **Measured on people's data only.** ``eval`` holds a share (``eval_share``) of people's examples, chosen by a hash
 of where each came from, so the same example is held out every time; synthetic examples are never in it. With
 no people's examples there is nothing to measure on, and ``data.json`` says so.
+
+**Nothing held out is trained on.** A training record of any origin whose prompt is the prompt of a held-out
+example (``eval``, or any of ``held_out``: a team's own benchmark kept apart) is left out and counted under
+``held_out_overlap``: drawn tasks repeat, and people ask the same thing twice, so without this check a measurement
+could reward memory. Prompts are compared after case and spacing are made the same.
 """
 from __future__ import annotations
 
@@ -58,6 +63,14 @@ def _key(record: dict[str, Any]) -> str:
     blob = json.dumps(src if src else {k: record.get(k) for k in ("messages", "prompt", "chosen", "completion")},
                       sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def prompt_key(record: dict[str, Any]) -> str:
+    """What a record asks — its prompt, or its conversation without the last turn — as a hash that ignores case
+    and spacing."""
+    msgs = record["prompt"] if "prompt" in record else (record.get("messages") or [])[:-1]
+    norm = [[m.get("role"), " ".join(str(m.get("content") or "").lower().split())] for m in msgs or []]
+    return hashlib.sha256(json.dumps(norm, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
 def _bucket(key: str, salt: str) -> float:
@@ -101,12 +114,14 @@ def synthetic_records(synthesis: dict[str, Any] | None, role: str) -> dict[str, 
 
 def build(role: str, folder: str | Path, *, real: Iterable[dict[str, Any]] = (),
           reference: Iterable[dict[str, Any]] = (), synthesis: dict[str, Any] | None = None,
-          min_real: float = 0.2, eval_share: float = 0.1, seed: int = 0) -> dict[str, Any]:
+          held_out: Iterable[dict[str, Any]] = (), min_real: float = 0.2, eval_share: float = 0.1,
+          seed: int = 0) -> dict[str, Any]:
     """Write one Work Model's training files into ``folder`` and return the ``data.json`` summary.
 
     ``real`` are people's records (``real.from_journal`` and ``real.from_trajectories``), ``reference`` are
     records someone vouches for (public datasets, hand-written golden answers); both in the shapes above, and only
-    those for ``role`` (or with no role) are used. ``synthesis`` is what ``synth.synthesize`` returned."""
+    those for ``role`` (or with no role) are used. ``synthesis`` is what ``synth.synthesize`` returned.
+    ``held_out`` are examples measured elsewhere (any shape above): nothing with their prompts is trained on."""
     if role not in ROLES:
         raise ValueError(f"role must be one of {', '.join(ROLES)}")
     if not 0.0 <= min_real < 1.0:
@@ -133,6 +148,19 @@ def build(role: str, folder: str | Path, *, real: Iterable[dict[str, Any]] = (),
         files[kind].append({**r, "role": role, "origin": "reference"})
         refs[kind] += 1
     made = synthetic_records(synthesis, role)
+    blocked = {prompt_key(r) for r in files["eval"]} | {prompt_key(r) for r in held_out}
+    overlap = {k: 0 for k in FILES if k != "eval"}
+    for kind in overlap:
+        for pool, counted in ((files, True), (made, False)):
+            keep = []
+            for r in pool[kind]:
+                if prompt_key(r) not in blocked:
+                    keep.append(r)
+                    continue
+                overlap[kind] += 1
+                if counted and r["origin"] in ("human", "reference"):  # the mixing rule counts what is left
+                    (people if r["origin"] == "human" else refs)[kind] -= 1
+            pool[kind] = keep
     dropped: dict[str, int] = {}
     for kind in CAPPED:
         syn = sorted(made[kind], key=lambda r: _bucket(_key(r), f"cap:{seed}"))
@@ -157,6 +185,9 @@ def build(role: str, folder: str | Path, *, real: Iterable[dict[str, Any]] = (),
     if not files["eval"]:
         warnings.append("no people's examples held out: nothing to measure the trained model on; the gate cannot "
                         "admit it by measurement")
+    if any(overlap.values()):
+        warnings.append("left out as the same prompt as a held-out example: " +
+                        ", ".join(f"{k} {n}" for k, n in overlap.items() if n))
     for kind in CAPPED:
         if dropped[kind] and not (people[kind] + refs[kind]):
             warnings.append(f"{kind}: no people's or reference examples, so its {dropped[kind]} synthetic one(s) were "
@@ -172,7 +203,8 @@ def build(role: str, folder: str | Path, *, real: Iterable[dict[str, Any]] = (),
         "created": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
         "options": {"min_real": min_real, "eval_share": eval_share, "seed": seed},
         "files": {k: f"{k}.jsonl" for k in FILES}, "counts": counts, "real_share": shares,
-        "dropped_synthetic": dropped, "synthetic_only": synthetic_only,
+        "dropped_synthetic": dropped, "held_out_overlap": overlap, "held_out_given": len(blocked),
+        "synthetic_only": synthetic_only,
         "rl": {"tasks": len(files["rl"]),
                "mixed": sum(1 for r in files["rl"] if r.get("teacher_pass") is not None and 0 < r["teacher_pass"] < 1),
                "unsampled": sum(1 for r in files["rl"] if r.get("teacher_pass") is None)},

@@ -89,8 +89,10 @@ def as_message(answer: Any) -> dict[str, Any]:
     """An answer as ``{"content": str, "tool_calls": [{"name", "arguments": dict}]}``.
 
     A raw completion (a string, as a trainer samples it) is read the way chat templates of the Qwen family write
-    it: a ``<think>`` block is reasoning and is dropped, and each ``<tool_call>{"name", "arguments"}</tool_call>``
-    block is a tool call."""
+    it: a ``<think>`` block is reasoning and is dropped, and each ``<tool_call>`` block is a tool call, in either of
+    their two formats — JSON (``{"name", "arguments"}``, Qwen3 and Hermes) or XML (``<function=NAME>`` with one
+    ``<parameter=ARG>value</parameter>`` per argument, Qwen3.5 and Qwen3-Coder; a value that reads as JSON, such
+    as a number, is taken as that)."""
     if isinstance(answer, str) or answer is None:
         text = _THINK.sub("", answer or "")
         if "</think>" in text:  # a template that opens the block in the prompt leaves only its end here
@@ -233,6 +235,11 @@ def _json_kind(spec: dict[str, Any], msg: dict[str, Any]) -> tuple[bool, str]:
 def _same(got: Any, want: Any, tol: float) -> bool:
     if _is_number(want) and _is_number(got):
         return math.isclose(float(got), float(want), abs_tol=tol, rel_tol=0.0)
+    if isinstance(want, str) and _is_number(got) or isinstance(got, str) and _is_number(want):
+        a, b = _as_number(got), _as_number(want)  # a template that writes arguments as text ("129.5", "123")
+        if _is_number(a) and _is_number(b):
+            return math.isclose(float(a), float(b), abs_tol=tol, rel_tol=0.0)
+        return _norm(str(got)) == _norm(str(want))
     if isinstance(want, str) and isinstance(got, str):
         return _norm(got) == _norm(want)
     if isinstance(want, dict) and isinstance(got, dict):
@@ -265,7 +272,12 @@ def _tool_calls(spec: dict[str, Any], msg: dict[str, Any]) -> tuple[bool, str]:
             if i < len(want) and fits(g, want[i]):
                 i += 1
             elif not spec.get("extra"):
-                return False, f"call {g['name']!r} is not the expected {want[min(i, len(want) - 1)].get('name')!r}"
+                w = want[min(i, len(want) - 1)]
+                if g["name"] != w.get("name"):
+                    return False, f"call {g['name']!r} is not the expected {w.get('name')!r}"
+                off = next(k for k, v in (w.get("arguments") or {}).items()
+                           if not _same(g["arguments"].get(k), v, tol))
+                return False, f"call {g['name']!r} has {off}={g['arguments'].get(off)!r}, expected {w['arguments'][off]!r}"
         return i == len(want), "the expected calls" if i == len(want) else f"{len(want) - i} expected call(s) missing"
     left = list(got)
     for w in want:
@@ -293,12 +305,37 @@ def _python(spec: dict[str, Any], msg: dict[str, Any]) -> tuple[bool, str]:
     return bool(res), spec["fn"]
 
 
+_XML_FUNCTION = re.compile(r"<function=([^>\s]+)>(.*?)(?:</function>|$)", re.S)
+_XML_PARAMETER = re.compile(r"<parameter=([^>\s]+)>\n?(.*?)\n?</parameter>", re.S)
+
+
 def _loads(text: str) -> dict[str, Any]:
+    """One tool-call block: JSON, or the XML of ``<function=…>`` and ``<parameter=…>``."""
+    xml = _XML_FUNCTION.search(text)
+    if xml and not text.lstrip().startswith("{"):
+        args: dict[str, Any] = {}
+        for name, raw in _XML_PARAMETER.findall(xml.group(2)):
+            try:
+                args[name] = json.loads(raw)
+            except json.JSONDecodeError:
+                args[name] = raw
+        return {"name": xml.group(1), "arguments": args}
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
         return {"name": "", "arguments": {"__unparsed__": text}}
     return data if isinstance(data, dict) else {"name": "", "arguments": {}}
+
+
+def _as_number(x: Any) -> Any:
+    """A number written as text ("123", "12.50") as that number; anything else as it is."""
+    if isinstance(x, str):
+        try:
+            value = float(x.strip())
+        except ValueError:
+            return x
+        return value if math.isfinite(value) else x
+    return x
 
 
 def _is_number(x: Any) -> bool:
