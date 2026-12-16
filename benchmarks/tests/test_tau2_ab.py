@@ -167,3 +167,14 @@ def test_learn_writes_lessons_on_the_train_split_and_the_pilot_reads_them_on_the
     assert run.returncode == 1 and "test split" in run.stderr
     run, _ = ab(tmp_path, {**env, "LEARN": "0"}, 'configs\nPY=echo\ndrive smoke\necho "$LABEL"')
     assert "--lessons" not in run.stdout and run.stdout.split()[-1] == "ab-small-customer-c"
+
+
+def test_the_checked_arm_is_the_check_and_needs_guard(tmp_path: Path) -> None:
+    """ARMS with checked: τ²'s agent with Neuronium's check before writes, so it runs with GUARD=1 only."""
+    env = {"LOCAL_BASE": LOCAL, "AGENT_MODEL": "small", "CUSTOMER_MODEL": "c", "ARMS": "neuronium,standard,checked"}
+    run, _ = ab(tmp_path, env, "need_models")
+    assert run.returncode == 1 and "GUARD=1" in run.stderr
+    run, _ = ab(tmp_path, {**env, "GUARD": "1"}, 'need_models\nconfigs\nPY=echo\ndrive smoke')
+    assert run.returncode == 0, run.stderr
+    line = run.stdout.splitlines()[0].split()
+    assert line[line.index("--arm") + 1] == "neuronium,standard,checked" and "--guard" in line

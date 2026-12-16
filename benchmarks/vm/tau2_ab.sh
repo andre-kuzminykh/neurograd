@@ -15,7 +15,9 @@
 # every model is served by you (LOCAL_BASE, below); the script never writes it anywhere. The budget counts the smoke
 # too: both write under one label.
 # GUARD=1: Neuronium checks each call that changes τ²'s database before it runs (label ab-<model>-guard).
-# ARMS=neuronium runs one arm (default: both).
+# ARMS=neuronium runs one arm (default: both). ARMS=neuronium,standard,checked adds the reference arm: τ²'s own agent
+# with Neuronium's check before each write, reading what it reads in Neuronium's arm, on the same model (GUARD=1, and
+# JUDGE's model when set): beside the other two it tells the check's share of a difference from the loop's.
 # HELD_OUT=1: pilot on the 30 tasks of all τ²'s 50 (SPLIT=base) outside the dev set and the pilot's ten, which no fix
 # was read from (label -heldout). τ²'s train split is among them: fine for the harness, not for a model trained on it.
 # replay: each write call in this machine's pilots (REPLAY_PILOTS, default all) and in τ²'s published runs of the same
@@ -184,6 +186,9 @@ need_models() {  # every model named, and trials that can differ from one anothe
       "(GRADER_BASE=openai keeps τ²'s own judge)" >&2
     exit 1
   fi
+  case ",$ARMS," in
+    *,checked,*) if [ "$GUARD" != 1 ]; then echo "ARMS with checked needs GUARD=1: that arm is the check" >&2; exit 1; fi ;;
+  esac
   if [ "$LEARN" = 1 ] && { [ "$HELD_OUT" = 1 ] || [ "$SPLIT" != test ]; }; then
     echo "LEARN=1 measures the lessons on τ²'s test split: leave SPLIT and HELD_OUT unset (they draw train tasks)" >&2
     exit 1
@@ -352,8 +357,7 @@ for arm, s in r["arms"].items():
         print(f"  {arm:9} verdicts by code {t['verdicts']} ({t['failed']} failed): lessons proposed "
               f"{t['lessons_proposed']}, applied {t['lessons_applied']}, retired {t['retired']}"
               + (f", reflections failed {t['errors']}" if t["errors"] else ""))
-p = r.get("paired")
-if p:
+for p in r.get("pairs") or ([r["paired"]] if r.get("paired") else []):
     print(f"  paired on {p['tasks']} tasks: both {p['both']}, only {p['first']} {p['only_first']}, "
           f"only {p['second']} {p['only_second']}, neither {p['neither']}")
 EOF

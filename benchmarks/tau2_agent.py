@@ -13,7 +13,9 @@ next message to the user. The runs are not recorded as experience (the conversat
 everything else is Neuronium's default: its loop, its check of the answer.
 
 The other arm, ``standard``, is τ²'s own ``llm_agent``: the same policy as its system prompt, the same tools as
-native function calls, one model call per step. Both arms meet the same customer on the same tasks with the same
+native function calls, one model call per step. A third, ``checked`` (with ``--guard``), is that agent with
+Neuronium's check before each call that changes the database, reading what it reads in Neuronium's arm, on the same
+model and settings (``Checker``): beside the other two it tells the check's share of a difference from the loop's. Both arms meet the same customer on the same tasks with the same
 seed, and the driver runs them task by task (Neuronium, then the standard agent), so a budget that runs out leaves
 both with the same tasks.
 
@@ -109,6 +111,9 @@ PILOT = ROOT / "results" / "pilot"
 WAIT = 900.0  # seconds the bridge waits for a run's next tool call or answer: a guard against a stall, not a τ² limit
 FALLBACK = "I'm sorry, I could not complete that just now."
 ARMS = ("neuronium", "standard")
+REFERENCE = "checked"  # τ²'s own agent with Neuronium's check before writes (--guard): what the check alone adds
+ALL_ARMS = ARMS + (REFERENCE,)
+HOLDS = 3  # answers in a row the check may hold back in the checked arm before the customer is told it cannot be done
 DEV = ("8", "10", "23", "26", "30", "31", "32", "36", "37", "38")  # the earlier pilots' tasks: fixes were tried there
 DOMAINS = ("airline", "retail", "telecom")  # DEV and the pilot's ten are airline's tasks
 HANDOFF = re.compile(r"^transfer_to_human")  # the tool that hands the customer over, in τ²'s domains
@@ -145,6 +150,19 @@ def speaker(role: str, error: bool = False) -> str:
     if role == "tool" and error:
         return "result (an error: the call changed nothing)"
     return {"user": "customer", "assistant": "agent", "tool": "result"}.get(role, role)
+
+
+def note(entries: list[tuple[str, str]], message: Any) -> None:
+    """A τ² message added to the conversation as the next run reads it: each call the agent makes, then what was
+    said or returned."""
+    for m in getattr(message, "tool_messages", None) or [message]:
+        role = getattr(m, "role", "")
+        role = getattr(role, "value", role)
+        for call in getattr(m, "tool_calls", None) or []:
+            args = json.dumps(call.arguments, ensure_ascii=False)
+            entries.append(("agent calls", f"{call.name} {args}"))
+        if getattr(m, "content", None):
+            entries.append((speaker(str(role), bool(getattr(m, "error", False))), str(m.content)))
 
 
 def turn_context(policy: str, entries: list[tuple[str, str]]) -> str:
@@ -202,6 +220,17 @@ def price(usage: dict[str, dict[str, int]], table: dict[str, Any]) -> float | No
         total += (u["input"] - u["cached"]) * fresh + u["cached"] * (fresh if hit is None else hit) \
             + u["output"] * entry["output_cost_per_token"]
     return round(total, 6)
+
+
+def merged_usage(*usages: dict[str, dict[str, int]]) -> dict[str, dict[str, int]]:
+    """Token counts by model, several sides' added up."""
+    out: dict[str, dict[str, int]] = {}
+    for usage in usages:
+        for model, u in usage.items():
+            o = out.setdefault(model, {"calls": 0, "input": 0, "cached": 0, "output": 0})
+            for k in o:
+                o[k] += int(u.get(k) or 0)
+    return out
 
 
 def side_totals(usage: dict[str, dict[str, int]]) -> dict[str, int]:
@@ -409,14 +438,7 @@ def agent_class() -> type:
             return call
 
         def _note(self, message: Any) -> None:
-            for m in getattr(message, "tool_messages", None) or [message]:
-                role = getattr(m, "role", "")
-                role = getattr(role, "value", role)
-                for call in getattr(m, "tool_calls", None) or []:
-                    args = json.dumps(call.arguments, ensure_ascii=False)
-                    self.entries.append(("agent calls", f"{call.name} {args}"))
-                if getattr(m, "content", None):
-                    self.entries.append((speaker(str(role), bool(getattr(m, "error", False))), str(m.content)))
+            note(self.entries, message)
 
         def get_init_state(self, message_history: list | None = None) -> list:
             for message in message_history or []:
@@ -463,6 +485,132 @@ def agent_class() -> type:
                 self.out.put(("done", FALLBACK, exc))
 
     return NeuroniumAgent
+
+
+class Checker:
+    """Neuronium's check before an action, put to τ²'s own agent: the reference arm ``checked``, which tells what the
+    check adds without Neuronium's loop. The check reads what it reads in Neuronium's arm at the same point: the
+    policy and the conversation before the customer's latest message as the context given with the task, the turn's
+    task, and the turn's calls so far with what they returned; it runs on the same model (``roles.guard``, else
+    Neuronium's), with the same settings (``--handoff``, ``--checklist``, ``--rules-code``). A call it holds back
+    never reaches τ²: the agent reads Neuronium's words for it in place of a result and goes on, and the calls it
+    let through in the same answer run as usual. After ``HOLDS`` answers held back in a row the customer is told the
+    change cannot be made now."""
+
+    def __init__(self, env: Any, policy: str, config: dict[str, Any], home: Path, writes: list[str],
+                 settings: dict[str, Any]) -> None:
+        from neuronium import Engine
+        from neuronium.tools.base import Tool
+
+        self.engine = Engine(home, config=config, env=engine_env())
+        for tool in env.get_tools():  # the descriptions the check reads, as Neuronium's arm registers the tools
+            spec = tool.openai_schema["function"]
+            self.engine.tools.add(Tool(spec["name"], spec.get("description") or "",
+                                       spec.get("parameters") or {"type": "object", "properties": {}},
+                                       lambda args, _ctx: "", risk="write", source="tau2"))
+        self.policy, self.writes = policy, set(writes)
+        self.settings: dict[str, Any] = {"guard": sorted(writes)}
+        if settings.get("checklist"):  # as NeuroniumAgent._run: the policy is the rules a checklist is made from
+            self.settings.update(rules=policy, checklist_dir=settings.get("checklist_dir") or "")
+        if settings.get("guard_code"):
+            self.settings["guard_code"] = True
+        self.entries: list[tuple[str, str]] = []  # the conversation, as Neuronium's arm keeps it
+        self.records: list[dict[str, Any]] = []  # the calls that worked and what they returned (the rules' tests)
+        self.context, self.task = "", ""
+        self.steps: list[tuple[str, dict[str, Any], str, bool]] = []  # this turn's calls and what they returned
+        self.calls: dict[str, Any] = {}  # the calls sent to τ², by id, until their results come back
+        self.queued: list[Any] = []  # the held calls' answers, given with the results of the ones let through
+
+    def wrap(self, generate: Any) -> Any:
+        """τ²'s agent's ``generate_next_message`` with every call that changes the database checked first."""
+        from tau2.data_model.message import AssistantMessage, MultiToolMessage, ToolMessage, UserMessage
+
+        from neuronium import prompts
+
+        def answer(call: Any, text: str) -> Any:
+            return ToolMessage(id=call.id, role="tool", content=text, requestor="assistant", error=True,
+                               execution_status="rejected")
+
+        def checked(message: Any, state: Any) -> tuple[Any, Any]:
+            if isinstance(message, UserMessage):
+                self.context, self.task = turn_context(self.policy, self.entries), turn_task(str(message.content or ""))
+                self.steps = []
+            else:
+                for m in getattr(message, "tool_messages", None) or [message]:
+                    call = self.calls.pop(m.id, None)
+                    if call is not None:
+                        self.steps.append((call.name, dict(call.arguments), str(m.content or ""), not m.error))
+                        if not m.error:
+                            self.records.append({"tool": call.name, "args": dict(call.arguments),
+                                                 "result": str(m.content or "")})
+                if self.queued:  # the agent asked for those too: it reads why they were not made
+                    message = MultiToolMessage(role="tool", tool_messages=[
+                        *(getattr(message, "tool_messages", None) or [message]), *self.queued])
+                    self.queued = []
+            note(self.entries, message)
+            reply, state = generate(message, state)
+            for held_in_a_row in range(HOLDS + 1):
+                calls = list(reply.tool_calls or [])
+                held = {c.id: self.check(c) for c in calls if c.name in self.writes}
+                held = {k: v for k, v in held.items() if v[0]}
+                if not held:
+                    break
+                stopped = [c for c in calls if c.id in held]
+                answers = [answer(c, prompts.guard_blocked(c.name, *held[c.id])) for c in stopped]
+                note(self.entries, AssistantMessage(role="assistant", content=None, tool_calls=stopped))
+                self.steps += [(c.name, dict(c.arguments), a.content, False) for c, a in zip(stopped, answers)]
+                let = [c for c in calls if c.id not in held]
+                if let:  # the others go to τ²; the agent reads the held ones' answers with their results
+                    self.queued = answers
+                    reply = AssistantMessage(role="assistant", content=reply.content, tool_calls=let)
+                    break
+                note(self.entries, MultiToolMessage(role="tool", tool_messages=answers))
+                if held_in_a_row == HOLDS:  # answered in its own history; the customer hears it cannot be done
+                    state.messages.extend(answers)
+                    reply = AssistantMessage(role="assistant", content=FALLBACK)
+                    state.messages.append(reply)
+                    break
+                reply, state = generate(MultiToolMessage(role="tool", tool_messages=answers), state)
+            self.calls.update({c.id: c for c in reply.tool_calls or []})
+            note(self.entries, reply)
+            return reply, state
+
+        return checked
+
+    def check(self, call: Any) -> tuple[str, str]:
+        """Neuronium's check of one call, in a run of its own as in Neuronium's arm: ("", "") when it may run, else
+        why not and what to do instead. A check that fails holds the call back, as Neuronium's does."""
+        from neuronium.runctx import CONTEXT_TOKENS
+        from neuronium.skills.ir import Edge, Op, SkillGraph
+        from neuronium.skills.runtime import OpState, Outcome
+        from neuronium.util import head_tail
+
+        e = self.engine
+        base = e.workspace.config["harness"]
+        harness = {**base, **self.settings, "_context_title": "Context given with the task",
+                   "_context": head_tail(self.context, int(base.get("context_tokens") or CONTEXT_TOKENS) * 2)}
+        if harness.get("guard_code"):
+            harness["_records"] = list(self.records)
+        graph, states, prev = SkillGraph([], [], ""), {}, None
+        for i, (name, args, text, ok) in enumerate(self.steps, 1):
+            oid = f"t{i}"
+            graph.ops.append(Op(oid, "tool", name=name, tool=name, args=dict(args)))
+            if prev:
+                graph.edges.append(Edge(prev, oid))
+            states[oid] = OpState("done" if ok else "failed", text if ok else None, "" if ok else text, attempts=1)
+            prev = oid
+        ctx = e.open_run(self.task, kind="agent", task_type="tau2", harness=harness, record=False)
+        try:
+            evidence = e.agent.evidence(Outcome("running", None, graph, states), ctx)
+            verdict = e.agent.guard(call.name, dict(call.arguments), self.task, ctx, evidence)
+            e.close_run(ctx, "ok")
+            return verdict
+        except Exception as exc:  # the check could not judge: the call stays out of τ², and the row says why
+            reason = f"the check could not be made ({type(exc).__name__})"
+            ctx.emit("guard", tool=call.name, action=f"{call.name} {json.dumps(call.arguments)}"[:600], allowed=False,
+                     reason=reason, error=redact(str(exc))[:300])
+            e.close_run(ctx, "failed", error=str(exc))
+            return reason, ""
 
 
 def choose(ids: list[str], n: int, seed: int, tasks: str = "", exclude: tuple[str, ...] = ()) -> list[str]:
@@ -700,10 +848,10 @@ def run_task(domain: str, task: Any, config: dict[str, Any], user: dict[str, Any
             scoring = CommunicateScoring(scorer=communicate, judge=SemanticCommunicateSettings(
                 model=judge["llm"], model_args=dict(judge.get("llm_args") or {})))
     env = build_environment(domain)
+    changes = sorted(t.name for t in env.get_tools() if env.tools.tool_mutates_state(t.name))
+    writes = sorted(set(changes) | {t.name for t in env.get_tools() if handoff and HANDOFF.match(t.name)}) \
+        if guard else []  # the calls checked before they run, in Neuronium's arm and the checked one
     if arm == "neuronium":
-        changes = sorted(t.name for t in env.get_tools() if env.tools.tool_mutates_state(t.name))
-        writes = sorted(set(changes) | {t.name for t in env.get_tools() if handoff and HANDOFF.match(t.name)}) \
-            if guard else []
         settings = dict(harness or {})
         if settings.get("confirm_writes") is True:  # the yes is asked before a change of the records, not before a
             settings["confirm_writes"] = changes   # hand-off: that one is only checked
@@ -714,6 +862,9 @@ def run_task(domain: str, task: Any, config: dict[str, Any], user: dict[str, Any
     else:
         agent = build_agent("llm_agent", env, llm=agent_llm["llm"], llm_args=dict(agent_llm.get("llm_args") or {}))
         agent.generate_next_message = meter.agent(agent.generate_next_message)
+        if arm == REFERENCE:  # τ²'s own agent, each of its writes put to Neuronium's check first
+            checker = Checker(env, env.get_policy(), config, home, writes, dict(harness or {}))
+            agent.generate_next_message = checker.wrap(agent.generate_next_message)
     simulator = build_user("user_simulator", env, task, llm=user.get("llm"), llm_args=dict(user.get("llm_args") or {}))
     orch = Orchestrator(domain=domain, agent=agent, user=simulator, environment=env, task=task, max_steps=max_steps,
                         max_errors=max_errors, seed=seed)
@@ -735,6 +886,8 @@ def run_task(domain: str, task: Any, config: dict[str, Any], user: dict[str, Any
                 learned = {"error": redact(f"{type(exc).__name__}: {exc}")[:300]}
             finally:
                 agent.engine.close()
+        elif arm == REFERENCE:
+            checker.engine.close()
     reward = sim.reward_info.reward if sim is not None and sim.reward_info else None
     row: dict[str, Any] = {"id": str(task.id), "domain": domain, "arm": arm, "reward": reward,
                            "passed": reward == 1.0, "termination": str(getattr(sim.termination_reason, "value",
@@ -752,11 +905,19 @@ def run_task(domain: str, task: Any, config: dict[str, Any], user: dict[str, Any
         agent_usage = usage.get("by_model") or {}
     else:
         agent_usage = meter.usage["agent"]
+        checks: dict[str, Any] = {}
+        if arm == REFERENCE:  # the check's calls are Neuronium's, counted from its database, and the agent's cost
+            checks = engine_usage(home / ".neuronium" / "neuronium.db")
+            agent_usage = merged_usage(agent_usage, checks.get("by_model") or {})
         t = side_totals(agent_usage)
         calls = [c for m in (sim.messages if sim else []) if isinstance(m, AssistantMessage)
                  for c in (m.tool_calls or [])]
         row.update(model_calls=t["calls"], input_tokens=t["input"], cached_tokens=t["cached"],
                    output_tokens=t["output"], by_model=agent_usage, tool_calls=len(calls))
+        if arm == REFERENCE:
+            row.update(check_calls=checks.get("model_calls", 0),
+                       **{k: checks[k] for k in ("guard_checks", "guard_blocked", "guards", "code_blocked", "tests",
+                                                 "checklists", "errors") if k in checks})
     u = side_totals(meter.usage["user"])
     agent_cost, user_cost = price(agent_usage, table), price(meter.usage["user"], table)
     judge_cost = price(meter.usage["judge"], table)
@@ -921,7 +1082,8 @@ def main(argv: list[str] | None = None) -> int:
 
     ap = argparse.ArgumentParser(prog="tau2_agent", description=__doc__.split("\n\n")[0])
     ap.add_argument("--domain", default="airline", choices=list(DOMAINS))
-    ap.add_argument("--arm", default="neuronium", help="neuronium, standard, or both comma-separated")
+    ap.add_argument("--arm", default="neuronium", help="neuronium, standard, checked (τ²'s agent with Neuronium's "
+                    "check before writes; needs --guard), or several comma-separated")
     ap.add_argument("--communicate", default="substring", choices=["substring", "semantic"],
                     help="how the information the agent had to give is matched (semantic: τ²'s LLM judge)")
     ap.add_argument("--split", default="base", help="τ²'s task split (airline: base 50, train 30, test 20; retail "
@@ -983,8 +1145,11 @@ def main(argv: list[str] | None = None) -> int:
     if a.trials < 1:
         raise SystemExit("tau2_agent: --trials is at least 1")
     arms = [x.strip() for x in a.arm.split(",") if x.strip()]
-    if not arms or any(x not in ARMS for x in arms) or len(set(arms)) != len(arms):
-        raise SystemExit(f"tau2_agent: --arm takes {' or '.join(ARMS)}, or both")
+    if not arms or any(x not in ALL_ARMS for x in arms) or len(set(arms)) != len(arms):
+        raise SystemExit(f"tau2_agent: --arm takes {', '.join(ALL_ARMS)}, or several comma-separated")
+    if REFERENCE in arms and not (a.guard and a.config and a.agent_config):
+        raise SystemExit("tau2_agent: the checked arm is τ²'s agent (--agent-config) with Neuronium's check before "
+                         "writes (--guard, on the model --config names)")
     if a.learn and (a.split != "train" or arms != ["neuronium"]):
         raise SystemExit("tau2_agent: --learn runs Neuronium's arm alone on τ²'s train split (--split train "
                          "--arm neuronium): the test split stays unseen")
@@ -1027,7 +1192,7 @@ def main(argv: list[str] | None = None) -> int:
                          "a label keeps one τ² commit (use a new label)")
     for arm in arms:
         (PILOT / f"{base}-{arm}").mkdir(parents=True, exist_ok=True)
-    if "neuronium" in arms:  # every model Neuronium will call answers, before a dollar goes on conversations
+    if "neuronium" in arms or REFERENCE in arms:  # every model Neuronium will call answers, before a dollar goes
         with tempfile.TemporaryDirectory(prefix="tau2-preflight-") as home:
             failed = preflight(config, Path(home))
         if failed:
@@ -1096,15 +1261,19 @@ def main(argv: list[str] | None = None) -> int:
               "neuronium_roles": {role: {k: v for k, v in cfg.items() if "key" not in k.lower()}
                                   for role, cfg in (config.get("roles") or {}).items() if isinstance(cfg, dict)},
               "prices_per_token": prices, "arms": {arm: summary(rows[arm]) for arm in arms}}
-    if len(arms) == 2:
-        report["paired"] = {"first": arms[0], "second": arms[1], **paired(rows[arms[0]], rows[arms[1]])}
+    if len(arms) >= 2:  # the first two arms, and with the checked arm too, every pair
+        pairs = [{"first": x, "second": y, **paired(rows[x], rows[y])}
+                 for i, x in enumerate(arms) for y in arms[i + 1:]]
+        report["paired"] = pairs[0]
+        if len(pairs) > 1:
+            report["pairs"] = pairs
     (PILOT / f"{base}.summary.json").write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n",
                                                 encoding="utf-8")
     # the whole results files, every run so far under this label, not only this call's tasks
     for arm in arms:
         print(f"{arm}: all {len(rows[arm])} rows: " + json.dumps(summary(rows[arm]), ensure_ascii=False))
-    if "paired" in report:
-        print("paired: " + json.dumps(report["paired"], ensure_ascii=False))
+    for pair in report.get("pairs") or ([report["paired"]] if "paired" in report else []):
+        print("paired: " + json.dumps(pair, ensure_ascii=False))
     return 0
 
 

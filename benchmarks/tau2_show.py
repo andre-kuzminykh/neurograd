@@ -198,7 +198,8 @@ def main(argv: list[str] | None = None) -> str:
     ap.add_argument("--tasks", default="", help="task ids, comma-separated")
     ap.add_argument("--all", action="store_true", help="every task the label ran")
     ap.add_argument("--brief", action="store_true", help="tool calls on one line each, no messages; totals at the end")
-    ap.add_argument("--arms", default="neuronium,standard")
+    ap.add_argument("--arms", default="neuronium,standard", help="the arms to show, comma-separated (neuronium, "
+                    "standard, checked)")
     ap.add_argument("--domain", default="airline", help="airline, retail or telecom")
     ap.add_argument("--trial", type=int, default=0, help="which run of each task (0: the first)")
     ap.add_argument("--tau2", default=os.path.join(os.environ.get("TAU2_WORK", os.path.expanduser("~/tau2-ab")),
