@@ -6,12 +6,12 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
 ## 1. Where to work
 
 * **Repository:** `andre-kuzminykh/neurograd` (public). Default branch `main`.
-* **Branch (2026-12-16):** `claude/happy-hopper-8suhbx`, from `main` after PR #7 (the τ² and Telegram work of
-  `claude/cool-feynman-5v6tc7`) was merged. It holds Syntropy 0.2, the Work Models (section 9). Its draft PR,
-  https://github.com/andre-kuzminykh/neurograd/pull/8, was opened at the owner's ask; never merge it unless the
-  owner asks.
-* **Earlier branch:** `claude/cool-feynman-5v6tc7`. PRs #1 to #7 from it are merged into `main`. The table below
-  is what it held before #7:
+* **Branch:** each session commits and pushes on its own branch only and opens a draft PR for it; never merge, the
+  owner does. Sessions of 2026-12-16: `claude/optimistic-johnson-5na57g` (Pygmalion; merged as #9),
+  `claude/zen-cori-yz95ff` (merged as #10) and `claude/happy-hopper-8suhbx` (Syntropy 0.2 and the Work Models,
+  section 9, and the research in `research/syntropic-learning/`; its draft PR,
+  https://github.com/andre-kuzminykh/neurograd/pull/8, was opened at the owner's ask and is open). PRs #1 to #7 are
+  merged into `main` (#7, 962b82f, brought these commits of the branch `claude/cool-feynman-5v6tc7`):
 
   | Commit | What |
   |---|---|
@@ -25,7 +25,6 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
   | 62fd588 | the cause of the retail failures (GPT-5 mini withdrawn, 404); `JUDGE=gpt-5.4-mini` in the docs |
   | 630e5c8 | the check counts only calls that worked and each action on its own (`prompts.COUNTS`); errors marked |
 
-  No PR from that branch is open. Do not open one, and never merge, unless the owner asks.
 * **A cloud session that starts in another of the owner's repositories** (a different project, with its own
   rules): attach this one with `add_repo` (push access), clone it, and check out the branch. This work changes
   nothing in the other repository.
@@ -41,7 +40,34 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
 * `syntropy/` — learning from corrections (few-shot packs) and, since 0.2, the Work Models' loop: metrics → data
   plan → verified synthetic tasks → training files → recipe → trainer (TRL, PEFT) → held-out comparison →
   manifest. `syntropy/README.md#work-models` describes it; section 9 says where it stands.
-* `pygmalion/` — a skeleton framework (synthetic personas). Not in scope now.
+* `pygmalion/` — personas that live in time and an assistant's memory (the two items below).
+* **Pygmalion, 2026-12-16, at the owner's request** (branch `claude/optimistic-johnson-5na57g`): a persona is
+  Human + Self + Social as of a date, and the persona-time prompt assembles it per moment; Ryzhov's periodization is
+  encoded from the 2012 article (`pygmalion/src/pygmalion/stages.py`); records are kept in the third person.
+  Then, also at the owner's request, a memory of an AI assistant, its users and their relationships
+  (`pygmalion/src/pygmalion/memory.py`): every life is cut into a pyramid of calendar periods
+  (`periods.py`), summarized when a period closes and reflected on later, every version kept with when it was
+  written (`summaries.py`); relations link personas by id and change over time; scopes keep one user's records
+  out of another's context; `forget` cascades. Summaries are extractive offline; a model writes them only through
+  a function the host passes, and no paid model was called. The research is in `pygmalion/LITERATURE.md`.
+  `pygmalion/CHANGELOG.md` (Unreleased) lists it all. The owner will move `pygmalion/` to its own repository; the
+  name stays Pygmalion (the owner's answer). Ryzhov's motivation test (СПМ, Ryzhov 2010) is not read or encoded yet.
+* **Pygmalion at scale, 2026-12-16, at the owner's request** ("pgvector as in Neuronium, and Neuronium's RAG"),
+  same branch: `pygmalion/src/pygmalion/store.py` keeps a memory in SQLite and reads one scope at a time, with
+  `Memory`'s methods and texts (a differential test in `pygmalion/tests/test_pygmalion_store.py`; the long runs
+  were scratch scripts); a new family contract, `neurograd.retrieval/1` with the Retriever protocol
+  (`contracts/README.md`), through which Pygmalion's records are searched by the host
+  (`pygmalion/src/pygmalion/retrieval.py`); Neuronium's side is `neuronium/src/neuronium/data/passages.py`
+  (SQLite, or PostgreSQL with pgvector as the extra `pgvector`; its tests run against PostgreSQL only when
+  `NEURONIUM_TEST_PG_DSN` is set). A scratch load test at a million interactions (figures in `pygmalion/README.md`)
+  found that forgetting a user read every summary in the file (1.1 s); it reads by index now (4 ms), with a
+  regression test. Measured offline (`benchmarks/RESULTS.md` section 8): LoCoMo evidence recall
+  and a thirty-year compressed-time bench. Their findings are the next work, none of it started: the summaries
+  carry almost none of the details questions need; Pygmalion's recency weighting costs recall against the host's
+  BM25; a change of state written as an ordinary event leaves the context after a year (preferences do not);
+  a context reads every record of its scope. The owner's image of "a Turing test that lasts thirty years" is
+  figurative: the aim is one continuous personality, not passing for a person. LoCoMo's answers and LongMemEval
+  need a model run, which is the owner's, on their machine, after they say yes.
 * `integration/` — tests across the frameworks. `contracts/`, `reports/`.
 * `research/syntropic-learning/` — the research on evaluation-guided data synthesis for the Work Models: a paper
   draft, an experiment plan, a reviewer's report, a Russian summary with the owner's open questions, and the smoke
@@ -66,7 +92,7 @@ The τ² offline check needs τ² at its pinned commit in a Python 3.12 venv (on
 ```bash
 git clone https://github.com/sierra-research/tau2-bench T2 && (cd T2 && git checkout d92229001ad5)
 python3.12 -m venv T2V && T2V/bin/pip install -e T2
-T2V/bin/python -m benchmarks.tau2_offline_check   # from the repository root; ends with "all checks passed" (41)
+T2V/bin/python -m benchmarks.tau2_offline_check   # from the repository root; ends with "all checks passed" (58)
 ```
 
 Run it after any change to the engine's loop, its prompts or the τ² driver. It catches what unit tests miss (it
@@ -84,7 +110,7 @@ key may not use is caught only by the driver's preflight on a real run.
    Graphs**. First three (cortex, reflex, instinct); the same day the owner made it two: "а может сделаем только
    кортекс и рефлекс? типа рассуждает и исполняет, решение - это тоже исполнение, но без действий (Вызова
    инструментов)", then "инстикт модели не будет". So **cortex** reasons and **reflex** carries out, decisions
-   inside a graph included; checks stay with Neuronium's critic. Section 9. Pygmalion stays out of scope.
+   inside a graph included; checks stay with Neuronium's critic. Section 9. Pygmalion's work of the same day: section 2.
 
 The owner approved this plan on 2026-12-11 ("связка лучших приёмов, бьём бенчмарки, потом тренируем модели"):
 
@@ -181,15 +207,34 @@ Retail must work before any of it (section 6).
    pass^k and cost per solved task for both. `excluded()` in `tau2_agent.py` leaves out only airline's read tasks:
    give retail's with `TASKS`. **Keep those 19 unread:** read only their totals, never a conversation; every later
    version is measured on them again. Find faults on the read 21 or on τ²'s retail **train** split (74 tasks).
+   The owner launched it on OpenAI with `TRIALS=2`, both arms, `BUDGET=4` (label
+   `ab-gpt-4.1-mini-guard-judge-gpt-5.4-mini-v2-calc-unseen19`); its totals had not come in when this was written.
 5. Then the approved plan of section 4, item by item, each measured on tasks it was not read from.
+   **The larger measures run on models the owner serves** (2026-12-16): they cannot fund paid series, so open-weight
+   models go on their own GPU (an RTX 8000, 48 GB, quantized to about 4 bits) and the runbook drives them with no key
+   (`LOCAL_BASE`, a server per role, `CRITIC`, `GRADER`, `CUSTOMER_TEMPERATURE`: section 7). Change one role's
+   model at a time and keep the customer and τ²'s judge the same across the runs compared; a score then compares
+   the arms, not the leaderboard. The cheap-first cascade is in (`harness.cascade`, `roles.cascade`; the driver's
+   `--cascade`, the runbook's `CASCADE=<model>`): the fast model answers every turn, code with no model checks the
+   form of its answer (`faults` in `agent/loop.py`: an empty answer, a call written as text, a tool not offered,
+   arguments missing, of the wrong type or outside their values), and only a turn with a fault goes to the stronger
+   model. Not measured yet. The first local series: the agent alone on the small model, then with `CASCADE=` the
+   big one, then the big one alone, same customer, judge and tasks; the report counts the turns sent on and their
+   faults by kind (many calls written as text: fix the server's `--tool-call-parser` before blaming the model).
 6. **The owner's backlog from DeepSeek Harness** (79 items, NG-001…NG-1112, a file the owner holds; DeepSeek
    Harness is a coding agent's harness, MIT, TypeScript, with no measure of quality on any benchmark). Done:
    NG-001 (`shell`/`python` see no secret: `child_env`, `harness.shell_env`), NG-002 (a process group per
    command, output in files, the group stopped after it and at the timeout), NG-004 (DeepSeek's cache field),
    NG-006 (atomic `fs_write`), in `tools/builtin.py`, `models/openai_compat.py`, `tests/test_tool_safety.py`.
    NG-003 (only the same call turn after turn is a repeat, `agent/loop.py`), after the owner stopped paid runs.
-   None touches τ²'s path. Hold the rest of wave 1 that changes the loop or its context (NG-003 repeats,
-   NG-401…NG-405 compaction) until the honest measure of step 4 is in, so the version measured is the version
+   On this branch (2026-12-16): NG-005 (a cancel ends the pause before a model's retry: `ModelRequest.cancel`,
+   `Budget.stopped`, `post_json`), NG-507 (`harness.tool_timeouts`, 300 s for a tool with no limit of its own,
+   `tool.timeout`, in `tools/base.py`) and the rest of NG-004 (`cache_ratio` in `llm.result`), with
+   `tests/test_waits_and_timeouts.py`. τ²'s bridged tools now run in a worker thread under the 300 s limit; the
+   offline check passes as before. The full backlog with each item's status is `neuronium/docs/BACKLOG-deepseek.md`
+   on `claude/neuronium-after-pr7-179734042330979`: mark these three done there once both branches are merged.
+   None touches what the model sees on τ²'s path. Hold the rest of wave 1 that changes the loop or its context
+   (NG-401…NG-405 compaction) until the honest measure of step 4 is in, so the version measured is the version
    checked; then take it, and wave 2 for the product (resume after a crash, a question to a person, Telegram, the
    sandbox before customers get `shell`). Never take its session-log upload to the provider, on by default there.
 
@@ -215,6 +260,18 @@ docker logs -f <name>
 python3 -m benchmarks.tau2_show --label <label> --domain retail --all --brief | tail -80
 ```
 
+* **Runs on the owner's own models** need no key and keep no budget. With the server on the same machine:
+
+```bash
+docker run -d --name <name> --network host --user "$(id -u):$(id -g)" -e HOME=/tau2 -e TAU2_WORK=/tau2 \
+  -e LOCAL_BASE=http://localhost:8000/v1 -e AGENT_MODEL=<served name> -e CUSTOMER_MODEL=<served name> \
+  -e GRADER=<served name> -e CUSTOMER_TEMPERATURE=0.7 -e DOMAIN=retail -e V2=1 -e COMPUTE=1 -e TRIALS=2 \
+  -e TASKS=<ids> -v "$HOME/neurograd":/repo -v "$HOME/tau2-ab":/tau2 -w /repo python:3.12 benchmarks/vm/tau2_ab.sh smoke
+```
+
+  The label names every model (`-customer-<model>-t0.7-grader-<model>`); `CRITIC=`, `JUDGE=`, `WRITER=`,
+  `CASCADE=` add a role's model, `*_BASE` a role's own server. Run `check` first: its local conversations use no
+  network.
 * A container name in use: read that container's logs; `docker rm <name>` only once it has finished.
 * τ²'s own log and the driver's standard error: `~/tau2-ab/logs/<step>.log` (`pilot.log`). Since 8c395eb a run that
   stops with a message says it in `docker logs` too.

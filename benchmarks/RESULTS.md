@@ -20,6 +20,8 @@ items (a hash of the id) and the numbers that judge it are from the other four f
 | Business Bench (desk track, 10 of 187 tasks) and τ²-bench (airline, 10 of 50), a coding agent as the model | the whole agent on business work | 9 of 10 and 10 of 10; the check of an answer saw only the task and the answer, then too little of the steps; plans saw results cut at 600 characters; a scanned page read as empty | ten bugs fixed; the check reads the context and every step |
 | τ²-bench A/B (airline, 10 of 50): Neuronium against τ²'s own agent, both on GPT-4.1 mini | the harness against a bare model loop | 3 of 10 each, the level of τ²'s own GPT-4.1 mini runs re-scored (13 of 40); Neuronium's agent calls cost 1.7 times as much; its check after each turn came after the wrong action it should have stopped | the loop's cache layout fixed (53% → 67% from the cache on one task) |
 | τ²-bench A/B on the 30 tasks no change was read from (airline), GPT-4.1 mini, Neuronium's check before writes on GPT-5 mini | the harness with the check and two changes to the agent | 16 of 30 against 11; ten tasks only Neuronium passed, five only τ²'s; not beyond chance yet (p = 0.30); agent cost 2.1 times, 1.4 times per solved task | the check before writes; the agent looks before it asks; the check of a reply catches unsupported refusals |
+| LoCoMo (10 conversations, 1,535 questions of categories 1–4), offline | Pygmalion's memory with Neuronium's search of its passages | the summaries carry 0.3% of the evidence; Neuronium's BM25 finds 0.600 of it in the top 10, Pygmalion's own search 0.446; Pygmalion's recency weighting costs recall at 5 | — (reported; nothing tuned) |
+| thirty simulated years, one assistant and one user | continuity: identity, updates, highlights, fading | identity and preferences hold; old small talk fades; a move or new job written as an event leaves the context after a year; 4 of 8 highlights unasked at year 30, 8 of 8 asked; a context re-checked every stored record's wording | records read back from a store are not checked again: 0.45 s → 0.18 s at year 30 |
 
 ## 1. Retrieval: MuSiQue, 2WikiMultiHopQA, HotpotQA, and PopQA and NQ as controls
 
@@ -852,7 +854,82 @@ Limits: one run per task, with a customer that is not the one in the 2025 runs. 
 the VM that ran them (`benchmarks/results/pilot/tau2-airline-ab2-gpt-4.1-mini*`); the numbers above are copied from
 the run's output.
 
-## 8. What the benchmarks found
+## 8. Memory: Pygmalion on LoCoMo, and thirty years in compressed time
+
+Measured on 16 December 2026, same machine. These measure Pygmalion's memory with Neuronium as its search host,
+offline; no model answers anything.
+
+### LoCoMo: does the evidence reach the prompt?
+
+`python -m benchmarks.locomo` ([results/locomo-offline.json](results/locomo-offline.json)). LoCoMo
+([arXiv 2402.17753](https://arxiv.org/abs/2402.17753); CC BY-NC 4.0, downloaded at run time, not redistributed):
+ten conversations, 5,882 turns over 19–32 sessions each. Each conversation is two personas who met; each turn is
+an interaction on both sides at its session's date, its words as the quote and, as the record's text, the same
+words in the third person by a fixed rule (a stand-in for the record a model would write at intake). The
+questions (1,981 scored; 5 had no evidence that names a turn) are asked a day after the last session, from the
+first speaker's memory. The measure is the share of a question's evidence turns found; the headline is over
+categories 1–4 (1,535 questions), as most papers leave the adversarial fifth out.
+
+| evidence recall, categories 1–4 | @5 | @10 | @25 | @50 |
+|---|---|---|---|---|
+| the most recent turns | 0.002 | 0.010 [0.006, 0.015] | 0.034 | 0.078 |
+| Pygmalion's search (words × recency × salience) | 0.385 | 0.446 [0.422, 0.470] | 0.551 | 0.640 |
+| Neuronium's search of the passages (BM25 among them) | 0.525 [0.501, 0.550] | 0.600 [0.577, 0.625] | 0.696 | 0.753 |
+| Pygmalion's search with Neuronium's ranking | 0.413 [0.389, 0.438] | 0.562 [0.538, 0.588] | 0.685 | 0.751 |
+
+| evidence in the persona-time prompt, categories 1–4 | 4,000 characters | 8,000 | 16,000 |
+|---|---|---|---|
+| the pyramid of summaries alone | 0.003 | 0.003 | 0.003 |
+| with the question searched by Pygmalion | 0.362 | 0.448 [0.424, 0.473] | 0.527 |
+| with the question searched through Neuronium too | 0.491 | 0.600 [0.578, 0.625] | 0.675 [0.654, 0.698] |
+
+Per category, Neuronium's recall@10: single-hop 0.686 (841 questions), temporal 0.700 (320), multi-hop 0.320
+(282), open-domain 0.323 (92), adversarial 0.722 (446).
+
+What it shows:
+
+* **The summaries do not carry the details.** The reference summarizer names a period's peak, its most intense
+  moment and its end; the turns that answer LoCoMo's questions are almost never among them (0.3%). A question has to
+  be searched for; the pyramid gives the shape of a life, not its facts.
+* **The host's BM25 finds a third more evidence than Pygmalion's own search** (0.600 against 0.446 at 10), and
+  through the host the prompt shows as much evidence as the host's top 10 holds.
+* **Pygmalion's recency weighting costs recall here.** Taken with the host's ranking it falls below the host alone
+  at 5 (0.413 against 0.525) and catches up at 25–50: LoCoMo asks about the whole history, and recency, which models
+  how a person forgets, ranks the old evidence lower. The half-life is a persona's setting
+  (`memory_half_life_days`); nothing was tuned here.
+* **Not comparable with published LoCoMo scores**, which are answer accuracy (F1, or a model judge) with a model
+  answering from what the memory gave it. This measures only what an answering model would be shown.
+
+### Thirty years in compressed time
+
+`python -m benchmarks.continuity` ([results/continuity-offline.json](results/continuity-offline.json)). One
+assistant and one user over thirty simulated years, written with a seeded generator: small talk on about three
+days in five (6,528 interactions, each with a detail to look for), eight highlights, four moves and three jobs, and
+seven statements of preference over three topics. The store is consolidated up to each probe, and a context of
+9,000 characters is built there.
+
+| probe | year 1 | year 10 | year 30 |
+|---|---|---|---|
+| the assistant's name and character in the context | yes | yes | yes |
+| stated preferences: latest shown / stale shown | 3 of 3 / 0 | 3 of 3 / 0 | 3 of 3 / 0 |
+| present city and work, without a question | no | yes | no |
+| present city and work, first when asked | yes | yes | yes |
+| highlights in the context without a question | 1 of 1 | 4 of 4 | 4 of 8 |
+| highlights found when asked | 1 of 1 | 4 of 4 | 8 of 8 |
+| small-talk details older than a year still shown | — | 5 of 1,957 | 4 of 6,315 |
+| the last week's details shown | 4 of 5 | 3 of 4 | 4 of 4 |
+| context: characters, time to build | 4,937, 9 ms | 6,191, 54 ms | 6,157, 181 ms |
+| summaries written up to the probe | 1,212 | 10,516 | 23,193 |
+
+Writing the thirty years took 2.3 s; the file is 31 MB with 34,921 summaries. What it shows: identity and stated
+preferences hold, and old small talk fades while the last week stays; but a change of state recorded as an ordinary
+event (a move, a new job) falls out of the context without a question after about a year, and half of the
+highlights are not in it after thirty years — every one is found when asked. A context costs more as the
+relationship grows: it reads every record of its scope (13,000 at year 30). The first version of this bench found
+that a context spent three quarters of its time re-checking the wording of records already checked when written
+(0.45 s at year 30); records read back from a store are no longer checked again.
+
+## 9. What the benchmarks found
 
 Every item below is fixed on this branch, with a regression test that fails on the old code (see the CHANGELOG):
 
@@ -871,7 +948,7 @@ Every item below is fixed on this branch, with a regression test that fails on t
 One finding was not a bug: the walk found the second passage of a multi-hop question and ranked it too low.
 Links by name (section 1) came from it. What the business pilots found is in section 7.
 
-## 9. Not measured yet, and what each needs
+## 10. Not measured yet, and what each needs
 
 | Benchmark | Measures | Needs |
 |---|---|---|
@@ -879,7 +956,7 @@ Links by name (section 1) came from it. What the business pilots found is in sec
 | τ²-bench beyond the pilot | all 50 airline tasks, retail and telecom, numbers comparable with published ones | an API model as the agent; the leaderboard's customer, GPT-5.2 (an OpenAI key); four runs of each task (`--trials 4`); for telecom, a driver that gives the customer its own tools (airline and retail run) |
 | Business Bench beyond the pilot | the other 177 desk tasks, at the benchmark's own time limits | an API model, and a container for answer isolation |
 | WorkArena, TheAgentCompany, CRMArena-Pro | business workflows | an API model, their environments (a ServiceNow instance, a Docker company) |
-| LongMemEval, LoCoMo | long-term memory | an API model for the answers; LoCoMo's retrieval part could run offline next |
+| LongMemEval; LoCoMo's answers | long-term memory: answer accuracy (LoCoMo's evidence recall runs offline, section 8) | an API model for the answers and one to judge them |
 | StreamBench, LifelongAgentBench | improvement over a stream of tasks: the learning loop | an API model and many runs |
 | the HippoRAG 2 sets with an extraction model | GraphRAG with a model's entities and relations | an API model for extraction (about 28,000 passages) |
 | MuSiQue and HotpotQA with a local embedding model | what links by name add on top of real embeddings | about 80 minutes of CPU per set on this machine, to embed 80,000 nodes |

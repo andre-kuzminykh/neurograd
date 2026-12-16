@@ -66,11 +66,23 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # a loop turn whose calls change something is asked again of the ``writer`` role's model (roles.writer),
         # and its answer is the turn: the stronger model where an error costs most, the cheaper one elsewhere
         "write_model": False,
+        # cheap first: a loop turn whose answer code finds wrong in form, with no model (nothing in it, a call
+        # written as text, a tool not offered, arguments missing or of the wrong type), is asked again of the
+        # ``cascade`` role's model (roles.cascade), and its answer is the turn
+        "cascade": False,
+        # seconds a tool call may take when the tool has no time limit of its own (all but shell, python, http_get,
+        # web search, HTTP APIs and MCP); a tool's own entry wins, 0 means none. A call past it is an error the model
+        # reads, and the call is left to finish on its own
+        "tool_timeouts": {"default": 300},
     },
     "ingest": {"extract": "auto", "chunk_chars": 1200, "overlap": 150, "max_llm_chunks": 200,
                "max_file_bytes": 5_000_000},
     # links: retrieval follows names — the documents the question and the best passages name by title
     "memory": {"episodes": True, "rag_types": ["chunk", "note"], "links": True, "link_seeds": 5},
+    # plug-ins' own data (Pygmalion's records) searched for them, apart from the data graph: backend "sqlite" (a
+    # file of its own at path, relative to the workspace's folder) or "pgvector" (PostgreSQL; the connection string
+    # in the variable dsn_env names); min_similarity: the floor of a vector hit (the embedder's own when unset)
+    "passages": {"backend": "sqlite", "path": "passages.db", "dsn_env": "NEURONIUM_PG_DSN", "min_similarity": None},
     "trace": {"full": True, "max_chars": 20000},
     "permissions": {"mode": "ask", "allow": [], "deny": []},
     "mcp_servers": {},

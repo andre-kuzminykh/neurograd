@@ -1,0 +1,182 @@
+"""How long a run waits, and on what: the pause before a provider's retry ends when the run is cancelled; a tool
+with no time limit of its own gets one (``harness.tool_timeouts``); and the model-result event says how much of
+the prompt the provider's cache served (``cache_ratio``)."""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from typing import Any
+
+import pytest
+
+from neuronium import Engine
+from neuronium.models.base import ModelError, ModelResponse, Usage, post_json
+from neuronium.models.openai_compat import OpenAICompatModel
+from neuronium.tools.base import Tool, ToolRegistry, _time_limit, schema
+from neuronium.tools.builtin import builtin_tools
+
+from scripts import NO_EXPLORE  # noqa: E402
+
+PASS = {"pass": True, "score": 0.9, "issues": []}
+OK = (200, json.dumps({"choices": [{"message": {"content": "fine"}, "finish_reason": "stop"}]}).encode(), {})
+
+
+def _slow_down(log: list[float]):
+    """A provider that asks for a minute's pause every time."""
+    def transport(url: str, headers: dict, body: bytes, timeout: float) -> tuple[int, bytes, dict]:
+        log.append(time.monotonic())
+        return 429, b'{"error": {"message": "rate limited"}}', {"Retry-After": "60"}
+    return transport
+
+
+# -- NG-005: the pause before a retry ----------------------------------------------------------------------------
+def test_a_cancel_ends_the_pause_before_a_retry_and_nothing_more_is_sent() -> None:
+    """Why: a provider's Retry-After of 60 s, three times in a row, held a cancelled run for three minutes; the
+    pause now waits on the run's cancel event and ends with ``ModelError("cancelled")`` as soon as it is set."""
+    sent: list[float] = []
+    cancel = threading.Event()
+    threading.Timer(0.05, cancel.set).start()
+    start = time.monotonic()
+    with pytest.raises(ModelError, match="cancelled"):
+        post_json("http://model.local/v1/chat/completions", {}, {}, transport=_slow_down(sent), cancel=cancel)
+    assert time.monotonic() - start < 0.3 and len(sent) == 1
+
+
+def test_without_a_cancel_the_pause_follows_retry_after() -> None:
+    waits: list[float] = []
+    answers = [(429, b"{}", {"Retry-After": "7"}), OK]
+    out = post_json("http://model.local/v1/chat/completions", {}, {}, sleep=waits.append,
+                    transport=lambda *a: answers.pop(0))
+    assert waits == [7.0] and out["choices"][0]["message"]["content"] == "fine"
+
+
+def test_a_run_cancelled_while_its_model_asks_for_a_pause_stops_at_once(tmp_path) -> None:
+    """The whole path: a run's model call meets a minute's Retry-After, a person cancels the run, and the run ends
+    cancelled well before the minute, with no second request."""
+    sent: list[float] = []
+    model = OpenAICompatModel("local-model", "http://model.local/v1", transport=_slow_down(sent))
+    e = Engine(tmp_path, config={"model": {"provider": "openai", "name": "local-model"},
+                                 "harness": {"fast_path": False}, **NO_EXPLORE}, model=model, env={})
+    try:
+        out: dict[str, Any] = {}
+        worker = threading.Thread(target=lambda: out.setdefault("r", e.run("anything", run_id="run_paused",
+                                                                           mode="loop")))
+        worker.start()
+        for _ in range(500):
+            if sent:
+                break
+            time.sleep(0.01)
+        assert sent and e.cancel("run_paused")
+        cancelled = time.monotonic()
+        worker.join(10)
+        assert not worker.is_alive() and time.monotonic() - cancelled < 2
+        assert out["r"].status == "cancelled" and len(sent) == 1
+    finally:
+        e.close()
+
+
+def test_every_model_call_of_a_run_carries_its_cancel_event(make_engine) -> None:
+    e, model = make_engine({"loop": "done", "verify": PASS}, NO_EXPLORE)
+    r = e.run("anything", mode="loop")
+    assert r.ok and model.calls and all(c.cancel is not None and not c.cancel.is_set() for c in model.calls)
+
+
+# -- NG-507: a time limit on every tool --------------------------------------------------------------------------
+class _Ctx:
+    def __init__(self, **harness: Any) -> None:
+        self.harness, self.events = harness, []
+        self.run_id, self.node = "run_t", None
+
+    def h(self, key: str, default: Any = None) -> Any:
+        return self.harness.get(key, default)
+
+    def emit(self, type: str, **data: Any) -> None:
+        self.events.append((type, data))
+
+
+def _stuck(risk: str, seen: list[str]) -> Tool:
+    """A tool that hangs until the run stops waiting for it, and says whether it saw that."""
+    def fn(args: dict[str, Any], tctx) -> str:
+        if tctx.cancel.wait(5):
+            seen.append("told to stop")
+        return "late"
+    return Tool("stuck", "Hangs.", schema({}), fn, risk)
+
+
+def test_a_tool_past_its_time_limit_is_an_error_the_run_goes_on_from() -> None:
+    """Why: only ``shell``, ``python``, ``http_get`` and MCP had a time limit; any other tool that hung held the
+    run until the run's own time ran out, with no word of which call it was."""
+    seen: list[str] = []
+    tools, ctx = ToolRegistry(), _Ctx(tool_timeouts={"default": 0.2})
+    tools.add(_stuck("read", seen))
+    start = time.monotonic()
+    res = tools.call("stuck", {}, ctx=ctx)
+    assert time.monotonic() - start < 1.2 and not res.ok
+    assert "gave no answer within 0.2s" in res.error and "may still finish" not in res.error
+    assert ("tool.timeout", {"tool": "stuck", "seconds": 0.2, "risk": "read"}) in ctx.events
+    for _ in range(100):  # the call left behind is told the run stopped waiting
+        if seen:
+            break
+        time.sleep(0.01)
+    assert seen == ["told to stop"]
+
+
+def test_a_tool_that_changes_something_says_its_change_may_still_happen() -> None:
+    tools, ctx = ToolRegistry(), _Ctx(tool_timeouts={"default": 0.1})
+    tools.policy.allow.append("stuck")
+    tools.add(_stuck("write", []))
+    res = tools.call("stuck", {}, ctx=ctx)
+    assert not res.ok and "may still finish in the background" in res.error
+
+
+def test_a_tool_within_its_limit_answers_and_fails_as_before() -> None:
+    def broken(args, tctx):
+        raise ValueError("bad input")
+    tools, ctx = ToolRegistry(), _Ctx(tool_timeouts={"default": 5})
+    tools.add(Tool("quick", "Answers.", schema({}), lambda a, t: "answer", "read"))
+    tools.add(Tool("broken", "Fails.", schema({}), broken, "read"))
+    assert tools.call("quick", {}, ctx=ctx).content == "answer"
+    assert tools.call("broken", {}, ctx=ctx).error == "broken failed: ValueError: bad input"
+
+
+def test_which_limit_a_tool_gets() -> None:
+    """The default is 300 s; a tool's own entry wins, 0 means none; a tool that bounds its own time (``shell``,
+    ``python``, ``http_get``) is limited only by its own entry."""
+    by_name = {t.name: t for t in builtin_tools()}
+    calc, shell = by_name["calc"], by_name["shell"]
+    assert _time_limit(calc, _Ctx()) == 300 and _time_limit(calc, None) == 300
+    assert _time_limit(calc, _Ctx(tool_timeouts={"default": 30})) == 30
+    assert _time_limit(calc, _Ctx(tool_timeouts={"default": 30, "calc": 0})) is None
+    assert _time_limit(shell, _Ctx(tool_timeouts={"default": 30})) is None
+    assert _time_limit(shell, _Ctx(tool_timeouts={"shell": 900})) == 900
+    assert {n for n, t in by_name.items() if t.meta.get("timed")} == {"http_get", "shell", "python"}
+
+
+def test_the_loop_reads_the_timeout_and_answers_without_the_tool(make_engine) -> None:
+    hung = threading.Event()
+    e, model = make_engine({"loop": [{"tool_calls": [{"name": "lookup", "arguments": {"id": "R1"}}]},
+                                     "The lookup service did not answer; please try again later."],
+                            "verify": PASS}, NO_EXPLORE)
+    e.tools.add(Tool("lookup", "Look up a reservation.", schema({"id": "string"}, ["id"]),
+                     lambda args, tctx: hung.wait(5) and "never read", "read"))
+    try:
+        r = e.run("where is my flight?", mode="loop", harness={"_tools": ["lookup"], "tool_timeouts": {"default": 0.2}})
+        assert r.ok and "did not answer" in r.output
+        [event] = e.events.of_run(r.run_id, ("tool.timeout",))
+        assert event["data"]["tool"] == "lookup"
+        second = [c for c in model.calls if c.purpose == "loop"][1]
+        assert "gave no answer within 0.2s" in second.messages[-1].content
+    finally:
+        hung.set()
+
+
+# -- NG-004: the cache's share of the prompt ---------------------------------------------------------------------
+def test_the_model_result_event_carries_the_share_of_the_prompt_read_from_the_cache(make_engine) -> None:
+    cached = ModelResponse("done", usage=Usage(2000, 10, cached_tokens=1536))
+    e, _ = make_engine({"loop": cached, "verify": PASS}, NO_EXPLORE)
+    r = e.run("anything", mode="loop")
+    loop = [ev["data"] for ev in e.events.of_run(r.run_id, ("llm.result",)) if ev["data"]["purpose"] == "loop"]
+    assert loop and loop[0]["cached"] == 1536 and loop[0]["cache_ratio"] == 0.768
+    plain = [ev["data"] for ev in e.events.of_run(r.run_id, ("llm.result",)) if ev["data"]["purpose"] != "loop"]
+    assert all("cache_ratio" not in d for d in plain)  # a provider that reported no cache gets no ratio

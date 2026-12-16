@@ -29,7 +29,7 @@ LEARNER = {"diagnose": {"step": "s1", "evidence": "the greeting is too casual", 
 PERSONA = {"id": "persona_buyer", "born": "1985-07-01", "traits": "A synthetic procurement manager.",
            "big5": {"O": 0.5, "C": 0.7, "E": 0.4, "A": 0.5, "N": 0.4},
            "events": [{"id": "e1", "at": "2021-03-01", "kind": "vendor", "salience": 0.8, "valence": -0.7,
-                       "text": "A vendor greeted us with emoji and slang in a formal tender",
+                       "text": "A vendor greeted the team with emoji and slang in a formal tender",
                        "preferences": [{"topic": "formal greeting", "value": "likes"}]}]}
 
 

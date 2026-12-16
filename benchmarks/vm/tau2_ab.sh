@@ -10,8 +10,9 @@
 #   benchmarks/vm/tau2_ab.sh report    both arms' summaries and the paired comparison
 #   benchmarks/vm/tau2_ab.sh replay    the check before writes, put again to recorded writes          (≤ 3 × $REPLAY_BUDGET)
 #
-# smoke and pilot need OPENAI_API_KEY in the environment (read -rs OPENAI_API_KEY && export OPENAI_API_KEY); the
-# script never writes it anywhere. The budget counts the smoke too: both write under one label.
+# smoke and pilot need OPENAI_API_KEY in the environment (read -rs OPENAI_API_KEY && export OPENAI_API_KEY) unless
+# every model is served by you (LOCAL_BASE, below); the script never writes it anywhere. The budget counts the smoke
+# too: both write under one label.
 # GUARD=1: Neuronium checks each call that changes τ²'s database before it runs (label ab-<model>-guard).
 # ARMS=neuronium runs one arm (default: both).
 # HELD_OUT=1: pilot on the 30 tasks of all τ²'s 50 (SPLIT=base) outside the dev set and the pilot's ten, which no fix
@@ -20,7 +21,8 @@
 # model is checked again by each of VARIANTS, scored against the task's expected actions; no conversation is rerun.
 # VARIANTS other than the default add their names to the replay's labels, so one run does not overwrite another's.
 # JUDGE=gpt-5.4-mini: the check before writes runs on that model (roles.guard, reasoning effort JUDGE_EFFORT, low;
-# empty for a model without reasoning), the agent and its other checks stay on AGENT_MODEL; labels get -judge-<model>.
+# empty for a model without reasoning, then run at temperature 0), the agent and its other checks stay on AGENT_MODEL;
+# labels get -judge-<model>.
 # OpenAI has withdrawn gpt-5-mini, which the airline pilots' check ran on: it answers 404, and the preflight stops.
 # V2=1: the second round, on top of GUARD=1: the check judges by a checklist made once from the policy, also checks a
 # hand-off to a human, the agent asks the customer's yes with every detail and amount before a change, and a reply is
@@ -33,19 +35,47 @@
 # that model (roles.writer, reasoning effort WRITER_EFFORT, low; empty for a model without reasoning, then run at
 # temperature 0), and its answer is the turn; the other turns stay on AGENT_MODEL. Labels get -writer-<model>. The
 # standard arm stays on AGENT_MODEL alone: the arms then differ in model as well as in harness.
+# CASCADE=<model>: cheap first. Every turn of Neuronium's agent is AGENT_MODEL's, and a turn whose answer code finds
+# wrong in form, with no model (an empty answer, a call written as text, a tool not offered, arguments missing or of
+# the wrong type), is asked again of that model (roles.cascade; CASCADE_EFFORT as WRITER_EFFORT), whose answer is the
+# turn. With WRITER too, a call that changes the database stays the writer's. Labels get -cascade-<model>; the report
+# counts the turns sent on and their faults by kind (calls written as text: check the server's tool parser first).
 # RULES_CODE=1: with V2=1, the policy's checklist is also written once as tests Neuronium evaluates with no model over
 # the call and what the tools returned; a test they show false holds the call back (label -code). Before a run that
 # counts, `tau2_rules_check` replays the expected actions of τ²'s train split through the tests it wrote.
 # TRIALS=4: each task that many times, a trial at a time over the draw; the report gives pass^k.
 # TASKS=5,9,17: exactly these tasks instead of a draw (to run another setting on the tasks an earlier one ran).
+# LOCAL_BASE=http://localhost:8000/v1: every model on an OpenAI-compatible server of your own (vLLM, llama.cpp,
+# Ollama, LM Studio), named as that server names it: AGENT_MODEL, CUSTOMER_MODEL and, for retail, GRADER (τ²'s judge
+# of the assertions; unset: τ²'s own, on OpenAI). A model on another server: AGENT_BASE, CUSTOMER_BASE, GRADER_BASE,
+# JUDGE_BASE, WRITER_BASE, CASCADE_BASE, CRITIC_BASE (openai: OpenAI's). The server must return tool calls (vLLM:
+# --enable-auto-tool-choice and the model's --tool-call-parser; llama.cpp: --jinja) and a JSON object when asked for
+# one. With every model yours no key is needed and no budget is kept; a model you serve costs $0 in the rows, under the
+# name the server reports. In docker, reach a server on the same machine with --network host.
+# CRITIC=<model>: Neuronium's checks of its own work run on that model (roles.critic: the check of a reply, the
+# checklist, and the check before writes unless JUDGE gives it one of its own; CRITIC_EFFORT as JUDGE_EFFORT). A model
+# you serve is sent a reasoning effort only when its *_EFFORT is set. CUSTOMER_TEMPERATURE (default 0, τ²'s): a local
+# customer's; TRIALS above 1 need it above 0, or every trial repeats the first. LOCAL_TIMEOUT: seconds a model you
+# serve may take for one answer (600). Labels add -critic-<model>, -customer-<model> (and -t<temperature>) and
+# -grader-<model> when those are set, so each set of models writes under a label of its own.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK="${TAU2_WORK:-$HOME/tau2-ab}"
 TAU2_URL="https://github.com/sierra-research/tau2-bench"
 TAU2_COMMIT="d92229001ad574251e4696545abcae1e74c3edaf"  # the τ² every row of this pilot runs on
-AGENT_MODEL="${AGENT_MODEL:-gpt-4.1-mini}"              # both arms' model
-CUSTOMER_MODEL="${CUSTOMER_MODEL:-gpt-5.2}"             # the leaderboard's customer, at low reasoning effort
+LOCAL_BASE="${LOCAL_BASE:-}"                            # every model on a server of your own (see above)
+LOCAL_TIMEOUT="${LOCAL_TIMEOUT:-600}"                   # seconds a model you serve may take for one answer
+if [ -z "$LOCAL_BASE" ]; then                           # OpenAI's by default; yours are named as your server names them
+  AGENT_MODEL="${AGENT_MODEL:-gpt-4.1-mini}"            # both arms' model
+  CUSTOMER_MODEL="${CUSTOMER_MODEL:-gpt-5.2}"           # the leaderboard's customer, at low reasoning effort
+fi
+AGENT_MODEL="${AGENT_MODEL:-}"
+CUSTOMER_MODEL="${CUSTOMER_MODEL:-}"
+CUSTOMER_TEMPERATURE="${CUSTOMER_TEMPERATURE:-0}"       # a local customer's sampling (OpenAI's takes none)
+GRADER="${GRADER:-}"                                    # τ²'s judge of retail's assertions (default: τ²'s own)
+GRADER_EFFORT_SET="${GRADER_EFFORT+1}"
+GRADER_EFFORT="${GRADER_EFFORT-low}"                    # as τ² asks its own judge
 BUDGET="${BUDGET:-3}"                                   # dollars, both arms, customer included
 HELD_OUT="${HELD_OUT:-0}"                               # 1: the tasks no fix was read from (all of τ²'s 50, see below)
 if [ "$HELD_OUT" = 1 ]; then SPLIT="${SPLIT:-base}"; N="${N:-30}"; fi
@@ -60,11 +90,40 @@ TRIALS="${TRIALS:-1}"                                   # conversations per task
 COMPUTE="${COMPUTE:-0}"                                 # 1: figures from Neuronium's calc (see above)
 CHECKLIST="${CHECKLIST:-0}"                             # 1: the replay's check judges by the policy's checklist
 JUDGE="${JUDGE:-}"                                      # the check's own model (default: AGENT_MODEL)
+JUDGE_EFFORT_SET="${JUDGE_EFFORT+1}"
 JUDGE_EFFORT="${JUDGE_EFFORT-low}"
-TAG="${JUDGE:+-judge-$JUDGE}"
 WRITER="${WRITER:-}"                                    # the model of the turns that change the database (see above)
+WRITER_EFFORT_SET="${WRITER_EFFORT+1}"
 WRITER_EFFORT="${WRITER_EFFORT-low}"
-WTAG="${WRITER:+-writer-$WRITER}"
+CASCADE="${CASCADE:-}"                                  # the model a turn with a fault of form goes to (see above)
+CASCADE_EFFORT_SET="${CASCADE_EFFORT+1}"
+CASCADE_EFFORT="${CASCADE_EFFORT-low}"
+CRITIC="${CRITIC:-}"                                    # the model of Neuronium's other checks (see above)
+CRITIC_EFFORT_SET="${CRITIC_EFFORT+1}"
+CRITIC_EFFORT="${CRITIC_EFFORT-low}"
+
+base_of() {  # a model's server: its own, else LOCAL_BASE; "openai", or none: OpenAI's
+  local b="${1:-$LOCAL_BASE}"
+  if [ "$b" = openai ]; then b=""; fi
+  printf '%s' "$b"
+}
+slug() { printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '-'; }  # a model's name as a label may hold it
+zero() { awk -v t="$1" 'BEGIN { exit !(t + 0 == 0) }'; }  # whether a number is 0
+AGENT_BASE="$(base_of "${AGENT_BASE:-}")"
+CUSTOMER_BASE="$(base_of "${CUSTOMER_BASE:-}")"
+GRADER_BASE="$(base_of "${GRADER_BASE:-}")"
+JUDGE_BASE="$(base_of "${JUDGE_BASE:-}")"
+WRITER_BASE="$(base_of "${WRITER_BASE:-}")"
+CASCADE_BASE="$(base_of "${CASCADE_BASE:-}")"
+CRITIC_BASE="$(base_of "${CRITIC_BASE:-}")"
+TAG="${JUDGE:+-judge-$(slug "$JUDGE")}"
+WTAG="${WRITER:+-writer-$(slug "$WRITER")}"
+KTAG="${CASCADE:+-cascade-$(slug "$CASCADE")}"
+CTAG="${CRITIC:+-critic-$(slug "$CRITIC")}"
+MTAG=""  # the customer and τ²'s judge, when they are not the leaderboard's
+if [ "$CUSTOMER_MODEL" != gpt-5.2 ] || [ -n "$CUSTOMER_BASE" ]; then MTAG="-customer-$(slug "$CUSTOMER_MODEL")"; fi
+if [ -n "$CUSTOMER_BASE" ] && ! zero "$CUSTOMER_TEMPERATURE"; then MTAG="$MTAG-t$CUSTOMER_TEMPERATURE"; fi
+if [ -n "$GRADER" ]; then MTAG="$MTAG-grader-$(slug "$GRADER")"; fi
 ARMS="${ARMS:-neuronium,standard}"
 VARIANTS="${VARIANTS:-engine,conditions}"               # the check's instructions the replay compares
 REPLAY_BUDGET="${REPLAY_BUDGET:-0.5}"                   # dollars for each of the replay's three runs
@@ -73,15 +132,43 @@ V2TAG=""; if [ "$V2" = 1 ]; then V2TAG="-v2"; fi
 if [ "$COMPUTE" = 1 ]; then V2TAG="$V2TAG-calc"; fi
 RULES_CODE="${RULES_CODE:-0}"                           # 1: the checklist's conditions as tests (see above)
 if [ "$RULES_CODE" = 1 ]; then V2TAG="$V2TAG-code"; fi
-if [ "$GUARD" = 1 ]; then LABEL="${LABEL:-ab-$AGENT_MODEL-guard$TAG$WTAG$V2TAG$HELD}"
-else LABEL="${LABEL:-ab-$AGENT_MODEL$WTAG$HELD}"; fi
+if [ "$GUARD" = 1 ]; then LABEL="${LABEL:-ab-$(slug "$AGENT_MODEL")-guard$TAG$WTAG$KTAG$CTAG$V2TAG$MTAG$HELD}"
+else LABEL="${LABEL:-ab-$(slug "$AGENT_MODEL")$WTAG$KTAG$CTAG$MTAG$HELD}"; fi
 PY="$WORK/venv/bin/python"
 CONF="$WORK/configs"
 LOGS="$WORK/logs"
 
+on_openai() {  # whether a model of this run is OpenAI's: then the key is needed and the budget kept
+  if [ -z "$AGENT_BASE" ] || [ -z "$CUSTOMER_BASE" ]; then return 0; fi
+  if [ -n "$JUDGE" ] && [ -z "$JUDGE_BASE" ]; then return 0; fi
+  if [ -n "$WRITER" ] && [ -z "$WRITER_BASE" ]; then return 0; fi
+  if [ -n "$CASCADE" ] && [ -z "$CASCADE_BASE" ]; then return 0; fi
+  if [ -n "$CRITIC" ] && [ -z "$CRITIC_BASE" ]; then return 0; fi
+  if [ "$DOMAIN" = retail ] && { [ -z "$GRADER" ] || [ -z "$GRADER_BASE" ]; }; then return 0; fi
+  return 1
+}
+
 need_key() {
-  if [ -z "${OPENAI_API_KEY:-}" ]; then
-    echo "OPENAI_API_KEY is not set: read -rs OPENAI_API_KEY && export OPENAI_API_KEY" >&2
+  if on_openai && [ -z "${OPENAI_API_KEY:-}" ]; then
+    echo "OPENAI_API_KEY is not set: read -rs OPENAI_API_KEY && export OPENAI_API_KEY (or serve every model" \
+      "yourself: LOCAL_BASE)" >&2
+    exit 1
+  fi
+}
+
+need_models() {  # every model named, and trials that can differ from one another
+  local missing=()
+  if [ -z "$AGENT_MODEL" ]; then missing+=(AGENT_MODEL); fi
+  if [ -z "$CUSTOMER_MODEL" ]; then missing+=(CUSTOMER_MODEL); fi
+  if [ "$DOMAIN" = retail ] && [ -z "$GRADER" ] && [ -n "$GRADER_BASE" ]; then missing+=(GRADER); fi
+  if [ ${#missing[@]} -gt 0 ]; then
+    echo "name ${missing[*]} as your server names them: with LOCAL_BASE there is no default" \
+      "(GRADER_BASE=openai keeps τ²'s own judge)" >&2
+    exit 1
+  fi
+  if [ -n "$CUSTOMER_BASE" ] && [ "$TRIALS" -gt 1 ] && zero "$CUSTOMER_TEMPERATURE"; then
+    echo "TRIALS=$TRIALS with a local customer at temperature 0: every trial would repeat the first conversation;" \
+      "set CUSTOMER_TEMPERATURE (for example 0.7)" >&2
     exit 1
   fi
 }
@@ -97,25 +184,69 @@ need_setup() {
   fi
 }
 
+role() {  # a section of Neuronium's config: model, server, reasoning effort, whether that effort was set
+  local name="$1" base="$2" effort="$3" set="$4" extra=""
+  if [ -n "$base" ]; then  # a server of your own: no key; a reasoning effort only when you set one
+    if [ -n "$set" ] && [ -n "$effort" ]; then extra=", \"reasoning_effort\": \"$effort\""; fi
+    printf '{"provider": "openai-compatible", "name": "%s", "base_url": "%s", "temperature": 0, "timeout": %s%s}' \
+      "$name" "$base" "$LOCAL_TIMEOUT" "$extra"
+  elif [ -n "$effort" ]; then  # a reasoning model takes no temperature and counts its output as max_completion_tokens
+    printf '{"provider": "openai", "name": "%s", "temperature": null, "token_param": "max_completion_tokens", %s}' \
+      "$name" "\"reasoning_effort\": \"$effort\""
+  else  # a model without reasoning, run at temperature 0
+    printf '{"provider": "openai", "name": "%s", "temperature": 0}' "$name"
+  fi
+}
+
+llm() {  # a model for τ²'s LiteLLM: name, server, its arguments on OpenAI, its arguments on a server of your own
+  if [ -n "$2" ]; then  # any word is a key to a server of your own; with none, LiteLLM would send it OPENAI_API_KEY
+    printf '{"llm": "openai/%s", "llm_args": {"api_base": "%s", "api_key": "local", "timeout": %s, %s}}\n' \
+      "$1" "$2" "$LOCAL_TIMEOUT" "$4"
+  else
+    printf '{"llm": "%s", "llm_args": {%s}}\n' "$1" "$3"
+  fi
+}
+
 configs() {
   mkdir -p "$CONF" "$LOGS"
-  local roles=""
-  if [ -n "$JUDGE" ]; then  # a reasoning model takes no temperature and counts its output as max_completion_tokens
-    roles="$(printf '"guard": {"name": "%s", %s%s}' "$JUDGE" '"temperature": null, "token_param": "max_completion_tokens"' \
-      "${JUDGE_EFFORT:+, \"reasoning_effort\": \"$JUDGE_EFFORT\"}")"
+  local roles="" served=()
+  if [ -n "$JUDGE" ]; then roles="\"guard\": $(role "$JUDGE" "$JUDGE_BASE" "$JUDGE_EFFORT" "$JUDGE_EFFORT_SET")"; fi
+  if [ -n "$WRITER" ]; then
+    roles="${roles:+$roles, }\"writer\": $(role "$WRITER" "$WRITER_BASE" "$WRITER_EFFORT" "$WRITER_EFFORT_SET")"
   fi
-  if [ -n "$WRITER" ]; then  # with an effort, a reasoning model as above; without one, a model run at temperature 0
-    if [ -n "$WRITER_EFFORT" ]; then
-      roles="${roles:+$roles, }$(printf '"writer": {"name": "%s", %s, "reasoning_effort": "%s"}' "$WRITER" \
-        '"temperature": null, "token_param": "max_completion_tokens"' "$WRITER_EFFORT")"
-    else
-      roles="${roles:+$roles, }$(printf '"writer": {"name": "%s", "temperature": 0}' "$WRITER")"
-    fi
+  if [ -n "$CASCADE" ]; then
+    roles="${roles:+$roles, }\"cascade\": $(role "$CASCADE" "$CASCADE_BASE" "$CASCADE_EFFORT" "$CASCADE_EFFORT_SET")"
   fi
-  printf '{"model": {"provider": "openai", "name": "%s", "temperature": 0}%s}\n' "$AGENT_MODEL" \
-    "${roles:+, \"roles\": {$roles\}}" > "$CONF/model.json"
-  printf '{"llm": "%s", "llm_args": {"temperature": 0}}\n' "$AGENT_MODEL" > "$CONF/agent.json"
-  printf '{"llm": "%s", "llm_args": {"reasoning_effort": "low"}}\n' "$CUSTOMER_MODEL" > "$CONF/user.json"
+  if [ -n "$CRITIC" ]; then
+    roles="${roles:+$roles, }\"critic\": $(role "$CRITIC" "$CRITIC_BASE" "$CRITIC_EFFORT" "$CRITIC_EFFORT_SET")"
+  fi
+  printf '{"model": %s%s}\n' "$(role "$AGENT_MODEL" "$AGENT_BASE" "" "")" "${roles:+, \"roles\": {$roles\}}" \
+    > "$CONF/model.json"
+  llm "$AGENT_MODEL" "$AGENT_BASE" '"temperature": 0' '"temperature": 0' > "$CONF/agent.json"
+  llm "$CUSTOMER_MODEL" "$CUSTOMER_BASE" '"reasoning_effort": "low"' "\"temperature\": $CUSTOMER_TEMPERATURE" \
+    > "$CONF/user.json"
+  rm -f "$CONF/judge.json"
+  if [ -n "$GRADER" ]; then  # τ²'s judge, asked for a JSON object on a server of your own (τ² parses its answer)
+    local effort='"temperature": 0' own='"temperature": 0'
+    if [ -n "$GRADER_EFFORT" ]; then effort="\"reasoning_effort\": \"$GRADER_EFFORT\""; fi
+    if [ -n "$GRADER_EFFORT_SET" ] && [ -n "$GRADER_EFFORT" ]; then own="$own, $effort"; fi
+    llm "$GRADER" "$GRADER_BASE" "$effort" "$own, \"response_format\": {\"type\": \"json_object\"}" \
+      > "$CONF/judge.json"
+  fi
+  if [ -n "$AGENT_BASE" ]; then served+=("$AGENT_MODEL"); fi
+  if [ -n "$CUSTOMER_BASE" ]; then served+=("$CUSTOMER_MODEL"); fi
+  if [ -n "$GRADER" ] && [ -n "$GRADER_BASE" ]; then served+=("$GRADER"); fi
+  if [ -n "$JUDGE" ] && [ -n "$JUDGE_BASE" ]; then served+=("$JUDGE"); fi
+  if [ -n "$WRITER" ] && [ -n "$WRITER_BASE" ]; then served+=("$WRITER"); fi
+  if [ -n "$CASCADE" ] && [ -n "$CASCADE_BASE" ]; then served+=("$CASCADE"); fi
+  if [ -n "$CRITIC" ] && [ -n "$CRITIC_BASE" ]; then served+=("$CRITIC"); fi
+  "$PY" - "$CONF/prices.json" "${served[@]}" <<'EOF'
+import json, sys
+# the models you serve cost nothing per token, under their name and its last part (a server may report either)
+free = {"input_cost_per_token": 0.0, "cache_read_input_token_cost": 0.0, "output_cost_per_token": 0.0}
+names = sorted({n for name in sys.argv[2:] for n in (name, name.split("/")[-1])})
+json.dump({n: free for n in names}, open(sys.argv[1], "w", encoding="utf-8"), indent=1)
+EOF
 }
 
 rules() {  # RULES_CODE=1: the policy's tests, written from τ²'s train split and pruned of false holds (cents), once
@@ -137,13 +268,16 @@ drive() {  # the driver, with the key passed to Neuronium by name and τ²'s log
   [ -n "${TASKS:-}" ] && extra+=(--tasks "$TASKS")
   [ "$COMPUTE" = 1 ] && extra+=(--compute)
   [ -n "$WRITER" ] && extra+=(--write-model)
+  [ -n "$CASCADE" ] && extra+=(--cascade)
   [ "$RULES_CODE" = 1 ] && extra+=(--rules-code)
+  [ -n "$GRADER" ] && extra+=(--judge-config "$CONF/judge.json")
+  if on_openai; then extra+=(--budget "$BUDGET"); fi  # every model yours: nothing to pay, no budget to keep
   cd "$REPO"
   NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY LITELLM_LOCAL_MODEL_COST_MAP=True \
     "$PY" -m benchmarks.tau2_agent --domain "$DOMAIN" --arm "$ARMS" --split "$SPLIT" --n "$N" \
     --seed "$SEED" --exclude-dev --trials "$TRIALS" \
     --config "$CONF/model.json" --agent-config "$CONF/agent.json" --user-config "$CONF/user.json" \
-    --budget "$BUDGET" --label "$LABEL" "${extra[@]}" "$@" 2>>"$log"
+    --prices "$CONF/prices.json" --label "$LABEL" "${extra[@]}" "$@" 2>>"$log"
   echo "τ²'s log: $log"
 }
 
@@ -156,14 +290,23 @@ report() {
   "$PY" - "$summary" <<'EOF'
 import json, sys
 r = json.load(open(sys.argv[1]))
-print(f"{r['pilot']}: budget ${r['budget']}, stopped: {r['stopped'] or 'no'}")
+budget = "none (every model served locally)" if r["budget"] is None else f"${r['budget']}"
+print(f"{r['pilot']}: budget {budget}, stopped: {r['stopped'] or 'no'}")
+roles = ", ".join(f"{k} {v.get('name')}" for k, v in (r.get("neuronium_roles") or {}).items())
+agent = (r.get("neuronium_model") or {}).get("name") or (r.get("standard_agent") or {}).get("llm")
+judge = (r.get("judge") or {}).get("llm") or "τ²'s own"
+print(f"  models: agent {agent}" + (f" ({roles})" if roles else "")
+      + f"; customer {r['user_simulator']['llm']}; τ²'s judge {judge}")
 for arm, s in r["arms"].items():
     print(f"  {arm:9} passed {s['passed']}/{s['scored']}  cost ${s.get('cost')}  agent ${s.get('agent_cost')}"
           f"  agent per solved task ${s.get('agent_cost_per_pass')}  calls {s['model_calls']}"
           f"  prompt tokens {s['input_tokens']} ({s['cached_tokens']} cached)"
           + (f"  checks before writes {s['guard_checks']}, held back {s['guard_blocked']}" if "guard_checks" in s else "")
           + (f"  replies not checked again {s['checks_skipped']}" if "checks_skipped" in s else "")
+          + (f"  turns sent on to the cascade {s['cascaded']}" if "cascaded" in s else "")
           + (f"  τ²'s judge ${s['judge_cost']}" if "judge_cost" in s else ""))
+    if s.get("cascade_faults"):
+        print(f"  {arm:9} faults that sent a turn on: " + ", ".join(f"{k} {v}" for k, v in s["cascade_faults"].items()))
     if s.get("pass_hat"):
         print(f"  {arm:9} {s['trials']} trials, pass^k " + ", ".join(f"k={k}: {v}" for k, v in s["pass_hat"].items()))
     if s.get("failed_conversations"):
@@ -199,19 +342,24 @@ case "${1:-}" in
     "$PY" -m benchmarks.tau2_offline_check 2>>"$LOGS/check.log" | grep -E '^(ok|FAIL|all|[0-9]+ checks)'
     ;;
   smoke)
-    need_setup; need_key; configs; rules
+    need_setup; need_models; need_key; configs; rules
     drive smoke --limit 1
     report
-    echo "a full pilot costs about $N times the smoke's cost above; the budget stops it at \$$BUDGET. next: $0 pilot"
+    if on_openai; then
+      echo "a full pilot costs about $N times the smoke's cost above; the budget stops it at \$$BUDGET. next: $0 pilot"
+    else
+      echo "every model is yours: nothing is paid and no budget is kept; a full pilot takes about $N times the" \
+        "smoke's time. next: $0 pilot"
+    fi
     ;;
   pilot)
-    need_setup; need_key; configs; rules
+    need_setup; need_models; need_key; configs; rules
     drive pilot
     report
     ;;
   rules)
     if [ "$RULES_CODE" != 1 ]; then echo "set RULES_CODE=1 (with V2=1), as the pilot that will read the tests" >&2; exit 1; fi
-    need_setup; need_key; configs; rules
+    need_setup; need_models; need_key; configs; rules
     echo "the tests: $REPO/benchmarks/results/pilot/tau2-$DOMAIN-$LABEL-checklists; the report beside them" \
       "(…-rules-check.json); τ²'s log: $LOGS/rules.log"
     ;;
@@ -220,7 +368,7 @@ case "${1:-}" in
     report
     ;;
   replay)
-    need_setup; need_key; configs
+    need_setup; need_models; need_key; configs
     cd "$REPO"
     pilots="${REPLAY_PILOTS:-$(cd benchmarks/results/pilot 2>/dev/null && for d in tau2-airline-*-neuronium; do
       [ -d "$d" ] || continue  # no pilot yet: the glob stays as written
@@ -233,7 +381,8 @@ case "${1:-}" in
       local label="$1"; shift
       NEURONIUM_BENCH_PASS_ENV=OPENAI_API_KEY LITELLM_LOCAL_MODEL_COST_MAP=True \
         "$PY" -m benchmarks.tau2_guard_replay --tau2 "$WORK/tau2-bench" --config "$CONF/model.json" \
-        --budget "$REPLAY_BUDGET" --label "$label" "${variants[@]}" "$@" 2>>"$LOGS/replay.log" \
+        --budget "$REPLAY_BUDGET" --prices "$CONF/prices.json" --label "$label" "${variants[@]}" "$@" \
+        2>>"$LOGS/replay.log" \
         | grep -v '^\(ok\|--\)  '
     }
     if [ -n "$pilots" ]; then
@@ -245,7 +394,7 @@ case "${1:-}" in
     replay "published-held-out$TAG$vtag" --published --trials 2 --held-out
     ;;
   *)
-    sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^set -euo pipefail$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

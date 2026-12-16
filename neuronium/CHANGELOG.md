@@ -57,6 +57,13 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **Plug-ins' own data in the search** (`data/passages.py`, `engine.passages`): the Retriever of the family's new
+  contract `neurograd.retrieval/1`. Passages live under a plug-in's namespace, apart from the data graph; a search
+  names an owner, and may name groups and a moment, and only the passages that pass are ranked (BM25 among them,
+  and an embedding model's vectors, fused by reciprocal rank). SQLite by default; PostgreSQL with pgvector as the
+  optional extra `pgvector` (psycopg), its connection string read from an environment variable
+  (`passages.dsn_env`, default `NEURONIUM_PG_DSN`). A plug-in whose constructor names `retriever` is given it.
+  `contracts.RETRIEVAL`; the schema's copy in the package.
 * **Install and set up in one command.** `install.sh` (`curl … | sh`, Linux and macOS) installs Neuronium in its
   own virtual environment and runs `neuronium setup`: a model by questions (OpenAI, Anthropic, OpenRouter,
   DeepSeek, Gemini, any OpenAI-compatible service, or Ollama and LM Studio on the computer), picked from the
@@ -89,6 +96,16 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   holds or is undecided leaves the call to the check by a model. Code can stop a call, never let one through.
   On τ²-bench airline the tools check none of the policy's conditions for a cancellation, a certificate or a
   change of flights, and the check by a model let such calls through one run in several.
+* **Cheap first, a stronger model on a fault** (`harness.cascade`, off, with a `cascade` entry in `roles`). The
+  loop's model answers every turn; code with no model checks the form of its answer (`faults` in
+  `agent/loop.py`), and a turn with a fault is asked again of the cascade's model, whose answer is the turn. A
+  fault is an empty answer, a call written as text (the tags a local server's tool parser leaves, or the whole
+  answer one JSON call of an offered tool), a tool not offered, or arguments that are not an object, missing, of
+  a type the schema does not allow or outside its `enum`. `loop.cascade` names the faults, the stronger model's
+  calls and the faults left (`still`); one that fails, or a run with no model calls to spare, keeps the first
+  answer and says why (`error`, `skipped`), and a run with the setting but no `cascade` entry says so (`off`).
+  With `harness.write_model`, a call that acts stays the writer's. Without it, a call a local server's parser
+  missed is taken for the final answer, and the person gets the tool call in its place.
 * **A stronger model for the turns that change something** (`harness.write_model`, off, with a `writer` entry in
   `roles`). A loop turn whose calls include one that acts is asked again of the writer's model, with the same
   messages and tools, and its answer is the turn; the turns that only read or talk stay on the cheaper model, and
@@ -261,6 +278,19 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **A cancel ends the pause before a model's retry.** A provider's `Retry-After` (up to a minute, three times in
+  a row) or the backoff after a failed call was slept through: a cancelled run went on waiting, and then sent the
+  request again. The pause now waits on the run's cancel event (`Budget.stopped`, carried by every request as
+  `ModelRequest.cancel`), so a cancel ends it at once, sends nothing more, and the run stops as cancelled. A
+  request already sent still runs to its answer or its timeout.
+* **Every tool has a time limit.** Only `shell`, `python`, `http_get`, web search, HTTP APIs and MCP servers had
+  one; any other tool that hung held the run until the run's own time ran out. `harness.tool_timeouts` gives each
+  tool without a limit of its own 300 seconds by default (`{"default": 300, "<tool>": seconds}`; 0: none). A call
+  past it is an error the model reads, with a `tool.timeout` event: no answer came, and for a tool that changes
+  something, the change may still happen, so the agent looks before calling it again. Python cannot stop a
+  thread: the call is left to finish on its own, its result dropped, and the tool's `ToolCtx.cancel` is set.
+* **The share of the prompt the cache served is in the trace.** `llm.result` adds `cache_ratio` (cached tokens
+  over prompt tokens) whenever the provider reported its cache, so a prefix that changes from turn to turn shows.
 * **Reading a file again after changing it is not a repeat.** The tool loop counted each call's every use in the
   run, so "read, write, read the same file again" was taken for a loop on the third read, and the agent was told
   to stop repeating itself; three identical calls in one batch were too. Only the same call made turn after turn,

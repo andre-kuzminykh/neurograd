@@ -164,7 +164,9 @@ release built some of them: ✔ built, ◐ in part, ✘ not yet.
      until it has enough trials.
    * One global harness beat 15 per-domain ones on unseen tasks (42.92 vs 40.82).
 7. ◐ **Routing saves cost, not quality** (Route Anything, 2611.05275). `learn.cost_weight` makes the bandit
-   weigh tokens. There is no cheap-first cascade.
+   weigh tokens. `harness.cascade` is a cheap-first cascade in the tool loop: code checks the form of each turn's
+   answer with no model, and a turn with a fault goes to the `cascade` role's model. A check of judgement before
+   escalating, and the cascade in a plan's steps, are not there yet.
    * A learned router gained +0.3 of the oracle's +5.4, at 8.8× efficiency.
    * So the bandit over harness settings is a cost lever. For quality, run a cheap-first cascade with a
      deterministic check before escalating.

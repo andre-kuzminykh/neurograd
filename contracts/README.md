@@ -44,6 +44,21 @@ origins in it), whom it is for, what it applies to, a kind-specific payload, and
 host trusts none of it: it recomputes the origins from the entries the ids name, measures the artifact again,
 and admits it, rejects it, or leaves it for a person. An admitted artifact can be rolled back.
 
+## `neurograd.retrieval/1` — passages in the host's search
+
+[`retrieval-1.schema.json`](retrieval-1.schema.json). A plug-in that keeps data of its own (Pygmalion: a persona's
+records) can have the host search it. Each passage carries its `id`, its `owner` (an opaque id: whose data it is),
+its `group` (who else it was shared with, as the plug-in writes it; empty for the owner's own), when it began
+(`at`, naive UTC with microseconds, so that text order is time order), the `text` it is found by, and an optional
+`kind`. The host keeps passages under the plug-in's namespace, apart from its own data, and computes their vectors
+once.
+
+A search names one owner, and may name the groups it wants and a moment: only that owner's passages, in those
+groups, that began before the moment are candidates, and the host applies these filters **before** it ranks, so
+the top hits are the scope's own and not what is left of someone else's top. It returns ids and scores only. The
+plug-in never takes the host's word for it: it keeps the passages itself, shows only what its own view allows,
+and drops (and counts) any id it did not expect.
+
 ## The plug-in protocols
 
 Plug-ins are structural: any object with these methods qualifies; no base class is imported.
@@ -75,3 +90,21 @@ def simulate(self, persona: str, as_of: str, app: dict) -> dict
 
 The host records every prediction in the journal with `origin: simulated`. Predictions are advice: they can
 order candidates, never overrule a failed mandatory checklist item, and never train anything.
+
+**Retriever** (offered by the host, Neuronium, to a plug-in that keeps data of its own):
+
+```python
+name: str
+def index(self, namespace: str, passages: list[dict]) -> int
+    # retrieval/1 passages; a passage whose owner and id are there already replaces it; returns how many
+def search(self, namespace: str, query: str, *, owner: str, k: int = 10, groups: list[str] | None = None,
+           before: str | None = None) -> list[dict]
+    # [{"id", "score"}], best first, at most k: the owner's passages in `groups` (any group when None)
+    # that began strictly before `before` (any time when None), filtered before ranking
+def forget(self, namespace: str, *, owner: str, ids: list[str] | None = None) -> int
+    # removes the owner's passages (all of them, or the ids given); returns how many went
+```
+
+A score orders the hits of one search and means nothing across searches. A namespace holds one plug-in's
+passages and nothing of the host's; forgetting an owner removes every passage of theirs in it. A plug-in whose
+constructor takes `retriever` is given the host's when it is loaded.

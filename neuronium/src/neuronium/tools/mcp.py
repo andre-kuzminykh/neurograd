@@ -226,4 +226,4 @@ def _adapter(client: McpClient, spec: dict[str, Any]) -> Tool:
 
     return Tool(tool_name(client.name, remote), spec.get("description") or remote,
                 spec.get("inputSchema") or {"type": "object", "properties": {}}, run, risk_of(spec),
-                source=f"mcp:{client.name}", meta={"server": client.name, "remote": remote})
+                source=f"mcp:{client.name}", meta={"server": client.name, "remote": remote, "timed": True})

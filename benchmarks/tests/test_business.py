@@ -625,10 +625,10 @@ def test_tau2_the_judges_calls_are_metered_and_priced_apart_from_the_customers()
         usage = types.SimpleNamespace(prompt_tokens=10, completion_tokens=1, prompt_tokens_details=None)
         return types.SimpleNamespace(model=kwargs["model"], usage=usage)
 
-    meter = tau2_agent.Meter(("gpt-j-2026-03-17",))
+    meter = tau2_agent.Meter()
     metered = meter.wrap(completion)
     metered(model="gpt-y")
-    metered(model="openai/gpt-j-2026-03-17")
+    meter.judge(lambda: metered(model="openai/gpt-j-2026-03-17"))()
     meter.agent(lambda: metered(model="gpt-j-2026-03-17"))()  # the agent's own call stays the agent's
     assert {side: sum(u["calls"] for u in usage.values()) for side, usage in meter.usage.items()} == {
         "agent": 1, "user": 1, "judge": 1}
@@ -640,6 +640,33 @@ def test_tau2_the_judges_calls_are_metered_and_priced_apart_from_the_customers()
     assert "judge_cost" not in tau2_agent.summary(rows[1:]) and "checks_skipped" not in tau2_agent.summary(rows[1:])
 
 
+def test_tau2_a_judge_on_the_customers_own_model_is_still_metered_as_the_judge() -> None:
+    """Regression (runs on local models): the judge's calls were told apart by the judge's model name, so with the
+    customer and τ²'s judge served by one local model every one of the customer's calls counted as the judge's."""
+    def completion(**kwargs: Any) -> Any:
+        usage = types.SimpleNamespace(prompt_tokens=10, completion_tokens=1, prompt_tokens_details=None)
+        return types.SimpleNamespace(model=kwargs["model"], usage=usage)
+
+    meter = tau2_agent.Meter()
+    metered = meter.wrap(completion)
+    metered(model="openai/local-7b")  # the customer
+    meter.judge(lambda: metered(model="openai/local-7b"))()
+    with pytest.raises(KeyError):  # a judge's call that fails leaves the next calls to the customer
+        meter.judge(lambda: metered())()
+    metered(model="openai/local-7b")
+    assert {side: sum(u["calls"] for u in usage.values()) for side, usage in meter.usage.items()} == {
+        "agent": 0, "user": 2, "judge": 1}
+
+
+def test_tau2_the_arms_models_are_compared_by_name_with_a_providers_prefix_or_without() -> None:
+    """A model served locally may hold a slash in its name: ``openai/Qwen/Qwen3-32B-AWQ`` in τ²'s LiteLLM is
+    ``Qwen/Qwen3-32B-AWQ`` in Neuronium's config, the same model, and the driver must not say the arms differ."""
+    assert tau2_agent.same_model("openai/Qwen/Qwen3-32B-AWQ", "Qwen/Qwen3-32B-AWQ")
+    assert tau2_agent.same_model("openai/gpt-4.1-mini", "gpt-4.1-mini") and tau2_agent.same_model("m", "m")
+    assert not tau2_agent.same_model("openai/gpt-4.1", "gpt-4.1-mini")
+    assert not tau2_agent.same_model("openai/qwen3-32b-mini", "mini")
+
+
 def test_tau2_a_dated_model_litellms_local_table_lacks_is_entered_as_its_undated_one() -> None:
     """Regression: τ²'s judge of retail's assertions has a dated name LiteLLM's local table lacks, so LiteLLM could
     not tell its provider and every judged conversation failed before its call was sent."""
@@ -649,3 +676,60 @@ def test_tau2_a_dated_model_litellms_local_table_lacks_is_entered_as_its_undated
                                                "gpt-z-2026-01-01", "gpt-j", ""])
     assert entries == {"gpt-j-2026-03-17": table["gpt-j"], "gpt-j-2026-04-01": table["gpt-j"]}
     assert entries["gpt-j-2026-03-17"] is not table["gpt-j"]  # a copy: LiteLLM's own entry is left alone
+
+
+def test_tau2_rows_keep_the_turns_the_cascade_sent_on_and_the_summary_counts_their_faults_by_kind(
+        tmp_path: Path) -> None:
+    """The cascade's events of a real engine run (``harness.cascade``): a turn whose call misses an argument, and one
+    whose answer is a call written as text, each sent on to the cascade's model, which makes the call."""
+    from neuronium import Engine, ScriptedModel
+
+    root = tmp_path / "engine"
+    root.mkdir()
+    (root / "a.txt").write_text("alpha", encoding="utf-8")
+    read = {"tool_calls": [{"name": "fs_read", "arguments": {"path": "a.txt"}}]}
+    model = ScriptedModel({"loop": [{"tool_calls": [{"name": "fs_read", "arguments": {}}]},
+                                    '<tool_call>{"name": "fs_read", "arguments": {"path": "a.txt"}}</tool_call>',
+                                    "Read."],
+                           "cascade": read, "verify": PASS})
+    config = {"model": TEST_MODEL, "roles": {"cascade": {"name": "strong"}},
+              "learn": {"explore": False, "auto_skills": False}}
+    e = Engine(root, config=config, model=model, env={})
+    r = e.run("read a.txt", mode="loop", harness={"cascade": True})
+    e.close()
+    assert r.ok and r.text() == "Read."
+    usage = tau2_agent.engine_usage(root / ".neuronium" / "neuronium.db")
+    assert usage["cascaded"] == 2 and usage["purposes"]["cascade"] == 2
+    assert usage["cascades"] == [{"faults": ["fs_read: missing path"], "calls": ["fs_read"]},
+                                 {"faults": ["a call written as text (<tool_call>), not made"], "calls": ["fs_read"]}]
+    row = {"id": "1", "reward": 1.0, "passed": True, **usage}
+    s = tau2_agent.summary([row, {**row, "id": "2"}])
+    assert s["cascaded"] == 4 and s["cascade_faults"] == {"argument missing": 2, "call written as text": 2}
+    assert "cascaded" not in tau2_agent.summary([{"id": "3", "reward": 1.0, "passed": True}])  # off: as before
+
+
+def test_tau2_the_faults_the_cascade_names_are_counted_by_kind() -> None:
+    """Each kind of fault, in the words the engine itself uses for it (``neuronium.agent.loop.faults``)."""
+    from neuronium.agent.loop import faults
+    from neuronium.models.base import ModelResponse, ToolCall, ToolSpec
+
+    specs = [ToolSpec("book", "", {"type": "object", "additionalProperties": False, "required": ["cabin"],
+                                   "properties": {"cabin": {"type": "string", "enum": ["economy"]},
+                                                  "missing": {"type": "integer"}}})]
+
+    def kinds(resp: ModelResponse) -> list[str]:
+        return [tau2_agent.fault_kind(f) for f in faults(resp, specs)]
+
+    def call(name: str, args: Any) -> ModelResponse:
+        return ModelResponse(tool_calls=[ToolCall("c1", name, args)])
+
+    assert kinds(ModelResponse(text="")) == ["empty answer"]
+    assert kinds(ModelResponse(text="[TOOL_CALLS] []")) == ["call written as text"]
+    assert kinds(call("lookup", {})) == ["tool not offered"]
+    assert kinds(call("book", {"_raw": "{"})) == ["arguments not JSON"]
+    assert kinds(call("book", {})) == ["argument missing"]
+    assert kinds(call("book", {"cabin": "economy", "seat": "2A"})) == ["argument unknown"]
+    assert kinds(call("book", {"cabin": 1})) == ["argument of the wrong type"]
+    assert kinds(call("book", {"cabin": "economy", "missing": "x"})) == ["argument of the wrong type"]
+    assert kinds(call("book", {"cabin": "Economy"})) == ["value outside its enum"]
+    assert tau2_agent.fault_kind("something new") == "other"

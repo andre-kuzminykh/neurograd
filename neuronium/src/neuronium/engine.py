@@ -27,6 +27,7 @@ from .bench import Bench
 from .checklist import Checker, Checklist, better, issues_of, journal_form, meets, regressed, render
 from .data import DataGraph, GraphRAG, Ingestor, Search
 from .data.graph import TEXT_TYPES
+from .data.passages import Passages, open_passages
 from .events import Budget, BudgetExceeded, Events, Listener, Runs
 from .experiments import Experiments
 from .journal import Journal
@@ -140,6 +141,7 @@ class Engine:
             self.tools.add_loader(mcp_loader(cfg["mcp_servers"], workspace.expand, str(workspace.project_root),
                                              on_error=self._mcp_error, clients=self.mcp_clients))
         self.approver = approve
+        self._passages: Passages | None = None  # plug-ins' own data in the search: opened when one asks for it
         self.plugins = Plugins(self)
         self.security = Security(self)  # injection probes, the integrity scan, the yardstick guard
         self.processes = Processes(self)  # static processes: pinned versions, shadow runs, approval, healing
@@ -746,9 +748,22 @@ class Engine:
         self.mcp_errors[name] = error
         self.events.emit(None, "mcp.error", server=name, error=error)
 
+    @property
+    def passages(self) -> Passages:
+        """The Retriever offered to plug-ins (``neurograd.retrieval/1``): their own data, searched apart from the
+        data graph (``data/passages.py``). Opened on first use, so a workspace without such a plug-in has no file
+        for it."""
+        if self._passages is None:
+            semantic = None if getattr(self.embedder, "offline", False) else self.embedder
+            self._passages = open_passages(self.workspace.config.get("passages") or {}, home=self.workspace.home,
+                                           embedder=semantic, secret=self.workspace.secret)
+        return self._passages
+
     def close(self) -> None:
         for client in list(self.mcp_clients.values()):
             client.close()
+        if self._passages is not None:
+            self._passages.close()
         self.store.close()
 
     def __enter__(self) -> "Engine":

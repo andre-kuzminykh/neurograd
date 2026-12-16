@@ -75,7 +75,7 @@ class AnthropicModel(Model):
     def complete(self, request: ModelRequest) -> ModelResponse:
         headers = {"x-api-key": self.api_key, "anthropic-version": API_VERSION}
         data = post_json(f"{self.base_url}/messages", headers, self.payload(request), timeout=self.timeout,
-                         retries=self.retries, transport=self.transport)
+                         retries=self.retries, transport=self.transport, cancel=request.cancel)
         return parse_response(data, self.name)
 
 

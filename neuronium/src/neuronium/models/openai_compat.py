@@ -62,7 +62,8 @@ class OpenAICompatModel(Model):
     def complete(self, request: ModelRequest) -> ModelResponse:
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         data = post_json(f"{self.base_url}/chat/completions", headers, self.payload(request),
-                         timeout=self.timeout, retries=self.retries, transport=self.transport)
+                         timeout=self.timeout, retries=self.retries, transport=self.transport,
+                         cancel=request.cancel)
         return parse_response(data, self.name)
 
 

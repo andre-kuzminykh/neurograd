@@ -3,4 +3,6 @@ Copyright 2026 The Neurograd Authors
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 It has no third-party runtime dependencies. The optional "pdf" extra installs pypdf,
-which is distributed under its own license.
+which is distributed under its own license. The optional "pgvector" extra installs psycopg,
+distributed under the GNU Lesser General Public License v3; the pgvector extension itself runs
+in the PostgreSQL server and is not installed by this package.

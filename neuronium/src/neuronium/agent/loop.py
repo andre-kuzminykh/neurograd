@@ -10,9 +10,16 @@ skill crystallization treat both modes the same way.
 The loop runs until the model answers or the run's budget (model calls, operations, time) is nearly spent; it
 then asks for the best answer from what it has, keeping ``RESERVE_CALLS`` model calls for that answer and the
 check after it. ``max_turns`` caps it further when set (0, the default: no cap of its own).
+
+Two settings give a turn to a stronger model. ``harness.write_model`` asks the ``writer`` role again for a turn
+whose calls act. ``harness.cascade`` asks the ``cascade`` role again for a turn whose answer has a fault of form
+that code can see with no model (``faults``): nothing in it, a call written out as text, a tool not offered,
+arguments missing, of the wrong type or outside their values. The cheap model answers first, every turn.
 """
 from __future__ import annotations
 
+import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -47,6 +54,12 @@ WHY = {"turns": "its turn limit was reached", "llm_calls": "the model-call budge
        "ops": "the tool-call budget was spent", "seconds": "the time budget was nearly spent",
        "stuck": "it kept repeating the same call"}
 STUCK_TURNS = 3  # turns that repeat a call a third time before the loop stops asking
+# what a local server's tool parser leaves in the text when it misses a call the model meant to make (Hermes and
+# Qwen, Mistral, Llama, Functionary, gpt-oss, DeepSeek, Kimi and Granite formats, InternLM)
+WRITTEN_CALL = ("<tool_call>", "</tool_call>", "[TOOL_CALLS]", "<|python_tag|>", "<function=", "to=functions.",
+                "<|tool_call", "tool\u2581call", "<|action_start|>")
+FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.S)
+MAX_FAULTS = 5  # the faults a cascade event names
 
 
 class ToolLoop:
@@ -86,6 +99,12 @@ class ToolLoop:
         # harness.write_model, with a ``writer`` role in the models' config: a turn whose calls change records is
         # asked again of the writer's model, and its answer is the turn (risk-tiered models)
         writer = bool(ctx.h("write_model", False)) and e.router.role_for("writer") == "writer"
+        # harness.cascade, with a ``cascade`` role: a turn of the loop's model with a fault of form (``faults``) is
+        # asked again of the cascade's model, and its answer is the turn (cheap first, a check with no model)
+        cascade = bool(ctx.h("cascade", False))
+        if cascade and e.router.role_for("cascade") != "cascade":
+            cascade = False
+            ctx.emit("loop.cascade", off="no cascade entry in the models' roles: every turn stays on the loop's model")
         messages = [Message("system", prompts.loop_system(ctx.depth, max_depth, delegate=delegate,
                                                           confirm=confirm or None, compute=compute)),
                     Message("user", prompts.loop_task(task, context))]
@@ -98,13 +117,11 @@ class ToolLoop:
             turns += 1
             self._elide(messages, int(ctx.h("context_tokens", 24000)))
             self._compact(messages, ctx)
-            first = resp = ctx.call("loop", messages=messages, tools=specs)
-            if writer and resp.tool_calls:
-                resp = self._escalate(resp, messages, specs, ctx)
+            first = ctx.call("loop", messages=messages, tools=specs)
+            resp, who = self._stronger(first, messages, specs, ctx, writer=writer, cascade=cascade)
             if not resp.tool_calls:  # an answer cut off at the output limit is asked to go on (Ctx.continued)
-                more = {} if resp is first else {"role": "writer"}  # the writer's words go on on its model
-                return self._finish(graph, states, prev,
-                                    ctx.continued("writer" if more else "loop", messages, resp, **more).strip(),
+                more = {} if who == "loop" else {"role": who}  # a stronger model's words go on on its model
+                return self._finish(graph, states, prev, ctx.continued(who, messages, resp, **more).strip(),
                                     "final answer")
             messages.append(Message("assistant", resp.text, tool_calls=resp.tool_calls))
             results = self._call_all(resp.tool_calls, ctx, skill_tools, task,
@@ -142,6 +159,52 @@ class ToolLoop:
                             "answer at the turn limit")
 
     # -- helpers ---------------------------------------------------------------------------------------------
+    def _stronger(self, first: Any, messages: list[Message], specs: list[ToolSpec], ctx: "Ctx", *, writer: bool,
+                  cascade: bool) -> tuple[Any, str]:
+        """The answer that is the turn, and whose it is (the purpose its calls were made for: ``loop``,
+        ``writer``, ``cascade``). A turn whose calls act goes to the writer (``harness.write_model``); one with a
+        fault of form to the cascade's model (``harness.cascade``). With both on, a call that acts is the writer's
+        whoever made it: the cascade's answer that acts is asked of the writer too, and a turn the writer answered
+        is not checked for faults (the stronger model's answer is the turn, as it is)."""
+        acts = writer and any(self.agent.acts(c.name, ctx) for c in first.tool_calls)
+        if acts:
+            resp = self._escalate(first, messages, specs, ctx)
+            if resp is not first:
+                return resp, "writer"
+        found = faults(first, specs) if cascade else []
+        if not found:
+            return first, "loop"
+        strong = self._cascade(first, found, messages, specs, ctx)
+        if strong is first:
+            return first, "loop"
+        if writer and not acts and strong.tool_calls:  # a writer already asked for this turn is not asked again
+            resp = self._escalate(strong, messages, specs, ctx)
+            if resp is not strong:
+                return resp, "writer"
+        return strong, "cascade"
+
+    def _cascade(self, resp: Any, found: list[str], messages: list[Message], specs: list[ToolSpec],
+                 ctx: "Ctx") -> Any:
+        """A turn of the loop's model with a fault of form (``faults``), asked again, with the same messages and
+        tools, of the cascade's model (``harness.cascade``, the ``cascade`` role): its answer, calls or words, is
+        the turn. The cheap model answers every turn first; code with no model decides which ones the stronger
+        model sees, so the cost of a strong model is paid only on the turns the cheap one got wrong in form. The
+        ``loop.cascade`` event names the faults, the stronger model's calls, and the faults its answer still has
+        (``still``). One that cannot answer, or a run with no model calls to spare, leaves the first answer, and the
+        event says why (``error``, ``skipped``)."""
+        if ctx.budget.left()["llm_calls"] <= RESERVE_CALLS:  # the loop's answer and the check after it come first
+            ctx.emit("loop.cascade", faults=found, skipped="the run's budget of model calls is nearly spent")
+            return resp
+        try:
+            strong = ctx.call("cascade", messages=messages, tools=specs, role="cascade")
+        except ModelError as exc:
+            ctx.emit("loop.cascade", faults=found, error=clip(str(exc), 300))
+            return resp
+        still = faults(strong, specs)
+        ctx.emit("loop.cascade", faults=found, calls=sorted({c.name for c in strong.tool_calls}),
+                 **({"still": still} if still else {}))
+        return strong
+
     def _escalate(self, resp: Any, messages: list[Message], specs: list[ToolSpec], ctx: "Ctx") -> Any:
         """A turn whose calls change records, asked again of the writer's model (``harness.write_model``): its
         answer, calls or words, is the turn. The step where an error costs most gets the stronger model, and the
@@ -258,6 +321,111 @@ class ToolLoop:
         summary = ctx.text("compact", None, prompts.compact(transcript))
         messages[2:cut] = [Message("user", "Summary of the earlier work (for you):\n" + summary)]
         ctx.emit("loop.compacted", removed=len(middle))
+
+
+def faults(resp: Any, specs: list[ToolSpec]) -> list[str]:
+    """What is wrong with the form of a model's turn, found by code with no model ([] when nothing is): an answer
+    with nothing in it; a call written out as text instead of made (a local server whose tool parser missed it);
+    a call of a tool not offered; arguments that are not a JSON object; a required argument missing; one of a type
+    the tool's schema does not allow (shallow: the arguments themselves, not what is inside them), a value outside
+    its ``enum``, a name the schema does not know when it allows no others. Judgement is not checked here: a
+    well-formed call of the wrong tool is the check before the action's to catch, or the writer's to make.
+    Why (``harness.cascade``): a call a local server's tool parser missed reaches the loop as words, and the loop
+    takes words with no call for the final answer; a call with an argument missing or of the wrong type costs a
+    turn, or a wrong record, before the model sees the tool's error."""
+    offered = {s.name: s for s in specs}
+    found: list[str] = []
+    if not resp.tool_calls and not (resp.text or "").strip():
+        found.append("an empty answer: no call and no words")
+    written = _written_call(resp.text or "", set(offered))
+    if written:
+        found.append(f"a call written as text ({written}), not made")
+    for call in resp.tool_calls:
+        spec = offered.get(call.name)
+        if spec is None:
+            found.append(f"{clip(call.name or '(no name)', 60)} is not one of the tools offered")
+            continue
+        found += [f"{call.name}: {f}" for f in _argument_faults(call.arguments, spec.parameters or {})]
+    return [clip(f, 200) for f in found[:MAX_FAULTS]]
+
+
+def _written_call(text: str, names: set[str]) -> str:
+    """The mark of a call written in a model's words (a known tool-call tag, or the whole text one JSON call of an
+    offered tool, fenced or not); "" when there is none."""
+    for mark in WRITTEN_CALL:
+        if mark in text:
+            return mark
+    body = text.strip()
+    fenced = FENCE.match(body)
+    body = fenced.group(1) if fenced else body
+    if not body.startswith(("{", "[")):
+        return ""
+    try:
+        value = json.loads(body)
+    except ValueError:
+        return ""
+    for item in value if isinstance(value, list) else [value]:
+        if isinstance(item, dict) and item.get("name") in names and ("arguments" in item or "parameters" in item):
+            return f"JSON naming {item['name']}"
+    return ""
+
+
+def _argument_faults(args: Any, schema: dict[str, Any]) -> list[str]:
+    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    if not isinstance(args, dict) or ("_raw" in args and "_raw" not in props):  # the adapter's mark: not JSON
+        return ["the arguments are not a JSON object"]
+    required = schema.get("required") if isinstance(schema.get("required"), list) else []
+    out = [f"missing {k}" for k in required if k not in args]
+    for name, value in args.items():
+        prop = props.get(name)
+        if not isinstance(prop, dict):
+            if schema.get("additionalProperties") is False:
+                out.append(f"{clip(str(name), 60)} is not one of its arguments")
+            continue
+        kinds = _kinds(prop)
+        if kinds and not any(_is(value, k) for k in kinds):
+            out.append(f"{name} is {_kind_of(value)}, not {' or '.join(kinds)}")
+        elif isinstance(prop.get("enum"), list) and value not in prop["enum"]:
+            out.append(f"{name} {clip(json.dumps(value, ensure_ascii=False, default=str), 60)} is not one of "
+                       f"{clip(', '.join(map(str, prop['enum'])), 100)}")
+    return out
+
+
+def _kinds(prop: dict[str, Any]) -> list[str]:
+    """The JSON types a property allows: its ``type``, or each branch's of an ``anyOf``/``oneOf`` that all give
+    one; [] when the schema does not say (no check)."""
+    kind = prop.get("type")
+    if isinstance(kind, str):
+        return [kind]
+    if isinstance(kind, list):
+        return [k for k in kind if isinstance(k, str)]
+    branches = prop.get("anyOf") or prop.get("oneOf")
+    if isinstance(branches, list) and branches and all(isinstance(b, dict) and isinstance(b.get("type"), str)
+                                                       for b in branches):
+        return [b["type"] for b in branches]
+    return []
+
+
+def _is(value: Any, kind: str) -> bool:
+    """Whether a JSON value is of a JSON-schema type (an integer may come as 3.0; true is not a number; a type
+    this does not know decides nothing)."""
+    if kind == "null":
+        return value is None
+    if kind in ("integer", "number") and isinstance(value, bool):
+        return False
+    if kind == "integer":
+        return isinstance(value, int) or (isinstance(value, float) and value.is_integer())
+    if kind == "number":
+        return isinstance(value, (int, float))
+    types = {"string": str, "boolean": bool, "object": dict, "array": list}
+    return kind not in types or isinstance(value, types[kind])
+
+
+def _kind_of(value: Any) -> str:
+    for kind in ("null", "boolean", "integer", "number", "string", "array", "object"):
+        if _is(value, kind):
+            return kind
+    return type(value).__name__
 
 
 def _op(oid: str, call: ToolCall, skill_tools: dict[str, str]) -> Op:
