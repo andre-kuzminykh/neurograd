@@ -116,3 +116,33 @@ def test_a_local_run_with_its_models_named_and_a_customer_that_samples_may_start
     run, _ = ab(tmp_path, {"LOCAL_BASE": LOCAL, "AGENT_MODEL": "a", "CUSTOMER_MODEL": "c", "GRADER": "c",
                            "DOMAIN": "retail", "TRIALS": "4", "CUSTOMER_TEMPERATURE": "0.7"}, "need_models; need_key")
     assert run.returncode == 0, run.stderr
+
+
+def test_a_cascade_model_is_a_role_of_its_own_and_named_in_the_label(tmp_path: Path) -> None:
+    """CASCADE: the model a turn with a fault of form goes to (roles.cascade), on OpenAI or on a server of yours;
+    the labels of runs without it stay as they were."""
+    c = configs(tmp_path, {"CASCADE": "gpt-4.1", "CASCADE_EFFORT": ""})
+    assert c["label"] == "ab-gpt-4.1-mini-cascade-gpt-4.1" and c["paid"]
+    assert c["model"]["roles"] == {"cascade": {"provider": "openai", "name": "gpt-4.1", "temperature": 0}}
+    c = configs(tmp_path, {"LOCAL_BASE": LOCAL, "AGENT_MODEL": "small", "CUSTOMER_MODEL": "c", "CASCADE": "big",
+                           "CASCADE_BASE": "http://127.0.0.1:8001/v1", "WRITER": "big", "WRITER_BASE":
+                           "http://127.0.0.1:8001/v1", "GUARD": "1", "JUDGE": "big", "CRITIC": "small"})
+    assert not c["paid"]
+    assert c["label"] == "ab-small-guard-judge-big-writer-big-cascade-big-critic-small-customer-c"
+    other = {"provider": "openai-compatible", "base_url": "http://127.0.0.1:8001/v1", "temperature": 0,
+             "timeout": 600}
+    assert c["model"]["roles"]["cascade"] == {**other, "name": "big"} == c["model"]["roles"]["writer"]
+    assert sorted(c["prices"]) == ["big", "c", "small"]
+
+
+def test_the_runbook_hands_the_driver_each_setting_it_names(tmp_path: Path) -> None:
+    run, _ = ab(tmp_path, {"LOCAL_BASE": LOCAL, "AGENT_MODEL": "small", "CUSTOMER_MODEL": "c", "CASCADE": "big",
+                           "WRITER": "big"}, 'configs\nPY=echo\ndrive smoke --limit 1')
+    assert run.returncode == 0, run.stderr
+    line = run.stdout.splitlines()[0].split()
+    assert {"--cascade", "--write-model", "--prices"} <= set(line) and "--budget" not in line  # all yours: free
+    assert line[line.index("--label") + 1] == "ab-small-writer-big-cascade-big-customer-c"
+    assert line[-2:] == ["--limit", "1"]
+    run, _ = ab(tmp_path, {}, 'configs\nPY=echo\ndrive smoke')
+    line = run.stdout.splitlines()[0].split()
+    assert "--cascade" not in line and "--write-model" not in line and line[line.index("--budget") + 1] == "3"

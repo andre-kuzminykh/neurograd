@@ -89,6 +89,16 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   holds or is undecided leaves the call to the check by a model. Code can stop a call, never let one through.
   On τ²-bench airline the tools check none of the policy's conditions for a cancellation, a certificate or a
   change of flights, and the check by a model let such calls through one run in several.
+* **Cheap first, a stronger model on a fault** (`harness.cascade`, off, with a `cascade` entry in `roles`). The
+  loop's model answers every turn; code with no model checks the form of its answer (`faults` in
+  `agent/loop.py`), and a turn with a fault is asked again of the cascade's model, whose answer is the turn. A
+  fault is an empty answer, a call written as text (the tags a local server's tool parser leaves, or the whole
+  answer one JSON call of an offered tool), a tool not offered, or arguments that are not an object, missing, of
+  a type the schema does not allow or outside its `enum`. `loop.cascade` names the faults, the stronger model's
+  calls and the faults left (`still`); one that fails, or a run with no model calls to spare, keeps the first
+  answer and says why (`error`, `skipped`), and a run with the setting but no `cascade` entry says so (`off`).
+  With `harness.write_model`, a call that acts stays the writer's. Without it, a call a local server's parser
+  missed is taken for the final answer, and the person gets the tool call in its place.
 * **A stronger model for the turns that change something** (`harness.write_model`, off, with a `writer` entry in
   `roles`). A loop turn whose calls include one that acts is asked again of the writer's model, with the same
   messages and tools, and its answer is the turn; the turns that only read or talk stay on the cheaper model, and

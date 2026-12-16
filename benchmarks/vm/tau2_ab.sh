@@ -35,6 +35,11 @@
 # that model (roles.writer, reasoning effort WRITER_EFFORT, low; empty for a model without reasoning, then run at
 # temperature 0), and its answer is the turn; the other turns stay on AGENT_MODEL. Labels get -writer-<model>. The
 # standard arm stays on AGENT_MODEL alone: the arms then differ in model as well as in harness.
+# CASCADE=<model>: cheap first. Every turn of Neuronium's agent is AGENT_MODEL's, and a turn whose answer code finds
+# wrong in form, with no model (an empty answer, a call written as text, a tool not offered, arguments missing or of
+# the wrong type), is asked again of that model (roles.cascade; CASCADE_EFFORT as WRITER_EFFORT), whose answer is the
+# turn. With WRITER too, a call that changes the database stays the writer's. Labels get -cascade-<model>; the report
+# counts the turns sent on and their faults by kind (calls written as text: check the server's tool parser first).
 # RULES_CODE=1: with V2=1, the policy's checklist is also written once as tests Neuronium evaluates with no model over
 # the call and what the tools returned; a test they show false holds the call back (label -code). Before a run that
 # counts, `tau2_rules_check` replays the expected actions of τ²'s train split through the tests it wrote.
@@ -43,7 +48,7 @@
 # LOCAL_BASE=http://localhost:8000/v1: every model on an OpenAI-compatible server of your own (vLLM, llama.cpp,
 # Ollama, LM Studio), named as that server names it: AGENT_MODEL, CUSTOMER_MODEL and, for retail, GRADER (τ²'s judge
 # of the assertions; unset: τ²'s own, on OpenAI). A model on another server: AGENT_BASE, CUSTOMER_BASE, GRADER_BASE,
-# JUDGE_BASE, WRITER_BASE, CRITIC_BASE (openai: OpenAI's). The server must return tool calls (vLLM:
+# JUDGE_BASE, WRITER_BASE, CASCADE_BASE, CRITIC_BASE (openai: OpenAI's). The server must return tool calls (vLLM:
 # --enable-auto-tool-choice and the model's --tool-call-parser; llama.cpp: --jinja) and a JSON object when asked for
 # one. With every model yours no key is needed and no budget is kept; a model you serve costs $0 in the rows, under the
 # name the server reports. In docker, reach a server on the same machine with --network host.
@@ -90,6 +95,9 @@ JUDGE_EFFORT="${JUDGE_EFFORT-low}"
 WRITER="${WRITER:-}"                                    # the model of the turns that change the database (see above)
 WRITER_EFFORT_SET="${WRITER_EFFORT+1}"
 WRITER_EFFORT="${WRITER_EFFORT-low}"
+CASCADE="${CASCADE:-}"                                  # the model a turn with a fault of form goes to (see above)
+CASCADE_EFFORT_SET="${CASCADE_EFFORT+1}"
+CASCADE_EFFORT="${CASCADE_EFFORT-low}"
 CRITIC="${CRITIC:-}"                                    # the model of Neuronium's other checks (see above)
 CRITIC_EFFORT_SET="${CRITIC_EFFORT+1}"
 CRITIC_EFFORT="${CRITIC_EFFORT-low}"
@@ -106,9 +114,11 @@ CUSTOMER_BASE="$(base_of "${CUSTOMER_BASE:-}")"
 GRADER_BASE="$(base_of "${GRADER_BASE:-}")"
 JUDGE_BASE="$(base_of "${JUDGE_BASE:-}")"
 WRITER_BASE="$(base_of "${WRITER_BASE:-}")"
+CASCADE_BASE="$(base_of "${CASCADE_BASE:-}")"
 CRITIC_BASE="$(base_of "${CRITIC_BASE:-}")"
 TAG="${JUDGE:+-judge-$(slug "$JUDGE")}"
 WTAG="${WRITER:+-writer-$(slug "$WRITER")}"
+KTAG="${CASCADE:+-cascade-$(slug "$CASCADE")}"
 CTAG="${CRITIC:+-critic-$(slug "$CRITIC")}"
 MTAG=""  # the customer and τ²'s judge, when they are not the leaderboard's
 if [ "$CUSTOMER_MODEL" != gpt-5.2 ] || [ -n "$CUSTOMER_BASE" ]; then MTAG="-customer-$(slug "$CUSTOMER_MODEL")"; fi
@@ -122,8 +132,8 @@ V2TAG=""; if [ "$V2" = 1 ]; then V2TAG="-v2"; fi
 if [ "$COMPUTE" = 1 ]; then V2TAG="$V2TAG-calc"; fi
 RULES_CODE="${RULES_CODE:-0}"                           # 1: the checklist's conditions as tests (see above)
 if [ "$RULES_CODE" = 1 ]; then V2TAG="$V2TAG-code"; fi
-if [ "$GUARD" = 1 ]; then LABEL="${LABEL:-ab-$(slug "$AGENT_MODEL")-guard$TAG$WTAG$CTAG$V2TAG$MTAG$HELD}"
-else LABEL="${LABEL:-ab-$(slug "$AGENT_MODEL")$WTAG$CTAG$MTAG$HELD}"; fi
+if [ "$GUARD" = 1 ]; then LABEL="${LABEL:-ab-$(slug "$AGENT_MODEL")-guard$TAG$WTAG$KTAG$CTAG$V2TAG$MTAG$HELD}"
+else LABEL="${LABEL:-ab-$(slug "$AGENT_MODEL")$WTAG$KTAG$CTAG$MTAG$HELD}"; fi
 PY="$WORK/venv/bin/python"
 CONF="$WORK/configs"
 LOGS="$WORK/logs"
@@ -132,6 +142,7 @@ on_openai() {  # whether a model of this run is OpenAI's: then the key is needed
   if [ -z "$AGENT_BASE" ] || [ -z "$CUSTOMER_BASE" ]; then return 0; fi
   if [ -n "$JUDGE" ] && [ -z "$JUDGE_BASE" ]; then return 0; fi
   if [ -n "$WRITER" ] && [ -z "$WRITER_BASE" ]; then return 0; fi
+  if [ -n "$CASCADE" ] && [ -z "$CASCADE_BASE" ]; then return 0; fi
   if [ -n "$CRITIC" ] && [ -z "$CRITIC_BASE" ]; then return 0; fi
   if [ "$DOMAIN" = retail ] && { [ -z "$GRADER" ] || [ -z "$GRADER_BASE" ]; }; then return 0; fi
   return 1
@@ -203,6 +214,9 @@ configs() {
   if [ -n "$WRITER" ]; then
     roles="${roles:+$roles, }\"writer\": $(role "$WRITER" "$WRITER_BASE" "$WRITER_EFFORT" "$WRITER_EFFORT_SET")"
   fi
+  if [ -n "$CASCADE" ]; then
+    roles="${roles:+$roles, }\"cascade\": $(role "$CASCADE" "$CASCADE_BASE" "$CASCADE_EFFORT" "$CASCADE_EFFORT_SET")"
+  fi
   if [ -n "$CRITIC" ]; then
     roles="${roles:+$roles, }\"critic\": $(role "$CRITIC" "$CRITIC_BASE" "$CRITIC_EFFORT" "$CRITIC_EFFORT_SET")"
   fi
@@ -224,6 +238,7 @@ configs() {
   if [ -n "$GRADER" ] && [ -n "$GRADER_BASE" ]; then served+=("$GRADER"); fi
   if [ -n "$JUDGE" ] && [ -n "$JUDGE_BASE" ]; then served+=("$JUDGE"); fi
   if [ -n "$WRITER" ] && [ -n "$WRITER_BASE" ]; then served+=("$WRITER"); fi
+  if [ -n "$CASCADE" ] && [ -n "$CASCADE_BASE" ]; then served+=("$CASCADE"); fi
   if [ -n "$CRITIC" ] && [ -n "$CRITIC_BASE" ]; then served+=("$CRITIC"); fi
   "$PY" - "$CONF/prices.json" "${served[@]}" <<'EOF'
 import json, sys
@@ -253,6 +268,7 @@ drive() {  # the driver, with the key passed to Neuronium by name and τ²'s log
   [ -n "${TASKS:-}" ] && extra+=(--tasks "$TASKS")
   [ "$COMPUTE" = 1 ] && extra+=(--compute)
   [ -n "$WRITER" ] && extra+=(--write-model)
+  [ -n "$CASCADE" ] && extra+=(--cascade)
   [ "$RULES_CODE" = 1 ] && extra+=(--rules-code)
   [ -n "$GRADER" ] && extra+=(--judge-config "$CONF/judge.json")
   if on_openai; then extra+=(--budget "$BUDGET"); fi  # every model yours: nothing to pay, no budget to keep
@@ -287,7 +303,10 @@ for arm, s in r["arms"].items():
           f"  prompt tokens {s['input_tokens']} ({s['cached_tokens']} cached)"
           + (f"  checks before writes {s['guard_checks']}, held back {s['guard_blocked']}" if "guard_checks" in s else "")
           + (f"  replies not checked again {s['checks_skipped']}" if "checks_skipped" in s else "")
+          + (f"  turns sent on to the cascade {s['cascaded']}" if "cascaded" in s else "")
           + (f"  τ²'s judge ${s['judge_cost']}" if "judge_cost" in s else ""))
+    if s.get("cascade_faults"):
+        print(f"  {arm:9} faults that sent a turn on: " + ", ".join(f"{k} {v}" for k, v in s["cascade_faults"].items()))
     if s.get("pass_hat"):
         print(f"  {arm:9} {s['trials']} trials, pass^k " + ", ".join(f"k={k}: {v}" for k, v in s["pass_hat"].items()))
     if s.get("failed_conversations"):

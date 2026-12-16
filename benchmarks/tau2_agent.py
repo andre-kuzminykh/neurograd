@@ -54,7 +54,11 @@ change the agent are recorded in the summary: ``--guard`` (the check before each
 ``--handoff`` (the check also before a hand-off to a human), ``--checklist`` (the check judges by a checklist made
 once from the policy, kept beside the label's results), ``--confirm-writes`` (the agent asks for the customer's yes,
 with every detail and amount, before a call that changes the database; a hand-off is checked, not confirmed) and ``--verify-after`` (which turns the check after a turn
-judges).
+judges). ``--write-model`` asks a turn that changes the database again of ``roles.writer``'s model, and
+``--cascade`` a turn whose answer code finds wrong in form, with no model, of ``roles.cascade``'s (an empty answer,
+a call written as text, a tool not offered, arguments missing or of the wrong type); each row counts the turns the
+cascade sent on and keeps the faults that sent them (``cascaded``, ``cascades``), and the summary counts them by
+kind (``cascade_faults``).
 """
 from __future__ import annotations
 
@@ -243,6 +247,7 @@ def engine_usage(db: Path) -> dict[str, Any]:
     guards: list[dict[str, Any]] = []
     tests: list[dict[str, Any]] = []  # each evaluation of the rules' tests (harness.guard_code)
     errors: list[dict[str, Any]] = []
+    cascades: list[dict[str, Any]] = []  # each turn the cascade sent on, or tried to (harness.cascade)
     checklists: set[str] = set()
     for kind, raw in events:
         data = json.loads(raw or "{}")
@@ -262,6 +267,8 @@ def engine_usage(db: Path) -> dict[str, Any]:
                            if k in data})
         if kind == "guard.tests":
             tests.append({"tool": data.get("tool"), "results": data.get("results"), "held": data.get("held")})
+        if kind == "loop.cascade" and "faults" in data:
+            cascades.append({k: data[k] for k in ("faults", "calls", "still", "error", "skipped") if k in data})
         skipped += kind == "verify.skipped"  # turns the check after a turn left alone (harness.verify_after)
         if kind == "guard.checklist" and data.get("key"):
             checklists.add(str(data["key"]))
@@ -277,7 +284,23 @@ def engine_usage(db: Path) -> dict[str, Any]:
             "loop_stops": stops, "context_clipped": clipped, "guard_checks": checks, "guard_blocked": held,
             **({"guards": guards} if guards else {}), **({"checks_skipped": skipped} if skipped else {}),
             **({"code_blocked": by_code, "tests": tests} if tests else {}),
-            **({"checklists": sorted(checklists)} if checklists else {}), **({"errors": errors} if errors else {})}
+            **({"checklists": sorted(checklists)} if checklists else {}), **({"errors": errors} if errors else {}),
+            **({"cascaded": sum("calls" in c for c in cascades), "cascades": cascades} if cascades else {})}
+
+
+FAULT_KINDS = [(kind, re.compile(rx)) for kind, rx in (  # the faults Neuronium's cascade names, by their words
+    ("empty answer", r"^an empty answer"), ("call written as text", r"^a call written as text"),
+    ("tool not offered", r" is not one of the tools offered$"),
+    ("arguments not JSON", r": the arguments are not a JSON"), ("argument unknown", r" is not one of its arguments$"),
+    ("argument of the wrong type", r" is (null|boolean|integer|number|string|array|object), not [a-z ]+$"),
+    ("value outside its enum", r" is not one of "), ("argument missing", r": missing \S+$"))]
+
+
+def fault_kind(fault: str) -> str:
+    """The kind of a fault the cascade named (``neuronium.agent.loop.faults``). Which kind is common says what to
+    fix first: calls written as text are the server's tool parser's to fix (vLLM's ``--tool-call-parser``), not the
+    model's."""
+    return next((kind for kind, rx in FAULT_KINDS if rx.search(fault)), "other")
 
 
 def preflight(config: dict[str, Any], home: Path, model: Any = None) -> list[str]:
@@ -581,6 +604,10 @@ def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         out["code_blocked"] = sum(r.get("code_blocked") or 0 for r in done)
     if any("checks_skipped" in r for r in done):  # turns the check after a turn left alone
         out["checks_skipped"] = sum(r.get("checks_skipped") or 0 for r in done)
+    if any("cascades" in r for r in done):  # turns sent on to the cascade's model, and the faults that sent them
+        out["cascaded"] = sum(r.get("cascaded") or 0 for r in done)
+        out["cascade_faults"] = dict(Counter(fault_kind(f) for r in done for c in r.get("cascades") or []
+                                             for f in c.get("faults") or []).most_common())
     if any(r.get("error") for r in rows):  # conversations τ² could not finish, run again on the next call
         out["failed_conversations"] = sum(bool(r.get("error")) for r in rows)
     if any("tau2_commit" in r for r in rows):
@@ -717,6 +744,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--write-model", action="store_true", help="a turn whose calls change τ²'s database is asked "
                     "again of the writer role's model (roles.writer in --config; harness.write_model), and its "
                     "answer is the turn")
+    ap.add_argument("--cascade", action="store_true", help="cheap first: a turn whose answer code finds wrong in "
+                    "form, with no model (an empty answer, a call written as text, a tool not offered, arguments "
+                    "missing or of the wrong type), is asked again of the cascade role's model (roles.cascade in "
+                    "--config; harness.cascade), and its answer is the turn")
     ap.add_argument("--verify-after", default="any", choices=["any", "tools", "writes"],
                     help="which turns Neuronium's check after a turn judges (harness.verify_after): every turn, one "
                     "with a tool call, or one with a call the check before actions covers (--guard; without it, "
@@ -739,6 +770,8 @@ def main(argv: list[str] | None = None) -> int:
     config = load_config(a.config)
     if a.write_model and not isinstance((config.get("roles") or {}).get("writer"), dict):
         raise SystemExit("tau2_agent: --write-model needs a writer role in --config (roles.writer)")
+    if a.cascade and not isinstance((config.get("roles") or {}).get("cascade"), dict):
+        raise SystemExit("tau2_agent: --cascade needs a cascade role in --config (roles.cascade)")
     agent_llm = json.loads(Path(a.agent_config).read_text(encoding="utf-8")) if a.agent_config else None
     user = json.loads(Path(a.user_config).read_text(encoding="utf-8"))
     judge = json.loads(Path(a.judge_config).read_text(encoding="utf-8")) if a.judge_config else None
@@ -771,7 +804,8 @@ def main(argv: list[str] | None = None) -> int:
                              "was run:\n  " + "\n  ".join(failed))
     commit = environment()["commit"]  # the code each conversation ran, kept with it: a pilot may span a fix
     settings = {"confirm_writes": a.confirm_writes, "verify_after": a.verify_after,  # Neuronium's, for each turn
-                "compute": a.compute, "write_model": a.write_model, "guard_code": a.rules_code}
+                "compute": a.compute, "write_model": a.write_model, "guard_code": a.rules_code,
+                "cascade": a.cascade}
     if a.checklist:  # one checklist for every conversation of the label, made by the first check that needs it
         settings.update(checklist=True, checklist_dir=str(PILOT / f"{base}-checklists"))
     stop = ""
@@ -815,7 +849,7 @@ def main(argv: list[str] | None = None) -> int:
               "trials": a.trials, "max_steps": a.max_steps, "max_errors": a.max_errors, "communicate": a.communicate,
               "guard": a.guard, "handoff": a.handoff, "checklist": a.checklist, "confirm_writes": a.confirm_writes,
               "verify_after": a.verify_after, "compute": a.compute, "write_model": a.write_model,
-              "rules_code": a.rules_code,
+              "rules_code": a.rules_code, "cascade": a.cascade,
               "budget": a.budget, "stopped": stop or None,
               "user_simulator": public(user), "standard_agent": public(agent_llm) if agent_llm else None,
               "judge": public(judge) if judge else None,

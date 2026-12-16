@@ -57,7 +57,7 @@ The τ² offline check needs τ² at its pinned commit in a Python 3.12 venv (on
 ```bash
 git clone https://github.com/sierra-research/tau2-bench T2 && (cd T2 && git checkout d92229001ad5)
 python3.12 -m venv T2V && T2V/bin/pip install -e T2
-T2V/bin/python -m benchmarks.tau2_offline_check   # from the repository root; ends with "all checks passed" (56)
+T2V/bin/python -m benchmarks.tau2_offline_check   # from the repository root; ends with "all checks passed" (58)
 ```
 
 Run it after any change to the engine's loop, its prompts or the τ² driver. It catches what unit tests miss (it
@@ -173,8 +173,13 @@ Retail must work before any of it (section 6).
    models go on their own GPU (an RTX 8000, 48 GB, quantized to about 4 bits) and the runbook drives them with no key
    (`LOCAL_BASE`, a server per role, `CRITIC`, `GRADER`, `CUSTOMER_TEMPERATURE`: section 7). Change one role's
    model at a time and keep the customer and τ²'s judge the same across the runs compared; a score then compares
-   the arms, not the leaderboard. Next in the code: a cheap-first cascade (the fast model first, a deterministic
-   check, a stronger model only when it fails), which RESEARCH.md item 7 says is missing.
+   the arms, not the leaderboard. The cheap-first cascade is in (`harness.cascade`, `roles.cascade`; the driver's
+   `--cascade`, the runbook's `CASCADE=<model>`): the fast model answers every turn, code with no model checks the
+   form of its answer (`faults` in `agent/loop.py`: an empty answer, a call written as text, a tool not offered,
+   arguments missing, of the wrong type or outside their values), and only a turn with a fault goes to the stronger
+   model. Not measured yet. The first local series: the agent alone on the small model, then with `CASCADE=` the
+   big one, then the big one alone, same customer, judge and tasks; the report counts the turns sent on and their
+   faults by kind (many calls written as text: fix the server's `--tool-call-parser` before blaming the model).
 6. **The owner's backlog from DeepSeek Harness** (79 items, NG-001…NG-1112, a file the owner holds; DeepSeek
    Harness is a coding agent's harness, MIT, TypeScript, with no measure of quality on any benchmark). Done:
    NG-001 (`shell`/`python` see no secret: `child_env`, `harness.shell_env`), NG-002 (a process group per
@@ -217,8 +222,9 @@ docker run -d --name <name> --network host --user "$(id -u):$(id -g)" -e HOME=/t
   -e TASKS=<ids> -v "$HOME/neurograd":/repo -v "$HOME/tau2-ab":/tau2 -w /repo python:3.12 benchmarks/vm/tau2_ab.sh smoke
 ```
 
-  The label names every model (`-customer-<model>-t0.7-grader-<model>`); `CRITIC=`, `JUDGE=`, `WRITER=` add a
-  role's model, `*_BASE` a role's own server. Run `check` first: its local conversations use no network.
+  The label names every model (`-customer-<model>-t0.7-grader-<model>`); `CRITIC=`, `JUDGE=`, `WRITER=`,
+  `CASCADE=` add a role's model, `*_BASE` a role's own server. Run `check` first: its local conversations use no
+  network.
 * A container name in use: read that container's logs; `docker rm <name>` only once it has finished.
 * τ²'s own log and the driver's standard error: `~/tau2-ab/logs/<step>.log` (`pilot.log`). Since 8c395eb a run that
   stops with a message says it in `docker logs` too.

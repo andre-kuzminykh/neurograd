@@ -267,6 +267,27 @@ sequenceDiagram
   action judges the writer's calls like any other. A `loop.escalated` event names the acting tools of the first
   answer and the writer's calls (`tools`, `calls`); a writer whose call fails leaves the first answer, which the
   check still judges, and the event keeps the cause (`error`). Without a `writer` entry the setting does nothing.
+* **Cheap first, a stronger model on a fault** (`harness.cascade`, off). With a `cascade` entry in `roles`, the
+  loop's model answers every turn, and code with no model checks the form of its answer (`faults` in
+  `agent/loop.py`):
+  * an answer with nothing in it;
+  * a call written out as text instead of made: a tag a local server's tool parser leaves when it misses a call
+    (`<tool_call>`, `[TOOL_CALLS]`, `<|python_tag|>`, …), or the whole answer one JSON call of an offered tool;
+  * a call of a tool not offered, or arguments that are not a JSON object;
+  * a required argument missing, one of a type the tool's schema does not allow, a value outside its `enum`, or a
+    name the schema does not know when it allows no others. The check is shallow: an integer may come as `3.0`,
+    `anyOf` branches that each give a type count, and what is inside an array or an object is not checked.
+
+  A turn with a fault is asked again, with the same messages and tools, of the cascade's model, and its answer is
+  the turn: asked once, so a fault left in it is the tool's to report. Judgement is not checked here: a
+  well-formed call of the wrong tool is the check before the action's to catch. A `loop.cascade` event names the
+  faults, the stronger model's calls and the faults its answer still has (`faults`, `calls`, `still`). A cascade
+  model whose call fails leaves the first answer (`error`), and so does a run that must keep its last model calls
+  for the answer and the check after it (`skipped`). With `harness.write_model` on too, a call that acts is the
+  writer's whoever made it: a first answer that acts goes to the writer alone, and a cascade answer that acts is
+  asked of the writer as well. Without a `cascade` entry the setting does nothing, and each run says so
+  (`loop.cascade`, `off`). It is meant for a small model served locally, which can fail in form where a larger
+  one does not: code sees such faults with no model, so no router model has to judge which turns are hard.
 * **Which turns the check of a result judges** (`harness.verify_after`, `any`). `tools`: only a run that called a
   tool, an agent or a skill; `writes`: only one that called something that acts (a tool the guard checks, or
   without a guard list, one whose risk is not `read`; an agent or a skill counts as acting). A run left alone emits
@@ -1007,7 +1028,8 @@ one provider's endpoint, key variable or parameters would be wrong for the other
 (`guard`, `verify`, …) serves that purpose alone, in place of its role's entry, and is built the same way: the check
 before an action can run on a reasoning model while the rest of the critic's work stays where it is. A `writer`
 entry is the model `harness.write_model` asks again for a loop turn that changes something (`writer` is a purpose
-of its own, not in the table above: its calls are made in the `writer` role).
+of its own, not in the table above: its calls are made in the `writer` role). A `cascade` entry is the model
+`harness.cascade` asks again for a loop turn whose answer has a fault of form, in the `cascade` role the same way.
 
 | Key | Sets |
 |---|---|
@@ -1269,7 +1291,7 @@ router.
 | `model` | `provider` (`offline`), `name`, `base_url`, `api_key_env`, `timeout` (120), `retries` (3), `json_mode` (true), `max_tokens` (2048), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
 | `roles` | `{role: {…}}`: any key of `model`, per role; a role on another provider inherits nothing (see [Models and roles](#models-and-roles)) |
 | `embeddings` | `provider` (`hashing`), `dim` (1024), `name`, `base_url`, `api_key_env`, `min_similarity` (0.2 for hashing, 0 for models) |
-| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
+| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `cascade` (false: true asks the `cascade` role's model again for a loop turn whose answer has a fault of form), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
 | `ingest` | `extract` (`auto`), `chunk_chars` (1200), `overlap` (150), `max_llm_chunks` (200), `max_file_bytes` (5 MB) |
 | `memory` | `episodes` (true), `rag_types` (`chunk`, `note`), `links` (true), `link_seeds` (5) |
 | `trace` | `full` (true), `max_chars` (20000) |
