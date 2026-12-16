@@ -73,8 +73,9 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
   draft, an experiment plan, a reviewer's report, a Russian summary with the owner's open questions, and the smoke
   run's record. No experiment has been run; the experiment goes on a branch of its own once the owner agrees.
   The owner writes the paper separately (2026-12-16): `paper.md` stays as it is, as material; do not rewrite it.
-  At the owner's ask, `article.ru.md` is a scientific article in Russian built from that material (a method paper with
-  the pre-registered protocol and the pipeline check; no results); `paper.md` is unchanged.
+  At the owner's ask, `article.md` (English) and `article.ru.md` (Russian) are a scientific article built from that
+  material and revised after an independent review (a method paper with the pre-registered protocol and the pipeline
+  check; no results); `paper.md` is unchanged. Open for the owner: the title and the authors.
 * `benchmarks/` — every benchmark driver and its tests. `README.md` says how each runs; `RESULTS.md` is the
   write-up (section 7 is τ²-bench). τ²: `tau2_agent.py` (the driver: Neuronium arm and τ²'s standard arm),
   `tau2_show.py` (reads a pilot's conversations), `tau2_guard_replay.py` (the check again on recorded writes),
