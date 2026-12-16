@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import random
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -52,6 +53,8 @@ class ModelRequest:
     stop: list[str] | None = None
     reasoning_effort: str | None = None  # OpenAI ``reasoning_effort``; Anthropic ``output_config.effort``
     extra: dict[str, Any] = field(default_factory=dict)  # provider-specific body fields, sent as given
+    # set when the run making the call is cancelled: a wait before a retry ends on it. Never sent to a provider
+    cancel: threading.Event | None = field(default=None, repr=False, compare=False)
 
 
 # what a role's config may set for each request it makes (``roles.critic.temperature`` …); the code's own value,
@@ -132,9 +135,13 @@ def _urllib_transport(url: str, headers: dict, body: bytes, timeout: float) -> t
 
 
 def post_json(url: str, headers: dict[str, str], payload: dict[str, Any], *, timeout: float = 120.0,
-              retries: int = 3, transport: Transport | None = None, sleep: Callable[[float], None] = time.sleep
-              ) -> dict[str, Any]:
-    """POST JSON and decode the JSON answer; retry rate limits and server errors with backoff."""
+              retries: int = 3, transport: Transport | None = None, sleep: Callable[[float], None] = time.sleep,
+              cancel: threading.Event | None = None) -> dict[str, Any]:
+    """POST JSON and decode the JSON answer; retry rate limits and server errors with backoff.
+
+    With ``cancel`` (the calling run's, ``ModelRequest.cancel``), the wait before a retry, up to a minute on a
+    provider's ``Retry-After``, ends as soon as the run is cancelled, with ``ModelError("cancelled")``, and no
+    request is sent after that. A request already on the wire runs to its answer or its ``timeout``."""
     send = transport or _urllib_transport
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     hdrs = {"Content-Type": "application/json", "Accept": "application/json", **headers}
@@ -146,7 +153,7 @@ def post_json(url: str, headers: dict[str, str], payload: dict[str, Any], *, tim
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
             last = f"cannot reach {host}: {exc}"
             if attempt < retries:
-                sleep(_backoff(attempt, None))
+                _pause(_backoff(attempt, None), sleep, cancel)
                 continue
             raise ModelError(last) from exc
         if 200 <= status < 300:
@@ -157,10 +164,18 @@ def post_json(url: str, headers: dict[str, str], payload: dict[str, Any], *, tim
         text = raw.decode("utf-8", errors="replace")[:600]
         last = f"{host} answered {status}: {text}"
         if status in _RETRY_STATUS and attempt < retries:
-            sleep(_backoff(attempt, _retry_after(resp_headers)))
+            _pause(_backoff(attempt, _retry_after(resp_headers)), sleep, cancel)
             continue
         raise ModelError(last)
     raise ModelError(last)
+
+
+def _pause(seconds: float, sleep: Callable[[float], None], cancel: threading.Event | None) -> None:
+    """The wait before a retry: on the run's cancel event when there is one, which wakes it at once."""
+    if cancel is None:
+        sleep(seconds)
+    elif cancel.wait(seconds):
+        raise ModelError("cancelled")
 
 
 def _retry_after(headers: dict) -> float | None:

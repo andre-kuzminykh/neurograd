@@ -22,12 +22,13 @@ both with the same tasks.
         --arm neuronium,standard --config model.json --agent-config agent.json --user-config user.json \\
         --budget 3 --label ab
 
-``--config`` chooses Neuronium's model as in the pilots; ``--agent-config`` the standard agent's and
-``--user-config`` the user simulator's, each a JSON object ``{"llm": ..., "llm_args": {...}}`` handed to τ²'s
-LiteLLM (an ``api_base`` there points it at any OpenAI-compatible server, the relay of
-``neuronium/tests/e2e/relay_llm.py`` included). τ²'s 2026 leaderboard entries use GPT-5.2 with low reasoning effort
-as the user simulator (the earlier ones and τ²'s defaults GPT-4.1); with another one a score is not comparable with
-them. τ²'s step and error limits are its defaults, and it sets no wall-clock limit.
+``--config`` chooses Neuronium's model as in the pilots; ``--agent-config`` the standard agent's,
+``--user-config`` the user simulator's and ``--judge-config`` τ²'s LLM judges', each a JSON object
+``{"llm": ..., "llm_args": {...}}`` handed to τ²'s LiteLLM (an ``api_base`` there points it at any OpenAI-compatible
+server, the relay of ``neuronium/tests/e2e/relay_llm.py`` included; give a server of your own an ``api_key`` there,
+any word, or LiteLLM sends it ``OPENAI_API_KEY``). τ²'s 2026 leaderboard entries use GPT-5.2 with low reasoning
+effort as the user simulator (the earlier ones and τ²'s defaults GPT-4.1); with another one a score is not
+comparable with them. τ²'s step and error limits are its defaults, and it sets no wall-clock limit.
 
 Every row keeps its dollars: the agent's and the customer's tokens, prompt-cache hits apart, priced by LiteLLM's
 local price table (the one τ² installs, not downloaded), and the same table prices both arms. ``--budget`` stops
@@ -41,8 +42,11 @@ Airline and retail are offered. Airline's reward is the database check and the i
 give, which is matched as substrings (``--communicate substring``, τ-bench's original rule) or by τ²'s default LLM
 judge (``semantic``, which needs that judge's API key). Retail's is the database check and assertions about the
 conversation that τ²'s LLM judge decides (its default model, called with the same key; its dollars are kept apart in
-each row, ``judge_cost``, and count toward the budget). The dev set and the pilot's ten that ``--exclude-dev`` and
-``--exclude-pilot`` leave out are airline's: retail's tasks are all unseen. Telecom's user has tools of its own.
+each row, ``judge_cost``, and count toward the budget). ``--judge-config`` puts that judge, and with ``--communicate
+semantic`` the judge of the information the agent had to give, on a model of your choice, one served locally
+included; the summary records it (``judge``; null: τ²'s own). The dev set and the pilot's ten that
+``--exclude-dev`` and ``--exclude-pilot`` leave out are airline's: retail's tasks are all unseen. Telecom's user has
+tools of its own.
 
 ``--trials`` runs each task more than once, a trial at a time over the whole draw, each with its own seed for the
 conversation (``--sim-seed`` plus the trial's number); the summary then gives pass^k as τ² does. The settings that
@@ -50,7 +54,11 @@ change the agent are recorded in the summary: ``--guard`` (the check before each
 ``--handoff`` (the check also before a hand-off to a human), ``--checklist`` (the check judges by a checklist made
 once from the policy, kept beside the label's results), ``--confirm-writes`` (the agent asks for the customer's yes,
 with every detail and amount, before a call that changes the database; a hand-off is checked, not confirmed) and ``--verify-after`` (which turns the check after a turn
-judges).
+judges). ``--write-model`` asks a turn that changes the database again of ``roles.writer``'s model, and
+``--cascade`` a turn whose answer code finds wrong in form, with no model, of ``roles.cascade``'s (an empty answer,
+a call written as text, a tool not offered, arguments missing or of the wrong type); each row counts the turns the
+cascade sent on and keeps the faults that sent them (``cascaded``, ``cascades``), and the summary counts them by
+kind (``cascade_faults``).
 """
 from __future__ import annotations
 
@@ -180,12 +188,13 @@ def side_totals(usage: dict[str, dict[str, int]]) -> dict[str, int]:
 
 class Meter:
     """The tokens of each LiteLLM call τ² makes in one conversation, by side: the agent's while the standard agent
-    writes its message, the judge's when the call goes to the model τ² judges a conversation's assertions with
-    (``judges``), the customer's otherwise. τ² keeps a message's cost but not its prompt-cache hits."""
+    writes its message, the judge's while τ²'s judge decides the conversation's assertions or whether the agent gave
+    the information it had to, the customer's otherwise. τ² keeps a message's cost but not its prompt-cache hits.
+    Regression: the judge's calls were told apart by the judge's model name, so a customer and a judge on one model
+    served locally would have had every one of the customer's calls counted as the judge's."""
 
-    def __init__(self, judges: tuple[str, ...] = ()) -> None:
+    def __init__(self) -> None:
         self.side = "user"
-        self.judges = {j.split("/")[-1] for j in judges if j}
         self.usage: dict[str, dict[str, dict[str, int]]] = {"agent": {}, "user": {}, "judge": {}}
 
     def wrap(self, completion: Any) -> Any:
@@ -194,21 +203,27 @@ class Meter:
             usage = getattr(response, "usage", None)
             if usage is not None:
                 details = getattr(usage, "prompt_tokens_details", None)
-                asked = str(kwargs.get("model") or (args[0] if args else "") or "").split("/")[-1]
-                side = "judge" if self.side == "user" and asked in self.judges else self.side
-                tally(self.usage[side], str(getattr(response, "model", None) or kwargs.get("model") or ""),
+                tally(self.usage[self.side], str(getattr(response, "model", None) or kwargs.get("model") or ""),
                       int(getattr(usage, "prompt_tokens", 0) or 0), int(getattr(details, "cached_tokens", 0) or 0),
                       int(getattr(usage, "completion_tokens", 0) or 0))
             return response
         return metered
 
     def agent(self, generate: Any) -> Any:
+        """``generate`` with its calls counted as the agent's."""
+        return self._as("agent", generate)
+
+    def judge(self, generate: Any) -> Any:
+        """``generate`` with its calls counted as the judge's."""
+        return self._as("judge", generate)
+
+    def _as(self, side: str, generate: Any) -> Any:
         def metered(*args: Any, **kwargs: Any) -> Any:
-            self.side = "agent"
+            before, self.side = self.side, side
             try:
                 return generate(*args, **kwargs)
             finally:
-                self.side = "user"
+                self.side = before
         return metered
 
 
@@ -232,6 +247,7 @@ def engine_usage(db: Path) -> dict[str, Any]:
     guards: list[dict[str, Any]] = []
     tests: list[dict[str, Any]] = []  # each evaluation of the rules' tests (harness.guard_code)
     errors: list[dict[str, Any]] = []
+    cascades: list[dict[str, Any]] = []  # each turn the cascade sent on, or tried to (harness.cascade)
     checklists: set[str] = set()
     for kind, raw in events:
         data = json.loads(raw or "{}")
@@ -251,6 +267,8 @@ def engine_usage(db: Path) -> dict[str, Any]:
                            if k in data})
         if kind == "guard.tests":
             tests.append({"tool": data.get("tool"), "results": data.get("results"), "held": data.get("held")})
+        if kind == "loop.cascade" and "faults" in data:
+            cascades.append({k: data[k] for k in ("faults", "calls", "still", "error", "skipped") if k in data})
         skipped += kind == "verify.skipped"  # turns the check after a turn left alone (harness.verify_after)
         if kind == "guard.checklist" and data.get("key"):
             checklists.add(str(data["key"]))
@@ -266,7 +284,23 @@ def engine_usage(db: Path) -> dict[str, Any]:
             "loop_stops": stops, "context_clipped": clipped, "guard_checks": checks, "guard_blocked": held,
             **({"guards": guards} if guards else {}), **({"checks_skipped": skipped} if skipped else {}),
             **({"code_blocked": by_code, "tests": tests} if tests else {}),
-            **({"checklists": sorted(checklists)} if checklists else {}), **({"errors": errors} if errors else {})}
+            **({"checklists": sorted(checklists)} if checklists else {}), **({"errors": errors} if errors else {}),
+            **({"cascaded": sum("calls" in c for c in cascades), "cascades": cascades} if cascades else {})}
+
+
+FAULT_KINDS = [(kind, re.compile(rx)) for kind, rx in (  # the faults Neuronium's cascade names, by their words
+    ("empty answer", r"^an empty answer"), ("call written as text", r"^a call written as text"),
+    ("tool not offered", r" is not one of the tools offered$"),
+    ("arguments not JSON", r": the arguments are not a JSON"), ("argument unknown", r" is not one of its arguments$"),
+    ("argument of the wrong type", r" is (null|boolean|integer|number|string|array|object), not [a-z ]+$"),
+    ("value outside its enum", r" is not one of "), ("argument missing", r": missing \S+$"))]
+
+
+def fault_kind(fault: str) -> str:
+    """The kind of a fault the cascade named (``neuronium.agent.loop.faults``). Which kind is common says what to
+    fix first: calls written as text are the server's tool parser's to fix (vLLM's ``--tool-call-parser``), not the
+    model's."""
+    return next((kind for kind, rx in FAULT_KINDS if rx.search(fault)), "other")
 
 
 def preflight(config: dict[str, Any], home: Path, model: Any = None) -> list[str]:
@@ -448,22 +482,37 @@ def tau2_commit() -> str:
 def run_task(domain: str, task: Any, config: dict[str, Any], user: dict[str, Any], home: Path, *, arm: str,
              agent_llm: dict[str, Any] | None, table: dict[str, Any], max_steps: int, max_errors: int, seed: int,
              communicate: str = "substring", guard: bool = False, handoff: bool = False,
-             harness: dict[str, Any] | None = None) -> tuple[dict[str, Any], Any]:
+             harness: dict[str, Any] | None = None, judge: dict[str, Any] | None = None
+             ) -> tuple[dict[str, Any], Any]:
     """One conversation of one arm. A failure inside τ² still gives a row, with what its calls cost. ``guard``:
     Neuronium checks each call of a tool that τ² marks as changing its database before it runs; ``handoff``: and
-    each hand-off to a human. ``harness``: Neuronium's other settings for each turn."""
+    each hand-off to a human. ``harness``: Neuronium's other settings for each turn. ``judge``: the model of τ²'s
+    LLM judges, ``{"llm": ..., "llm_args": {...}}``, in place of τ²'s own."""
     from tau2.data_model.message import AssistantMessage
-    from tau2.data_model.semantic_communication import CommunicateScoring
+    from tau2.data_model.semantic_communication import CommunicateScoring, SemanticCommunicateSettings
+    from tau2.evaluator import evaluator_communicate, evaluator_nl_assertions
     from tau2.evaluator.evaluator import EvaluationType
     from tau2.orchestrator.orchestrator import Orchestrator
-    from tau2.config import DEFAULT_LLM_NL_ASSERTIONS
     from tau2.runner import build_environment, build_user, run_simulation
     from tau2.runner.build import build_agent
     from tau2.utils import llm_utils
 
-    meter = Meter((DEFAULT_LLM_NL_ASSERTIONS,))
+    meter = Meter()
     completion = llm_utils.completion
     llm_utils.completion = meter.wrap(completion)  # every LiteLLM call of this conversation, both sides
+    judges = (evaluator_nl_assertions, evaluator_communicate)  # where τ²'s LLM judges call the model from
+    saved = [(module, "generate", module.generate) for module in judges]
+    for module in judges:
+        module.generate = meter.judge(module.generate)
+    scoring = CommunicateScoring(scorer=communicate)
+    if judge:  # read when the judge is called, so put back after this conversation
+        saved += [(evaluator_nl_assertions, name, getattr(evaluator_nl_assertions, name))
+                  for name in ("DEFAULT_LLM_NL_ASSERTIONS", "DEFAULT_LLM_NL_ASSERTIONS_ARGS")]
+        evaluator_nl_assertions.DEFAULT_LLM_NL_ASSERTIONS = judge["llm"]
+        evaluator_nl_assertions.DEFAULT_LLM_NL_ASSERTIONS_ARGS = dict(judge.get("llm_args") or {})
+        if communicate == "semantic":
+            scoring = CommunicateScoring(scorer=communicate, judge=SemanticCommunicateSettings(
+                model=judge["llm"], model_args=dict(judge.get("llm_args") or {})))
     env = build_environment(domain)
     if arm == "neuronium":
         changes = sorted(t.name for t in env.get_tools() if env.tools.tool_mutates_state(t.name))
@@ -482,12 +531,13 @@ def run_task(domain: str, task: Any, config: dict[str, Any], user: dict[str, Any
                         max_errors=max_errors, seed=seed)
     sim, error = None, ""
     try:
-        sim = run_simulation(orch, evaluation_type=EvaluationType.ALL,
-                             communicate_scoring=CommunicateScoring(scorer=communicate))
+        sim = run_simulation(orch, evaluation_type=EvaluationType.ALL, communicate_scoring=scoring)
     except Exception as exc:  # the row says so, and keeps what was spent
         error = redact(f"{type(exc).__name__}: {exc}")[:500]
     finally:
         llm_utils.completion = completion
+        for module, name, value in saved:
+            setattr(module, name, value)
         if arm == "neuronium":
             agent.engine.close()
     reward = sim.reward_info.reward if sim is not None and sim.reward_info else None
@@ -554,6 +604,10 @@ def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         out["code_blocked"] = sum(r.get("code_blocked") or 0 for r in done)
     if any("checks_skipped" in r for r in done):  # turns the check after a turn left alone
         out["checks_skipped"] = sum(r.get("checks_skipped") or 0 for r in done)
+    if any("cascades" in r for r in done):  # turns sent on to the cascade's model, and the faults that sent them
+        out["cascaded"] = sum(r.get("cascaded") or 0 for r in done)
+        out["cascade_faults"] = dict(Counter(fault_kind(f) for r in done for c in r.get("cascades") or []
+                                             for f in c.get("faults") or []).most_common())
     if any(r.get("error") for r in rows):  # conversations τ² could not finish, run again on the next call
         out["failed_conversations"] = sum(bool(r.get("error")) for r in rows)
     if any("tau2_commit" in r for r in rows):
@@ -619,6 +673,12 @@ def read_rows(path: Path) -> list[dict[str, Any]]:
         if path.exists() else []
 
 
+def same_model(llm: str, name: str) -> bool:
+    """Whether τ²'s LiteLLM name of a model (with a provider before it, or not) is Neuronium's ``name``; a name
+    served locally may hold a slash of its own (``openai/Qwen/Qwen3-32B-AWQ`` is ``Qwen/Qwen3-32B-AWQ``)."""
+    return llm == name or llm.endswith("/" + name)
+
+
 def public(llm: dict[str, Any]) -> dict[str, Any]:
     """A model's settings as a summary may show them: no key, wherever it is."""
     args = {k: v for k, v in (llm.get("llm_args") or {}).items() if "key" not in k.lower()}
@@ -659,6 +719,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--config", help="a JSON file merged into Neuronium's config (the model)")
     ap.add_argument("--agent-config", help='the standard agent\'s model, a JSON file: {"llm": ..., "llm_args": {...}}')
     ap.add_argument("--user-config", required=True, help='a JSON file: {"llm": ..., "llm_args": {...}}')
+    ap.add_argument("--judge-config", help='τ²\'s LLM judges\' model, a JSON file {"llm": ..., "llm_args": {...}}: '
+                    "the judge of retail's assertions and, with --communicate semantic, of the information the agent "
+                    "had to give (default: τ²'s own)")
     ap.add_argument("--max-steps", type=int, default=DEFAULT_MAX_STEPS)
     ap.add_argument("--max-errors", type=int, default=DEFAULT_MAX_ERRORS)
     ap.add_argument("--budget", type=float, help="dollars this label may spend, both arms together")
@@ -681,6 +744,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--write-model", action="store_true", help="a turn whose calls change τ²'s database is asked "
                     "again of the writer role's model (roles.writer in --config; harness.write_model), and its "
                     "answer is the turn")
+    ap.add_argument("--cascade", action="store_true", help="cheap first: a turn whose answer code finds wrong in "
+                    "form, with no model (an empty answer, a call written as text, a tool not offered, arguments "
+                    "missing or of the wrong type), is asked again of the cascade role's model (roles.cascade in "
+                    "--config; harness.cascade), and its answer is the turn")
     ap.add_argument("--verify-after", default="any", choices=["any", "tools", "writes"],
                     help="which turns Neuronium's check after a turn judges (harness.verify_after): every turn, one "
                     "with a tool call, or one with a call the check before actions covers (--guard; without it, "
@@ -703,13 +770,18 @@ def main(argv: list[str] | None = None) -> int:
     config = load_config(a.config)
     if a.write_model and not isinstance((config.get("roles") or {}).get("writer"), dict):
         raise SystemExit("tau2_agent: --write-model needs a writer role in --config (roles.writer)")
+    if a.cascade and not isinstance((config.get("roles") or {}).get("cascade"), dict):
+        raise SystemExit("tau2_agent: --cascade needs a cascade role in --config (roles.cascade)")
     agent_llm = json.loads(Path(a.agent_config).read_text(encoding="utf-8")) if a.agent_config else None
     user = json.loads(Path(a.user_config).read_text(encoding="utf-8"))
-    if agent_llm and a.config and str(agent_llm.get("llm", "")).split("/")[-1] != \
-            str((config.get("model") or {}).get("name", "")):
+    judge = json.loads(Path(a.judge_config).read_text(encoding="utf-8")) if a.judge_config else None
+    if judge is not None and not (isinstance(judge, dict) and judge.get("llm")):
+        raise SystemExit('tau2_agent: --judge-config is {"llm": ..., "llm_args": {...}}')
+    if agent_llm and a.config and not same_model(str(agent_llm.get("llm", "")),
+                                                 str((config.get("model") or {}).get("name", ""))):
         print("tau2_agent: the two arms run different models, so they are not compared on the same one", flush=True)
-    known = dated_entries(litellm.model_cost, [DEFAULT_LLM_NL_ASSERTIONS, (agent_llm or {}).get("llm", ""),
-                                               user.get("llm", "")])
+    known = dated_entries(litellm.model_cost, [(judge or {}).get("llm") or DEFAULT_LLM_NL_ASSERTIONS,
+                                               (agent_llm or {}).get("llm", ""), user.get("llm", "")])
     if known:  # so LiteLLM can send their calls, and price them as the undated model
         litellm.register_model(known)
     table = {**litellm.model_cost, **(json.loads(Path(a.prices).read_text(encoding="utf-8")) if a.prices else {})}
@@ -732,7 +804,8 @@ def main(argv: list[str] | None = None) -> int:
                              "was run:\n  " + "\n  ".join(failed))
     commit = environment()["commit"]  # the code each conversation ran, kept with it: a pilot may span a fix
     settings = {"confirm_writes": a.confirm_writes, "verify_after": a.verify_after,  # Neuronium's, for each turn
-                "compute": a.compute, "write_model": a.write_model, "guard_code": a.rules_code}
+                "compute": a.compute, "write_model": a.write_model, "guard_code": a.rules_code,
+                "cascade": a.cascade}
     if a.checklist:  # one checklist for every conversation of the label, made by the first check that needs it
         settings.update(checklist=True, checklist_dir=str(PILOT / f"{base}-checklists"))
     stop = ""
@@ -753,7 +826,7 @@ def main(argv: list[str] | None = None) -> int:
                 row, sim = run_task(a.domain, tasks[tid], config, user, Path(home), arm=arm, agent_llm=agent_llm,
                                     table=table, max_steps=a.max_steps, max_errors=a.max_errors,
                                     seed=a.sim_seed + trial, communicate=a.communicate, guard=a.guard,
-                                    handoff=a.handoff, harness=settings)
+                                    handoff=a.handoff, harness=settings, judge=judge)
             row.update(commit=commit, tau2_commit=harness, **({"trial": trial} if trial else {}))
             if sim is not None:
                 (PILOT / f"{base}-{arm}" / f"{run_name(tid, trial)}.json").write_text(
@@ -776,9 +849,10 @@ def main(argv: list[str] | None = None) -> int:
               "trials": a.trials, "max_steps": a.max_steps, "max_errors": a.max_errors, "communicate": a.communicate,
               "guard": a.guard, "handoff": a.handoff, "checklist": a.checklist, "confirm_writes": a.confirm_writes,
               "verify_after": a.verify_after, "compute": a.compute, "write_model": a.write_model,
-              "rules_code": a.rules_code,
+              "rules_code": a.rules_code, "cascade": a.cascade,
               "budget": a.budget, "stopped": stop or None,
               "user_simulator": public(user), "standard_agent": public(agent_llm) if agent_llm else None,
+              "judge": public(judge) if judge else None,
               "neuronium_model": {k: v for k, v in (config.get("model") or {}).items() if "key" not in k.lower()},
               "neuronium_roles": {role: {k: v for k, v in cfg.items() if "key" not in k.lower()}
                                   for role, cfg in (config.get("roles") or {}).items() if isinstance(cfg, dict)},

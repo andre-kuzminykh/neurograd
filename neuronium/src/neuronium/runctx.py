@@ -11,8 +11,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from . import prompts
-from .events import Budget
-from .models.base import Message, ModelRequest, ModelResponse, ToolSpec, Truncated
+from .events import Budget, BudgetExceeded
+from .models.base import Message, ModelError, ModelRequest, ModelResponse, ToolSpec, Truncated
 from .models.router import role_of
 from .util import clip, extract_json
 
@@ -89,7 +89,8 @@ class Ctx:
                                temperature=temperature if temperature is not None else params.get("temperature"),
                                max_tokens=max_tokens or params.get("max_tokens"), purpose=purpose, role=role,
                                top_p=params.get("top_p"), seed=params.get("seed"), stop=params.get("stop"),
-                               reasoning_effort=params.get("reasoning_effort"), extra=dict(params.get("extra") or {}))
+                               reasoning_effort=params.get("reasoning_effort"), extra=dict(params.get("extra") or {}),
+                               cancel=self.budget.stopped)
         plugins = getattr(self.engine, "plugins", None)
         if plugins is not None and (plugins.loaded or self.harness.get("_artifacts")):
             request = plugins.adapt(request, self)  # an admitted Adapter's artifact (few-shot, prompt pack)
@@ -106,7 +107,12 @@ class Ctx:
         if full:
             call_data["messages"] = [_message_dict(m, limit) for m in msgs]
         self.emit("llm.call", **call_data)
-        response = model.complete(request)
+        try:
+            response = model.complete(request)
+        except ModelError:
+            if self.budget.cancelled:  # the cancel ended a wait before a retry: the run stops as at any cancel
+                raise BudgetExceeded(self.budget.cancelled) from None
+            raise
         tokens = response.usage.total
         self.budget.add_tokens(tokens)
         self.engine.runs.add_usage(self.run_id, tokens)
@@ -118,6 +124,8 @@ class Ctx:
         if response.usage.cached_tokens or response.usage.cache_write_tokens:  # what the prompt cache saved
             result_data["cached"] = response.usage.cached_tokens
             result_data["cache_write"] = response.usage.cache_write_tokens
+            if response.usage.input_tokens:  # the share of the prompt read from the cache: a prefix that changes
+                result_data["cache_ratio"] = round(response.usage.cached_tokens / response.usage.input_tokens, 3)
         result_data["text"] = clip(response.text, limit if full else 300)
         self.emit("llm.result", **result_data)
         return response

@@ -81,7 +81,8 @@ def _api_tool(name: str, spec: dict[str, Any], expand: Callable[[str], str]) -> 
         return head_tail(raw, int(spec.get("max_chars") or 20_000))
 
     return Tool(f"api__{name}"[:64], str(spec.get("description") or f"{method} {url_tpl}"),
-                schema(props, required), run, risk, source="api", meta={"method": method, "url": url_tpl})
+                schema(props, required), run, risk, source="api",
+                meta={"method": method, "url": url_tpl, "timed": True})
 
 
 def _render(template: Any, args: dict[str, Any]) -> Any:

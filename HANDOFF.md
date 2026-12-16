@@ -6,8 +6,9 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
 ## 1. Where to work
 
 * **Repository:** `andre-kuzminykh/neurograd` (public). Default branch `main`.
-* **Branch:** `claude/cool-feynman-5v6tc7`. Commit and push only there. PRs #1 to #6 from this branch are merged into
-  `main`. Fourteen commits since #6 are on the branch and in no PR (and this file's own):
+* **Branch:** each session commits and pushes on its own branch only (the session of 2026-12-16:
+  `claude/zen-cori-yz95ff`) and opens a draft PR for it; never merge, the owner does. PRs #1 to #7 are merged into
+  `main` (#7, 962b82f, brought these commits of the branch `claude/cool-feynman-5v6tc7`):
 
   | Commit | What |
   |---|---|
@@ -21,7 +22,6 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
   | 62fd588 | the cause of the retail failures (GPT-5 mini withdrawn, 404); `JUDGE=gpt-5.4-mini` in the docs |
   | 630e5c8 | the check counts only calls that worked and each action on its own (`prompts.COUNTS`); errors marked |
 
-  No PR is open. Do not open one, and never merge, unless the owner asks.
 * **A cloud session that starts in another of the owner's repositories** (a different project, with its own
   rules): attach this one with `add_repo` (push access), clone it, and check out the branch. This work changes
   nothing in the other repository.
@@ -84,7 +84,7 @@ The τ² offline check needs τ² at its pinned commit in a Python 3.12 venv (on
 ```bash
 git clone https://github.com/sierra-research/tau2-bench T2 && (cd T2 && git checkout d92229001ad5)
 python3.12 -m venv T2V && T2V/bin/pip install -e T2
-T2V/bin/python -m benchmarks.tau2_offline_check   # from the repository root; ends with "all checks passed" (41)
+T2V/bin/python -m benchmarks.tau2_offline_check   # from the repository root; ends with "all checks passed" (58)
 ```
 
 Run it after any change to the engine's loop, its prompts or the τ² driver. It catches what unit tests miss (it
@@ -193,15 +193,34 @@ Retail must work before any of it (section 6).
    pass^k and cost per solved task for both. `excluded()` in `tau2_agent.py` leaves out only airline's read tasks:
    give retail's with `TASKS`. **Keep those 19 unread:** read only their totals, never a conversation; every later
    version is measured on them again. Find faults on the read 21 or on τ²'s retail **train** split (74 tasks).
+   The owner launched it on OpenAI with `TRIALS=2`, both arms, `BUDGET=4` (label
+   `ab-gpt-4.1-mini-guard-judge-gpt-5.4-mini-v2-calc-unseen19`); its totals had not come in when this was written.
 5. Then the approved plan of section 4, item by item, each measured on tasks it was not read from.
+   **The larger measures run on models the owner serves** (2026-12-16): they cannot fund paid series, so open-weight
+   models go on their own GPU (an RTX 8000, 48 GB, quantized to about 4 bits) and the runbook drives them with no key
+   (`LOCAL_BASE`, a server per role, `CRITIC`, `GRADER`, `CUSTOMER_TEMPERATURE`: section 7). Change one role's
+   model at a time and keep the customer and τ²'s judge the same across the runs compared; a score then compares
+   the arms, not the leaderboard. The cheap-first cascade is in (`harness.cascade`, `roles.cascade`; the driver's
+   `--cascade`, the runbook's `CASCADE=<model>`): the fast model answers every turn, code with no model checks the
+   form of its answer (`faults` in `agent/loop.py`: an empty answer, a call written as text, a tool not offered,
+   arguments missing, of the wrong type or outside their values), and only a turn with a fault goes to the stronger
+   model. Not measured yet. The first local series: the agent alone on the small model, then with `CASCADE=` the
+   big one, then the big one alone, same customer, judge and tasks; the report counts the turns sent on and their
+   faults by kind (many calls written as text: fix the server's `--tool-call-parser` before blaming the model).
 6. **The owner's backlog from DeepSeek Harness** (79 items, NG-001…NG-1112, a file the owner holds; DeepSeek
    Harness is a coding agent's harness, MIT, TypeScript, with no measure of quality on any benchmark). Done:
    NG-001 (`shell`/`python` see no secret: `child_env`, `harness.shell_env`), NG-002 (a process group per
    command, output in files, the group stopped after it and at the timeout), NG-004 (DeepSeek's cache field),
    NG-006 (atomic `fs_write`), in `tools/builtin.py`, `models/openai_compat.py`, `tests/test_tool_safety.py`.
    NG-003 (only the same call turn after turn is a repeat, `agent/loop.py`), after the owner stopped paid runs.
-   None touches τ²'s path. Hold the rest of wave 1 that changes the loop or its context (NG-003 repeats,
-   NG-401…NG-405 compaction) until the honest measure of step 4 is in, so the version measured is the version
+   On this branch (2026-12-16): NG-005 (a cancel ends the pause before a model's retry: `ModelRequest.cancel`,
+   `Budget.stopped`, `post_json`), NG-507 (`harness.tool_timeouts`, 300 s for a tool with no limit of its own,
+   `tool.timeout`, in `tools/base.py`) and the rest of NG-004 (`cache_ratio` in `llm.result`), with
+   `tests/test_waits_and_timeouts.py`. τ²'s bridged tools now run in a worker thread under the 300 s limit; the
+   offline check passes as before. The full backlog with each item's status is `neuronium/docs/BACKLOG-deepseek.md`
+   on `claude/neuronium-after-pr7-179734042330979`: mark these three done there once both branches are merged.
+   None touches what the model sees on τ²'s path. Hold the rest of wave 1 that changes the loop or its context
+   (NG-401…NG-405 compaction) until the honest measure of step 4 is in, so the version measured is the version
    checked; then take it, and wave 2 for the product (resume after a crash, a question to a person, Telegram, the
    sandbox before customers get `shell`). Never take its session-log upload to the provider, on by default there.
 
@@ -227,6 +246,18 @@ docker logs -f <name>
 python3 -m benchmarks.tau2_show --label <label> --domain retail --all --brief | tail -80
 ```
 
+* **Runs on the owner's own models** need no key and keep no budget. With the server on the same machine:
+
+```bash
+docker run -d --name <name> --network host --user "$(id -u):$(id -g)" -e HOME=/tau2 -e TAU2_WORK=/tau2 \
+  -e LOCAL_BASE=http://localhost:8000/v1 -e AGENT_MODEL=<served name> -e CUSTOMER_MODEL=<served name> \
+  -e GRADER=<served name> -e CUSTOMER_TEMPERATURE=0.7 -e DOMAIN=retail -e V2=1 -e COMPUTE=1 -e TRIALS=2 \
+  -e TASKS=<ids> -v "$HOME/neurograd":/repo -v "$HOME/tau2-ab":/tau2 -w /repo python:3.12 benchmarks/vm/tau2_ab.sh smoke
+```
+
+  The label names every model (`-customer-<model>-t0.7-grader-<model>`); `CRITIC=`, `JUDGE=`, `WRITER=`,
+  `CASCADE=` add a role's model, `*_BASE` a role's own server. Run `check` first: its local conversations use no
+  network.
 * A container name in use: read that container's logs; `docker rm <name>` only once it has finished.
 * τ²'s own log and the driver's standard error: `~/tau2-ab/logs/<step>.log` (`pilot.log`). Since 8c395eb a run that
   stops with a message says it in `docker logs` too.
