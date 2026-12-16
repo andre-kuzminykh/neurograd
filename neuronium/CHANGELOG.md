@@ -271,6 +271,19 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **A cancel ends the pause before a model's retry.** A provider's `Retry-After` (up to a minute, three times in
+  a row) or the backoff after a failed call was slept through: a cancelled run went on waiting, and then sent the
+  request again. The pause now waits on the run's cancel event (`Budget.stopped`, carried by every request as
+  `ModelRequest.cancel`), so a cancel ends it at once, sends nothing more, and the run stops as cancelled. A
+  request already sent still runs to its answer or its timeout.
+* **Every tool has a time limit.** Only `shell`, `python`, `http_get`, web search, HTTP APIs and MCP servers had
+  one; any other tool that hung held the run until the run's own time ran out. `harness.tool_timeouts` gives each
+  tool without a limit of its own 300 seconds by default (`{"default": 300, "<tool>": seconds}`; 0: none). A call
+  past it is an error the model reads, with a `tool.timeout` event: no answer came, and for a tool that changes
+  something, the change may still happen, so the agent looks before calling it again. Python cannot stop a
+  thread: the call is left to finish on its own, its result dropped, and the tool's `ToolCtx.cancel` is set.
+* **The share of the prompt the cache served is in the trace.** `llm.result` adds `cache_ratio` (cached tokens
+  over prompt tokens) whenever the provider reported its cache, so a prefix that changes from turn to turn shows.
 * **Reading a file again after changing it is not a repeat.** The tool loop counted each call's every use in the
   run, so "read, write, read the same file again" was taken for a loop on the third read, and the agent was told
   to stop repeating itself; three identical calls in one batch were too. Only the same call made turn after turn,

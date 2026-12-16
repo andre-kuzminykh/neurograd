@@ -94,4 +94,5 @@ def search_tools(cfg: dict[str, Any], secret: Callable[[str], str], transport: T
 
     return [Tool("web_search", "Search the web: the top results (title, address, a snippet) for a query. Use it to "
                                "find sources for a question; open the pages that matter with http_get.",
-                 schema({"query": "string", "k": "integer"}, ["query"]), run, "network")]
+                 schema({"query": "string", "k": "integer"}, ["query"]), run, "network",
+                 meta={"timed": True})]

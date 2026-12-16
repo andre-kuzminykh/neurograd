@@ -186,8 +186,14 @@ Retail must work before any of it (section 6).
    command, output in files, the group stopped after it and at the timeout), NG-004 (DeepSeek's cache field),
    NG-006 (atomic `fs_write`), in `tools/builtin.py`, `models/openai_compat.py`, `tests/test_tool_safety.py`.
    NG-003 (only the same call turn after turn is a repeat, `agent/loop.py`), after the owner stopped paid runs.
-   None touches τ²'s path. Hold the rest of wave 1 that changes the loop or its context (NG-003 repeats,
-   NG-401…NG-405 compaction) until the honest measure of step 4 is in, so the version measured is the version
+   On this branch (2026-12-16): NG-005 (a cancel ends the pause before a model's retry: `ModelRequest.cancel`,
+   `Budget.stopped`, `post_json`), NG-507 (`harness.tool_timeouts`, 300 s for a tool with no limit of its own,
+   `tool.timeout`, in `tools/base.py`) and the rest of NG-004 (`cache_ratio` in `llm.result`), with
+   `tests/test_waits_and_timeouts.py`. τ²'s bridged tools now run in a worker thread under the 300 s limit; the
+   offline check passes as before. The full backlog with each item's status is `neuronium/docs/BACKLOG-deepseek.md`
+   on `claude/neuronium-after-pr7-179734042330979`: mark these three done there once both branches are merged.
+   None touches what the model sees on τ²'s path. Hold the rest of wave 1 that changes the loop or its context
+   (NG-401…NG-405 compaction) until the honest measure of step 4 is in, so the version measured is the version
    checked; then take it, and wave 2 for the product (resume after a crash, a question to a person, Telegram, the
    sandbox before customers get `shell`). Never take its session-log upload to the provider, on by default there.
 

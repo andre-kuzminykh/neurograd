@@ -362,12 +362,13 @@ def builtin_tools() -> list[Tool]:
              "sin, cos … (a total, a difference, the lowest or the highest of several numbers).",
              schema({"expression": "string"}, ["expression"]), calc, "read"),
         Tool("http_get", "Fetch a web page or API over HTTP(S) and return its text.",
-             schema({"url": "string", "max_chars": "integer"}, ["url"]), http_get, "network"),
+             schema({"url": "string", "max_chars": "integer"}, ["url"]), http_get, "network",
+             meta={"timed": True}),
         Tool("shell", "Run a shell command in the project folder and return its exit code and output (past 20,000 "
                       "characters its middle is cut).",
-             schema({"command": "string", "timeout": "number"}, ["command"]), shell, "exec"),
+             schema({"command": "string", "timeout": "number"}, ["command"]), shell, "exec", meta={"timed": True}),
         Tool("python", "Run Python code in a new interpreter in the project folder and return what it prints (past "
                        "20,000 characters its middle is cut: print what matters, or write it to a file and read that "
                        "in parts); files it writes stay in the project.",
-             schema({"code": "string", "timeout": "number"}, ["code"]), python_run, "exec"),
+             schema({"code": "string", "timeout": "number"}, ["code"]), python_run, "exec", meta={"timed": True}),
     ]

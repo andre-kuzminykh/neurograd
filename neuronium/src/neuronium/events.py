@@ -173,10 +173,13 @@ class Budget:
     started: float = field(default_factory=time.monotonic)
     cancelled: str = ""
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    # set by ``cancel``: what a wait inside a model call (before a retry) wakes on
+    stopped: threading.Event = field(default_factory=threading.Event, repr=False)
 
     def cancel(self, reason: str = "cancelled by a person") -> None:
-        """Stop the whole tree at its next model call or operation."""
+        """Stop the whole tree at its next model call or operation, and end a wait before a retry at once."""
         self.cancelled = reason or "cancelled"
+        self.stopped.set()
 
     def charge_llm(self, tokens: int = 0) -> None:
         with self._lock:

@@ -21,6 +21,7 @@ if TYPE_CHECKING:  # pragma: no cover
 Approver = Callable[[dict[str, Any]], Any]
 READ_LIMIT = 200_000  # the longest result kept for the rules' tests (harness.guard_code)
 READS_KEPT = 500  # results kept for them, the latest
+TOOL_TIMEOUT = 300.0  # seconds a tool without a time limit of its own may take (harness.tool_timeouts)
 
 
 class ToolError(RuntimeError):
@@ -31,6 +32,8 @@ class ToolError(RuntimeError):
 class ToolCtx:
     root: Path
     ctx: "Ctx | None" = None
+    # set when the run stops waiting for the call (its time limit passed): a tool that works in steps may check it
+    cancel: threading.Event = field(default_factory=threading.Event, repr=False)
 
 
 @dataclass
@@ -155,7 +158,7 @@ class ToolRegistry:
                                            "change permissions or approve it")
         emit("tool.call", tool=tool.name, args=_preview_args(args))
         try:
-            out = tool.fn(args, ToolCtx(self.root, ctx))
+            out = _bounded(tool, args, ToolCtx(self.root, ctx), _time_limit(tool, ctx), emit)
         except ToolError as exc:
             emit("tool.result", tool=tool.name, ok=False, error=str(exc))
             return ToolResult(False, error=str(exc))
@@ -173,6 +176,56 @@ class ToolRegistry:
         if found:
             emit("integrity.suspect", source=f"tool:{tool.name}", findings=found[:3])
         return ToolResult(True, text, data=out)
+
+
+def _time_limit(tool: Tool, ctx: "Ctx | None") -> float | None:
+    """How long a call of ``tool`` may take, from ``harness.tool_timeouts``: the tool's own entry, else
+    ``default`` (300 s), except for a tool that bounds its own time (``meta["timed"]``: ``shell``, ``python``,
+    ``http_get``, web search, HTTP APIs and MCP servers), which only its own entry limits. 0 or none: no limit."""
+    limits = (ctx.h("tool_timeouts", None) if ctx is not None else None) or {}
+    if not isinstance(limits, dict):
+        limits = {}
+    if tool.name in limits:
+        value = limits[tool.name]
+    elif tool.meta.get("timed"):
+        return None
+    else:
+        value = limits.get("default", TOOL_TIMEOUT)
+    try:
+        seconds = float(value or 0)
+    except (TypeError, ValueError):
+        seconds = TOOL_TIMEOUT
+    return seconds if seconds > 0 else None
+
+
+def _bounded(tool: Tool, args: dict[str, Any], tctx: ToolCtx, limit: float | None,
+             emit: Callable[..., Any]) -> Any:
+    """``tool.fn(args, tctx)``, waited for ``limit`` seconds at most. Python cannot stop a thread, so a call past
+    its limit is left to finish on its own (its result is dropped, ``tctx.cancel`` is set) and the model reads that
+    no answer came; for a tool that changes something, that the change may still happen, so it checks before
+    calling again. Whatever the call raises is raised here, as if it had run in this thread."""
+    if limit is None:
+        return tool.fn(args, tctx)
+    box: dict[str, Any] = {}
+
+    def work() -> None:
+        try:
+            box["out"] = tool.fn(args, tctx)
+        except BaseException as exc:  # re-raised in the caller's thread, BudgetExceeded included
+            box["exc"] = exc
+
+    worker = threading.Thread(target=work, name=f"tool-{tool.name}", daemon=True)
+    worker.start()
+    worker.join(limit)
+    if worker.is_alive():
+        tctx.cancel.set()
+        emit("tool.timeout", tool=tool.name, seconds=limit, risk=tool.risk)
+        note = "" if tool.risk == "read" else (" It may still finish in the background: look at what it changes "
+                                               "before calling it again.")
+        raise ToolError(f"{tool.name} gave no answer within {limit:g}s; the run went on without it.{note}")
+    if "exc" in box:
+        raise box["exc"]
+    return box.get("out")
 
 
 def _preview_args(args: dict[str, Any], limit: int = 160) -> dict[str, Any]:

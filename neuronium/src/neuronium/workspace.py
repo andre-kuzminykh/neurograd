@@ -70,6 +70,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # written as text, a tool not offered, arguments missing or of the wrong type), is asked again of the
         # ``cascade`` role's model (roles.cascade), and its answer is the turn
         "cascade": False,
+        # seconds a tool call may take when the tool has no time limit of its own (all but shell, python, http_get,
+        # web search, HTTP APIs and MCP); a tool's own entry wins, 0 means none. A call past it is an error the model
+        # reads, and the call is left to finish on its own
+        "tool_timeouts": {"default": 300},
     },
     "ingest": {"extract": "auto", "chunk_chars": 1200, "overlap": 150, "max_llm_chunks": 200,
                "max_file_bytes": 5_000_000},
