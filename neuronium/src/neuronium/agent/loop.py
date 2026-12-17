@@ -36,6 +36,7 @@ from ..skills.runtime import OpState, Outcome
 from ..tools.builtin import FileLedger
 from ..util import as_text, canonical_json, clip, estimate_tokens, head_tail, kept
 from . import project
+from .hooks import HOOK_CONTINUES, Call, Result
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..runctx import Ctx
@@ -164,6 +165,7 @@ class ToolLoop:
         last_sig, streak, streak_turn = "", 0, 0  # the same call made turn after turn, with no other between
         prev: str | None = None
         turns, cap, repeats = 0, int(ctx.h("max_turns", 0) or 0), 0
+        hooks, continues = e.loop_hooks, 0
         limit, meter = self._context_limit(ctx), TokenMeter()
         # NG-302: the files this loop has read, and so may change; what it knows is what its own transcript holds
         ctx.files = FileLedger() if ctx.h("read_before_edit", True) else None
@@ -177,8 +179,15 @@ class ToolLoop:
             resp, who = self._stronger(first, messages, specs, ctx, writer=writer, cascade=cascade)
             if not resp.tool_calls:  # an answer cut off at the output limit is asked to go on (Ctx.continued)
                 more = {} if who == "loop" else {"role": who}  # a stronger model's words go on on its model
-                return self._finish(graph, states, prev, ctx.continued(who, messages, resp, **more).strip(),
-                                    "final answer")
+                answer = ctx.continued(who, messages, resp, **more).strip()
+                again, by = hooks.on_stop(answer, ctx) if len(hooks) and continues < int(
+                    ctx.h("hook_continues", HOOK_CONTINUES) or 0) else ("", "")
+                if again and not self._stop_reason(ctx, turns, cap):  # a subscription sends it on, once a time
+                    continues += 1
+                    ctx.emit("hook.continued", hook=by, n=continues, message=clip(again, 300))
+                    messages += [Message("assistant", answer), Message("user", again)]
+                    continue
+                return self._finish(graph, states, prev, answer, "final answer")
             messages.append(Message("assistant", resp.text, tool_calls=resp.tool_calls))
             results = self._call_all(resp.tool_calls, ctx, skill_tools, task,
                                      lambda: self.agent.evidence(Outcome("running", None, graph, states), ctx))
@@ -350,7 +359,9 @@ class ToolLoop:
     def _call(self, call: ToolCall, ctx: "Ctx", skill_tools: dict[str, str], task: str = "",
               steps: "Callable[[], str] | None" = None) -> tuple[str, bool]:
         """One call of the model's: a sub-agent, a skill, or a registered tool, which ``harness.guard`` may check
-        first against the context's rules (``steps``: what the run knows so far, built only when a check runs)."""
+        first against the context's rules (``steps``: what the run knows so far, built only when a check runs).
+        The workspace's subscriptions see it first and its result after (NG-101): they may refuse it, ask a person,
+        change its arguments, and change what the model reads of its result."""
         e = self.agent.engine
         allowed = self.agent.granted(ctx)
         if allowed is not None and call.name not in allowed:  # a name the model was not shown: not a way round
@@ -360,7 +371,29 @@ class ToolLoop:
             ctx.emit("tool.error", tool=call.name, error="the run's budget of tool calls is spent")
             return "ERROR: the run's budget of tool calls is spent; this call was not made", False
         args = call.arguments if isinstance(call.arguments, dict) else {}
+        hooks, asked = e.loop_hooks, False
+        if len(hooks):
+            verdict = hooks.before_tool(Call(call.name, args, "loop", call.id), ctx)
+            if verdict.action == "deny":
+                return prompts.hook_denied(call.name, verdict.by, verdict.reason), False
+            args = verdict.args if verdict.args is not None else args
+            asked = verdict.action == "ask"
+        text, ok = self._dispatch(call, args, ctx, skill_tools, task, steps, asked)
+        if len(hooks):
+            seen = hooks.after_tool(Call(call.name, args, "loop", call.id), Result(text, ok), ctx)
+            text, ok = seen.text, seen.ok
+        return text, ok
+
+    def _dispatch(self, call: ToolCall, args: dict[str, Any], ctx: "Ctx", skill_tools: dict[str, str], task: str,
+                  steps: "Callable[[], str] | None", asked: bool) -> tuple[str, bool]:
+        """The call itself, once the grant, the budget and the subscriptions let it go ahead (``asked``: a
+        subscription wants a person's yes for it)."""
+        e = self.agent.engine
         try:
+            if asked and (call.name == "delegate" or call.name in skill_tools) and not self._yes(call.name, args,
+                                                                                                 ctx):
+                ctx.emit("tool.denied", tool=call.name, reason="a person did not allow it")
+                return f"ERROR: {call.name} was not allowed: a person was asked and did not say yes", False
             if call.name == "delegate":
                 if ctx.depth >= int(ctx.h("max_depth", 1)):
                     return "ERROR: delegation is not available at this depth; do the work yourself", False
@@ -377,13 +410,22 @@ class ToolLoop:
                 held, instead = self.agent.guard(call.name, args, task, ctx, steps() if steps else "")
                 if held:
                     return prompts.guard_blocked(call.name, held, instead), False
-            res = e.tools.call(call.name, args, ctx=ctx, approver=e.approver)
+            # ``ask`` only when a subscription asked: code that wraps the registry's call keeps working
+            res = e.tools.call(call.name, args, ctx=ctx, approver=e.approver, **({"ask": True} if asked else {}))
             return res.text(), res.ok
         except BudgetExceeded:
             raise
         except Exception as exc:  # a failing tool is an answer the model can react to; recorded for a reader
             ctx.emit("tool.error", tool=call.name, error=clip(f"{type(exc).__name__}: {exc}", 300))
             return f"ERROR: {type(exc).__name__}: {exc}", False
+
+    def _yes(self, name: str, args: dict[str, Any], ctx: "Ctx") -> bool:
+        """A person's yes to a sub-agent or a skill a subscription wants asked about; no one to ask is a no."""
+        approver = self.agent.engine.approver
+        answer = approver({"kind": "tool", "tool": name, "risk": "exec", "args": args, "run_id": ctx.run_id,
+                           "node": ctx.node}) if approver else False
+        return answer is True or (isinstance(answer, str) and answer.lower() in ("y", "yes", "allow", "approve",
+                                                                                 "always"))
 
     @staticmethod
     def _context_limit(ctx: "Ctx") -> tuple[int, str]:
@@ -407,8 +449,14 @@ class ToolLoop:
         """The loop's model call. A request the provider refuses as over its window (``ContextOverflow``) is
         compacted hard once, every tool output shortened and the middle summarized from a short transcript, and
         asked again; refused again, the run stops with ``context_overflow`` (NG-404)."""
+        hooks = ctx.engine.loop_hooks
+
+        def sent() -> list[Message]:  # a subscription's reminder goes with this request only, after the transcript
+            note = hooks.before_request(messages, specs, ctx) if len(hooks) else ""
+            return messages + [Message("user", note)] if note else messages
+
         try:
-            resp = ctx.call("loop", messages=messages, tools=specs or None)
+            resp = ctx.call("loop", messages=sent(), tools=specs or None)
         except ContextOverflow as exc:
             before = meter.count(messages)
             self._elide(messages, limit, meter, hard=True)
@@ -417,7 +465,7 @@ class ToolLoop:
             ctx.emit("loop.overflow", error=clip(str(exc), 300), tokens_before=before,
                      tokens_after=meter.count(messages), limit=limit[0], limit_from=limit[1])
             try:
-                resp = ctx.call("loop", messages=messages, tools=specs or None)
+                resp = ctx.call("loop", messages=sent(), tools=specs or None)
             except ContextOverflow as again:
                 raise ContextOverflow(f"context_overflow: the conversation is over the model's context window even "
                                       f"after compacting it hard ({clip(str(again), 200)}); set context_window "
@@ -457,6 +505,8 @@ class ToolLoop:
         if not starts:
             return False
         cut = next((i for i in starts if sum(message_tokens(m) for m in messages[i:]) <= keep), starts[-1])
+        if len(ctx.engine.loop_hooks):
+            ctx.engine.loop_hooks.on_compact(messages, ctx)
         middle = messages[2:cut]
         summary, how = ("", "transcript") if hard else (self._summary(messages[:cut], specs, ctx), "cache")
         if not summary:

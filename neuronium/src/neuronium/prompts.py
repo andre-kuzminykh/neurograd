@@ -252,6 +252,12 @@ def guard(task: str, action: str, description: str = "", evidence: str = "", con
     return system, user
 
 
+def hook_denied(tool: str, hook: str, reason: str = "") -> str:
+    """What the model reads when a subscription of the workspace refused its call (NG-101)."""
+    return (f"ERROR: {tool} was refused by the subscription {hook}" + (f": {reason}" if reason else "") +
+            ". Do not make the same call again: do the task another way, or say what stands in the way.")
+
+
 def guard_blocked(name: str, reason: str, instead: str = "") -> str:
     """What the agent reads in place of a tool's result when the check before the action stopped it: why, and what
     to do instead when the check said."""

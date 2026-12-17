@@ -39,6 +39,7 @@ from .learn.memory import Cases, Feedback, Playbook
 from .models.base import Model
 from .models.embed import build_embedder
 from .models.router import Router
+from .agent.hooks import LoopHooks
 from .plugins import Plugins
 from .processes import Processes
 from .security import Security, scan
@@ -148,6 +149,11 @@ class Engine:
             self.tools.add_loader(mcp_loader(cfg["mcp_servers"], workspace.expand, str(workspace.project_root),
                                              on_error=self._mcp_error, clients=self.mcp_clients))
         self.approver = approve
+        # subscriptions to the agent's events (NG-101): the config's loop_hooks first, then what code adds
+        self.loop_hooks = LoopHooks()
+        self.loop_hooks.load(cfg.get("loop_hooks") or [], root=str(workspace.project_root))
+        for name, error in self.loop_hooks.errors.items():
+            self.events.emit(None, "hook.error", hook=name, point="load", error=error)
         self._passages: Passages | None = None  # plug-ins' own data in the search: opened when one asks for it
         self.plugins = Plugins(self)
         self.security = Security(self)  # injection probes, the integrity scan, the yardstick guard

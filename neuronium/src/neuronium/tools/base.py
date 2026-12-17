@@ -153,7 +153,9 @@ class ToolRegistry:
         return ""
 
     def call(self, name: str, args: dict[str, Any] | None, *, ctx: "Ctx | None" = None,
-             approver: Approver | None = None) -> ToolResult:
+             approver: Approver | None = None, ask: bool = False) -> ToolResult:
+        """``ask``: a person's yes is asked for even where the permissions allow the call (a subscription's
+        ``ask``, NG-101); a call they deny stays denied."""
         args = dict(args or {})
         tool = self.get(name)
         emit = ctx.emit if ctx is not None else (lambda *a, **k: None)
@@ -174,6 +176,8 @@ class ToolRegistry:
             emit("tool.refused", tool=tool.name, error=refused)
             return ToolResult(False, error=refused)
         decision = self.policy.check(tool.name, tool.risk, args)
+        if ask and decision == "allow":
+            decision = "ask"
         if decision == "ask":
             answer = approver({"kind": "tool", "tool": tool.name, "risk": tool.risk, "args": args,
                                "run_id": ctx.run_id if ctx else None, "node": ctx.node if ctx else None}) \

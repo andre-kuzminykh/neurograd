@@ -16,6 +16,12 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   the time zone, the working folder, the system and the permission mode, after the context and before the task, so
   the system prompt stays the same from day to day. A Telegram chat passes its own mode. `harness.environment`
   false leaves the lines out; the τ²-bench driver does, since its policy names a date of its own.
+* **Subscriptions to the agent's events** (`loop_hooks` in the config, `engine.loop_hooks` in code). Code between
+  the model and the tools may refuse a call with a reason the model reads, ask a person even where the permissions
+  allow it, rewrite the arguments, change what the model reads of a result, send the loop on for another turn
+  (`hook_continues`, 3), add a reminder to one request without touching the cached prefix, and look at the
+  transcript before it is compacted; in the tool loop and in a plan's tool steps alike. The first refusal wins; a
+  subscription that fails is passed over unless it is required, and then the safe answer holds (`hook.*` events).
 * **`fs_edit`: change an exact piece of a file**, not the whole file. `old` must occur once (or `replace_all`);
   the answer is the changed lines with three around them; the file keeps its encoding and its line endings (CR LF
   stays CR LF though the model writes LF).

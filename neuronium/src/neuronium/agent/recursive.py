@@ -41,6 +41,8 @@ from ..skills.library import Skill
 from ..skills.runtime import OpError, OpState, Outcome, Runtime, join_part
 from ..util import as_text, canonical_json, clip, head_tail, kept, share, short_hash, tokenize
 from . import rulecode
+from .hooks import Call
+from .hooks import Result as HookResult
 from .loop import WHY, ToolLoop
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -563,13 +565,26 @@ class Agent:
                 raise OpError(f"{op.tool} is not one of the tools this run may use")
             args = render(op.args, env)
             args = args if isinstance(args, dict) else {}
+            hooks, asked = e.loop_hooks, False
+            if len(hooks):  # the workspace's subscriptions see a plan's tool steps as they see the loop's calls
+                verdict = hooks.before_tool(Call(op.tool, args, "plan", op.id), ctx)
+                if verdict.action == "deny":
+                    raise OpError(prompts.hook_denied(op.tool, verdict.by, verdict.reason).removeprefix("ERROR: "))
+                args = verdict.args if verdict.args is not None else args
+                asked = verdict.action == "ask"
             if self.guarded(op.tool, ctx):
                 held, instead = self.guard(op.tool, args, str(env.get("task") or ""), ctx,
                                            self.plan_evidence(env, ctx))
                 if held:
                     raise OpError(f"{op.tool} was not run: the check before actions stopped it: {held}"
                                   + (f" Instead: {instead}" if instead else ""))
-            res = e.tools.call(op.tool, args, ctx=ctx, approver=e.approver)
+            res = e.tools.call(op.tool, args, ctx=ctx, approver=e.approver, **({"ask": True} if asked else {}))
+            if len(hooks):
+                seen = hooks.after_tool(Call(op.tool, args, "plan", op.id),
+                                        HookResult(res.content if res.ok else res.error or "", res.ok), ctx)
+                if not seen.ok:
+                    raise OpError(seen.text or f"{op.tool} failed")
+                return res.content if seen.text == res.content else seen.text
             if not res.ok:
                 raise OpError(res.error or f"{op.tool} failed")
             return res.content

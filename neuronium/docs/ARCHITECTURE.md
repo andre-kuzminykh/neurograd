@@ -787,6 +787,29 @@ benefits from depth 2 can learn it.
 The loop's trajectory is saved as a realized graph, so verification, learning and crystallization treat both
 modes the same way.
 
+### Subscriptions to the agent's events
+
+A workspace puts code between the model and the tools with subscriptions (NG-101, `agent/hooks.py`): the
+config's `loop_hooks`, `[{"name", "use": "module:attr", "options", "required"}]` (a class or factory is called with
+the options, and with `root` when it takes one), then what code adds with `engine.loop_hooks.add(obj, name=…,
+required=…)`. A subscription is any object with some of five methods:
+
+| Point | Called | It may |
+|---|---|---|
+| `before_request(messages, tools, ctx)` | before each request of the tool loop | return a reminder, sent after the transcript with this request only and not kept (`hook.reminded`); it gets a copy of the transcript, so the cached prefix stays the same |
+| `before_tool(call, ctx)` | before every call of the loop (tools, skills, `delegate`) and every `tool` step of a plan (`call.mode`) | `allow` (or None), `deny(reason)`: the model reads that the subscription refused the call and why (`hook.denied`), a plan's step fails; `ask(reason)`: a person's yes is asked for even where the permissions allow it (`hook.asked`); `rewrite(args)`: the call, and the later subscriptions, get these arguments (`hook.rewrote`) |
+| `after_tool(call, result, ctx)` | after the call, before the model reads its result | return a new text (or a `Result` with `ok`) for what the model reads (`hook.changed`) |
+| `on_stop(answer, ctx)` | when the loop's model answers with no call | return a message: the answer and the message join the transcript and the loop takes another turn (`hook.continued`), at most `harness.hook_continues` times a run (3), and only while the budget has room |
+| `on_compact(messages, ctx)` | before the loop summarizes the middle of its transcript | look (a copy) |
+
+They run in order, and the first `deny` wins; the checks of Neuronium's own (read before edit, the guard, the
+permissions) come after them, on the arguments they leave. A subscription that raises is recorded (`hook.error`)
+and passed over, unless it is `required`: then the safe answer holds. A call is refused, a result withheld, the
+loop stops rather than goes on, and a failure before a request or a compaction stops the run. A required
+subscription the config names but that cannot be loaded refuses every call, since what it guards is not there.
+Neuronium's own behaviours (the repeat check, spilling long outputs, the shadow run) are not subscriptions yet
+(NG-102), and the hooks of Claude Code's format (commands with JSON on stdin) are not read yet (NG-801).
+
 ## Learning
 
 ```mermaid
@@ -1214,6 +1237,7 @@ stream.
 | recursion | `child.start`, `agent.inline` |
 | models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.truncated`, `input.clipped`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `tool.refused`, `tool.error`, `tool.timeout`, `tool.dry_run`, `mcp.error` |
 | loop mode | `context.instructions`, `loop.compacted`, `loop.stuck`, `loop.turn_limit` |
+| subscriptions | `hook.denied`, `hook.asked`, `hook.rewrote`, `hook.changed`, `hook.reminded`, `hook.continued`, `hook.error` |
 | verification and recording | `verify`, `verify.skipped`, `guard`, `guard.checklist`, `checklist`, `checklist.invalid`, `checklist.refined`, `checklist.undecided`, `counted` |
 | improving | `improve.start`, `improve.attempt`, `improve.done` |
 | memory | `rag.round`, `rag.answer`, `records.answer`, `ingest.file`, `ingest.extract_failed` |
@@ -1387,7 +1411,7 @@ router.
 | `model` | `provider` (`offline`; `openai`, `openai-compatible`, `vllm`, `sglang`, `llamacpp`, `ollama`, `lmstudio`, `anthropic`), `name`, `base_url`, `api_key_env`, `timeout` (120), `retries` (3), `json_mode` (true), `max_tokens` (2048), `context_window` (none: the window in tokens, which sets the loop's compaction threshold), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
 | `roles` | `{role: {…}}`: any key of `model`, per role; a role on another provider inherits nothing (see [Models and roles](#models-and-roles)) |
 | `embeddings` | `provider` (`hashing`), `dim` (1024), `name`, `base_url`, `api_key_env`, `min_similarity` (0.2 for hashing, 0 for models) |
-| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (0: the loop's transcript from the model's `context_window`, else 24000; the rest 24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `cascade` (false: true asks the `cascade` role's model again for a loop turn whose answer has a fault of form), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `tool_timeouts` (`{"default": 300}`: seconds a tool with no time limit of its own may take; a tool's own entry wins; 0: none), `instructions` (`["AGENTS.md", "NEURONIUM.md"]`: the project's instruction files the tool loop's system prompt ends with; `[]`: none), `instructions_chars` (32000), `environment` (true: the tool loop's first user turn states the date, the folder, the system and the permission mode), `read_before_edit` (true: in the tool loop a file that exists is changed only after the run read it, and while it is as read), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
+| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (0: the loop's transcript from the model's `context_window`, else 24000; the rest 24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `cascade` (false: true asks the `cascade` role's model again for a loop turn whose answer has a fault of form), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `tool_timeouts` (`{"default": 300}`: seconds a tool with no time limit of its own may take; a tool's own entry wins; 0: none), `instructions` (`["AGENTS.md", "NEURONIUM.md"]`: the project's instruction files the tool loop's system prompt ends with; `[]`: none), `instructions_chars` (32000), `environment` (true: the tool loop's first user turn states the date, the folder, the system and the permission mode), `read_before_edit` (true: in the tool loop a file that exists is changed only after the run read it, and while it is as read), `hook_continues` (3: the times a subscription's `on_stop` may send the tool loop on, per run), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
 | `ingest` | `extract` (`auto`), `chunk_chars` (1200), `overlap` (150), `max_llm_chunks` (200), `max_file_bytes` (5 MB) |
 | `memory` | `episodes` (true), `rag_types` (`chunk`, `note`), `links` (true), `link_seeds` (5) |
 | `trace` | `full` (true), `max_chars` (20000) |
@@ -1402,6 +1426,7 @@ router.
 | `speech` | not set: no voice messages; `provider` (`openai`, `groq`, `local`), `name` (`whisper-1`; Groq: `whisper-large-v3`), `base_url`, `api_key_env` (`OPENAI_API_KEY`, `GROQ_API_KEY`), `language` (empty: detected), `timeout` (120) |
 | `identity` | `person` (`local`), `team`, `company`: opaque ids for the journal's actor and scope, never a name or an e-mail address |
 | `plugins` | `{name: {use: "module:attr", options}}` |
+| `loop_hooks` | `[{name, use: "module:attr", options, required}]`: subscriptions to the agent's events, in order (see Loop mode) |
 | `passages` | `backend` (`sqlite`, or `pgvector`), `path` (`passages.db`, in the workspace), `dsn_env` (`NEURONIUM_PG_DSN`: the variable that holds the PostgreSQL connection string), `min_similarity` (the embedder's) |
 | `security` | `probe_skill_edits` (true), `max_probes` (8) |
 | `processes` | `min_shadow` (5), `drift_window` (10), `repair` (false) |

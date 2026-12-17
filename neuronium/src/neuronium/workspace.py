@@ -81,6 +81,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # in the tool loop a file that exists is changed (fs_write over it, fs_edit) only after the run read it, and
         # while it is as the run read it: another program's change since is read again first
         "read_before_edit": True,
+        # the times a subscription's on_stop may send the tool loop on for another turn, per run (loop_hooks)
+        "hook_continues": 3,
     },
     "ingest": {"extract": "auto", "chunk_chars": 1200, "overlap": 150, "max_llm_chunks": 200,
                "max_file_bytes": 5_000_000},
@@ -94,6 +96,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "permissions": {"mode": "ask", "allow": [], "deny": []},
     "mcp_servers": {},
     "apis": {},
+    # subscriptions to the agent's events, in order: [{"name", "use": "module:attr", "options", "required"}]
+    # (agent/hooks.py): code between the model and the tools that may refuse, ask, rewrite or shorten
+    "loop_hooks": [],
     # web_search: provider "tavily" (TAVILY_API_KEY), "brave" (BRAVE_API_KEY) or "searxng" (a server of your own at
     # base_url); none: no web_search tool. api_key_env names another variable; k: results a search returns
     "search": {"provider": "", "api_key_env": "", "base_url": "", "k": 5, "timeout": 20},
