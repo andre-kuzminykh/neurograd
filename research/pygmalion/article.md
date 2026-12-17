@@ -786,10 +786,9 @@ On LongMemEval's shorter variant, the Zep paper reports the whole history in con
 history compared with an oracle retrieval. In their experiments, indexing by single facts and time-aware search
 helped most [2].
 
-These numbers depend heavily on the answering model and the judge. The teams also dispute each other's figures: the
-Mem0 paper reports 66% for Zep on LoCoMo, while Zep reports different figures for itself on other benchmarks. Only a
-comparison with one's own runs of the baselines (the whole conversation, plain retrieval), on the same model and
-judge, is fair.
+These numbers depend heavily on the answering model and the judge, and on who ran them. Zep's 65.99% on LoCoMo
+comes from the Mem0 team's runs; Zep's own paper reports other benchmarks. Only a comparison with one's own runs of
+the baselines (the whole conversation, plain retrieval), on the same model and judge, is fair.
 
 **What LoCoMo measures.** We see five limits for the purpose of this work.
 
@@ -1233,7 +1232,7 @@ python -m benchmarks.continuity
 ```
 
 ```bash
-python -m benchmarks.continuity --no-facts
+python -m benchmarks.continuity --no-facts --label no-facts
 ```
 
 The embedding model's run takes about 30 minutes on a CPU. Its config is in `benchmarks/README.md`:

@@ -255,8 +255,8 @@ The LongMemEval authors (Wu et al. 2024, arXiv 2410.10813, verified) report:
 
 **Caveats.**
 * The numbers depend heavily on the answering model and the judge.
-* The teams dispute each other's numbers: Mem0 reports 66% for Zep, while Zep reports a different figure for
-  itself.
+* A figure depends on who ran it: Zep's 65.99% on LoCoMo comes from the Mem0 team's runs; Zep's own paper reports
+  other benchmarks (DMR, LongMemEval). No source for a dispute between the teams was read; corrected on 2026-12-17.
 * Only a comparison with one's own runs of the baselines (whole conversation, plain RAG), on the same model and
   judge, is fair.
 
