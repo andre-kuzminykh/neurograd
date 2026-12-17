@@ -176,7 +176,7 @@ def test_the_loops_system_prompt_carries_no_task_and_its_tools_come_in_name_orde
     e.run("Count the files in the project", mode="loop")
     first, second = [c for c in model.calls if c.purpose == "loop"]
     assert first.messages[0].content == second.messages[0].content
-    assert "notes" not in first.messages[0].content and first.messages[1].content.startswith("What do my notes say?")
+    assert "notes" not in first.messages[0].content and first.messages[1].content.endswith("Task:\nWhat do my notes say?")
     names = [t.name for t in first.tools]
     cut = names.index("delegate")
     assert names[:cut] == sorted(names[:cut]) and cut > 1

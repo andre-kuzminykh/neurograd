@@ -7,6 +7,23 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **The project's instructions reach the tool loop.** The files `harness.instructions` names (`AGENTS.md` and
+  `NEURONIUM.md`) in each folder from the repository's root down to the project's folder end the loop's system
+  prompt, the root's first and the nearest last, which wins where two differ; read once a run, the same for every
+  task of a project, so the prompt cache keeps serving them. `harness.instructions_chars` (32,000) bounds them, the
+  nearest kept whole first; `context.instructions` names the files. Plan mode does not read them yet.
+* **The loop knows the date and where it works.** Its first user turn states today's date, the day of the week and
+  the time zone, the working folder, the system and the permission mode, after the context and before the task, so
+  the system prompt stays the same from day to day. A Telegram chat passes its own mode. `harness.environment`
+  false leaves the lines out; the τ²-bench driver does, since its policy names a date of its own.
+* **`fs_edit`: change an exact piece of a file**, not the whole file. `old` must occur once (or `replace_all`);
+  the answer is the changed lines with three around them; the file keeps its encoding and its line endings (CR LF
+  stays CR LF though the model writes LF).
+* **Read before you change.** In the tool loop, `fs_write` over a file that exists and `fs_edit` are refused when
+  the run has not read the file, or when it changed after the read (a command, a person); the check comes before
+  anyone is asked to allow the call (`tool.refused`). New files, appending, plans and shadow runs are as before;
+  `harness.read_before_edit` false turns it off.
+
 * **Computer Use, off by default** (`desktop` in the config; [docs/COMPUTER-USE.md](docs/COMPUTER-USE.md)). The
   agent works in the desktop applications a workspace names, through eleven `desktop_*` tools of the registry
   (contract `neuronium.desktop/1`). Code checks each operation twice, by the workspace's policy and again by the

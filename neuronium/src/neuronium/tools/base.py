@@ -49,6 +49,9 @@ class Tool:
     risk: str = "read"
     source: str = "builtin"
     meta: dict[str, Any] = field(default_factory=dict)
+    # run before the permissions and a person are asked: a ``ToolError`` it raises refuses the call (a change of a
+    # file the run has not read, NG-302), so nobody is asked to allow a call that cannot go ahead
+    check: Callable[[dict[str, Any], ToolCtx], None] | None = None
 
     def spec(self) -> ToolSpec:
         return ToolSpec(self.name, self.description, self.parameters)
@@ -138,6 +141,17 @@ class ToolRegistry:
         return (forced + [t for _, t in ranked])[: max(k, len(forced))]
 
     # -- calling ------------------------------------------------------------------------------------
+    def precheck(self, tool: "Tool | str", args: dict[str, Any] | None, ctx: "Ctx | None" = None) -> str:
+        """Why a call cannot go ahead, found before anyone is asked ("" when it can): the tool's own ``check``."""
+        found = self.get(tool) if isinstance(tool, str) else tool
+        if found is None or found.check is None:
+            return ""
+        try:
+            found.check(dict(args or {}), ToolCtx(self.root, ctx))
+        except ToolError as exc:
+            return str(exc)
+        return ""
+
     def call(self, name: str, args: dict[str, Any] | None, *, ctx: "Ctx | None" = None,
              approver: Approver | None = None) -> ToolResult:
         args = dict(args or {})
@@ -155,6 +169,10 @@ class ToolRegistry:
             emit("tool.dry_run", tool=tool.name, risk=tool.risk, args=_preview_args(args, 2000))
             return ToolResult(True, f"(shadow run: {tool.name} was not called; it would have been called with "
                                     f"{clip(str(_preview_args(args)), 300)})")
+        refused = self.precheck(tool, args, ctx)
+        if refused:
+            emit("tool.refused", tool=tool.name, error=refused)
+            return ToolResult(False, error=refused)
         decision = self.policy.check(tool.name, tool.risk, args)
         if decision == "ask":
             answer = approver({"kind": "tool", "tool": tool.name, "risk": tool.risk, "args": args,

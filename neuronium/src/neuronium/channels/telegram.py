@@ -518,7 +518,7 @@ def phrase(event: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
             return "st_open", {"what": re.sub(r"^https?://(www\.)?", "", url).split("/")[0] or url}
         if tool == "fs_read":
             return "st_read", {"what": arg("path")}
-        if tool == "fs_write":
+        if tool in ("fs_write", "fs_edit"):
             return "st_write", {"what": arg("path")}
         if tool in ("fs_list", "fs_grep"):
             return "st_files", {}
@@ -1065,8 +1065,11 @@ class TelegramBot:
         status.begin(replace=notice)
         try:
             engine = str(self.cfg.get("engine") or "auto")
+            # the run is told how its actions are allowed here: the chat's mode answers when the engine would ask
+            policy = self.engine.tools.policy.mode
             result = self.engine.run(task, context=context or None, run_id=run_id,
-                                     mode=engine if engine in ("plan", "loop") else None)
+                                     mode=engine if engine in ("plan", "loop") else None,
+                                     harness={"_permission_mode": self.mode_of(chat) if policy == "ask" else policy})
             if result.output is not None and result.ok:
                 answer = result.text().strip() or self.t("empty")
                 if not result.passed:  # said, never sent as if it were checked

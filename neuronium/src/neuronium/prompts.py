@@ -526,7 +526,7 @@ def distill(task: str, graph: str, output: str) -> tuple[str, str]:
 # --- the tool loop -------------------------------------------------------------------------------------------
 
 def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confirm: list[str] | None = None,
-                compute: str = "") -> str:
+                compute: str = "", instructions: str = "") -> str:
     """The tool loop's system prompt: the same for every task at a depth, so it stays a cacheable prefix.
     ``delegate`` False: delegation is not offered (a caller's grant of tools did not name it). ``confirm``: the
     tools that change records, before which the person's explicit yes is asked for (``harness.confirm_writes``),
@@ -544,6 +544,8 @@ def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confir
     Regression: after the customer's yes, with a question about payment beside it, the agent asked for the same
     yes again; the customer ended the conversation and the change was never made (τ²-bench retail, task 40).
     ``compute``: the name of a tool that computes, offered to the run (``calc``): every figure is worked out with it.
+    ``instructions``: the project's own instructions (``project_instructions``), last: the same for every task of a
+    project, so the prefix stays the same from one run to the next.
     Regression: asked for the cheapest option of each item to bring a total to $1131 at most, the agent picked a
     $46.85 variant where one at $46.66 was in what it had read; the total came to $1131.04 and the change was
     rightly held back (τ²-bench retail, task 36).
@@ -592,18 +594,58 @@ def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confir
                 f"Work out every figure you give the person or put in a call (a total, a difference, an amount to "
                 f"charge or refund, the lowest or the highest of several) with {compute}, not in your head, and use "
                 "the figure it returns. " if compute else "") +
-            "When the task is complete, reply with the final answer and no tool calls.")
+            "When the task is complete, reply with the final answer and no tool calls." +
+            (f"\n\n{instructions}" if instructions else ""))
 
 
-def loop_task(task: str, context: str) -> str:
-    """The loop's first user turn: what is known around the task, then the task, as the responder's and the
-    verifier's requests are laid out. The runs of one conversation or workflow share a context that grows at its
-    end, so it leads, and a provider's prompt cache serves it from one run to the next; the task, which changes
-    with each run, comes last, where the model reads it just before it acts.
+def loop_task(task: str, context: str, environment: str = "") -> str:
+    """The loop's first user turn: what is known around the task, then the environment, then the task, as the
+    responder's and the verifier's requests are laid out. The runs of one conversation or workflow share a context
+    that grows at its end, so it leads, and a provider's prompt cache serves it from one run to the next; the
+    environment changes once a day; the task, which changes with each run, comes last, where the model reads it
+    just before it acts.
     Regression: the task led, so each turn of a τ²-bench conversation broke the cached prefix just before the
     policy: 53% of Neuronium's prompt tokens came from the cache, against 91% for τ²'s own agent on the same
     model."""
-    return (f"{context}\n\nTask:\n" if context.strip() else "") + task
+    head = "\n\n".join(part for part in (context.strip() and context, environment) if part)
+    return (f"{head}\n\nTask:\n" if head else "") + task
+
+
+PERMISSION_MODES = {
+    "ask": "a tool that only reads runs at once; any other call waits for a person's yes, and their no refuses it",
+    "auto": "every call runs unless a rule of the workspace refuses it",
+    "read-only": "only tools that read run; any other call is refused",
+}
+
+
+def environment(facts: dict[str, str]) -> str:
+    """Where the loop works, as lines of its first user turn (NG-408): not in the system message, which then stays
+    the same from one day to the next and a provider's prompt cache keeps serving it."""
+    mode = facts.get("mode", "")
+    rule = PERMISSION_MODES.get(mode, "")
+    return ("## Environment\n"
+            f"Today: {facts['weekday']}, {facts['date']} (time zone {facts['zone']})\n"
+            f"Working folder: {facts['folder']} (file paths are relative to it; commands run in it)\n"
+            f"System: {facts['system']}\n"
+            f"Permissions: {mode}" + (f" ({rule})" if rule else ""))
+
+
+def project_instructions(files: list[tuple[str, str]], cut: Iterable[str] = (), left_out: Iterable[str] = ()) -> str:
+    """The project's instruction files (``AGENTS.md``, ``NEURONIUM.md``) as the last section of the loop's system
+    message, the folder at the repository's root first (NG-407): the same for every task of a project, so they stay
+    in the cached prefix. "" when there are none."""
+    cut, left_out = set(cut), list(left_out)
+    if not files and not left_out:
+        return ""
+    parts = ["## The project's instructions\nThe project you work in gives these instructions in its own files, the "
+             "file at its root first. Follow them in your work on it. Where two say different things, the later "
+             "one, nearer the working folder, wins; what the person asks in this task wins over both."]
+    for shown, text in files:
+        parts.append(f"### {shown}" + (" (its beginning only: the file is longer)" if shown in cut else "")
+                     + f"\n{text}")
+    if left_out:
+        parts.append(f"Left out for want of room: {', '.join(left_out)}.")
+    return "\n\n".join(parts)
 
 
 def compact(transcript: str) -> str:

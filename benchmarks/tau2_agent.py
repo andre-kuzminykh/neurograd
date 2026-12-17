@@ -467,7 +467,9 @@ def agent_class() -> type:
 
         def _run(self, text: str, context: str) -> None:
             try:
-                harness: dict[str, Any] = {"_tools": self.names, **self.harness}
+                # the policy names the date the domain lives on, so the loop's lines of this computer's date and
+                # folder (harness.environment) stay out, and runs compare with those made before they existed
+                harness: dict[str, Any] = {"_tools": self.names, "environment": False, **self.harness}
                 if harness.pop("compute", False):  # Neuronium's own calculator beside the domain's tools
                     harness["_tools"] = [*self.names, "calc"]
                 if self.guard:

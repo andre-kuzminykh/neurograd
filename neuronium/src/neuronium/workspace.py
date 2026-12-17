@@ -74,6 +74,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # web search, HTTP APIs and MCP); a tool's own entry wins, 0 means none. A call past it is an error the model
         # reads, and the call is left to finish on its own
         "tool_timeouts": {"default": 300},
+        # the tool loop's system message ends with the project's instructions: these files in each folder from the
+        # repository's root down to the project's folder, the root's first, instructions_chars at most ([]: none);
+        # its first user turn states today's date, the working folder, the system and the permission mode
+        "instructions": ["AGENTS.md", "NEURONIUM.md"], "instructions_chars": 32000, "environment": True,
+        # in the tool loop a file that exists is changed (fs_write over it, fs_edit) only after the run read it, and
+        # while it is as the run read it: another program's change since is read again first
+        "read_before_edit": True,
     },
     "ingest": {"extract": "auto", "chunk_chars": 1200, "overlap": 150, "max_llm_chunks": 200,
                "max_file_bytes": 5_000_000},

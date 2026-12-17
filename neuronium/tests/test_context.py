@@ -1,15 +1,20 @@
-"""The loop's context (DeepSeek Harness backlog NG-401…406): a prefix that stays the same from call to call, a
+"""The loop's context (DeepSeek Harness backlog NG-401…408): a prefix that stays the same from call to call, a
 compaction the prompt cache serves, a threshold from the model's window, one hard compaction after the provider
-refuses a request as too long, long outputs spilled to a file of the run, and the transcript counted from the
-provider's own count of the last prompt."""
+refuses a request as too long, long outputs spilled to a file of the run, the transcript counted from the
+provider's own count of the last prompt, the project's instruction files in the system message, and the
+environment's lines in the first user turn."""
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
 import sys
+from pathlib import Path
 
 import pytest
 
+from neuronium import prompts
+from neuronium.agent import project
 from neuronium.agent.loop import TokenMeter, context_threshold, message_tokens
 from neuronium.models.base import ContextOverflow, Message, ModelError, ModelResponse, ToolCall, Usage, post_json
 from neuronium.tools.base import SPILL_DIR, Tool, ToolCtx, ToolError, schema
@@ -249,3 +254,91 @@ def test_a_response_with_no_usage_leaves_the_estimate() -> None:
     meter, messages = TokenMeter(), [Message("user", "hello " * 100)]
     meter.anchor(messages, ModelResponse(text="hi", usage=Usage()).usage.input_tokens)
     assert meter.count(messages) == message_tokens(messages[0])
+
+
+# -- NG-407: the project's instructions, from the repository's root down -------------------------------------------
+def test_the_projects_instruction_files_reach_the_system_message_the_roots_first(make_engine) -> None:
+    e, model = make_engine({"loop": ["Done.", "Done."], "verify": PASS}, NO_EXPLORE)
+    root = e.tools.root
+    top = root.parent
+    (top / ".git").mkdir()
+    (top / "AGENTS.md").write_text("ROOT RULE: run the tests before you push.\n", encoding="utf-8")
+    (root / "AGENTS.md").write_text("SUB RULE: answer in short sentences.\n", encoding="utf-8")
+    (root / "NEURONIUM.md").write_text("SUB NEURONIUM: the invoices live in data/.\n", encoding="utf-8")
+    r = e.run("Say hello", mode="loop")
+    r2 = e.run("Say goodbye", mode="loop")
+    assert r.ok and r2.ok
+    first, second = _of(model, "loop")
+    system = first.messages[0].content
+    assert second.messages[0].content == system  # the same for every task of the project: the cached prefix
+    shown = ["### AGENTS.md\nROOT RULE", f"### {root.name}/AGENTS.md\nSUB RULE",
+             f"### {root.name}/NEURONIUM.md\nSUB NEURONIUM"]
+    at = [system.index(s) for s in shown]
+    assert at == sorted(at)  # the general first, the nearest last
+    assert str(top) not in system  # paths relative to the repository's root: no folder above it is shown
+    [event] = [ev["data"] for ev in e.events.of_run(r.run_id, ("context.instructions",))]
+    assert event["files"] == ["AGENTS.md", f"{root.name}/AGENTS.md", f"{root.name}/NEURONIUM.md"]
+
+
+def test_without_a_repository_only_the_projects_own_folder_is_read(make_engine) -> None:
+    e, model = make_engine({"loop": "Done.", "verify": PASS}, NO_EXPLORE)
+    root = e.tools.root
+    (root.parent / "AGENTS.md").write_text("PARENT RULE\n", encoding="utf-8")
+    (root / "AGENTS.md").write_text("OWN RULE\n", encoding="utf-8")
+    assert e.run("Say hello", mode="loop").ok
+    system = _of(model, "loop")[0].messages[0].content
+    assert "### AGENTS.md\nOWN RULE" in system and "PARENT RULE" not in system
+
+
+def test_no_instruction_files_and_the_setting_off_leave_the_system_message_as_it_was(make_engine) -> None:
+    e, model = make_engine({"loop": ["Done.", "Done."], "verify": PASS}, NO_EXPLORE)
+    r = e.run("Say hello", mode="loop")
+    plain = _of(model, "loop")[0].messages[0].content
+    assert "The project's instructions" not in plain and not e.events.of_run(r.run_id, ("context.instructions",))
+    (e.tools.root / "AGENTS.md").write_text("A RULE\n", encoding="utf-8")
+    assert e.run("Say hello", mode="loop", harness={"instructions": []}).ok
+    assert _of(model, "loop")[1].messages[0].content == plain
+
+
+def test_over_the_limit_the_nearest_file_is_kept_whole_and_the_root_is_cut(tmp_path) -> None:
+    (tmp_path / ".git").mkdir()
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (tmp_path / "AGENTS.md").write_text("".join(f"root line {i}\n" for i in range(100)), encoding="utf-8")
+    (sub / "AGENTS.md").write_text("near " * 60, encoding="utf-8")
+    near = len(("near " * 60).strip())
+    found = project.read_instructions(sub, limit=near + 200)
+    assert [s for s, _ in found.files] == ["AGENTS.md", "sub/AGENTS.md"]
+    assert found.files[1][1] == ("near " * 60).strip() and found.cut == ["AGENTS.md"]
+    assert 0 < len(found.files[0][1]) <= 200 and found.files[0][1].endswith(("0", "1", "2", "3", "4", "5", "6",
+                                                                             "7", "8", "9"))  # cut at a line
+    found = project.read_instructions(sub, limit=near)
+    assert [s for s, _ in found.files] == ["sub/AGENTS.md"] and found.left_out == ["AGENTS.md"]
+    text = prompts.project_instructions(found.files, found.cut, found.left_out)
+    assert "Left out for want of room: AGENTS.md." in text
+
+
+# -- NG-408: the environment's lines, in the first user turn -------------------------------------------------------
+def test_the_first_user_turn_states_the_date_the_folder_the_system_and_the_mode(make_engine) -> None:
+    e, model = make_engine({"loop": ["Done.", "Done.", "Done."], "verify": PASS}, NO_EXPLORE)
+    assert e.run("Say hello", mode="loop").ok
+    [call] = _of(model, "loop")
+    system, first = call.messages[0].content, call.messages[1].content
+    lines = first.split("## Environment\n", 1)[1].split("\n\nTask:\n", 1)[0].splitlines()
+    assert re.fullmatch(r"Today: [A-Z][a-z]+day, \d{4}-\d{2}-\d{2} \(time zone UTC[+-]\d\d:\d\d.*\)", lines[0])
+    assert lines[1].startswith(f"Working folder: {e.tools.root.resolve()} ")
+    assert lines[2].startswith("System: ") and lines[3].startswith("Permissions: ask (")
+    assert first.endswith("Task:\nSay hello")  # the task closes the turn
+    assert not re.search(r"\d{4}-\d{2}-\d{2}", system)  # the system message does not change from day to day
+    assert e.run("Say hello", mode="loop", harness={"environment": False}).ok
+    assert "## Environment" not in _of(model, "loop")[1].messages[1].content
+    assert e.run("Say hello", mode="loop", harness={"_permission_mode": "read-only"}).ok
+    assert "Permissions: read-only (only tools that read run" in _of(model, "loop")[2].messages[1].content
+
+
+def test_the_environment_keeps_a_moments_own_zone() -> None:
+    moment = dt.datetime(2026, 12, 17, 9, 30, tzinfo=dt.timezone(dt.timedelta(hours=3), "MSK"))
+    facts = project.environment(Path("."), "auto", now=moment)
+    assert (facts["date"], facts["weekday"], facts["zone"]) == ("2026-12-17", "Thursday", "UTC+03:00 (MSK)")
+    utc = project.environment(Path("."), "ask", now=dt.datetime(2026, 1, 5, tzinfo=dt.timezone.utc))
+    assert (utc["weekday"], utc["zone"]) == ("Monday", "UTC+00:00")

@@ -33,7 +33,9 @@ from ..models.base import ContextOverflow, Message, ModelError, ModelResponse, T
 from ..runctx import CONTEXT_TOKENS
 from ..skills.ir import Edge, Op, SkillGraph
 from ..skills.runtime import OpState, Outcome
+from ..tools.builtin import FileLedger
 from ..util import as_text, canonical_json, clip, estimate_tokens, head_tail, kept
+from . import project
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..runctx import Ctx
@@ -154,14 +156,17 @@ class ToolLoop:
             cascade = False
             ctx.emit("loop.cascade", off="no cascade entry in the models' roles: every turn stays on the loop's model")
         messages = [Message("system", prompts.loop_system(ctx.depth, max_depth, delegate=delegate,
-                                                          confirm=confirm or None, compute=compute)),
-                    Message("user", prompts.loop_task(task, context))]
+                                                          confirm=confirm or None, compute=compute,
+                                                          instructions=self._instructions(ctx))),
+                    Message("user", prompts.loop_task(task, context, self._environment(ctx)))]
         graph = SkillGraph([], [], "")
         states: dict[str, OpState] = {}
         last_sig, streak, streak_turn = "", 0, 0  # the same call made turn after turn, with no other between
         prev: str | None = None
         turns, cap, repeats = 0, int(ctx.h("max_turns", 0) or 0), 0
         limit, meter = self._context_limit(ctx), TokenMeter()
+        # NG-302: the files this loop has read, and so may change; what it knows is what its own transcript holds
+        ctx.files = FileLedger() if ctx.h("read_before_edit", True) else None
         while not (why := self._stop_reason(ctx, turns, cap)):
             turns += 1
             if self._elide(messages, limit, meter):
@@ -212,6 +217,34 @@ class ToolLoop:
                             "answer at the turn limit")
 
     # -- helpers ---------------------------------------------------------------------------------------------
+    @staticmethod
+    def _instructions(ctx: "Ctx") -> str:
+        """The project's instruction files for the system message (NG-407), read once a run: the names
+        ``harness.instructions`` lists (``AGENTS.md``, ``NEURONIUM.md``; none: off) from the repository's root down
+        to the project's folder, within ``harness.instructions_chars``. ``context.instructions`` names the files."""
+        names = ctx.h("instructions", list(project.INSTRUCTIONS))
+        names = [names] if isinstance(names, str) else [str(n) for n in names or []]
+        if not names:
+            return ""
+        found = project.read_instructions(ctx.engine.tools.root, names,
+                                          int(ctx.h("instructions_chars", project.INSTRUCTIONS_CHARS) or 0))
+        if found.files or found.left_out:
+            ctx.emit("context.instructions", files=found.names(), chars=sum(len(t) for _, t in found.files),
+                     **({"cut": found.cut} if found.cut else {}),
+                     **({"left_out": found.left_out} if found.left_out else {}))
+        return prompts.project_instructions(found.files, found.cut, found.left_out)
+
+    @staticmethod
+    def _environment(ctx: "Ctx") -> str:
+        """The environment's lines for the first user turn (NG-408): today's date, the working folder, the system and
+        the permission mode (a surface that answers approvals by a mode of its own, such as a chat's, names it in
+        ``_permission_mode``). ``harness.environment`` false: none."""
+        if not ctx.h("environment", True):
+            return ""
+        tools = ctx.engine.tools
+        mode = str(ctx.harness.get("_permission_mode") or tools.policy.mode)
+        return prompts.environment(project.environment(tools.root, mode))
+
     def _stronger(self, first: Any, messages: list[Message], specs: list[ToolSpec], ctx: "Ctx", *, writer: bool,
                   cascade: bool) -> tuple[Any, str]:
         """The answer that is the turn, and whose it is (the purpose its calls were made for: ``loop``,
@@ -337,6 +370,10 @@ class ToolLoop:
                 out = self.agent.call_skill(skill_tools[call.name], {"task": str(args.get("task") or "")}, ctx)
                 return as_text(out), True
             if self.agent.guarded(call.name, ctx):
+                refused = "" if ctx.harness.get("_shadow") else e.tools.precheck(call.name, args, ctx)
+                if refused:  # a call that cannot go ahead is not worth the check's model call
+                    ctx.emit("tool.refused", tool=call.name, error=refused)
+                    return f"ERROR: {refused}", False
                 held, instead = self.agent.guard(call.name, args, task, ctx, steps() if steps else "")
                 if held:
                     return prompts.guard_blocked(call.name, held, instead), False

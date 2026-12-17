@@ -338,9 +338,11 @@ def test_a_small_tool_set_is_shown_whole_even_to_a_short_message(make_engine) ->
     matches none, so a domain of fifteen tools lost three to the ranking — the one the next step needed among
     them. A registry of up to ``tool_show_all`` tools is shown whole; a larger one keeps the ranked ``tool_top_k``."""
     e, model = make_engine({"loop": "Done.", **DONE}, NO_EXPLORE)
-    for name in ("book_flight", "cancel_reservation", "update_baggage"):
+    domain = ("book_flight", "cancel_reservation", "update_baggage", "refund_order", "change_seat")
+    for name in domain[: 24 - len(e.tools.names())]:  # the registry holds tool_show_all (24) tools, a domain's among them
         e.tools.add(Tool(name, f"{name.replace('_', ' ')} for a customer", schema({"id": "string"}),
                          lambda args, ctx: "ok"))
+    assert "book_flight" in e.tools.names()
 
     def shown() -> set[str]:
         return {t.name for t in _calls(model, "loop")[-1].tools if t.name != "delegate" and "__" not in t.name}

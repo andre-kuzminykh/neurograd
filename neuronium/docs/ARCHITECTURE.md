@@ -723,6 +723,20 @@ benefits from depth 2 can learn it.
 * The prompt keeps what does not change first: the system prompt is the same for every task at a depth, the
   task and its context are the first user turn, and the tools come in name order, the skills matched for the task
   after them.
+* **The project's instructions** (NG-407) end the system prompt: the files `harness.instructions` names
+  (`AGENTS.md` and `NEURONIUM.md`; `[]`: none) in each folder from the repository's root (the nearest folder at or
+  above the project with a `.git`; the project's own folder when there is none) down to the project's folder, the
+  root's first, read once a run. They are the same for every task of a project, so they stay in the cached prefix.
+  The prompt says the later file, nearer the working folder, wins where two differ, and the person's request wins
+  over both. `harness.instructions_chars` (32,000) bounds them: the files nearest the project are kept whole first,
+  a file that does not fit keeps its head, cut at a line, and one with no room left is named. Paths are shown
+  relative to the repository's root. `context.instructions` names the files. Plan mode does not read them yet.
+* **The environment** (NG-408) leads the first user turn, after the context and before the task: today's date with
+  the day of the week and the time zone of this computer's clock, the working folder, the system, and the
+  permission mode with what it means (a chat passes its own mode, which answers when the engine would ask). Not in
+  the system prompt, so that stays the same from one day to the next. `harness.environment` false leaves them out;
+  the τ²-bench driver does, since its policy names the date the domain lives on. The time is not repeated later in
+  a long run.
 * **The prefix stays the same.** Within a run the tools and the first two messages (the system prompt, the task)
   are sent the same, byte for byte, on every call: what changes during a run (a reminder, a stop, a summary) goes in
   new messages at the end. Every `llm.call` carries `prefix_hash`, a short hash of that prefix, beside
@@ -1198,8 +1212,8 @@ stream.
 | planning | `plan`, `plan.invalid` (with `fallback` when the task then ran as one step, `part` for a later part), `plan.extended`, `plan.extend_failed`, `plan.unfinished`, `skill.selected`, `skill.skipped`, `skill.judged`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
 | the graph | `graph.start`, `graph.end`, `op.start`, `op.end`, `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed` |
 | recursion | `child.start`, `agent.inline` |
-| models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.truncated`, `input.clipped`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `tool.error`, `tool.timeout`, `tool.dry_run`, `mcp.error` |
-| loop mode | `loop.compacted`, `loop.stuck`, `loop.turn_limit` |
+| models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.truncated`, `input.clipped`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `tool.refused`, `tool.error`, `tool.timeout`, `tool.dry_run`, `mcp.error` |
+| loop mode | `context.instructions`, `loop.compacted`, `loop.stuck`, `loop.turn_limit` |
 | verification and recording | `verify`, `verify.skipped`, `guard`, `guard.checklist`, `checklist`, `checklist.invalid`, `checklist.refined`, `checklist.undecided`, `counted` |
 | improving | `improve.start`, `improve.attempt`, `improve.done` |
 | memory | `rag.round`, `rag.answer`, `records.answer`, `ingest.file`, `ingest.extract_failed` |
@@ -1255,6 +1269,21 @@ with `ok: false`. `tool.timeout` is a call that gave no answer within its time l
   operation.
 * **Writing a file** (`fs_write`, overwrite) is atomic: a temporary file beside it is written and synced, then
   renamed over it, so a reader sees the old text or the new. The file keeps its permissions.
+* **A file is changed only after it was read, and while it is as it was read** (NG-302). In the tool loop each run
+  keeps a ledger of what it read (`fs_read`, a part counts) and wrote: the size and SHA-256 of each file. `fs_write`
+  over a file that exists and `fs_edit` are refused when the run has not read the file ("read it with fs_read
+  first") or when it changed after the read (a command, another program, a person: "read it again"). The check runs
+  before the permissions, so nobody is asked to allow a change that cannot go ahead (`tool.refused`). A new file
+  needs no read; appending changes nothing there and needs none, and a file the run had not read stays unread after
+  it. A sub-agent keeps its own ledger, since what its parent read it has not seen. A plan's steps write as planned
+  (no ledger outside the loop), and a shadow run still records the change it would make. `harness.read_before_edit`
+  false turns it off.
+* **`fs_edit`** replaces an exact piece of a text file (NG-303): `old` must occur once, or `replace_all` changes
+  every one; zero or several matches are an error that says how many (and when the words are there with other
+  spaces). The answer is the changed lines, numbered, three before and three after. The file keeps its encoding
+  (UTF-8 with or without its mark, UTF-16 with its mark, Windows-1252) and its line endings: in a file whose lines
+  end in CR LF, `old` and `new` are matched and written with them, though the model writes LF as `fs_read` shows it.
+  Text the file's encoding cannot hold is refused, and a binary file or an Office document is not edited.
 * **Secrets** live only in environment variables:
   * the config names a variable (`api_key_env`, `${NAME}` in MCP env and API headers);
   * `neuronium setup` writes the keys it asks for to the workspace's `secrets.env` (mode 600, in its
@@ -1358,7 +1387,7 @@ router.
 | `model` | `provider` (`offline`; `openai`, `openai-compatible`, `vllm`, `sglang`, `llamacpp`, `ollama`, `lmstudio`, `anthropic`), `name`, `base_url`, `api_key_env`, `timeout` (120), `retries` (3), `json_mode` (true), `max_tokens` (2048), `context_window` (none: the window in tokens, which sets the loop's compaction threshold), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
 | `roles` | `{role: {…}}`: any key of `model`, per role; a role on another provider inherits nothing (see [Models and roles](#models-and-roles)) |
 | `embeddings` | `provider` (`hashing`), `dim` (1024), `name`, `base_url`, `api_key_env`, `min_similarity` (0.2 for hashing, 0 for models) |
-| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (0: the loop's transcript from the model's `context_window`, else 24000; the rest 24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `cascade` (false: true asks the `cascade` role's model again for a loop turn whose answer has a fault of form), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `tool_timeouts` (`{"default": 300}`: seconds a tool with no time limit of its own may take; a tool's own entry wins; 0: none), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
+| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (0: the loop's transcript from the model's `context_window`, else 24000; the rest 24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `cascade` (false: true asks the `cascade` role's model again for a loop turn whose answer has a fault of form), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `tool_timeouts` (`{"default": 300}`: seconds a tool with no time limit of its own may take; a tool's own entry wins; 0: none), `instructions` (`["AGENTS.md", "NEURONIUM.md"]`: the project's instruction files the tool loop's system prompt ends with; `[]`: none), `instructions_chars` (32000), `environment` (true: the tool loop's first user turn states the date, the folder, the system and the permission mode), `read_before_edit` (true: in the tool loop a file that exists is changed only after the run read it, and while it is as read), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
 | `ingest` | `extract` (`auto`), `chunk_chars` (1200), `overlap` (150), `max_llm_chunks` (200), `max_file_bytes` (5 MB) |
 | `memory` | `episodes` (true), `rag_types` (`chunk`, `note`), `links` (true), `link_seeds` (5) |
 | `trace` | `full` (true), `max_chars` (20000) |

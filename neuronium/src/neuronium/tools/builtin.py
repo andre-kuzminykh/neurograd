@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import hashlib
 import html
 import math
 import operator
@@ -17,6 +18,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -46,13 +48,76 @@ def confine(root: Path, path: str) -> Path:
     return target
 
 
+class FileLedger:
+    """What a run of the tool loop has read of each file (NG-302): a change of a file that exists is refused unless
+    the run has read it, and refused again when the file changed after the read (a command, another program, a
+    person), so the model never writes over text it has not seen. What the run writes itself stays read. Each run
+    keeps its own: what a parent read, its sub-agent has not seen. ``harness.read_before_edit`` false: none."""
+
+    def __init__(self) -> None:
+        self._seen: dict[Path, tuple[int, str]] = {}
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _state(data: bytes) -> tuple[int, str]:
+        return len(data), hashlib.sha256(data).hexdigest()
+
+    def saw(self, path: Path, data: bytes | None = None) -> None:
+        """``path`` as the run now knows it: the bytes it read or wrote, or else what is on disk."""
+        try:
+            state = self._state(path.read_bytes() if data is None else data)
+        except OSError:
+            return
+        with self._lock:
+            self._seen[path] = state
+
+    def forget(self, path: Path) -> None:
+        with self._lock:
+            self._seen.pop(path, None)
+
+    def fresh(self, path: Path) -> bool:
+        """Whether the run read ``path`` and it has not changed since."""
+        with self._lock:
+            seen = self._seen.get(path)
+        try:
+            return seen is not None and self._state(path.read_bytes()) == seen
+        except OSError:
+            return False
+
+    def check(self, path: Path, shown: str) -> None:
+        """``ToolError`` unless the run read ``path`` and it has not changed since."""
+        with self._lock:
+            known = path in self._seen
+        if not known:
+            raise ToolError(f"{shown} exists and this run has not read it: read it with fs_read first, then change "
+                            "it (a new file can be written without reading)")
+        if not self.fresh(path):
+            raise ToolError(f"{shown} changed after this run read it (a command, another program or a person changed "
+                            "it): read it again, then change it")
+
+
+def _ledger(t: ToolCtx) -> FileLedger | None:
+    return getattr(t.ctx, "files", None) if t.ctx is not None else None
+
+
+def edit_check(args: dict[str, Any], t: ToolCtx) -> None:
+    """Before the permissions and a person are asked: a change of a file that exists, which this run has not read
+    or which changed after it read it, is refused (NG-302). Appending is not a change of what is there."""
+    ledger = _ledger(t)
+    if ledger is None or (args.get("mode") or "overwrite") == "append":
+        return
+    path = confine(t.root, str(args.get("path") or ""))
+    if path.is_file():
+        ledger.check(path, str(args.get("path")))
+
+
 def fs_read(args: dict[str, Any], t: ToolCtx) -> str:
     """A file as text: a text file in its encoding, or the text of a workbook, document, slide deck or PDF
     (``documents``). Any other binary file is refused with what it is, rather than read as noise."""
     path = confine(t.root, args["path"])
     if not path.is_file():
         raise ToolError(f"no such file: {args['path']}")
-    text = read_document(path)
+    text, data = read_document(path), None
     if text is None:
         data = path.read_bytes()
         if is_binary(data[:8192]):
@@ -60,6 +125,9 @@ def fs_read(args: dict[str, Any], t: ToolCtx) -> str:
                             "text, workbooks (xlsx), documents (docx), slides (pptx) and PDFs: open this one with "
                             "the python tool")
         text = decode_text(data)
+    ledger = _ledger(t)
+    if ledger is not None:
+        ledger.saw(path, data)
     lines = text.splitlines()
     start = max(1, int(args.get("offset") or 1))
     limit = int(args.get("limit") or 2000)
@@ -89,21 +157,102 @@ def fs_list(args: dict[str, Any], t: ToolCtx) -> str:
 
 
 def fs_write(args: dict[str, Any], t: ToolCtx) -> str:
+    """Write a file whole, or append to it. In the tool loop a file that exists is written over only when the run
+    has read it and it has not changed since (``edit_check``); what the run wrote counts as read."""
     path = confine(t.root, args["path"])
-    path.parent.mkdir(parents=True, exist_ok=True)
     content = str(args.get("content", ""))
-    if (args.get("mode") or "overwrite") == "append":
+    append = (args.get("mode") or "overwrite") == "append"
+    ledger = _ledger(t)
+    if ledger is not None and not append and path.is_file():
+        ledger.check(path, str(args["path"]))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if append:
+        known = ledger is not None and ledger.fresh(path)
         with path.open("a", encoding="utf-8") as fh:
             fh.write(content)
+        if ledger is not None:  # what it knew, and what it added; a file it had not read stays unread
+            ledger.saw(path) if known else ledger.forget(path)
     else:
         write_atomic(path, content)
+        if ledger is not None:
+            ledger.saw(path)
     return f"wrote {len(content.encode('utf-8'))} bytes to {args['path']}"
 
 
-def write_atomic(path: Path, content: str) -> None:
+def text_codec(data: bytes) -> tuple[str, bytes]:
+    """The encoding a text file is written back in, and its byte order mark, as ``decode_text`` reads it: UTF-8
+    (with its mark or none), UTF-16 with a mark, else Windows-1252."""
+    for bom, codec in ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):
+        if data.startswith(bom):
+            return codec, bom
+    try:
+        data.decode("utf-8")
+        return "utf-8", b""
+    except UnicodeDecodeError:
+        return "cp1252", b""
+
+
+def fs_edit(args: dict[str, Any], t: ToolCtx) -> str:
+    """Replace an exact piece of a text file (NG-303): ``old`` must occur once, or ``replace_all`` replaces every
+    one. The file keeps its encoding and its line endings: a file whose lines end in CR LF is matched and written
+    with them, though the model writes LF as ``fs_read`` shows it. The answer is the lines around the change,
+    numbered, three before and three after. In the tool loop the file must have been read, and not changed since."""
+    shown = str(args["path"])
+    path = confine(t.root, shown)
+    if not path.is_file():
+        raise ToolError(f"no such file: {shown} (fs_edit changes a file that exists; fs_write makes a new one)")
+    old, new = str(args["old"]), str(args.get("new") or "")
+    if not old:
+        raise ToolError("old is empty: give the exact text to replace, as fs_read shows it")
+    ledger = _ledger(t)
+    if ledger is not None:
+        ledger.check(path, shown)
+    data = path.read_bytes()
+    if data.startswith((b"%PDF", b"PK\x03\x04")) or is_binary(data[:8192]):
+        raise ToolError(f"{shown} is {kind_of(data[:8])}, not a text file: fs_edit changes text; use python for it")
+    codec, bom = text_codec(data)
+    try:
+        text = data[len(bom):].decode(codec)
+    except UnicodeDecodeError:
+        raise ToolError(f"{shown} is not in an encoding fs_edit can write back as it was: change it with python"
+                        ) from None
+    crlf = "\r\n" in text and "\n" not in text.replace("\r\n", "")
+    body = text.replace("\r\n", "\n") if crlf else text
+    old, new = (old.replace("\r\n", "\n"), new.replace("\r\n", "\n")) if crlf else (old, new)
+    found = body.count(old)
+    if not found:
+        squash = " ".join(old.split())
+        hint = (" The words are there with other spaces or line breaks: copy them exactly." if squash and squash in
+                " ".join(body.split()) else " Read the file again and copy the text exactly.")
+        if "\r\n" in text and not crlf:
+            hint += " Its lines end in CR LF and in LF both: replace one line at a time."
+        raise ToolError(f"the text to replace is not in {shown}.{hint}")
+    if found > 1 and not args.get("replace_all"):
+        raise ToolError(f"the text to replace occurs {found} times in {shown}: give more of the text around it so it "
+                        "occurs once, or set replace_all to change every one")
+    if old == new:
+        raise ToolError("old and new are the same: nothing would change")
+    at = body.index(old)
+    body = body.replace(old, new) if args.get("replace_all") else body.replace(old, new, 1)
+    try:
+        payload = bom + (body.replace("\n", "\r\n") if crlf else body).encode(codec)
+    except UnicodeEncodeError:
+        raise ToolError(f"the new text has characters {shown}'s encoding ({codec}) cannot hold") from None
+    write_atomic(path, payload)
+    if ledger is not None:
+        ledger.saw(path, payload)
+    lines, first = body.split("\n"), body.count("\n", 0, at)
+    span = max(1, new.count("\n") + (0 if new.endswith("\n") else 1))  # the lines the new text takes
+    lo, hi = max(0, first - 3), min(len(lines), first + span + 3)
+    around = "\n".join(f"{n + 1:>6}\t{lines[n]}" for n in range(lo, hi))
+    many = f" in {found} places (the first shown)" if found > 1 else ""
+    return f"edited {shown}{many}:\n{around}"
+
+
+def write_atomic(path: Path, content: str | bytes) -> None:
     """Replace a file's text all at once: a temporary file beside it is written and synced, then renamed over
     it, so a reader sees the old text or the new, never part of it. The file keeps its permissions; a new one gets
-    the usual ones (0o666 less the umask), not a temporary file's 0o600.
+    the usual ones (0o666 less the umask), not a temporary file's 0o600. Text is written as UTF-8; bytes as they are.
     Regression: ``write_text`` empties the file before it writes, so a process stopped in between left it cut."""
     try:
         mode: int | None = stat.S_IMODE(path.stat().st_mode)
@@ -112,7 +261,7 @@ def write_atomic(path: Path, content: str) -> None:
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)  # the umask applies, as for a new file
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with (os.fdopen(fd, "wb") if isinstance(content, bytes) else os.fdopen(fd, "w", encoding="utf-8")) as fh:
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
@@ -362,9 +511,15 @@ def builtin_tools() -> list[Tool]:
         Tool("fs_grep", "Search the project's text files for a regular expression; returns file:line matches.",
              schema({"pattern": "string", "path": "string", "glob": "string", "limit": "integer"}, ["pattern"]),
              fs_grep, "read"),
-        Tool("fs_write", "Write (or append to) a text file in the project.",
+        Tool("fs_write", "Write a text file of the project whole, or append to it. To change a part of a file, use "
+                         "fs_edit; to write over a file that exists, read it first.",
              schema({"path": "string", "content": "string", "mode": {"type": "string", "enum": ["overwrite", "append"]}},
-                    ["path", "content"]), fs_write, "write"),
+                    ["path", "content"]), fs_write, "write", check=edit_check),
+        Tool("fs_edit", "Replace an exact piece of a text file of the project with new text: old must occur in the "
+                        "file once, copied as fs_read shows it (or set replace_all to change every one). Read the "
+                        "file first. Returns the changed lines with three lines around them.",
+             schema({"path": "string", "old": "string", "new": "string", "replace_all": "boolean"},
+                    ["path", "old", "new"]), fs_edit, "write", check=edit_check),
         Tool("calc", "Evaluate an arithmetic expression exactly: + - * / // % **, round, min, max, abs, sqrt, log, "
              "sin, cos … (a total, a difference, the lowest or the highest of several numbers).",
              schema({"expression": "string"}, ["expression"]), calc, "read"),

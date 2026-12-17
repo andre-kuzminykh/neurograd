@@ -36,6 +36,9 @@ class Ctx:
     # the calls of the run's tools that worked, {"tool", "args", "result"}, oldest first, kept while
     # harness.guard_code is on: the records a rule's test reads (agent/rulecode.py); shared with the run's nodes
     reads: list[dict[str, Any]] = field(default_factory=list)
+    # what a run of the tool loop has read of each file (tools.builtin.FileLedger, NG-302): a change of a file that
+    # exists needs a read first; None outside the loop (a plan's steps write as planned) or when it is off
+    files: Any = None
 
     # -- tracing ---------------------------------------------------------------------------------
     def emit(self, type: str, **data: Any) -> dict[str, Any]:
