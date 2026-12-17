@@ -155,8 +155,13 @@ DOI. Where a summary here and the paper disagree, the paper wins.
   reflection as summaries of summaries.
 * **Robertson & Zaragoza (2009).** The probabilistic relevance framework: BM25 and beyond. *Foundations and Trends
   in Information Retrieval* 4(1–2), 1–174. [doi:10.1561/1500000019](https://doi.org/10.1561/1500000019) — a
-  term found in few documents says more than one found in most (the inverse document frequency). **Used:** the
-  Self's search weighs each word by how rare it is among the records known as of the date.
+  term found in few documents says more than one found in most (the inverse document frequency), a term's count
+  saturates, and a document is measured against the average length (Okapi BM25). **Used:** the Self's search is
+  BM25 over the records known as of the date, with Neuronium's constants and stemmer.
+* **Cormack, Clarke & Büttcher (2009).** Reciprocal rank fusion outperforms Condorcet and individual rank learning
+  methods. *Proceedings of SIGIR 2009*, 758–759. [doi:10.1145/1571941.1572114](https://doi.org/10.1145/1571941.1572114)
+  — rankings fused by the sum of 1 / (60 + rank), with no calibration of their scores. **Used:** the Self's words
+  and an embedder's vectors are fused so, as Neuronium fuses its own.
 * **AI simulations grounded in rich self-reports** (first titled "Generative agent simulations of 1,000 people") —
   Park et al., 2024, [arXiv 2411.10109](https://arxiv.org/abs/2411.10109): agents built from interviews with 1,052
   people. **Background:** what grounding a persona in a real person's account can buy.

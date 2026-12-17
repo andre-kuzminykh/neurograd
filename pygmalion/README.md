@@ -162,24 +162,30 @@ it two ways:
 ```python
 from pygmalion import Selfhood
 
-me = Selfhood(ops)                                # lexical; Selfhood(ops, embedder) adds vectors
+me = Selfhood(ops)                                # BM25; Selfhood(ops, embedder) adds vectors
 me.search("2026-12-01", "notifications", k=3)     # working memory: ["spam"]
 me.search("2026-12-01", "", k=5, epochs=["III"])  # only what spans epoch III
 me.by_epoch("2026-12-01", k=2)                    # the life so far: I and II empty, III with 3 memories
 ```
 
-* **`search`** is `recall` with the Self's relevance: each word stem shared with the question weighs by how rare
-  it is among the persona's records known as of the date (BM25's inverse document frequency; nothing later counts),
-  so a name every record carries tells little and a rare word much. `epochs` keeps the memories that span one of the
-  epochs named (an interval can span two). `recall(..., epochs=...)` does the same, counting words alike.
+* **`search`** is `recall` with the Self's relevance, which is Neuronium's search, ported: Okapi BM25 over the
+  persona's records known as of the date (nothing later counts), with a copy of Neuronium's tokenizer, stemmer and
+  constants. A name every record carries tells little and a rare word much; a word said twice is more evidence, not
+  twice as much; a long record that mentions everything does not beat a short one about the question. The family's
+  integration tests keep the copy equal to Neuronium's and check that the two rank a persona alike. `epochs` keeps
+  the memories that span one of the epochs named (an interval can span two). `recall(..., epochs=...)` does the
+  same, counting shared words alike. `relevance(as_of, query)` gives the relevance alone.
 * **`by_epoch`** lists every epoch from I to the current one, with the ages it spans for this persona, how many
   memories began in it and the `k` most salient. It does not fade with recency: it is the biography, not working
   memory. An epoch with nothing remembered is listed empty.
-* **Vectors.** An embedder is any object with `embed(texts) -> list[vector]`. Relevance is then the larger of the
-  lexical score and the cosine, a cosine counting from `min_similarity` up (the embedder's own, else 0). Unrelated
-  cosines differ between models, so no default floor fits all; with 0 any memory may come back, bounded by `k`.
-  Each text is embedded once. Pygmalion imports no other framework, so this is its own search, not Neuronium's
-  GraphRAG.
+* **Vectors.** An embedder is any object with `embed(texts) -> list[vector]`. Its cosines, from `min_similarity`
+  up (the embedder's own, else 0), rank the records too, and the two rankings are fused by reciprocal rank (RRF,
+  k = 60), as Neuronium fuses its own. An embedder marked `offline` (it knows words, not meanings, like Neuronium's
+  hashing one) only adds, after BM25's matches, what they missed. A record's relevance is then the BM25 score at
+  its place in the fused order over the best, so the scale is the same with or without vectors and does not depend
+  on `k`. Unrelated cosines differ between models, so no default floor fits all; with 0 any memory may come back,
+  bounded by `k`. Each text is embedded once. Pygmalion imports no other framework: this is a copy of Neuronium's
+  search over one persona, not its GraphRAG.
 * **The motivation lens** (`motivation_boost`, off by default) multiplies by 1 + the boost the score of a memory
   that touches the motivation leading in the current epoch. It is a hypothesis — that what a person attends to
   follows the motivation leading in their epoch — which the source did not test: measure it before relying on it.
@@ -239,7 +245,7 @@ A synthetic persona: made up, not a real person. A summary as of the date, not t
 ## Core
 Born 1990-04-12; aged 36.6 as of 2026-12-01.
 Epoch III, young adulthood (from 25 to 37), in the era of flourishing (extensive development); leading motivation: reproductive — development of the species. Ryzhov's systemic periodization, 2012.
-The epoch closes with the crisis of 37, in 0.4 years.
+The epoch closes with the crisis of 37, in 4 months.
 Traits: A synthetic operations lead.
 Big Five (0–1; a mean age drift and the shifts of events): O 0.60 · C 0.73 · E 0.40 · A 0.60 · N 0.37.
 
@@ -462,7 +468,7 @@ years of near-daily talk (13,000 records on the two sides) a context takes 0.07 
 
 ## Searched by the host
 
-Pygmalion's own search is lexical. At scale the host searches: with a `retriever` — any object with the family's
+Pygmalion's own search reads every record a persona knows as of the date. At scale the host searches: with a `retriever` — any object with the family's
 Retriever methods (`index`, `search`, `forget`; see [contracts](../contracts/README.md)), Neuronium's among them —
 `Store` indexes every record as a `neurograd.retrieval/1` passage under the namespace `pygmalion` when it is
 written, removes it when it is forgotten, and a context with a question asks the host for the records of its
@@ -479,8 +485,10 @@ ctx = mem.context("assistant", "user_17", "2026-12-16T12:00", query="newsletter"
   and the host applies them before it ranks, so the top hits are the scope's own. Pygmalion still takes from the
   answer only the records it may show as of the date, and counts what it dropped (`Selfhood.foreign`): what one
   user shared never reaches another, even through a host that ignores a filter.
-* **Ranks, not scores.** A host's scores mean nothing across searches, so a hit's rank becomes a relevance
-  (1 for the first), taken with the words' own; recency and salience weigh it as before.
+* **The host's ranking, taken whole.** It is the host's own fusion of words and vectors, so Pygmalion keeps its
+  order and its BM25 only adds, after it, what the host did not return; fused with it as an equal, the words
+  counted twice and pushed down what the host found by meaning. A host's scores mean nothing across searches, so a
+  hit's place gives its relevance, as above; recency and salience weigh it as before.
 * **In Neuronium** a plug-in whose constructor names `retriever` is given the engine's (`engine.passages`):
   `PersonaSimulator` indexes its personas' records there when it is loaded. The passages live apart from the data
   graph, in SQLite by default or in PostgreSQL with pgvector (Neuronium's `passages` config).
@@ -499,14 +507,16 @@ comparable with the accuracy or judge scores memory systems report:
 | the most recent turns | 0.010 | — | — |
 | the pyramid of summaries alone | — | 0.003 | 0.003 |
 | Pygmalion's search, as first measured (words alike, recency in full) | 0.446 | 0.448 | 0.527 |
-| Pygmalion's search (rare words weigh more; recency counts half when asked) | 0.560 | 0.562 | 0.645 |
+| Pygmalion's search: Neuronium's BM25, ported (recency counts half when asked) | 0.599 | 0.599 | 0.675 |
 | the host's search (Neuronium, BM25) | 0.600 | — | — |
-| Pygmalion's search with the host's | 0.592 | 0.601 | 0.677 |
+| the host's search with a small embedding model (bge-small, on the CPU) | 0.651 | — | — |
+| Pygmalion's search with the host's, with that model | 0.650 | 0.650 | 0.726 |
 
 What it shows: the summaries alone do not carry details a question needs; a question must be searched for. The
-first measurement found two faults in Pygmalion's own search, both fixed: it counted a word every record carries
-as much as a rare one, and recency in full let a newer, weaker match push the evidence out of the top five. The
-host's BM25 still finds a little more (0.600 at 10).
+first measurement found faults in Pygmalion's own search, all fixed: it counted a word every record carries as much
+as a rare one, recency in full let a newer, weaker match push the evidence out of the top five, and fused with the
+host's ranking its words counted twice. With Neuronium's search ported whole it finds what the host finds; an
+embedding model in the host adds what words miss, most for multi-hop questions.
 
 ## Try it with your own model
 
@@ -748,9 +758,9 @@ consolidation and reconsolidation, reflection, relationships over time, memory f
   template. There is no System Usability Scale, and no language model playing the persona through a real
   interface.
 * **Implicit preference updates**: preferences change only when stated; nothing is inferred from events.
-* **Meaning**: Pygmalion's own matching is lexical (shared word stems), so negation and paraphrase are missed;
-  through the host's search with an embedding model, records are found by meaning too. Neither is measured with
-  a model yet: the LoCoMo figures above are BM25.
+* **Meaning**: without an embedder Pygmalion's search is BM25 (shared word stems), so negation and paraphrase are
+  missed; with an embedding model, its own or the host's, records are found by meaning too. Measured with one small
+  English model only (bge-small, on LoCoMo's evidence); not with a multilingual model, and not on Russian.
 
 ## License
 

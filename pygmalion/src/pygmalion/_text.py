@@ -8,9 +8,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections import Counter
-from itertools import chain
-from typing import Iterable
+from typing import Iterable, Mapping
 
 _WORD = re.compile(r"\w+")
 STEM = 5  # words are cut to their first five letters: a crude stem that works the same in every script
@@ -46,26 +44,86 @@ def overlap(fa: set[str] | frozenset[str], fb: set[str] | frozenset[str]) -> flo
     return len(fa & fb) / math.sqrt(len(fa) * len(fb))
 
 
-class Lexicon:
-    """What each feature weighs among a set of texts: one that few of them use tells more than one that most use
-    (the inverse document frequency, counted as BM25 counts it: ln(1 + (N − n + ½) / (n + ½)) for a feature in n
-    of N texts). ``similarity`` is then the cosine of two feature sets, each feature weighted so; a feature that
-    none of the texts has weighs nothing."""
+# -- words as Neuronium counts them ----------------------------------------------------------------------------------
+# A copy of Neuronium's tokenizer and stemmer (``neuronium.util``: ``tokenize`` and ``_stem``), so that Pygmalion's own
+# search and the host's rank by the same words; the family's integration tests fail when the two drift apart. One
+# difference: a word in a script other than Latin or Cyrillic is kept here, where Neuronium's tokenizer drops it.
+_TOKEN = re.compile(r"\w+")
+_EN_SUFFIXES = ("ations", "ation", "ments", "ment", "ness", "ings", "ing", "ies", "ied", "ers", "er", "ed", "ly",
+                "es", "s")
+_RU_SUFFIXES = ("иями", "ями", "ами", "ией", "ием", "иях", "ого", "его", "ому", "ему", "ыми", "ими", "ость", "ала",
+                "ила", "ыла", "ела", "али", "или", "ыли", "ели", "ать", "ять", "ить", "еть", "уть", "ует", "уют",
+                "ают", "яют", "ешь", "ете", "ишь", "ите", "ах", "ях", "ой", "ей", "ий", "ый", "ым", "им", "ая",
+                "яя", "ое", "ее", "ые", "ие", "ом", "ем", "ам", "ям", "ую", "юю", "ал", "ил", "ыл",
+                "ел", "ет", "ют", "ит", "ат", "ят", "а", "я", "о", "е", "ы", "и", "у", "ю", "ь", "й")
 
-    def __init__(self, texts: Iterable[set[str] | frozenset[str]]) -> None:
-        sets = list(texts)
-        counts = Counter(chain.from_iterable(sets))
-        n = self.n = len(sets)
-        self.idf = {f: math.log(1.0 + (n - c + 0.5) / (c + 0.5)) for f, c in counts.items()}
 
-    def similarity(self, query: set[str] | frozenset[str], text: set[str] | frozenset[str]) -> float:
-        """In [0, 1]: the weight of the features shared, over the root of the two texts' weights."""
-        shared = query & text
-        if not shared:
-            return 0.0
-        idf = self.idf
-        q, t = sum(idf.get(f, 0.0) for f in query), sum(idf.get(f, 0.0) for f in text)
-        return 0.0 if q <= 0 or t <= 0 else sum(idf.get(f, 0.0) for f in shared) / math.sqrt(q * t)
+def _strip(word: str, suffixes: tuple[str, ...], keep: int) -> str:
+    for suf in suffixes:
+        if word.endswith(suf) and len(word) - len(suf) >= keep:
+            if suf in ("ies", "ied"):
+                return word[: -len(suf)] + "y"
+            if suf in ("er", "ers") and len(word) - len(suf) < 4:
+                continue
+            if suf in ("s", "es") and word.endswith("ss"):
+                return word
+            return word[: -len(suf)]
+    return word
+
+
+def stem(word: str) -> str:
+    """A light stem for English and Russian (Neuronium's): strip one common ending, then cut a long word, Russian
+    at five letters and the rest at six. "founded" meets "founder", "Ромашка" meets "Ромашку"."""
+    if not word.isalpha():
+        return word
+    if "а" <= word[0] <= "я" or word[0] == "ё":
+        return _strip(word.replace("ё", "е"), _RU_SUFFIXES, 3)[:5]
+    return _strip(word, _EN_SUFFIXES, 3)[:6]
+
+
+def stems(text: str) -> list[str]:
+    """The stemmed words of a text, in order and with repeats, without function words and one-letter tokens."""
+    return [stem(w) for w in (t.lower() for t in _TOKEN.findall(text or ""))
+            if len(w) > 1 and w.replace("ё", "е") not in _STOP]
+
+
+class BM25:
+    """Okapi BM25 (Robertson & Zaragoza 2009) over documents given as their stems counted (``{stem: times}``),
+    with Neuronium's constants: k1 = 1.4, b = 0.75. A word in *n* of *N* documents weighs ln(1 + (N − n + ½) /
+    (n + ½)); its count in a document saturates, and a long document is measured against the average length, so a
+    long record that mentions everything does not beat a short one about the question. Counted once, asked many
+    times: a query touches only the documents that hold its words."""
+
+    k1 = 1.4
+    b = 0.75
+
+    def __init__(self, docs: Iterable[Mapping[str, int]]) -> None:
+        self.lengths: list[int] = []
+        self.postings: dict[str, list[tuple[int, int]]] = {}
+        for i, counts in enumerate(docs):
+            self.lengths.append(sum(counts.values()))
+            for term, times in counts.items():
+                self.postings.setdefault(term, []).append((i, times))
+        self.n = len(self.lengths)
+        self.avgdl = (sum(self.lengths) / self.n or 1.0) if self.n else 1.0
+
+    def idf(self, term: str) -> float:
+        """How much a stem tells: 0 for one no document has."""
+        hits = len(self.postings.get(term, ()))
+        return math.log(1.0 + (self.n - hits + 0.5) / (hits + 0.5)) if hits else 0.0
+
+    def scores(self, query: Iterable[str]) -> dict[int, float]:
+        """Each matching document's score (by its position), for the query's stems, each counted once."""
+        out: dict[int, float] = {}
+        k1, b, avgdl, lengths = self.k1, self.b, self.avgdl, self.lengths
+        for term in dict.fromkeys(query):
+            hits = self.postings.get(term)
+            if not hits:
+                continue
+            idf = math.log(1.0 + (self.n - len(hits) + 0.5) / (len(hits) + 0.5))
+            for i, tf in hits:
+                out[i] = out.get(i, 0.0) + idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * lengths[i] / avgdl))
+        return out
 
 
 def mentions(text: str, topic: str) -> bool:

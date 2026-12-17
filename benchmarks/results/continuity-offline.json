@@ -2,7 +2,7 @@
  "benchmark": "continuity-offline",
  "environment": {
   "neuronium": "0.2.0",
-  "commit": "c302e3c+dirty",
+  "commit": "486b4ca+dirty",
   "python": "3.13.18",
   "machine": "Linux x86_64",
   "cpus": 4,
@@ -15,7 +15,7 @@
  "facts": true,
  "operations": 6543,
  "interactions": 6528,
- "write_seconds": 2.72,
+ "write_seconds": 2.51,
  "summaries": 34921,
  "file_mb": 31.2,
  "probes": [
@@ -50,13 +50,13 @@
     "last_week_shown": 4
    },
    "size": {
-    "chars": 5138,
+    "chars": 5137,
     "over_budget": false,
-    "ms": 7.8
+    "ms": 5.2
    },
    "consolidated": {
     "summaries": 1212,
-    "seconds": 0.3
+    "seconds": 0.21
    }
   },
   {
@@ -92,11 +92,11 @@
    "size": {
     "chars": 8923,
     "over_budget": false,
-    "ms": 33.0
+    "ms": 24.7
    },
    "consolidated": {
     "summaries": 10516,
-    "seconds": 2.83
+    "seconds": 1.84
    }
   },
   {
@@ -132,13 +132,13 @@
    "size": {
     "chars": 8961,
     "over_budget": false,
-    "ms": 70.4
+    "ms": 63.1
    },
    "consolidated": {
     "summaries": 23193,
-    "seconds": 6.27
+    "seconds": 4.84
    }
   }
  ],
- "seconds": 12.13
+ "seconds": 9.42
 }

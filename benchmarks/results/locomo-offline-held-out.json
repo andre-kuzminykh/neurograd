@@ -2,7 +2,7 @@
  "benchmark": "locomo-offline-held-out",
  "environment": {
   "neuronium": "0.2.0",
-  "commit": "c302e3c+dirty",
+  "commit": "486b4ca+dirty",
   "python": "3.13.18",
   "machine": "Linux x86_64",
   "cpus": 4,
@@ -284,265 +284,265 @@
   },
   "search/pygmalion/recall@5": {
    "1-4": {
-    "mean": 0.463,
-    "lo": 0.4304,
-    "hi": 0.4967,
+    "mean": 0.5174,
+    "lo": 0.4819,
+    "hi": 0.551,
     "n": 775
    },
    "1 multi-hop": {
-    "mean": 0.1457,
+    "mean": 0.209,
     "n": 140
    },
    "2 temporal": {
-    "mean": 0.4817,
+    "mean": 0.5274,
     "n": 164
    },
    "3 open-domain": {
-    "mean": 0.2205,
+    "mean": 0.2795,
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.5883,
+    "mean": 0.6426,
     "n": 423
    },
    "5 adversarial": {
-    "mean": 0.5885,
+    "mean": 0.6459,
     "n": 209
    },
    "all": {
-    "mean": 0.4896,
+    "mean": 0.5447,
     "n": 984
    }
   },
   "search/pygmalion/complete@5": {
    "1-4": {
-    "mean": 0.4232,
-    "lo": 0.3884,
-    "hi": 0.4568,
+    "mean": 0.4671,
+    "lo": 0.431,
+    "hi": 0.5019,
     "n": 775
    },
    "1 multi-hop": {
-    "mean": 0.0286,
+    "mean": 0.05,
     "n": 140
    },
    "2 temporal": {
-    "mean": 0.4512,
+    "mean": 0.4939,
     "n": 164
    },
    "3 open-domain": {
-    "mean": 0.1875,
+    "mean": 0.2292,
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.5697,
+    "mean": 0.6217,
     "n": 423
    },
    "5 adversarial": {
-    "mean": 0.5837,
+    "mean": 0.6411,
     "n": 209
    },
    "all": {
-    "mean": 0.4573,
+    "mean": 0.5041,
     "n": 984
    }
   },
   "search/pygmalion/recall@10": {
    "1-4": {
-    "mean": 0.5498,
-    "lo": 0.5169,
-    "hi": 0.5801,
+    "mean": 0.5837,
+    "lo": 0.55,
+    "hi": 0.615,
     "n": 775
    },
    "1 multi-hop": {
-    "mean": 0.2551,
+    "mean": 0.302,
     "n": 140
    },
    "2 temporal": {
-    "mean": 0.5732,
+    "mean": 0.5904,
     "n": 164
    },
    "3 open-domain": {
-    "mean": 0.2726,
+    "mean": 0.3219,
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.6698,
+    "mean": 0.7041,
     "n": 423
    },
    "5 adversarial": {
-    "mean": 0.6722,
+    "mean": 0.7273,
     "n": 209
    },
    "all": {
-    "mean": 0.5758,
+    "mean": 0.6142,
     "n": 984
    }
   },
   "search/pygmalion/complete@10": {
    "1-4": {
-    "mean": 0.4929,
-    "lo": 0.4568,
-    "hi": 0.5265,
+    "mean": 0.5252,
+    "lo": 0.489,
+    "hi": 0.56,
     "n": 775
    },
    "1 multi-hop": {
-    "mean": 0.0643,
+    "mean": 0.1071,
     "n": 140
    },
    "2 temporal": {
-    "mean": 0.5366,
+    "mean": 0.5549,
     "n": 164
    },
    "3 open-domain": {
-    "mean": 0.2083,
+    "mean": 0.25,
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.6501,
+    "mean": 0.6832,
     "n": 423
    },
    "5 adversarial": {
-    "mean": 0.6651,
+    "mean": 0.7225,
     "n": 209
    },
    "all": {
-    "mean": 0.5295,
+    "mean": 0.5671,
     "n": 984
    }
   },
   "search/pygmalion/recall@25": {
    "1-4": {
-    "mean": 0.6582,
-    "lo": 0.6279,
-    "hi": 0.6889,
+    "mean": 0.6838,
+    "lo": 0.6545,
+    "hi": 0.7114,
     "n": 775
    },
    "1 multi-hop": {
-    "mean": 0.3968,
+    "mean": 0.4477,
     "n": 140
    },
    "2 temporal": {
-    "mean": 0.6697,
+    "mean": 0.6921,
     "n": 164
    },
    "3 open-domain": {
-    "mean": 0.4044,
+    "mean": 0.4193,
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.7691,
+    "mean": 0.7888,
     "n": 423
    },
    "5 adversarial": {
-    "mean": 0.7847,
+    "mean": 0.8038,
     "n": 209
    },
    "all": {
-    "mean": 0.6851,
+    "mean": 0.7093,
     "n": 984
    }
   },
   "search/pygmalion/complete@25": {
    "1-4": {
-    "mean": 0.5858,
-    "lo": 0.5497,
-    "hi": 0.6206,
+    "mean": 0.6116,
+    "lo": 0.5768,
+    "hi": 0.6439,
     "n": 775
    },
    "1 multi-hop": {
-    "mean": 0.1429,
+    "mean": 0.1929,
     "n": 140
    },
    "2 temporal": {
-    "mean": 0.6098,
+    "mean": 0.6463,
     "n": 164
    },
    "3 open-domain": {
-    "mean": 0.3125,
+    "mean": 0.3333,
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.7541,
+    "mean": 0.7683,
     "n": 423
    },
    "5 adversarial": {
-    "mean": 0.7799,
+    "mean": 0.799,
     "n": 209
    },
    "all": {
-    "mean": 0.627,
+    "mean": 0.6514,
     "n": 984
    }
   },
   "search/pygmalion/recall@50": {
    "1-4": {
-    "mean": 0.7247,
-    "lo": 0.6972,
-    "hi": 0.7519,
+    "mean": 0.7502,
+    "lo": 0.7224,
+    "hi": 0.7765,
     "n": 775
    },
    "1 multi-hop": {
-    "mean": 0.4767,
+    "mean": 0.5223,
     "n": 140
    },
    "2 temporal": {
-    "mean": 0.7439,
+    "mean": 0.7663,
     "n": 164
    },
    "3 open-domain": {
-    "mean": 0.4702,
+    "mean": 0.4678,
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.8282,
+    "mean": 0.8515,
     "n": 423
    },
    "5 adversarial": {
-    "mean": 0.8301,
+    "mean": 0.8541,
     "n": 209
    },
    "all": {
-    "mean": 0.7471,
+    "mean": 0.7723,
     "n": 984
    }
   },
   "search/pygmalion/complete@50": {
    "1-4": {
-    "mean": 0.6439,
-    "lo": 0.6103,
-    "hi": 0.6761,
+    "mean": 0.671,
+    "lo": 0.6374,
+    "hi": 0.7019,
     "n": 775
    },
    "1 multi-hop": {
-    "mean": 0.1786,
+    "mean": 0.2429,
     "n": 140
    },
    "2 temporal": {
-    "mean": 0.689,
+    "mean": 0.7195,
     "n": 164
    },
    "3 open-domain": {
-    "mean": 0.3542,
+    "mean": 0.375,
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.8132,
+    "mean": 0.8274,
     "n": 423
    },
    "5 adversarial": {
-    "mean": 0.8278,
+    "mean": 0.8469,
     "n": 209
    },
    "all": {
-    "mean": 0.6829,
+    "mean": 0.7083,
     "n": 984
    }
   },
   "search/host/recall@5": {
    "1-4": {
-    "mean": 0.5144,
-    "lo": 0.4792,
-    "hi": 0.5481,
+    "mean": 0.514,
+    "lo": 0.4788,
+    "hi": 0.5479,
     "n": 775
    },
    "1 multi-hop": {
@@ -554,7 +554,7 @@
     "n": 164
    },
    "3 open-domain": {
-    "mean": 0.2847,
+    "mean": 0.2795,
     "n": 48
    },
    "4 single-hop": {
@@ -566,7 +566,7 @@
     "n": 209
    },
    "all": {
-    "mean": 0.5423,
+    "mean": 0.542,
     "n": 984
    }
   },
@@ -732,9 +732,9 @@
   },
   "search/host/recall@50": {
    "1-4": {
-    "mean": 0.7541,
-    "lo": 0.7258,
-    "hi": 0.7803,
+    "mean": 0.7528,
+    "lo": 0.7247,
+    "hi": 0.7792,
     "n": 775
    },
    "1 multi-hop": {
@@ -750,7 +750,7 @@
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.8562,
+    "mean": 0.8538,
     "n": 423
    },
    "5 adversarial": {
@@ -758,13 +758,13 @@
     "n": 209
    },
    "all": {
-    "mean": 0.7754,
+    "mean": 0.7743,
     "n": 984
    }
   },
   "search/host/complete@50": {
    "1-4": {
-    "mean": 0.6748,
+    "mean": 0.6735,
     "lo": 0.6413,
     "hi": 0.7058,
     "n": 775
@@ -782,7 +782,7 @@
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.8322,
+    "mean": 0.8298,
     "n": 423
    },
    "5 adversarial": {
@@ -790,87 +790,87 @@
     "n": 209
    },
    "all": {
-    "mean": 0.7114,
+    "mean": 0.7104,
     "n": 984
    }
   },
   "search/pygmalion+host/recall@5": {
    "1-4": {
-    "mean": 0.4727,
-    "lo": 0.4392,
-    "hi": 0.5046,
+    "mean": 0.5174,
+    "lo": 0.4819,
+    "hi": 0.551,
     "n": 775
    },
    "1 multi-hop": {
-    "mean": 0.1901,
+    "mean": 0.209,
     "n": 140
    },
    "2 temporal": {
-    "mean": 0.4593,
+    "mean": 0.5274,
     "n": 164
    },
    "3 open-domain": {
-    "mean": 0.2517,
+    "mean": 0.2795,
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.5965,
+    "mean": 0.6426,
     "n": 423
    },
    "5 adversarial": {
-    "mean": 0.5909,
+    "mean": 0.6459,
     "n": 209
    },
    "all": {
-    "mean": 0.4978,
+    "mean": 0.5447,
     "n": 984
    }
   },
   "search/pygmalion+host/complete@5": {
    "1-4": {
-    "mean": 0.4297,
-    "lo": 0.3948,
-    "hi": 0.4632,
+    "mean": 0.4671,
+    "lo": 0.431,
+    "hi": 0.5019,
     "n": 775
    },
    "1 multi-hop": {
-    "mean": 0.0571,
+    "mean": 0.05,
     "n": 140
    },
    "2 temporal": {
-    "mean": 0.4268,
+    "mean": 0.4939,
     "n": 164
    },
    "3 open-domain": {
-    "mean": 0.2083,
+    "mean": 0.2292,
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.5792,
+    "mean": 0.6217,
     "n": 423
    },
    "5 adversarial": {
-    "mean": 0.5885,
+    "mean": 0.6411,
     "n": 209
    },
    "all": {
-    "mean": 0.4634,
+    "mean": 0.5041,
     "n": 984
    }
   },
   "search/pygmalion+host/recall@10": {
    "1-4": {
-    "mean": 0.5786,
-    "lo": 0.5436,
-    "hi": 0.6116,
+    "mean": 0.5837,
+    "lo": 0.55,
+    "hi": 0.615,
     "n": 775
    },
    "1 multi-hop": {
-    "mean": 0.2868,
+    "mean": 0.302,
     "n": 140
    },
    "2 temporal": {
-    "mean": 0.5823,
+    "mean": 0.5904,
     "n": 164
    },
    "3 open-domain": {
@@ -878,31 +878,31 @@
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.7029,
+    "mean": 0.7041,
     "n": 423
    },
    "5 adversarial": {
-    "mean": 0.7129,
+    "mean": 0.7273,
     "n": 209
    },
    "all": {
-    "mean": 0.6072,
+    "mean": 0.6142,
     "n": 984
    }
   },
   "search/pygmalion+host/complete@10": {
    "1-4": {
-    "mean": 0.5213,
-    "lo": 0.4852,
-    "hi": 0.5561,
+    "mean": 0.5252,
+    "lo": 0.489,
+    "hi": 0.56,
     "n": 775
    },
    "1 multi-hop": {
-    "mean": 0.0929,
+    "mean": 0.1071,
     "n": 140
    },
    "2 temporal": {
-    "mean": 0.5488,
+    "mean": 0.5549,
     "n": 164
    },
    "3 open-domain": {
@@ -914,27 +914,27 @@
     "n": 423
    },
    "5 adversarial": {
-    "mean": 0.7081,
+    "mean": 0.7225,
     "n": 209
    },
    "all": {
-    "mean": 0.561,
+    "mean": 0.5671,
     "n": 984
    }
   },
   "search/pygmalion+host/recall@25": {
    "1-4": {
-    "mean": 0.6789,
-    "lo": 0.6481,
-    "hi": 0.707,
+    "mean": 0.6838,
+    "lo": 0.6545,
+    "hi": 0.7114,
     "n": 775
    },
    "1 multi-hop": {
-    "mean": 0.4417,
+    "mean": 0.4477,
     "n": 140
    },
    "2 temporal": {
-    "mean": 0.686,
+    "mean": 0.6921,
     "n": 164
    },
    "3 open-domain": {
@@ -942,23 +942,23 @@
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.7841,
+    "mean": 0.7888,
     "n": 423
    },
    "5 adversarial": {
-    "mean": 0.7943,
+    "mean": 0.8038,
     "n": 209
    },
    "all": {
-    "mean": 0.7034,
+    "mean": 0.7093,
     "n": 984
    }
   },
   "search/pygmalion+host/complete@25": {
    "1-4": {
-    "mean": 0.6077,
-    "lo": 0.5742,
-    "hi": 0.64,
+    "mean": 0.6116,
+    "lo": 0.5768,
+    "hi": 0.6439,
     "n": 775
    },
    "1 multi-hop": {
@@ -966,7 +966,7 @@
     "n": 140
    },
    "2 temporal": {
-    "mean": 0.6402,
+    "mean": 0.6463,
     "n": 164
    },
    "3 open-domain": {
@@ -974,31 +974,31 @@
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.7636,
+    "mean": 0.7683,
     "n": 423
    },
    "5 adversarial": {
-    "mean": 0.7895,
+    "mean": 0.799,
     "n": 209
    },
    "all": {
-    "mean": 0.6463,
+    "mean": 0.6514,
     "n": 984
    }
   },
   "search/pygmalion+host/recall@50": {
    "1-4": {
-    "mean": 0.7544,
-    "lo": 0.7266,
-    "hi": 0.7809,
+    "mean": 0.7502,
+    "lo": 0.7224,
+    "hi": 0.7765,
     "n": 775
    },
    "1 multi-hop": {
-    "mean": 0.5241,
+    "mean": 0.5223,
     "n": 140
    },
    "2 temporal": {
-    "mean": 0.7724,
+    "mean": 0.7663,
     "n": 164
    },
    "3 open-domain": {
@@ -1006,7 +1006,7 @@
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.8562,
+    "mean": 0.8515,
     "n": 423
    },
    "5 adversarial": {
@@ -1014,15 +1014,15 @@
     "n": 209
    },
    "all": {
-    "mean": 0.7756,
+    "mean": 0.7723,
     "n": 984
    }
   },
   "search/pygmalion+host/complete@50": {
    "1-4": {
-    "mean": 0.6748,
-    "lo": 0.6426,
-    "hi": 0.7058,
+    "mean": 0.671,
+    "lo": 0.6374,
+    "hi": 0.7019,
     "n": 775
    },
    "1 multi-hop": {
@@ -1030,7 +1030,7 @@
     "n": 140
    },
    "2 temporal": {
-    "mean": 0.7256,
+    "mean": 0.7195,
     "n": 164
    },
    "3 open-domain": {
@@ -1038,7 +1038,7 @@
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.8322,
+    "mean": 0.8274,
     "n": 423
    },
    "5 adversarial": {
@@ -1046,7 +1046,7 @@
     "n": 209
    },
    "all": {
-    "mean": 0.7114,
+    "mean": 0.7083,
     "n": 984
    }
   },
@@ -1084,45 +1084,13 @@
   },
   "prompt/pyramid+query/recall@4000": {
    "1-4": {
-    "mean": 0.4309,
-    "lo": 0.3971,
-    "hi": 0.464,
+    "mean": 0.4891,
+    "lo": 0.4546,
+    "hi": 0.5227,
     "n": 775
    },
    "1 multi-hop": {
-    "mean": 0.1276,
-    "n": 140
-   },
-   "2 temporal": {
-    "mean": 0.4553,
-    "n": 164
-   },
-   "3 open-domain": {
-    "mean": 0.1997,
-    "n": 48
-   },
-   "4 single-hop": {
-    "mean": 0.5481,
-    "n": 423
-   },
-   "5 adversarial": {
-    "mean": 0.5455,
-    "n": 209
-   },
-   "all": {
-    "mean": 0.4552,
-    "n": 984
-   }
-  },
-  "prompt/pyramid+query+host/recall@4000": {
-   "1-4": {
-    "mean": 0.4834,
-    "lo": 0.449,
-    "hi": 0.5175,
-    "n": 775
-   },
-   "1 multi-hop": {
-    "mean": 0.1959,
+    "mean": 0.1917,
     "n": 140
    },
    "2 temporal": {
@@ -1134,15 +1102,47 @@
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.5965,
+    "mean": 0.6084,
     "n": 423
    },
    "5 adversarial": {
-    "mean": 0.61,
+    "mean": 0.6148,
     "n": 209
    },
    "all": {
-    "mean": 0.5103,
+    "mean": 0.5158,
+    "n": 984
+   }
+  },
+  "prompt/pyramid+query+host/recall@4000": {
+   "1-4": {
+    "mean": 0.4891,
+    "lo": 0.4546,
+    "hi": 0.5227,
+    "n": 775
+   },
+   "1 multi-hop": {
+    "mean": 0.1917,
+    "n": 140
+   },
+   "2 temporal": {
+    "mean": 0.497,
+    "n": 164
+   },
+   "3 open-domain": {
+    "mean": 0.2795,
+    "n": 48
+   },
+   "4 single-hop": {
+    "mean": 0.6084,
+    "n": 423
+   },
+   "5 adversarial": {
+    "mean": 0.6148,
+    "n": 209
+   },
+   "all": {
+    "mean": 0.5158,
     "n": 984
    }
   },
@@ -1180,49 +1180,17 @@
   },
   "prompt/pyramid+query/recall@8000": {
    "1-4": {
-    "mean": 0.5518,
-    "lo": 0.5178,
-    "hi": 0.5827,
+    "mean": 0.5837,
+    "lo": 0.55,
+    "hi": 0.6157,
     "n": 775
    },
    "1 multi-hop": {
-    "mean": 0.2586,
+    "mean": 0.3056,
     "n": 140
    },
    "2 temporal": {
-    "mean": 0.5793,
-    "n": 164
-   },
-   "3 open-domain": {
-    "mean": 0.2726,
-    "n": 48
-   },
-   "4 single-hop": {
-    "mean": 0.6698,
-    "n": 423
-   },
-   "5 adversarial": {
-    "mean": 0.6722,
-    "n": 209
-   },
-   "all": {
-    "mean": 0.5774,
-    "n": 984
-   }
-  },
-  "prompt/pyramid+query+host/recall@8000": {
-   "1-4": {
-    "mean": 0.5848,
-    "lo": 0.5532,
-    "hi": 0.6168,
-    "n": 775
-   },
-   "1 multi-hop": {
-    "mean": 0.3115,
-    "n": 140
-   },
-   "2 temporal": {
-    "mean": 0.5996,
+    "mean": 0.5935,
     "n": 164
    },
    "3 open-domain": {
@@ -1230,15 +1198,47 @@
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.6994,
+    "mean": 0.7017,
     "n": 423
    },
    "5 adversarial": {
-    "mean": 0.7177,
+    "mean": 0.7225,
     "n": 209
    },
    "all": {
-    "mean": 0.613,
+    "mean": 0.6132,
+    "n": 984
+   }
+  },
+  "prompt/pyramid+query+host/recall@8000": {
+   "1-4": {
+    "mean": 0.5837,
+    "lo": 0.55,
+    "hi": 0.6157,
+    "n": 775
+   },
+   "1 multi-hop": {
+    "mean": 0.3056,
+    "n": 140
+   },
+   "2 temporal": {
+    "mean": 0.5935,
+    "n": 164
+   },
+   "3 open-domain": {
+    "mean": 0.3219,
+    "n": 48
+   },
+   "4 single-hop": {
+    "mean": 0.7017,
+    "n": 423
+   },
+   "5 adversarial": {
+    "mean": 0.7225,
+    "n": 209
+   },
+   "all": {
+    "mean": 0.6132,
     "n": 984
    }
   },
@@ -1276,49 +1276,17 @@
   },
   "prompt/pyramid+query/recall@16000": {
    "1-4": {
-    "mean": 0.6341,
-    "lo": 0.6026,
-    "hi": 0.6631,
+    "mean": 0.66,
+    "lo": 0.6297,
+    "hi": 0.6878,
     "n": 775
    },
    "1 multi-hop": {
-    "mean": 0.3445,
+    "mean": 0.4066,
     "n": 140
    },
    "2 temporal": {
-    "mean": 0.6657,
-    "n": 164
-   },
-   "3 open-domain": {
-    "mean": 0.3788,
-    "n": 48
-   },
-   "4 single-hop": {
-    "mean": 0.7467,
-    "n": 423
-   },
-   "5 adversarial": {
-    "mean": 0.7632,
-    "n": 209
-   },
-   "all": {
-    "mean": 0.6615,
-    "n": 984
-   }
-  },
-  "prompt/pyramid+query+host/recall@16000": {
-   "1-4": {
-    "mean": 0.661,
-    "lo": 0.6305,
-    "hi": 0.6885,
-    "n": 775
-   },
-   "1 multi-hop": {
-    "mean": 0.4119,
-    "n": 140
-   },
-   "2 temporal": {
-    "mean": 0.6809,
+    "mean": 0.687,
     "n": 164
    },
    "3 open-domain": {
@@ -1326,7 +1294,7 @@
     "n": 48
    },
    "4 single-hop": {
-    "mean": 0.7664,
+    "mean": 0.764,
     "n": 423
    },
    "5 adversarial": {
@@ -1334,12 +1302,44 @@
     "n": 209
    },
    "all": {
-    "mean": 0.6842,
+    "mean": 0.6834,
+    "n": 984
+   }
+  },
+  "prompt/pyramid+query+host/recall@16000": {
+   "1-4": {
+    "mean": 0.66,
+    "lo": 0.6297,
+    "hi": 0.6878,
+    "n": 775
+   },
+   "1 multi-hop": {
+    "mean": 0.4066,
+    "n": 140
+   },
+   "2 temporal": {
+    "mean": 0.687,
+    "n": 164
+   },
+   "3 open-domain": {
+    "mean": 0.3903,
+    "n": 48
+   },
+   "4 single-hop": {
+    "mean": 0.764,
+    "n": 423
+   },
+   "5 adversarial": {
+    "mean": 0.7703,
+    "n": 209
+   },
+   "all": {
+    "mean": 0.6834,
     "n": 984
    }
   }
  },
- "seconds": 104.77,
+ "seconds": 111.64,
  "embedder": "offline (BM25 only)",
  "first": 5,
  "data": {

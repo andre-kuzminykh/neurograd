@@ -5,7 +5,7 @@ import hashlib
 
 import pytest
 
-from pygmalion import PersonaSimulator, Selfhood, persona_time_prompt
+from pygmalion import Persona, PersonaSimulator, Selfhood, persona_time_prompt
 
 
 def test_it_is_deterministic_and_traceable(rich) -> None:
@@ -21,13 +21,26 @@ def test_it_is_deterministic_and_traceable(rich) -> None:
     assert first["epoch"]["number"] == "III" and first["dropped"] == 0 and first["over_budget"] is False
 
 
+def test_the_time_left_in_an_epoch_is_never_shown_as_zero_years() -> None:
+    """Regression: in the last days of an epoch the prompt said the crisis was "in 0.0 years" ("до него 0.0 г.")."""
+    p = Persona(id="p_eve", born="1989-12-20")
+
+    def line(day: str, lang: str) -> str:
+        text = persona_time_prompt(p, day, lang=lang)["text"]
+        return next(x for x in text.splitlines() if "closes" in x or "завершает" in x)
+
+    assert line("2020-06-10", "en").endswith("in 6.5 years.") and line("2020-06-10", "ru").endswith("до него 6.5 г.")
+    assert line("2026-11-01", "en").endswith("in 1 month.") and line("2026-11-01", "ru").endswith("до него 1 мес.")
+    assert line("2026-12-19T23:00", "en").endswith("in 1 day.") and line("2026-12-19T23:00", "ru").endswith("1 дн.")
+
+
 def test_it_carries_the_core_human_self_and_social(rich) -> None:
     text = persona_time_prompt(rich, "2026-12-01", query="push notifications", history="epochs")["text"]
     assert text.startswith("# Persona-time prompt: Ops lead (synthetic), as of 2026-12-01")
     assert "A synthetic persona: made up, not a real person." in text
     assert "Epoch III, young adulthood (from 25 to 37), in the era of flourishing (extensive development); " \
            "leading motivation: reproductive — development of the species." in text
-    assert "The epoch closes with the crisis of 37, in 0.4 years." in text
+    assert "The epoch closes with the crisis of 37, in 4 months." in text
     assert "- appearance: Tall, short dark hair; Wears thin-rimmed glasses (1 file(s))" in text
     assert "## Life by epochs (Ryzhov, 2012)" in text and "III. young adulthood, from 25 to 37 — now (5 remembered)" in text
     assert "“I read the same script forty times a day.” [source: self] (with manager_1)" in text

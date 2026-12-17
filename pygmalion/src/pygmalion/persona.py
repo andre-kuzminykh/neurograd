@@ -47,13 +47,14 @@ import contextvars
 import dataclasses
 import json
 import math
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from ._text import features, first_person, overlap
+from ._text import features, first_person, overlap, stems
 from ._time import When, days_between, parse_time, years_between
 from .human import HUMAN_KINDS, Layer
 from .social import Relation
@@ -132,6 +133,7 @@ class Event:
     people: list[str] = field(default_factory=list)
     interaction: str | None = None
     _terms: frozenset[str] | None = field(default=None, init=False, repr=False, compare=False)
+    _stems: dict[str, int] | None = field(default=None, init=False, repr=False, compare=False)
     begins: datetime = field(init=False, repr=False, compare=False)
     ends: datetime | None = field(init=False, repr=False, compare=False)
 
@@ -186,6 +188,13 @@ class Event:
         if self._terms is None:
             self._terms = frozenset(features(memory_text(self)))
         return self._terms
+
+    def counted(self) -> dict[str, int]:
+        """The stems a memory is searched by (``memory_text`` cut by ``_text.stems``), each with how often it occurs:
+        what ``Selfhood``'s BM25 counts. Cut once."""
+        if self._stems is None:
+            self._stems = dict(Counter(stems(memory_text(self))))
+        return self._stems
 
     @property
     def when(self) -> str:
@@ -415,7 +424,7 @@ class Persona:
 
         Only events that began before ``as_of`` are candidates; with ``epochs`` (``["II", "III"]``), only those
         that span one of them. Relevance is lexical (1 for an empty query) unless a ``relevance`` function is
-        given (``Selfhood`` passes one weighted by how rare each word is, and with an embedder); recency halves
+        given (``Selfhood`` passes Neuronium's BM25, fused with an embedder's and a host's rankings); recency halves
         every ``memory_half_life_days`` from the event — from its end for an interval that ended, and not at all
         for one still going on, whose end is then not revealed. The memories are ranked by ``score``, the three
         multiplied, so a memory that shares nothing with the query never comes back, however salient (Generative
