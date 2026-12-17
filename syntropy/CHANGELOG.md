@@ -5,6 +5,51 @@ until 1.0, minor versions may change the pack's payload and the export files, an
 
 ## Unreleased
 
+## 0.2.0 — Work Models
+
+Syntropy now trains the two models Neuronium's Work Graphs run on — **cortex** (thinks: plans, re-plans, repairs)
+and **reflex** (carries out: steps, tool calls, and the decisions inside a graph, which are steps without an action)
+— from metrics, people's data and verified synthetic tasks. Checking the work (verify, guard, checklist) stays with
+Neuronium's critic, the yardstick, which Syntropy does not train. The core stays standard library only and offline;
+the trainer is an optional extra.
+
+### Added
+
+* **`syntropy.roles`** — the two Work Models, the host's purposes each serves (a copy of Neuronium's purpose →
+  role table, checked against the host in `integration/`), and none for the critic's or the learner's calls.
+* **`syntropy.needs`** — metrics (`syntropy.metric/1`) → a data plan (`syntropy.plan/1`): Wilson intervals,
+  statuses *met*, *weak*, *near*, *unclear*, the budget split by the largest remainder; metrics from people's
+  verdicts (`from_journal`).
+* **`syntropy.verify`** — deterministic verifiers (`exact`, `numeric`, `choice`, `contains`, `regex`, `json`,
+  `tool_calls`, `all`, registered `python`), reading messages and raw completions with think and tool-call blocks
+  in both formats of the Qwen templates (JSON, and the XML of Qwen3.5 and Qwen3-Coder). A model's verdict is
+  refused as a verifier.
+* **`syntropy.synth`** — task families (a template, slots, the right result computed by code), fixed cases, a
+  teacher protocol with an OpenAI-compatible teacher (stdlib HTTP) and a scripted one; every answer decided by its
+  task's verifier; the teacher's pass rate per task; deterministic draws.
+* **`syntropy.real`** — people's data per Work Model from the journal (reflex's answers, pairs and good/bad
+  examples) and from Neuronium's trajectories of the
+  runs people accepted (cortex's plans, reflex's steps and tool calls; never the critic's judgements).
+* **`syntropy.build`** — one Work Model's `sft`, `pairs`, `binary`, `rl` and `eval` files and a `data.json`;
+  people's and reference data kept at `min_real` (0.2) or more; evaluation on people's held-out examples only;
+  nothing whose prompt is a held-out example's (`eval`, or `held_out`: a benchmark kept apart) is trained on.
+* **`syntropy.recipes`** — `syntropy.recipe/1`: SFT, DPO, KTO, GRPO; LoRA, QLoRA or full; defaults per Work Model
+  on the newest open-weight Qwen bases; quantized serving (FP8 in vLLM with cortex and reflex as two adapters on
+  one base, GGUF for llama.cpp); the `roles` block of a Neuronium config. An unknown hyperparameter is refused.
+* **`syntropy.train`** (extra `train`, and `qlora`) — runs a recipe with TRL and PEFT: renders with the base's chat
+  template and trains on answers only, GRPO rewarded by the verifiers, KTO weighted for balance, adapter, merge,
+  `serve.sh`, `train.json`, and the base against the trained model on people's held-out examples; it warns when a
+  reasoning model is taught answers without reasoning, and when GRPO's groups gave no signal. Run end to end on a
+  tiny random model on a CPU (`tests/test_syntropy_train.py`) and on Qwen3.5-0.8B on a CPU (SFT, GRPO, the merge,
+  GGUF Q4_K_M in llama-server: the README's "Tried on a small Qwen"); not on a GPU, not with QLoRA.
+* **`syntropy.evaluate`** — held-out scoring by code (free text unscored), paired comparison with an exact sign
+  test.
+* **`syntropy.artifacts`** — a trained Work Model as a `neurograd.artifact/1` (`lora` or `model`).
+* **The `syntropy` command** — `roles`, `plan`, `synth`, `build` (`--held-out`), `recipe` (`--adapter`,
+  `--rank`, `--serve`: a small reflex as GGUF), `train`, `eval` (each example's verdict, the base's and the trained model's), `manifest`.
+* **`examples/business_families.py`** — three task families on one refund policy: a reflex decision (allow or
+  hold), a reflex tool call, a cortex calculation (money rounded half up, as people round it).
+
 ### Changed
 
 * **The pack's journal digest lists the ids of the entries it read** (`ids`, in order), as `artifact/1` now

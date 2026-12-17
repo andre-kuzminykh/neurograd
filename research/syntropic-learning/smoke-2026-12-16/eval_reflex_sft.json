@@ -1,0 +1,266 @@
+{
+  "pairs": 30,
+  "wins": 26,
+  "losses": 0,
+  "ties": 4,
+  "p": 0.0,
+  "verdict": "better",
+  "base": {
+    "scored": 30,
+    "passed": 1,
+    "rate": 0.0333,
+    "low": 0.0059,
+    "high": 0.1667,
+    "unscored": 0
+  },
+  "trained": {
+    "scored": 30,
+    "passed": 27,
+    "rate": 0.9,
+    "low": 0.7438,
+    "high": 0.9654,
+    "unscored": 0
+  },
+  "examples": [
+    {
+      "i": 0,
+      "id": "syn_refund_call_5f475ea7f3",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 1,
+      "id": "syn_refund_call_10acb5ac0c",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 2,
+      "id": "syn_refund_call_02f4e85304",
+      "trained": false,
+      "why": "call 'refund' has amount=1130.85, expected 1017.76",
+      "base": false,
+      "base_why": "call 'refund' has amount=1130.85, expected 1017.76"
+    },
+    {
+      "i": 3,
+      "id": "syn_refund_call_774a9ac4b3",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 4,
+      "id": "syn_refund_call_885e0e5012",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 5,
+      "id": "syn_refund_call_85860d3f3d",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 6,
+      "id": "syn_refund_call_909f50477f",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 7,
+      "id": "syn_refund_call_912e251a31",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 8,
+      "id": "syn_refund_call_8839143d6f",
+      "trained": false,
+      "why": "call 'refund' has amount=1130.85, expected 1017.76",
+      "base": false,
+      "base_why": "call 'refund' has amount=1130.85, expected 1017.76"
+    },
+    {
+      "i": 9,
+      "id": "syn_refund_call_d484aad555",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 10,
+      "id": "syn_refund_call_730653b8b9",
+      "trained": true,
+      "why": "the expected calls",
+      "base": true,
+      "base_why": "the expected calls"
+    },
+    {
+      "i": 11,
+      "id": "syn_refund_call_e9b22a42af",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' has amount=249.99, expected 224.99"
+    },
+    {
+      "i": 12,
+      "id": "syn_refund_call_7ef20e9534",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 13,
+      "id": "syn_refund_call_0a850c3d02",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' has amount=249.99, expected 224.99"
+    },
+    {
+      "i": 14,
+      "id": "syn_refund_call_7b674c1997",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 15,
+      "id": "syn_refund_call_2052f71a89",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 16,
+      "id": "syn_refund_call_8e144926e4",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 17,
+      "id": "syn_refund_call_74776ebf00",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' has amount=19.99, expected 17.99"
+    },
+    {
+      "i": 18,
+      "id": "syn_refund_call_8af4596534",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 19,
+      "id": "syn_refund_call_c40b7671cc",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' has amount=19.99, expected 17.99"
+    },
+    {
+      "i": 20,
+      "id": "syn_refund_call_fe15624d66",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 21,
+      "id": "syn_refund_call_4bbe2e5862",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 22,
+      "id": "syn_refund_call_97216b2fbb",
+      "trained": false,
+      "why": "call 'refund' has amount=1130.85, expected 1017.76",
+      "base": false,
+      "base_why": "call 'refund' has amount=1130.85, expected 1017.76"
+    },
+    {
+      "i": 23,
+      "id": "syn_refund_call_46764cd445",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 24,
+      "id": "syn_refund_call_d971ec0875",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 25,
+      "id": "syn_refund_call_889bfd6e51",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 26,
+      "id": "syn_refund_call_aab755c92b",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 27,
+      "id": "syn_refund_call_8618b30652",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 28,
+      "id": "syn_refund_call_42bc4d4ed0",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    },
+    {
+      "i": 29,
+      "id": "syn_refund_call_e5c951abfe",
+      "trained": true,
+      "why": "the expected calls",
+      "base": false,
+      "base_why": "call 'refund' is not the expected 'hold'"
+    }
+  ]
+}

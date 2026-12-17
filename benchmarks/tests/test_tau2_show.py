@@ -117,3 +117,31 @@ def test_tau2_show_brief_puts_every_task_of_the_label_on_a_few_lines_and_totals_
                           "back 0, checks 0, failed turns 0, failed calls 0"]
     with pytest.raises(SystemExit):
         tau2_show.main(["--label", LABEL])
+
+
+def test_a_telecom_conversation_is_found_by_its_id_and_shows_the_customers_own_calls(tmp_path, monkeypatch) -> None:
+    """Telecom's task ids hold ``[``, ``|`` and ``:``: the driver names the file after a safe form of the id
+    (``tau2_agent.file_name``, the same function here), the printer finds it by the id, says what the end state was
+    checked against, and marks the calls the customer made on their own phone (dual control)."""
+    from benchmarks import tau2_agent
+
+    tid = "[mobile_data_issue]airplane_mode_on|data_saver_mode_on[PERSONA:Easy]"
+    assert tau2_agent.file_name(tid) == tau2_show.file_name(tid) != tid
+    assert tau2_agent.file_name("8") == "8" and tau2_agent.file_name("8.t1") == "8.t1"
+    assert tau2_agent.file_name(tid) != tau2_agent.file_name(tid.replace("|", "_"))
+    assert all(ch.isalnum() or ch in "._-" for ch in tau2_agent.file_name(tid + ".t1"))
+    folder = tmp_path / "tau2-telecom-t-neuronium"
+    folder.mkdir()
+    (tmp_path / "tau2-telecom-t-neuronium.jsonl").write_text(json.dumps({"id": tid, "reward": 1.0}) + "\n")
+    sim = {"task_id": tid, "reward_info": {"reward": 1.0, "env_assertions": [
+               {"env_assertion": {"env_type": "user", "func_name": "assert_mobile_data_status",
+                                  "arguments": {"expected_status": True}, "assert_value": True}, "met": True}]},
+           "messages": [{"role": "user", "content": "My data is off."},
+                        {"role": "user", "tool_calls": [{"id": "u1", "name": "toggle_airplane_mode", "arguments": {}}]},
+                        {"role": "tool", "id": "u1", "content": "Airplane mode is now OFF."},
+                        {"role": "assistant", "content": "Is it working now?"}]}
+    (folder / f"{tau2_agent.file_name(tid)}.json").write_text(json.dumps(sim))
+    monkeypatch.setattr(tau2_show, "PILOT", tmp_path)
+    brief = tau2_show.show("t", "telecom", ["neuronium"], [tid], tmp_path, 120, 80, brief=True)
+    assert "customer call: toggle_airplane_mode" in brief and "not run" not in brief
+    assert "state user.assert_mobile_data_status" in brief and ": True" in brief

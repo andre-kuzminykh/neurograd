@@ -1,10 +1,13 @@
-"""Any OpenAI-compatible chat endpoint: OpenAI, vLLM, Ollama, LM Studio, llama.cpp server, gateways.
+"""Any OpenAI-compatible chat endpoint: OpenAI, vLLM, SGLang, Ollama, LM Studio, llama.cpp server, gateways.
 
-For closed perimeters point ``base_url`` at the local server; no key is needed when it asks for none.
+For closed perimeters point ``base_url`` at the local server; no key is needed when it asks for none. A model of
+your own served without the server's tool-call parser (vLLM without ``--enable-auto-tool-choice``, llama.cpp
+without ``--jinja``) writes its tool calls into the text; they are read from there (:func:`text_tool_calls`).
 """
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from .base import (Message, Model, ModelRequest, ModelResponse, ToolCall, Transport, Usage, merge_extra, post_json,
@@ -15,6 +18,8 @@ DEFAULT_BASE_URLS = {
     "ollama": "http://localhost:11434/v1",
     "vllm": "http://localhost:8000/v1",
     "lmstudio": "http://localhost:1234/v1",
+    "llamacpp": "http://localhost:8080/v1",
+    "sglang": "http://localhost:30000/v1",
 }
 
 
@@ -64,14 +69,18 @@ class OpenAICompatModel(Model):
         data = post_json(f"{self.base_url}/chat/completions", headers, self.payload(request),
                          timeout=self.timeout, retries=self.retries, transport=self.transport,
                          cancel=request.cancel)
-        return parse_response(data, self.name)
+        response = parse_response(data, self.name)
+        if request.tools and not response.tool_calls:
+            response = text_tool_calls(response, request.tools)
+        return response
 
 
 def _message(m: Message) -> dict[str, Any]:
     if m.role == "tool":
         return {"role": "tool", "tool_call_id": m.tool_call_id or "", "content": m.content}
     if m.role == "assistant" and m.tool_calls:
-        return {"role": "assistant", "content": m.content or None, "tool_calls": [
+        # "" rather than null: llama.cpp's servers refuse a null content, and Qwen's chat template fails on one
+        return {"role": "assistant", "content": m.content or "", "tool_calls": [
             {"id": c.id, "type": "function",
              "function": {"name": c.name, "arguments": json.dumps(c.arguments, ensure_ascii=False)}}
             for c in m.tool_calls]}
@@ -101,3 +110,71 @@ def parse_response(data: dict[str, Any], model: str) -> ModelResponse:
         finish=choice.get("finish_reason") or "",
         usage=Usage(int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0),
                     cached_tokens=int(cached)))
+
+
+_CALL = re.compile(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|$)", re.S)
+_FUNCTION = re.compile(r"<function=([^>\s]+)>(.*?)(?:</function>|$)", re.S)
+_PARAMETER = re.compile(r"<parameter=([^>\s]+)>\n?(.*?)\n?</parameter>", re.S)
+
+
+def text_tool_calls(response: ModelResponse, tools: list[Any]) -> ModelResponse:
+    """Tool calls a model wrote as text, when the server did not parse them: ``<tool_call>{"name": …,
+    "arguments": …}</tool_call>`` (Qwen, Hermes and many open models), ``<tool_call><function=name><parameter=x>
+    …</parameter></function></tool_call>`` (Qwen3-Coder), or an answer that is nothing but such a JSON object.
+    Only the tools of the request are taken; the calls are taken out of the text. Nothing found: the response as
+    it is."""
+    known = {t.name: t for t in tools}
+    text = response.text or ""
+    calls: list[ToolCall] = []
+
+    def take(name: Any, args: Any) -> bool:
+        if isinstance(name, str) and name in known and isinstance(args, dict):
+            calls.append(ToolCall(id=f"call_{len(calls)}", name=name, arguments=args))
+            return True
+        return False
+
+    def json_call(raw: str) -> bool:
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return False
+        if not isinstance(data, dict):
+            return False
+        args = data.get("arguments", data.get("parameters", {}))
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                return False
+        return take(data.get("name"), args)
+
+    def xml_call(raw: str) -> bool:
+        found = _FUNCTION.search(raw)
+        if not found or found.group(1) not in known:
+            return False
+        props = ((known[found.group(1)].parameters or {}).get("properties") or {})
+        args: dict[str, Any] = {}
+        for key, value in _PARAMETER.findall(found.group(2)):
+            kind = (props.get(key) or {}).get("type") if isinstance(props.get(key), dict) else None
+            if kind != "string":
+                try:
+                    value = json.loads(value)
+                except ValueError:
+                    pass
+            args[key] = value
+        return take(found.group(1), args)
+
+    if "<tool_call>" in text:
+        for block in _CALL.findall(text):
+            json_call(block) or xml_call(block)
+        if calls:
+            text = _CALL.sub("", text).strip()
+    elif text.strip().startswith("{") and json_call(text.strip()):
+        text = ""
+    if not calls:
+        return response
+    response.tool_calls = calls
+    response.text = text
+    if response.finish in ("", "stop"):
+        response.finish = "tool_calls"
+    return response

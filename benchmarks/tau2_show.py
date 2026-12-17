@@ -13,8 +13,10 @@ model, no network, no τ² install, so the host's own Python 3.10 runs it.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -33,6 +35,15 @@ def run_name(tid: str, trial: int) -> str:
     """A run's name in the driver's files: the task's id, then the trial's number after the first (as
     ``tau2_agent.run_name``, kept here so this file needs nothing but the standard library)."""
     return tid if not trial else f"{tid}.t{trial}"
+
+
+def file_name(run: str) -> str:
+    """A conversation's file name for its run name, as ``tau2_agent.file_name`` writes it (telecom's ids are not safe
+    file names)."""
+    if re.fullmatch(r"[\w.-]+", run, re.ASCII):
+        return run
+    safe = re.sub(r"[^\w.-]+", "_", run, flags=re.ASCII).strip("_")[:120]
+    return f"{safe}-{hashlib.sha256(run.encode('utf-8')).hexdigest()[:8]}"
 
 
 def load_rows(path: Path) -> dict[str, dict[str, Any]]:
@@ -92,10 +103,12 @@ def conversation(sim: dict[str, Any], width: int, tool_width: int) -> list[str]:
 
 
 def calls(sim: dict[str, Any], width: int) -> list[str]:
-    """Each tool call of the conversation on one line, marked where the tool answered with an error."""
+    """Each tool call of the conversation on one line, marked where the tool answered with an error; the customer's
+    own (telecom's phone) marked as theirs."""
     failed = {m["id"] for m in messages(sim) if m.get("role") == "tool" and m.get("id")
               and str(m.get("error")).lower() == "true"}
-    return [f"  call: {c.get('name')}({clip(json.dumps(c.get('arguments'), ensure_ascii=False), width)})"
+    return [f"  {'customer ' if m.get('role') == 'user' else ''}call: {c.get('name')}"
+            f"({clip(json.dumps(c.get('arguments'), ensure_ascii=False), width)})"
             + (" → ERROR" if c.get("id") and c["id"] in failed else "")
             for m in messages(sim) for c in m.get("tool_calls") or []]
 
@@ -117,7 +130,7 @@ def show(label: str, domain: str, arms: list[str], tids: list[str], tau2: Path, 
                   *expected(tasks.get(tid), width)]
         for arm in arms:
             row = rows[arm].get(run)
-            path = PILOT / f"{base}-{arm}" / f"{run}.json"
+            path = PILOT / f"{base}-{arm}" / f"{file_name(run)}.json"
             if row is None and not path.exists():
                 lines += ["", f"--- {arm}: not run"]
                 continue
@@ -144,6 +157,11 @@ def show(label: str, domain: str, arms: list[str], tids: list[str], tau2: Path, 
             db = info.get("db_check") or {}
             if db:
                 lines.append(f"  database as expected: {db.get('db_match')}")
+            for x in info.get("env_assertions") or []:  # telecom: the phone's and the records' state at the end
+                a = x.get("env_assertion") or {}
+                lines.append(f"  state {a.get('env_type')}.{a.get('func_name')}"
+                             f"({clip(json.dumps(a.get('arguments') or {}), width)}) == {a.get('assert_value', True)}: "
+                             f"{x.get('met')}")
             for c in info.get("communicate_checks") or []:
                 lines.append(f"  said {clip(c.get('info'), width)!r}: {c.get('met')}")
             for n in info.get("nl_assertions") or []:  # τ²'s judge, on what the agent said (retail)
@@ -180,8 +198,9 @@ def main(argv: list[str] | None = None) -> str:
     ap.add_argument("--tasks", default="", help="task ids, comma-separated")
     ap.add_argument("--all", action="store_true", help="every task the label ran")
     ap.add_argument("--brief", action="store_true", help="tool calls on one line each, no messages; totals at the end")
-    ap.add_argument("--arms", default="neuronium,standard")
-    ap.add_argument("--domain", default="airline", help="airline or retail")
+    ap.add_argument("--arms", default="neuronium,standard", help="the arms to show, comma-separated (neuronium, "
+                    "standard, checked)")
+    ap.add_argument("--domain", default="airline", help="airline, retail or telecom")
     ap.add_argument("--trial", type=int, default=0, help="which run of each task (0: the first)")
     ap.add_argument("--tau2", default=os.path.join(os.environ.get("TAU2_WORK", os.path.expanduser("~/tau2-ab")),
                                                    "tau2-bench"), help="τ²'s checkout, for the tasks' expectations")

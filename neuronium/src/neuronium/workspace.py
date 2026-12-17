@@ -34,7 +34,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "engine": "auto", "strategy": "cot", "k": 3, "verify": True, "max_depth": 1, "max_ops": 12,
         "max_total_ops": 60, "max_llm_calls": 80, "max_seconds": 900, "max_replans": 1,
         "max_edits": 3, "max_turns": 0, "parallel": 4, "tool_top_k": 12, "tool_show_all": 24,
-        "use_memory": True, "use_cases": True, "use_playbook": True, "skill_threshold": 0.55, "context_tokens": 24000,
+        "use_memory": True, "use_cases": True, "use_playbook": True, "skill_threshold": 0.55, "context_tokens": 0,
         "max_foreach": 20, "refine": True,
         # a task longer than one plan is planned in parts of at most max_ops steps, max_windows parts at most
         # (the budget above still caps the whole run); an answer cut off at the output limit is continued
@@ -90,6 +90,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # web_search: provider "tavily" (TAVILY_API_KEY), "brave" (BRAVE_API_KEY) or "searxng" (a server of your own at
     # base_url); none: no web_search tool. api_key_env names another variable; k: results a search returns
     "search": {"provider": "", "api_key_env": "", "base_url": "", "k": 5, "timeout": 20},
+    # coding agents as tools: "claude" (Claude Code, the tool claude_code) and "codex" (Codex), each run with the
+    # person's own login to it; an entry may set command, model, level (read | edit | full), timeout, args, env
+    "agents": {},
     "learn": {"gate": "eval", "no_eval": "low-risk", "promote_after": 2, "retire_after": 3,
               "promote_by": "count", "promote_target": 0.6, "holdout": 0.0, "noise_runs": 0, "window": 0,
               "cost_weight": 0.0,
@@ -113,6 +116,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
                               "api_url": "https://api.telegram.org"}},
     # who decides in this workspace: opaque ids only (never a name or an e-mail address)
     "identity": {"person": "local", "team": "", "company": ""},
+    # Computer Use (neuronium.desktop): off unless enabled. backend "mock" (a fixture desktop, fixture its JSON) or a
+    # factory "module:attr"; mode read-only | dry-run | act; apps {id: read | act | [operations]} (none: none);
+    # actions: the acting operations allowed (none: none); approve / deny / keys / limits: see desktop/policy.py;
+    # approver: who says yes on the computer itself ("terminal" or "none"); minutes: a session's length
+    "desktop": {"enabled": False, "backend": "mock", "fixture": "", "device": "local", "mode": "act", "apps": {},
+                "actions": [], "approver": "terminal", "indicator": "terminal", "minutes": 30, "coordinates": False,
+                "action_timeout": 15},
     # plug-ins from other frameworks of the family: {name: {"use": "module:attr", "options": {...}}}
     "plugins": {},
     # the security suite: injection probes in the gates (a model is needed to measure them)

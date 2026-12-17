@@ -14,10 +14,13 @@ from . import prompts
 from .events import Budget, BudgetExceeded
 from .models.base import Message, ModelError, ModelRequest, ModelResponse, ToolSpec, Truncated
 from .models.router import role_of
-from .util import clip, extract_json
+from .util import canonical_json, clip, extract_json, kept, short_hash
 
 if TYPE_CHECKING:  # pragma: no cover
     from .engine import Engine
+
+
+CONTEXT_TOKENS = 24000  # tokens a context is kept to when harness.context_tokens is not set
 
 
 @dataclass
@@ -51,6 +54,12 @@ class Ctx:
         if key in self.harness:
             return self.harness[key]
         return self.engine.workspace.config["harness"].get(key, default)
+
+    def context_tokens(self) -> int:
+        """``harness.context_tokens`` when set, else ``CONTEXT_TOKENS``: the size the plan's prompts, the evidence of
+        a check and the context given with a task are kept to. The tool loop's transcript reads the model's window
+        when this is not set (``ToolLoop._context_limit``)."""
+        return int(self.h("context_tokens", 0) or CONTEXT_TOKENS)
 
     # -- models ------------------------------------------------------------------------------------
     def offline(self, purpose: str = "answer") -> bool:
@@ -99,13 +108,19 @@ class Ctx:
         limit = int(self.engine.workspace.config.get("trace", {}).get("max_chars", 20000))
         call_data: dict[str, Any] = {"purpose": purpose, "role": role, "model": model.name,
                                      "tools": [t.name for t in tools or []],
-                                     "prompt": clip(msgs[-1].content if msgs else "", 300)}
+                                     "prompt": clip(msgs[-1].content if msgs else "", 300),
+                                     "prefix_hash": prefix_hash(msgs, request.tools)}
         sent = {k: getattr(request, k) for k in ("temperature", "max_tokens", "top_p", "seed", "stop", "reasoning_effort")
                 if getattr(request, k) is not None}
         if sent:  # the parameters this call carries (the role's, or what the code gave): none means the provider's
             call_data["params"] = sent
+        tools_reg = getattr(self.engine, "tools", None)
+        hide = (lambda m: m.role == "tool" and tools_reg.sensitive(m.name)) if tools_reg is not None else \
+            (lambda m: False)
+        if msgs and hide(msgs[-1]):
+            call_data["prompt"] = kept(msgs[-1].content)
         if full:
-            call_data["messages"] = [_message_dict(m, limit) for m in msgs]
+            call_data["messages"] = [_message_dict(m, limit, hidden=hide(m)) for m in msgs]
         self.emit("llm.call", **call_data)
         try:
             response = model.complete(request)
@@ -182,8 +197,8 @@ class Ctx:
         raise Truncated(f"the answer was cut off at the output limit ({limit} tokens)")
 
 
-def _message_dict(m: Message, limit: int) -> dict[str, Any]:
-    d: dict[str, Any] = {"role": m.role, "content": clip(m.content, limit)}
+def _message_dict(m: Message, limit: int, *, hidden: bool = False) -> dict[str, Any]:
+    d: dict[str, Any] = {"role": m.role, "content": kept(m.content) if hidden else clip(m.content, limit)}
     if m.tool_calls:
         d["tool_calls"] = [{"id": c.id, "name": c.name, "arguments": c.arguments} for c in m.tool_calls]
     if m.tool_call_id:
@@ -191,3 +206,17 @@ def _message_dict(m: Message, limit: int) -> dict[str, Any]:
     if m.name:
         d["name"] = m.name
     return d
+
+
+PREFIX_MESSAGES = 2  # the system message and the task: what a provider's prompt cache serves turn after turn
+
+
+def prefix_hash(messages: list[Message], tools: list[ToolSpec]) -> str:
+    """A short hash of what leads every request of a conversation: the tools offered (they render first) and its
+    first ``PREFIX_MESSAGES`` messages. A provider's prompt cache serves a prompt only up to its first change, so
+    within a run this stays the same from call to call: what changes during a run (a reminder, the budget left, a
+    summary) goes in new messages at the end, never into these (NG-401). ``llm.call`` carries it, beside
+    ``cache_ratio`` in ``llm.result``, so a prefix that changes shows in the trace."""
+    lead = [[t.name, t.description, t.parameters] for t in tools or []]
+    lead += [[m.role, m.content] for m in messages[:PREFIX_MESSAGES]]
+    return short_hash(canonical_json(lead), 12)

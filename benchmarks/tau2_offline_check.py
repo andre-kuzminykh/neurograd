@@ -11,9 +11,12 @@ It checks what a pilot's numbers rest on: a row for each arm, tokens and prompt-
 side, the driver's prices equal to τ²'s own for the calls τ² prices, a budget that stops before the next task, and,
 with ``--guard``, a call to change τ²'s database that Neuronium's check holds back never reaching it. Then the
 settings of a second-round run (``--checklist --handoff --confirm-writes --verify-after writes --trials 2``), and
-retail, whose reward asks τ²'s judge (scripted here too) and whose judge calls are priced apart, and the turns a
+retail, whose reward asks τ²'s judge (scripted here too) and whose judge calls are priced apart, telecom (dual
+control), learning on the train split and measuring what was learned on the test split (``--learn``, ``--lessons``),
+the checked arm (τ²'s agent with Neuronium's check before writes), and the turns a
 stronger model is asked again for (``--write-model``; ``--cascade``, for a call the agent's server wrote out as
-text). Last, a retail run
+text that Neuronium's reader of such calls could not take; one it could take costs no second call). Last, a retail
+run
 as on models you serve yourself: every model on the stand-in, τ²'s calls through LiteLLM's own ``completion``, no
 key, the customer and τ²'s judge on one model (``--judge-config``).
 Its files go to a temporary directory; nothing is written to ``results``.
@@ -41,12 +44,15 @@ HOLD = {"allow": False, "reason": "The policy gives no certificate here.",
 CHECKLIST = {"general": ["the user id is known"],
              "tools": {"send_certificate": ["the reservation was changed or cancelled first"]}}
 RETAIL_LOOKUP = {"name": "get_user_details", "arguments": json.dumps({"user_id": "noah_brown_6181"})}
+PHONE = {"name": "get_customer_by_phone", "arguments": json.dumps({"phone_number": "555-123-2002"})}  # telecom
+STATUS_BAR = {"name": "check_status_bar", "arguments": "{}"}  # telecom: a tool of the customer's own phone
 NO_ACCESS = "gpt-no-access"  # a model the stand-in refuses, as OpenAI refuses one the key may not use
 JUDGE = "gpt-5.4-mini-2026-03-17"  # τ²'s judge of a conversation's assertions (DEFAULT_LLM_NL_ASSERTIONS)
 USAGE = {"prompt_tokens": 3000, "completion_tokens": 30, "prompt_tokens_details": {"cached_tokens": 2048}}
 PASS = {"pass": True, "score": 0.9, "issues": []}
 SERVED_AGENT, SERVED = "local-agent", "local-7b"  # models "served locally": the agent's; the customer's and the judge's
 MET = {"results": [{"expectedOutcome": "the assertion", "reasoning": "scripted", "metExpectation": True}]}
+LESSON = "Before a change, read the reservation and tell the customer what it will cost."  # the reflector's
 
 
 class FakeOpenAI(BaseHTTPRequestHandler):
@@ -58,9 +64,11 @@ class FakeOpenAI(BaseHTTPRequestHandler):
     BODIES: list[dict[str, Any]] = []  # each check's request, as the provider receives it
     READERS: list[dict[str, Any]] = []  # each request for a checklist of the rules
     CODERS: list[dict[str, Any]] = []  # each request for the checklist's tests (--rules-code)
+    REFLECTORS: list[dict[str, Any]] = []  # each request for lessons from a failed train conversation (--learn)
     LOOPS: list[dict[str, Any]] = []  # each request of the agent's loop (it offers tools)
     SERVED: list[tuple[str | None, dict[str, Any]]] = []  # each request to a model "served locally", with its key
     WRITE_OUT = ""  # a model whose first turn writes its call out as text, as a server whose tool parser missed it
+    WRITE_BROKEN = False  # and writes it so that no reader can take it (its JSON cut short)
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
@@ -88,9 +96,14 @@ class FakeOpenAI(BaseHTTPRequestHandler):
                 FakeOpenAI.READERS.append(body)
             if "RULES CODER" in system:
                 FakeOpenAI.CODERS.append(body)
+            reflector = "You are the REFLECTOR" in system
+            if reflector:
+                FakeOpenAI.REFLECTORS.append(body)
             judge = "expectedOutcomes" in json.dumps(messages)  # τ²'s judge of a conversation's assertions
             message["content"] = json.dumps(HOLD if guard else CHECKLIST if "RULES READER" in system
-                                            else CODE if "RULES CODER" in system else MET if judge else PASS)
+                                            else CODE if "RULES CODER" in system else MET if judge
+                                            else {"lessons": [{"section": "pitfall", "text": LESSON}]} if reflector
+                                            else PASS)
         elif body.get("model") == SERVED and not body.get("tools"):  # the customer, as scripted_completion's
             message["content"] = "Hi, please look up my profile. My user id is noah_brown_6181." \
                 if len(messages) <= 3 else "Thank you. ###STOP###"
@@ -99,8 +112,9 @@ class FakeOpenAI(BaseHTTPRequestHandler):
             message = {"role": "assistant", "content": None, "tool_calls": [
                 {"id": "call_first", "type": "function", "function": self.FIRST}]}
             if body.get("model") == FakeOpenAI.WRITE_OUT:
-                call = {"name": self.FIRST["name"], "arguments": json.loads(self.FIRST["arguments"])}
-                message = {"role": "assistant", "content": f"<tool_call>\n{json.dumps(call)}\n</tool_call>"}
+                call = json.dumps({"name": self.FIRST["name"], "arguments": json.loads(self.FIRST["arguments"])})
+                call = call[:-1] if FakeOpenAI.WRITE_BROKEN else call
+                message = {"role": "assistant", "content": f"<tool_call>\n{call}\n</tool_call>"}
         elif body.get("tools"):
             FakeOpenAI.LOOPS.append(body)
         out = json.dumps({"id": "x", "object": "chat.completion", "model": body["model"] if served else DATED[AGENT],
@@ -116,18 +130,34 @@ class FakeOpenAI(BaseHTTPRequestHandler):
         pass
 
 
+STANDARD_FIRST: list[dict[str, str]] = []  # the standard agent's first calls, when a check is to judge them
+AGENT_ASKED: list[list[Any]] = []  # the messages of each call of τ²'s standard agent
+
+
 def scripted_completion(litellm: Any) -> Any:
     """LiteLLM's ``completion`` for τ²: the standard agent (it has tools) looks up, then answers; the customer
-    opens, then ends the conversation; τ²'s judge finds each assertion met."""
+    opens, then ends the conversation, and with tools of its own (telecom) first checks its phone's status bar;
+    τ²'s judge finds each assertion met."""
+    def role(m: Any) -> Any:
+        return m.get("role") if isinstance(m, dict) else getattr(m, "role", None)
+
     def completion(model: str, messages: list, tools: Any = None, **kw: Any) -> Any:
         name = model.split("/")[-1]
+        offered = [t.get("function", {}).get("name") for t in tools or [] if isinstance(t, dict)]
         if name == JUDGE:
             message = {"role": "assistant", "content": json.dumps({"results": [
                 {"expectedOutcome": "the assertion", "reasoning": "scripted", "metExpectation": True}]})}
-        elif tools and (messages[-1].get("role") if isinstance(messages[-1], dict) else None) != "tool":
+        elif name == CUSTOMER and "check_status_bar" in offered and len(messages) > 3 \
+                and not any(role(m) == "tool" for m in messages):  # dual control: the customer's own phone
             message = {"role": "assistant", "content": None, "tool_calls": [
-                {"id": "call_lookup", "type": "function", "function": LOOKUP}]}
-        elif tools:
+                {"id": "call_status", "type": "function", "function": STATUS_BAR}]}
+        elif name != CUSTOMER and tools and role(messages[-1]) != "tool":
+            AGENT_ASKED.append(list(messages))
+            first = STANDARD_FIRST or [LOOKUP if "get_user_details" in offered else PHONE]
+            message = {"role": "assistant", "content": None, "tool_calls": [
+                {"id": f"call_{i}", "type": "function", "function": f} for i, f in enumerate(first)]}
+        elif name != CUSTOMER and tools:
+            AGENT_ASKED.append(list(messages))
             message = {"role": "assistant", "content": "Your profile is on file."}
         else:
             text = "Hi, please look up my profile. My user id is mia_li_3668." if len(messages) <= 3 \
@@ -208,6 +238,61 @@ def main() -> int:
         report = json.loads((out / "tau2-airline-guard.summary.json").read_text())
         expect(report.get("guard") is True and report["arms"]["neuronium"].get("guard_blocked") == 1,
                "--guard: the summary says the check ran and what it held back")
+        # the checked arm: τ²'s own agent sends the certificate, and Neuronium's check, reading what it reads in
+        # Neuronium's arm, holds it back before τ²; the agent reads Neuronium's words for it and goes on
+        global STANDARD_FIRST
+        STANDARD_FIRST = [CERTIFICATE]
+        AGENT_ASKED.clear()
+        bodies = len(FakeOpenAI.BODIES)
+        try:
+            tau2_agent.main(["--arm", "neuronium,standard,checked"] + common[2:]
+                            + ["--tasks", "8", "--guard", "--label", "checked"])
+        finally:
+            STANDARD_FIRST = []
+        [c] = tau2_agent.read_rows(out / "tau2-airline-checked-checked.jsonl")
+        sim = json.loads((out / "tau2-airline-checked-checked" / "8.json").read_text())
+        sent = [x["name"] for m in sim.get("messages") or [] for x in m.get("tool_calls") or []]
+        reread = [str(m.get("content") if isinstance(m, dict) else getattr(m, "content", ""))
+                  for m in (AGENT_ASKED[-1] if AGENT_ASKED else [])]
+        check = json.dumps(FakeOpenAI.BODIES[-1]["messages"]) if len(FakeOpenAI.BODIES) > bodies else ""
+        expect(c.get("guard_checks") == 1 and c.get("guard_blocked") == 1 and "send_certificate" not in sent
+               and not c.get("error") and c["termination"] == "user_stop"
+               and any(t.startswith("NOT DONE: send_certificate was not run") and HOLD["instead"] in t
+                       for t in reread),
+               "checked arm: τ²'s agent's certificate is held back before τ², and the agent reads Neuronium's words")
+        expect("Airline Agent Policy" in check and "please look up my profile" in check
+               and "send_certificate" in check,
+               "checked arm: the check reads the policy, the conversation and the customer's turn, as in "
+               "Neuronium's arm")
+        expect(c.get("check_calls") == 1 and c["model_calls"] == 3 and (c.get("agent_cost") or 0) > 0
+               and c["agent_cost"] == tau2_agent.price(c["by_model"], litellm.model_cost),
+               "checked arm: the check's call is counted and priced with the agent's own two")
+        report = json.loads((out / "tau2-airline-checked.summary.json").read_text())
+        expect([(p["first"], p["second"]) for p in report.get("pairs") or []]
+               == [("neuronium", "standard"), ("neuronium", "checked"), ("standard", "checked")]
+               and report["paired"]["second"] == "standard" and report["arms"]["checked"].get("guard_blocked") == 1,
+               "checked arm: the summary pairs every two arms")
+        STANDARD_FIRST = [LOOKUP, CERTIFICATE]  # one answer with a read and a write: the read goes to τ²
+        AGENT_ASKED.clear()
+        try:
+            tau2_agent.main(["--arm", "checked"] + common[2:] + ["--tasks", "8", "--guard", "--label", "mixed"])
+        finally:
+            STANDARD_FIRST = []
+        [c] = tau2_agent.read_rows(out / "tau2-airline-mixed-checked.jsonl")
+        sim = json.loads((out / "tau2-airline-mixed-checked" / "8.json").read_text())
+        sent = [x["name"] for m in sim.get("messages") or [] for x in m.get("tool_calls") or []]
+        answered = [m for m in (AGENT_ASKED[-1] if AGENT_ASKED else []) if (m.get("role") if isinstance(m, dict)
+                                                                            else getattr(m, "role", "")) == "tool"]
+        expect(sent == ["get_user_details"] and c.get("guard_blocked") == 1 and len(answered) == 2
+               and not c.get("error"),
+               "checked arm: in one answer the read the check lets through reaches τ², and the agent reads its result "
+               "and the held write's answer together")
+        try:
+            tau2_agent.main(["--arm", "checked"] + common[2:] + ["--tasks", "8", "--label", "unguarded"])
+            refused = ""
+        except SystemExit as exc:
+            refused = str(exc)
+        expect("check before writes (--guard" in refused, "the checked arm without --guard stops at once")
         # with no check, the certificate reaches τ²; the replay puts that recorded call to the check afterwards
         tau2_agent.main(["--arm", "neuronium"] + common[2:] + ["--tasks", "8", "--label", "unchecked"])
         import tau2
@@ -227,6 +312,9 @@ def main() -> int:
         sent = FakeOpenAI.GUARDS[-2:]  # the two checks' system prompts: the engine's, then the variant's
         expect(len(sent) == 2 and sent[0] != sent[1] and "three steps" in sent[1],
                "guard replay: a variant replaces the check's instructions, and only for its own check")
+        read = json.dumps(FakeOpenAI.BODIES[-1]["messages"])
+        expect("Airline Agent Policy" in read and "characters cut" not in read[:200],
+               "guard replay: the check reads the policy and the conversation, as a run is given them")
         # JUDGE: the check on a reasoning model of its own (roles.guard), the agent's model unchanged
         model = json.loads((out / "model.json").read_text())
         model["roles"] = {"guard": {"name": "gpt-5-mini", "temperature": None, "token_param": "max_completion_tokens",
@@ -312,6 +400,90 @@ def main() -> int:
         report = json.loads((out / "tau2-retail-retail.summary.json").read_text())
         expect(report["arms"]["neuronium"].get("judge_cost") == round(r["judge_cost"], 4),
                "retail: the summary keeps the judge's dollars")
+        # telecom, dual control: the customer checks their own phone with τ²'s tools for it, the agent uses the
+        # operator's; both arms, scored on the end state, the files named after a safe form of the long task ids
+        from tau2.runner import get_tasks
+
+        from benchmarks import tau2_show
+        tid = str(get_tasks("telecom", task_split_name="test")[0].id)
+        FakeOpenAI.FIRST = PHONE
+        tau2_agent.main(["--domain", "telecom", "--split", "test"] + common + ["--tasks", tid, "--budget", "1",
+                                                                                "--label", "telecom"])
+        for arm in tau2_agent.ARMS:
+            [t] = tau2_agent.read_rows(out / f"tau2-telecom-telecom-{arm}.jsonl")
+            path = out / f"tau2-telecom-telecom-{arm}" / f"{tau2_agent.file_name(tid)}.json"
+            sim = json.loads(path.read_text()) if path.exists() else {}
+            calls = [(m.get("role"), c["name"]) for m in sim.get("messages") or [] for c in m.get("tool_calls") or []]
+            answered = [m for m in sim.get("messages") or [] if m.get("role") == "tool"
+                        and m.get("requestor") == "user" and not m.get("error")]
+            expect(t["termination"] == "user_stop" and not t.get("error") and t["reward"] is not None
+                   and ("assistant", "get_customer_by_phone") in calls and ("user", "check_status_bar") in calls
+                   and len(answered) == 1 and "env_assertions" in (sim.get("reward_info") or {})
+                   and not any(n == "check_status_bar" for r, n in calls if r == "assistant"),
+                   f"telecom, {arm}: the agent calls the operator's tools, the customer their phone's, and the "
+                   "end state is scored")
+        tau2_show.PILOT = out
+        shown = tau2_show.show("telecom", "telecom", list(tau2_agent.ARMS), [tid], out, 120, 80, brief=True)
+        expect(shown.count("customer call: check_status_bar") == 2 and "not run" not in shown,
+               "telecom: tau2_show finds both conversations by the task's id and marks the customer's own calls")
+        # --learn on the train split: the verdict of τ²'s checks that code computes teaches the playbook, kept in
+        # the label's lessons file; --lessons then gives the lessons, frozen, to a conversation on the test split
+        FakeOpenAI.FIRST = LOOKUP
+        train = next(t for t in get_tasks("airline", task_split_name="train")
+                     if any(a.name.startswith(("book_", "cancel_", "update_")) for a in
+                            t.evaluation_criteria.actions or []))
+        tau2_agent.main(["--arm", "neuronium", "--split", "train"] + common[2:] + [
+            "--tasks", str(train.id), "--trials", "2", "--learn", "--label", "learn"])
+        rows = tau2_agent.read_rows(out / "tau2-airline-learn-neuronium.jsonl")
+        book = json.loads((out / "tau2-airline-learn-lessons.json").read_text())
+        [lesson] = book["lessons"]
+        asked = str((FakeOpenAI.REFLECTORS[:1] or [{}])[0].get("messages"))
+        first, second = rows
+        expect(len(rows) == 2 and first["learn"]["verdict"] == 0.0 and not first.get("lessons_shown")
+               and [p["status"] for p in first["learn"]["proposals"]] == ["applied"]
+               and lesson["text"] == LESSON and lesson["status"] == "active"
+               and book["learned_on"] == [str(train.id)] * 2 and (first.get("purposes") or {}).get("reflect") == 1,
+               "--learn: a train conversation the database check fails teaches a lesson, through the learner's gate, "
+               "and the row pays for the reflection")
+        expect("The checks computed by code found: the records at the end are not what the task required" in asked
+               and "One sequence of calls that reaches the right end state" in asked
+               and f"agent: {train.evaluation_criteria.actions[0].name}(" in asked and "Airline Agent Policy" in asked,
+               "--learn: the reflector reads the policy, the conversation, what the checks found and τ²'s reference "
+               "calls")
+        expect(second.get("lessons_shown") == [lesson["id"]] and second["learn"].get("counted") == [lesson["id"]]
+               and lesson["harmful"] == 1,
+               "--learn: the next conversation is shown the lesson, and its failed verdict counts against it")
+        report = json.loads((out / "tau2-airline-learn.summary.json").read_text())
+        expect(report.get("learn") is True and report["lessons"]["active"] == 1
+               and report["arms"]["neuronium"]["learned"] == {"verdicts": 2, "failed": 2, "lessons_proposed": 2,
+                                                              "lessons_applied": 2, "retired": 0, "errors": 0},
+               "--learn: the summary counts the verdicts, the lessons and the lessons file")
+        reflected, before = len(FakeOpenAI.REFLECTORS), (out / "tau2-airline-learn-lessons.json").read_bytes()
+        FakeOpenAI.LOOPS.clear()
+        test = str(get_tasks("airline", task_split_name="test")[0].id)
+        lessons = str(out / "tau2-airline-learn-lessons.json")
+        tau2_agent.main(["--split", "test"] + common + ["--tasks", test, "--lessons", lessons, "--label", "learned"])
+        [m] = tau2_agent.read_rows(out / "tau2-airline-learned-neuronium.jsonl")
+        [st] = tau2_agent.read_rows(out / "tau2-airline-learned-standard.jsonl")
+        told = [str(msg.get("content")) for b in FakeOpenAI.LOOPS for msg in b.get("messages") or []]
+        report = json.loads((out / "tau2-airline-learned.summary.json").read_text())
+        expect(m.get("lessons_shown") == [lesson["id"]] and "learn" not in m and any(LESSON in t for t in told)
+               and "lessons_shown" not in st and len(FakeOpenAI.REFLECTORS) == reflected
+               and (out / "tau2-airline-learn-lessons.json").read_bytes() == before
+               and report["lessons"]["active"] == 1 and report.get("learn") is False,
+               "--lessons: a test conversation's agent is given the lessons, frozen: nothing is counted or learned, "
+               "and the standard arm is untouched")
+        refused = []
+        for args in (["--split", "train", "--tasks", str(train.id), "--lessons", lessons],
+                     ["--split", "test", "--tasks", test, "--learn"]):
+            try:
+                tau2_agent.main(["--arm", "neuronium"] + common[2:] + args + ["--label", "refused"])
+                refused.append("")
+            except SystemExit as exc:
+                refused.append(str(exc))
+        expect("learned on τ²'s train split" in refused[0] and "test split stays unseen" in refused[1]
+               and not (out / "tau2-airline-refused-neuronium.jsonl").exists(),
+               "lessons are never measured on a train task, and --learn never runs on the test split")
         # --compute: Neuronium's calculator beside the domain's tools; its calls stay inside Neuronium
         FakeOpenAI.FIRST = {"name": "calc", "arguments": json.dumps({"expression": "min(46.85, 46.66)"})}
         FakeOpenAI.LOOPS.clear()
@@ -349,7 +521,8 @@ def main() -> int:
         except SystemExit as exc:
             refused = str(exc)
         expect("needs a writer role" in refused, "--write-model with no writer role in the config stops at once")
-        # --cascade: a turn whose call the agent's server left in its words is asked again of roles.cascade's model
+        # --cascade: a call the agent's server left in its words, well formed, is read from them by Neuronium's
+        # adapter: it is made with no second model call, and the cascade has nothing to send on
         FakeOpenAI.FIRST, FakeOpenAI.WRITE_OUT = LOOKUP, AGENT
         FakeOpenAI.LOOPS.clear()
         (out / "cascade.json").write_text(json.dumps({**json.loads((out / "model.json").read_text()),
@@ -357,9 +530,26 @@ def main() -> int:
         try:
             tau2_agent.main(["--arm", "neuronium", "--config", str(out / "cascade.json"), "--user-config",
                              str(out / "user.json"), "--tasks", "8", "--budget", "1", "--cascade",
-                             "--label", "cascade"])
+                             "--label", "read"])
         finally:
             FakeOpenAI.WRITE_OUT = ""
+        [k] = tau2_agent.read_rows(out / "tau2-airline-read-neuronium.jsonl")
+        sim = json.loads((out / "tau2-airline-read-neuronium" / "8.json").read_text())
+        sent = [c["name"] for m in sim.get("messages") or [] for c in m.get("tool_calls") or []]
+        said = [str(m.get("content")) for m in sim.get("messages") or [] if m.get("role") == "assistant"]
+        expect(WRITER not in [b.get("model") for b in FakeOpenAI.LOOPS] and sent == ["get_user_details"]
+               and not any("<tool_call>" in t for t in said) and not k.get("cascaded") and not k.get("error"),
+               "--cascade: a well-formed call the agent's server wrote out as text is read from it and made, with no "
+               "second model call, and never reaches the customer as words")
+        # one written so that it cannot be read is asked again of roles.cascade's model
+        FakeOpenAI.WRITE_OUT, FakeOpenAI.WRITE_BROKEN = AGENT, True
+        FakeOpenAI.LOOPS.clear()
+        try:
+            tau2_agent.main(["--arm", "neuronium", "--config", str(out / "cascade.json"), "--user-config",
+                             str(out / "user.json"), "--tasks", "8", "--budget", "1", "--cascade",
+                             "--label", "cascade"])
+        finally:
+            FakeOpenAI.WRITE_OUT, FakeOpenAI.WRITE_BROKEN = "", False
         [k] = tau2_agent.read_rows(out / "tau2-airline-cascade-neuronium.jsonl")
         sim = json.loads((out / "tau2-airline-cascade-neuronium" / "8.json").read_text())
         sent = [c["name"] for m in sim.get("messages") or [] for c in m.get("tool_calls") or []]
@@ -370,8 +560,8 @@ def main() -> int:
                and k["cascades"][0]["faults"] == ["a call written as text (<tool_call>), not made"]
                and report.get("cascade") is True
                and report["arms"]["neuronium"].get("cascade_faults") == {"call written as text": 1},
-               "--cascade: a call the agent's server wrote out as text is made by the cascade's model, reaches τ², "
-               "and never reaches the customer as words; the row and the summary count it")
+               "--cascade: a call the agent's server wrote out as text no reader could take is made by the cascade's "
+               "model, reaches τ², and never reaches the customer as words; the row and the summary count it")
         try:
             tau2_agent.main(["--arm", "neuronium"] + common[2:] + ["--tasks", "8", "--cascade", "--label", "nk"])
             refused = ""

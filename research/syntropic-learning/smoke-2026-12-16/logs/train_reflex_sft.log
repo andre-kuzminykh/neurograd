@@ -1,0 +1,43 @@
+reflex sft: 207 example(s), 0 skipped by the template, 0 too long
+Adding EOS to train dataset:   0%|          | 0/207 [00:00<?, ? examples/s]
+Adding EOS to train dataset: 100%|██████████| 207/207 [00:00<00:00, 28687.29 examples/s]
+Tokenizing train dataset:   0%|          | 0/207 [00:00<?, ? examples/s]
+Tokenizing train dataset:  39%|███▉      | 81/207 [00:00<00:00, 794.86 examples/s]
+Tokenizing train dataset:  94%|█████████▍| 195/207 [00:00<00:00, 758.98 examples/s]
+Tokenizing train dataset: 100%|██████████| 207/207 [00:00<00:00, 685.94 examples/s]
+Building labels for train dataset:   0%|          | 0/207 [00:00<?, ? examples/s]
+Building labels for train dataset: 100%|██████████| 207/207 [00:00<00:00, 5023.61 examples/s]
+Truncating train dataset:   0%|          | 0/207 [00:00<?, ? examples/s]
+Truncating train dataset: 100%|██████████| 207/207 [00:00<00:00, 9671.94 examples/s]
+Dropping fully masked examples from train dataset:   0%|          | 0/207 [00:00<?, ? examples/s]
+Dropping fully masked examples from train dataset: 100%|██████████| 207/207 [00:00<00:00, 28148.78 examples/s]
+[transformers] The tokenizer has new PAD/BOS/EOS tokens that differ from the model config and generation config. The model config and generation config were aligned accordingly, being updated with the tokenizer's values. Updated tokens: {'eos_token_id': 248046}.
+[transformers] `chunk_gated_delta_rule` is falling back to its reference PyTorch implementation because `flash-linear-attention` is either not installed or doesn't support the device or the arguments of the inputs. This is correct but much slower.
+{'loss': '0.4755', 'grad_norm': '8.556', 'learning_rate': '0', 'entropy': '0.197', 'mean_token_accuracy': '0.9231', 'num_tokens': '2012', 'epoch': '0.01923'}
+{'loss': '0.5633', 'grad_norm': '10.99', 'learning_rate': '0.0002', 'entropy': '0.1905', 'mean_token_accuracy': '0.9205', 'num_tokens': '4021', 'epoch': '0.03846'}
+{'loss': '0.2529', 'grad_norm': '4.682', 'learning_rate': '0.0001917', 'entropy': '0.1992', 'mean_token_accuracy': '0.9613', 'num_tokens': '6030', 'epoch': '0.05769'}
+{'loss': '0.09659', 'grad_norm': '1.566', 'learning_rate': '0.0001833', 'entropy': '0.197', 'mean_token_accuracy': '0.967', 'num_tokens': '8046', 'epoch': '0.07692'}
+{'loss': '0.08831', 'grad_norm': '2.101', 'learning_rate': '0.000175', 'entropy': '0.1046', 'mean_token_accuracy': '0.9779', 'num_tokens': '1.005e+04', 'epoch': '0.09615'}
+{'loss': '0.04609', 'grad_norm': '1.542', 'learning_rate': '0.0001667', 'entropy': '0.05764', 'mean_token_accuracy': '0.9837', 'num_tokens': '1.206e+04', 'epoch': '0.1154'}
+{'loss': '0.03495', 'grad_norm': '1.097', 'learning_rate': '0.0001583', 'entropy': '0.04088', 'mean_token_accuracy': '0.9891', 'num_tokens': '1.408e+04', 'epoch': '0.1346'}
+{'loss': '0.03721', 'grad_norm': '3.645', 'learning_rate': '0.00015', 'entropy': '0.04056', 'mean_token_accuracy': '0.9886', 'num_tokens': '1.608e+04', 'epoch': '0.1538'}
+{'loss': '0.02833', 'grad_norm': '0.9713', 'learning_rate': '0.0001417', 'entropy': '0.0225', 'mean_token_accuracy': '0.9836', 'num_tokens': '1.81e+04', 'epoch': '0.1731'}
+{'loss': '0.03369', 'grad_norm': '1.333', 'learning_rate': '0.0001333', 'entropy': '0.03182', 'mean_token_accuracy': '0.9774', 'num_tokens': '2.011e+04', 'epoch': '0.1923'}
+{'loss': '0.02851', 'grad_norm': '1.66', 'learning_rate': '0.000125', 'entropy': '0.05166', 'mean_token_accuracy': '0.9945', 'num_tokens': '2.212e+04', 'epoch': '0.2115'}
+{'loss': '0.009345', 'grad_norm': '0.5457', 'learning_rate': '0.0001167', 'entropy': '0.03117', 'mean_token_accuracy': '1', 'num_tokens': '2.413e+04', 'epoch': '0.2308'}
+{'loss': '0.07461', 'grad_norm': '1.437', 'learning_rate': '0.0001083', 'entropy': '0.05435', 'mean_token_accuracy': '0.9834', 'num_tokens': '2.614e+04', 'epoch': '0.25'}
+{'loss': '0.1129', 'grad_norm': '2.341', 'learning_rate': '0.0001', 'entropy': '0.06328', 'mean_token_accuracy': '0.9681', 'num_tokens': '2.817e+04', 'epoch': '0.2692'}
+{'loss': '0.003219', 'grad_norm': '0.2122', 'learning_rate': '9.167e-05', 'entropy': '0.01349', 'mean_token_accuracy': '1', 'num_tokens': '3.018e+04', 'epoch': '0.2885'}
+{'loss': '0.0528', 'grad_norm': '1.293', 'learning_rate': '8.333e-05', 'entropy': '0.03396', 'mean_token_accuracy': '0.9786', 'num_tokens': '3.22e+04', 'epoch': '0.3077'}
+{'loss': '0.008557', 'grad_norm': '0.7106', 'learning_rate': '7.5e-05', 'entropy': '0.01329', 'mean_token_accuracy': '0.9946', 'num_tokens': '3.422e+04', 'epoch': '0.3269'}
+{'loss': '0.001514', 'grad_norm': '0.099', 'learning_rate': '6.667e-05', 'entropy': '0.009506', 'mean_token_accuracy': '1', 'num_tokens': '3.622e+04', 'epoch': '0.3462'}
+{'loss': '0.01043', 'grad_norm': '0.585', 'learning_rate': '5.833e-05', 'entropy': '0.01609', 'mean_token_accuracy': '0.9946', 'num_tokens': '3.824e+04', 'epoch': '0.3654'}
+{'loss': '0.0009141', 'grad_norm': '0.06893', 'learning_rate': '5e-05', 'entropy': '0.006386', 'mean_token_accuracy': '1', 'num_tokens': '4.025e+04', 'epoch': '0.3846'}
+{'loss': '0.0489', 'grad_norm': '1.404', 'learning_rate': '4.167e-05', 'entropy': '0.05929', 'mean_token_accuracy': '0.984', 'num_tokens': '4.227e+04', 'epoch': '0.4038'}
+{'loss': '0.02925', 'grad_norm': '0.8556', 'learning_rate': '3.333e-05', 'entropy': '0.01537', 'mean_token_accuracy': '0.9946', 'num_tokens': '4.429e+04', 'epoch': '0.4231'}
+{'loss': '0.002085', 'grad_norm': '0.1723', 'learning_rate': '2.5e-05', 'entropy': '0.009567', 'mean_token_accuracy': '1', 'num_tokens': '4.63e+04', 'epoch': '0.4423'}
+{'loss': '0.002289', 'grad_norm': '0.1743', 'learning_rate': '1.667e-05', 'entropy': '0.01015', 'mean_token_accuracy': '1', 'num_tokens': '4.832e+04', 'epoch': '0.4615'}
+{'loss': '0.0007435', 'grad_norm': '0.07278', 'learning_rate': '8.333e-06', 'entropy': '0.00576', 'mean_token_accuracy': '1', 'num_tokens': '5.033e+04', 'epoch': '0.4808'}
+{'train_runtime': '1419', 'train_samples_per_second': '0.07', 'train_steps_per_second': '0.018', 'train_loss': '0.08172', 'epoch': '0.4808'}
+adapter saved to runs/reflex-sft/adapter
+done in 1424.8 s: runs/reflex-sft/adapter

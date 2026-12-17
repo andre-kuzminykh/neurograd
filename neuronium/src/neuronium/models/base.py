@@ -103,6 +103,17 @@ class ModelError(RuntimeError):
     """A provider call failed in a way retries could not fix."""
 
 
+class ContextOverflow(ModelError):
+    """The provider refused the request as longer than the model's context window (an HTTP 400, 413 or 422 whose
+    text says so). The tool loop compacts its transcript hard once and asks again; a second one stops the run with
+    ``context_overflow``."""
+
+
+# what OpenAI, vLLM, SGLang, llama.cpp's server, LM Studio, Anthropic and DeepSeek answer to a prompt over the window
+_OVERFLOW = re.compile(r"context[_ ]length|maximum context|context window|context size|too many tokens|"
+                       r"prompt is too long|input is too long|exceeds? the (?:available )?context", re.I)
+
+
 class Truncated(ValueError):
     """A JSON answer was cut off at the output limit, even after one retry with a larger one.
 
@@ -166,6 +177,8 @@ def post_json(url: str, headers: dict[str, str], payload: dict[str, Any], *, tim
         if status in _RETRY_STATUS and attempt < retries:
             _pause(_backoff(attempt, _retry_after(resp_headers)), sleep, cancel)
             continue
+        if status in (400, 413, 422) and _OVERFLOW.search(text):
+            raise ContextOverflow(last)
         raise ModelError(last)
     raise ModelError(last)
 
@@ -198,5 +211,12 @@ _THINK = re.compile(r"<think>.*?</think>", re.S | re.I)
 
 
 def strip_think(text: str) -> str:
-    """Drop ``<think>…</think>`` blocks some local reasoning models put into their answer."""
-    return _THINK.sub("", text or "").strip()
+    """Drop ``<think>…</think>`` blocks some local reasoning models put into their answer; the reasoning before a
+    lone ``</think>`` too (the server put ``<think>`` into the prompt, as Qwen3's template does), and reasoning
+    the output limit cut off before it closed."""
+    text = _THINK.sub("", text or "")
+    if "</think>" in text.lower():
+        text = re.split(r"</think>", text, flags=re.I)[-1]
+    if text.lstrip().lower().startswith("<think>"):
+        return ""
+    return text.strip()

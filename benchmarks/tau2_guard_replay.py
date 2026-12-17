@@ -89,7 +89,9 @@ def sources(a: argparse.Namespace, root: Path) -> Iterator[tuple[str, str, int, 
             arm_dir = tau2_agent.PILOT / f"tau2-{a.domain}-{label}-{arm}"
             for f in sorted(arm_dir.glob("*.json"), key=lambda p: (len(p.stem), p.stem)):
                 sim = json.loads(f.read_text(encoding="utf-8"))
-                yield f"{label}-{arm}", f.stem, 0, sim.get("messages") or []
+                tid = str(sim.get("task_id") or "")  # telecom's ids are not file names: the file holds the id
+                yield f"{label}-{arm}", tid if tid and tau2_agent.file_name(tid) == f.stem != tid else f.stem, 0, \
+                    sim.get("messages") or []
     if a.published:
         path = Path(a.runs) if Path(a.runs).exists() else root / "data" / "tau2" / "results" / "final" / a.runs
         seen: dict[str, int] = {}
@@ -136,6 +138,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     from neuronium import prompts as engine_prompts
     from neuronium.skills.ir import Edge, Op, SkillGraph
     from neuronium.skills.runtime import OpState, Outcome
+    from neuronium.runctx import CONTEXT_TOKENS
     from neuronium.tools.base import Tool
     from neuronium.util import head_tail
 
@@ -172,7 +175,10 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
             spec = tool.openai_schema["function"]
             engine.tools.add(Tool(spec["name"], spec.get("description") or "", spec.get("parameters") or {},
                                   lambda args, _ctx: "", risk="write", source="tau2"))
-        limit = int(engine.workspace.config["harness"].get("context_tokens", 24000)) * 2
+        # as a run clips the context given with its task (Engine.run): twice its token limit in characters
+        # Regression: the limit was read from the config alone, whose default became 0 (the loop's limit from the
+        # model's window): every check would have read two characters of the policy and the conversation
+        limit = int(engine.workspace.config["harness"].get("context_tokens") or CONTEXT_TOKENS) * 2
         spent, each = 0.0, 0.0
         try:
             for source, tid, trial, messages in sources(a, root):

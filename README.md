@@ -7,7 +7,7 @@ never through imports.
 | Framework | Purpose | Folder |
 |---|---|---|
 | **Neuronium** | An operating system for business work that improves itself: a skill graph of model and code calls found by agentic GraphRAG, a typed data graph, binary acceptance checklists, a decision journal, and learning that passes a gate you control. | [`neuronium/`](neuronium/) |
-| **Syntropy** | Learning from people's corrections: few-shot and prompt compilers for API models, fine-tuning inside a closed perimeter. | [`syntropy/`](syntropy/) |
+| **Syntropy** | Learning from people's corrections: few-shot packs for API models, and the Work Models that Neuronium's Work Graphs run on — cortex (thinks) and reflex (carries out: steps, tool calls and the decisions inside a graph) — trained inside a closed perimeter from metrics, people's data and verified synthetic tasks. | [`syntropy/`](syntropy/) |
 | **Pygmalion** | Personas that live in time: how they look and sound, a third-person biography cut by Ryzhov's epochs of life, the people around them — all as of a date, assembled into a persona-time prompt for each moment. Used to pre-test results on a twin of the user. | [`pygmalion/`](pygmalion/) |
 
 Six more frameworks are planned; each will get its own folder.

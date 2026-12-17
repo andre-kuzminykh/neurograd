@@ -5,8 +5,31 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ## Unreleased
 
+### Added
+
+* **Computer Use, off by default** (`desktop` in the config; [docs/COMPUTER-USE.md](docs/COMPUTER-USE.md)). The
+  agent works in the desktop applications a workspace names, through eleven `desktop_*` tools of the registry
+  (contract `neuronium.desktop/1`). Code checks each operation twice, by the workspace's policy and again by the
+  local runtime: the session the person allowed on that computer, the latest observation of the window and its
+  freshness, the person's own input first, the person's yes for an action that sends (bound to that exact action),
+  limits, and a stop that is final. It acts once, observes again and verifies the effect; an effect that may have
+  happened is never repeated blind. Each command and outcome is an event of the run, each answer of the person a
+  journal entry. `neuronium desktop status | stop | reset | demo`: the kill switch from any terminal, and a demo on
+  a mock desktop. No real desktop backend ships yet. The person's questions are asked at the computer's terminal,
+  opened once to read and once to write (one text-mode handle to do both is refused by any terminal, which made
+  every answer a no nobody was asked for); tests type the answers into a pseudo-terminal.
+* **What a screen shows is not kept.** A tool marked sensitive (the desktop's) is read whole by the model, while
+  the trace, the realized graph, the evidence a check reads and a compacted loop's summary keep only the status it
+  wrote; such output is never spilled to a file, and a fault of such a tool keeps only its kind (`KeyError`), not
+  its message.
+
 ### Security
 
+* **Tools no longer read or change Neuronium's own folder.** `fs_read` read `.neuronium/secrets.env`, and
+  `fs_write` could rewrite the config's permissions: a prompt injection had the keys and a way to allow itself
+  anything. The file tools and a coding agent's `folder` now refuse `.neuronium`, but for the run's spilled
+  outputs. `shell` and `python` can still read it until the sandbox is in. `fs_grep` skipped every file when the
+  workspace itself sat under a folder named like `build` or `dist`; it now looks only at the path under the search.
 * **`shell` and `python` no longer see the process's secrets.** `shell` passed its whole environment and
   `python` inherited it (`-I` drops only PYTHON* variables), so code a model wrote could read and print the
   provider's API key. They now get a short list of harmless variables, `NEURONIUM=1` and those
@@ -18,6 +41,8 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Changed
 
+* **With the desktop on, `auto` works in the loop**: a desktop step acts on the observation the step before it
+  returned, which a plan made in advance cannot name.
 * **The engine is Neuronium**, the first framework of the Neurograd family, in its own folder with its own
   package, tests and release. What users already have keeps working: a `.neurograd/` workspace and its
   `neurograd.db` are still found, a `NEUROGRAD_*` variable is read when its `NEURONIUM_*` name is unset, and
@@ -57,6 +82,22 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **A playbook moves between workspaces.** `Playbook.export()` gives every lesson with its counters and status, and
+  `Playbook.load(items, source=...)` takes them into another workspace, ids kept and an id already there left
+  alone. A loaded lesson has no run of that workspace to be similar to, so it reaches every task, as a person's
+  rule does, ranked by the trust its counters give it; a retired one stays retired. The τ² driver's `--learn` and
+  `--lessons` use it to learn on τ²'s train split and measure on its test split.
+* **The loop's context follows the model** (DeepSeek Harness backlog NG-401…406). The transcript's limit comes from
+  the model's window (`context_window` in the model or role section: `min(0.8·W, W − max_tokens −
+  min(65536, 0.1·W))`) when `harness.context_tokens` is not set, which is now the default (0; 24,000 for
+  everything else, as before); a 16k local server was refused requests before the loop compacted at 24,000. The
+  size is the provider's count of the last prompt plus an estimate of what came after it. The summary is asked of
+  the loop's own model with the same messages and tools, so the prompt cache serves it and it sees every detail
+  (`loop.compacted` says `how`, sizes and the limit). A request the provider refuses as over its window
+  (`ContextOverflow`, from an HTTP 400, 413 or 422 that says so) is compacted hard once and asked again
+  (`loop.overflow`); refused again, the run stops with `context_overflow`. `llm.call` carries `prefix_hash`, so a
+  prefix that changes from call to call shows. Output a tool cuts goes whole to `.neuronium/spill/<run>/`, and the
+  model gets its head, its tail and the path to read or search; the files go when the run ends.
 * **Plug-ins' own data in the search** (`data/passages.py`, `engine.passages`): the Retriever of the family's new
   contract `neurograd.retrieval/1`. Passages live under a plug-in's namespace, apart from the data graph; a search
   names an owner, and may name groups and a moment, and only the passages that pass are ranked (BM25 among them,
@@ -64,6 +105,21 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   optional extra `pgvector` (psycopg), its connection string read from an environment variable
   (`passages.dsn_env`, default `NEURONIUM_PG_DSN`). A plug-in whose constructor names `retriever` is given it.
   `contracts.RETRIEVAL`; the schema's copy in the package.
+* **Claude Code and Codex as tools.** The config's `agents` section (or `neuronium setup`, when they are installed)
+  adds `claude_code` and `codex`: a programming task in a folder of the workspace goes to the program, which works
+  with the person's own login to it, and the answer is its last message and the files it created, changed or
+  deleted. The level (`read`, `edit`, `full`) is the person's setting, never the model's; the risk is `exec`, so a
+  person is asked before each task. `/stop`, a time limit and the run's own time stop the program and every process
+  it started. The Telegram status says "Claude Code is working on the code". The program's own login variable
+  (`CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, `CODEX_API_KEY`) is passed to it; Neuronium's provider
+  keys are not. The flags were checked against Claude Code 2.1 and Codex 0.177.
+* **A model of your own on any server.** Tool calls a server left in the text (vLLM without its tool-call parser,
+  llama.cpp without `--jinja`) are read from there: the `<tool_call>` JSON of Qwen, Hermes and many open models,
+  Qwen3-Coder's `<function=…>` form, or an answer that is only such a call; only the request's tools are taken.
+  Reasoning before a lone `</think>` (Qwen3's template opens it in the prompt) and reasoning cut off before it
+  closed are dropped from the answer. `sglang` and `llamacpp` are providers with their usual local addresses, and
+  the setup lists "your own model server". `neuronium export trajectories` now gives each call the tools it was
+  offered and each trajectory those tools' descriptions, for training a model to call them.
 * **Install and set up in one command.** `install.sh` (`curl … | sh`, Linux and macOS) installs Neuronium in its
   own virtual environment and runs `neuronium setup`: a model by questions (OpenAI, Anthropic, OpenRouter,
   DeepSeek, Gemini, any OpenAI-compatible service, or Ollama and LM Studio on the computer), picked from the
@@ -100,7 +156,8 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   loop's model answers every turn; code with no model checks the form of its answer (`faults` in
   `agent/loop.py`), and a turn with a fault is asked again of the cascade's model, whose answer is the turn. A
   fault is an empty answer, a call written as text (the tags a local server's tool parser leaves, or the whole
-  answer one JSON call of an offered tool), a tool not offered, or arguments that are not an object, missing, of
+  answer one JSON call of an offered tool; one the OpenAI-compatible adapter reads from the text is made with no
+  second call), a tool not offered, or arguments that are not an object, missing, of
   a type the schema does not allow or outside its `enum`. `loop.cascade` names the faults, the stronger model's
   calls and the faults left (`still`); one that fails, or a run with no model calls to spare, keeps the first
   answer and says why (`error`, `skipped`), and a run with the setting but no `cascade` entry says so (`off`).
@@ -283,14 +340,23 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   request again. The pause now waits on the run's cancel event (`Budget.stopped`, carried by every request as
   `ModelRequest.cancel`), so a cancel ends it at once, sends nothing more, and the run stops as cancelled. A
   request already sent still runs to its answer or its timeout.
-* **Every tool has a time limit.** Only `shell`, `python`, `http_get`, web search, HTTP APIs and MCP servers had
-  one; any other tool that hung held the run until the run's own time ran out. `harness.tool_timeouts` gives each
+* **Every tool has a time limit.** Only `shell`, `python`, `http_get`, web search, HTTP APIs, MCP servers, Claude
+  Code and Codex had one (and keep it); any other tool that hung held the run until the run's own time ran out. `harness.tool_timeouts` gives each
   tool without a limit of its own 300 seconds by default (`{"default": 300, "<tool>": seconds}`; 0: none). A call
   past it is an error the model reads, with a `tool.timeout` event: no answer came, and for a tool that changes
   something, the change may still happen, so the agent looks before calling it again. Python cannot stop a
   thread: the call is left to finish on its own, its result dropped, and the tool's `ToolCtx.cancel` is set.
 * **The share of the prompt the cache served is in the trace.** `llm.result` adds `cache_ratio` (cached tokens
   over prompt tokens) whenever the provider reported its cache, so a prefix that changes from turn to turn shows.
+* **A tool call's turn reaches a model of your own.** The assistant's turn that called a tool was sent with a null
+  content, as OpenAI allows; llama-cpp-python's server refuses it and Qwen's chat template fails on it, so with a
+  real Qwen on llama.cpp every task that used a tool failed at its second turn. It is now an empty string. Found by
+  running Qwen3-1.7B and Qwen3-4B on llama.cpp.
+* **The Telegram bot says when its own check did not pass.** An answer the check scored below the bar was sent as if
+  it had passed (the CLI said "the check did not pass"); it now ends with the check's reason.
+* **`neuronium setup` keeps a key set in the shell.** A key set with `export` and kept with Enter was used
+  for the check but not saved, so the bot's service, which does not see the shell's variables, started without
+  it. It now goes to `.neuronium/secrets.env` too.
 * **Reading a file again after changing it is not a repeat.** The tool loop counted each call's every use in the
   run, so "read, write, read the same file again" was taken for a loop on the third read, and the agent was told
   to stop repeating itself; three identical calls in one batch were too. Only the same call made turn after turn,

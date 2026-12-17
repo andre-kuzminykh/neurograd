@@ -1,0 +1,41 @@
+{
+  "format": "syntropy.recipe/1",
+  "role": "instinct",
+  "method": "sft",
+  "base": "../models/qwen3.5-0.8b",
+  "seed": 0,
+  "template": {
+    "enable_thinking": false
+  },
+  "adapter": {
+    "kind": "lora",
+    "r": 16,
+    "alpha": 32,
+    "dropout": 0.05,
+    "target_modules": "all-linear"
+  },
+  "start": null,
+  "data": {
+    "train": "data/instinct/sft.jsonl",
+    "eval": "data/instinct/eval.jsonl",
+    "summary": "data/instinct/data.json"
+  },
+  "train": {
+    "epochs": 2,
+    "lr": 0.0002,
+    "batch": 4,
+    "grad_accum": 1,
+    "warmup": 0.03,
+    "max_length": 512,
+    "max_completion": 64,
+    "bf16": true,
+    "completion_only": true
+  },
+  "out": "runs/instinct-sft",
+  "serve": {
+    "engine": "llama.cpp",
+    "quantization": "gguf-q4_k_m",
+    "merge": true,
+    "name": "instinct"
+  }
+}

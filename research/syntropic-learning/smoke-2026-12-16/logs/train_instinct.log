@@ -1,0 +1,59 @@
+instinct sft: 83 example(s), 0 skipped by the template, 0 too long
+Adding EOS to train dataset:   0%|          | 0/83 [00:00<?, ? examples/s]
+Adding EOS to train dataset: 100%|██████████| 83/83 [00:00<00:00, 16214.59 examples/s]
+Tokenizing train dataset:   0%|          | 0/83 [00:00<?, ? examples/s]
+Tokenizing train dataset: 100%|██████████| 83/83 [00:00<00:00, 2188.69 examples/s]
+Building labels for train dataset:   0%|          | 0/83 [00:00<?, ? examples/s]
+Building labels for train dataset: 100%|██████████| 83/83 [00:00<00:00, 11412.51 examples/s]
+Truncating train dataset:   0%|          | 0/83 [00:00<?, ? examples/s]
+Truncating train dataset: 100%|██████████| 83/83 [00:00<00:00, 16549.90 examples/s]
+Dropping fully masked examples from train dataset:   0%|          | 0/83 [00:00<?, ? examples/s]
+Dropping fully masked examples from train dataset: 100%|██████████| 83/83 [00:00<00:00, 40125.31 examples/s]
+[transformers] The tokenizer has new PAD/BOS/EOS tokens that differ from the model config and generation config. The model config and generation config were aligned accordingly, being updated with the tokenizer's values. Updated tokens: {'eos_token_id': 248046}.
+[transformers] `chunk_gated_delta_rule` is falling back to its reference PyTorch implementation because `flash-linear-attention` is either not installed or doesn't support the device or the arguments of the inputs. This is correct but much slower.
+{'loss': '3.878', 'grad_norm': '59.94', 'learning_rate': '0', 'entropy': '0.6445', 'mean_token_accuracy': '0.5625', 'num_tokens': '515', 'epoch': '0.04762'}
+{'loss': '3.534', 'grad_norm': '37.95', 'learning_rate': '0.0001', 'entropy': '0.9837', 'mean_token_accuracy': '0.4783', 'num_tokens': '1039', 'epoch': '0.09524'}
+{'loss': '1.216', 'grad_norm': '12.15', 'learning_rate': '0.0002', 'entropy': '1.073', 'mean_token_accuracy': '0.7021', 'num_tokens': '1586', 'epoch': '0.1429'}
+{'loss': '1.382', 'grad_norm': '10.14', 'learning_rate': '0.000195', 'entropy': '1.542', 'mean_token_accuracy': '0.6393', 'num_tokens': '2151', 'epoch': '0.1905'}
+{'loss': '1.088', 'grad_norm': '6.681', 'learning_rate': '0.00019', 'entropy': '1.296', 'mean_token_accuracy': '0.7', 'num_tokens': '2727', 'epoch': '0.2381'}
+{'loss': '0.8592', 'grad_norm': '13.17', 'learning_rate': '0.000185', 'entropy': '1.115', 'mean_token_accuracy': '0.8125', 'num_tokens': '3258', 'epoch': '0.2857'}
+{'loss': '0.9169', 'grad_norm': '11.6', 'learning_rate': '0.00018', 'entropy': '0.7199', 'mean_token_accuracy': '0.68', 'num_tokens': '3780', 'epoch': '0.3333'}
+{'loss': '0.8713', 'grad_norm': '8.361', 'learning_rate': '0.000175', 'entropy': '0.8859', 'mean_token_accuracy': '0.7143', 'num_tokens': '4328', 'epoch': '0.381'}
+{'loss': '0.9217', 'grad_norm': '8.45', 'learning_rate': '0.00017', 'entropy': '0.8452', 'mean_token_accuracy': '0.6889', 'num_tokens': '4871', 'epoch': '0.4286'}
+{'loss': '0.4034', 'grad_norm': '5.955', 'learning_rate': '0.000165', 'entropy': '0.5447', 'mean_token_accuracy': '0.84', 'num_tokens': '5393', 'epoch': '0.4762'}
+{'loss': '1.039', 'grad_norm': '10.2', 'learning_rate': '0.00016', 'entropy': '1.038', 'mean_token_accuracy': '0.68', 'num_tokens': '5941', 'epoch': '0.5238'}
+{'loss': '0.7243', 'grad_norm': '23.4', 'learning_rate': '0.000155', 'entropy': '0.475', 'mean_token_accuracy': '0.625', 'num_tokens': '6457', 'epoch': '0.5714'}
+{'loss': '0.6383', 'grad_norm': '7.317', 'learning_rate': '0.00015', 'entropy': '0.9127', 'mean_token_accuracy': '0.6667', 'num_tokens': '6976', 'epoch': '0.619'}
+{'loss': '0.906', 'grad_norm': '7.575', 'learning_rate': '0.000145', 'entropy': '0.7045', 'mean_token_accuracy': '0.7447', 'num_tokens': '7525', 'epoch': '0.6667'}
+{'loss': '0.9252', 'grad_norm': '7.122', 'learning_rate': '0.00014', 'entropy': '0.8581', 'mean_token_accuracy': '0.7222', 'num_tokens': '8078', 'epoch': '0.7143'}
+{'loss': '1.03', 'grad_norm': '6.782', 'learning_rate': '0.000135', 'entropy': '0.8449', 'mean_token_accuracy': '0.6964', 'num_tokens': '8635', 'epoch': '0.7619'}
+{'loss': '0.4404', 'grad_norm': '5.084', 'learning_rate': '0.00013', 'entropy': '0.4696', 'mean_token_accuracy': '0.8261', 'num_tokens': '9154', 'epoch': '0.8095'}
+{'loss': '1.181', 'grad_norm': '5.867', 'learning_rate': '0.000125', 'entropy': '0.9834', 'mean_token_accuracy': '0.6341', 'num_tokens': '9733', 'epoch': '0.8571'}
+{'loss': '1.06', 'grad_norm': '9.753', 'learning_rate': '0.00012', 'entropy': '1.004', 'mean_token_accuracy': '0.6444', 'num_tokens': '1.028e+04', 'epoch': '0.9048'}
+{'loss': '1.088', 'grad_norm': '6.227', 'learning_rate': '0.000115', 'entropy': '1.032', 'mean_token_accuracy': '0.7059', 'num_tokens': '1.082e+04', 'epoch': '0.9524'}
+{'loss': '0.2939', 'grad_norm': '3.637', 'learning_rate': '0.00011', 'entropy': '0.5556', 'mean_token_accuracy': '0.8261', 'num_tokens': '1.122e+04', 'epoch': '1'}
+{'loss': '0.6604', 'grad_norm': '4.555', 'learning_rate': '0.000105', 'entropy': '1.022', 'mean_token_accuracy': '0.7843', 'num_tokens': '1.177e+04', 'epoch': '1.048'}
+{'loss': '0.3391', 'grad_norm': '5.941', 'learning_rate': '0.0001', 'entropy': '0.418', 'mean_token_accuracy': '0.8261', 'num_tokens': '1.229e+04', 'epoch': '1.095'}
+{'loss': '0.5234', 'grad_norm': '3.463', 'learning_rate': '9.5e-05', 'entropy': '0.8294', 'mean_token_accuracy': '0.8205', 'num_tokens': '1.286e+04', 'epoch': '1.143'}
+{'loss': '0.612', 'grad_norm': '8.792', 'learning_rate': '9e-05', 'entropy': '0.3017', 'mean_token_accuracy': '0.75', 'num_tokens': '1.338e+04', 'epoch': '1.19'}
+{'loss': '0.3598', 'grad_norm': '4.04', 'learning_rate': '8.5e-05', 'entropy': '0.3014', 'mean_token_accuracy': '0.8696', 'num_tokens': '1.39e+04', 'epoch': '1.238'}
+{'loss': '0.1616', 'grad_norm': '2.916', 'learning_rate': '8e-05', 'entropy': '0.2242', 'mean_token_accuracy': '0.9375', 'num_tokens': '1.442e+04', 'epoch': '1.286'}
+{'loss': '0.551', 'grad_norm': '4.426', 'learning_rate': '7.5e-05', 'entropy': '0.7496', 'mean_token_accuracy': '0.8431', 'num_tokens': '1.497e+04', 'epoch': '1.333'}
+{'loss': '0.7228', 'grad_norm': '4.365', 'learning_rate': '7e-05', 'entropy': '0.9612', 'mean_token_accuracy': '0.75', 'num_tokens': '1.554e+04', 'epoch': '1.381'}
+{'loss': '0.2638', 'grad_norm': '3.313', 'learning_rate': '6.5e-05', 'entropy': '0.2956', 'mean_token_accuracy': '0.95', 'num_tokens': '1.606e+04', 'epoch': '1.429'}
+{'loss': '0.5719', 'grad_norm': '7.204', 'learning_rate': '6e-05', 'entropy': '0.4111', 'mean_token_accuracy': '0.8333', 'num_tokens': '1.658e+04', 'epoch': '1.476'}
+{'loss': '0.6036', 'grad_norm': '4.758', 'learning_rate': '5.5e-05', 'entropy': '0.6005', 'mean_token_accuracy': '0.8148', 'num_tokens': '1.714e+04', 'epoch': '1.524'}
+{'loss': '0.3267', 'grad_norm': '4.158', 'learning_rate': '5e-05', 'entropy': '0.257', 'mean_token_accuracy': '0.9', 'num_tokens': '1.765e+04', 'epoch': '1.571'}
+{'loss': '0.2068', 'grad_norm': '3.188', 'learning_rate': '4.5e-05', 'entropy': '0.3453', 'mean_token_accuracy': '0.9167', 'num_tokens': '1.817e+04', 'epoch': '1.619'}
+{'loss': '0.5482', 'grad_norm': '5.958', 'learning_rate': '4e-05', 'entropy': '0.6712', 'mean_token_accuracy': '0.7925', 'num_tokens': '1.873e+04', 'epoch': '1.667'}
+{'loss': '0.6682', 'grad_norm': '5.333', 'learning_rate': '3.5e-05', 'entropy': '0.6912', 'mean_token_accuracy': '0.766', 'num_tokens': '1.927e+04', 'epoch': '1.714'}
+{'loss': '0.7123', 'grad_norm': '4.506', 'learning_rate': '3e-05', 'entropy': '0.7138', 'mean_token_accuracy': '0.7763', 'num_tokens': '1.985e+04', 'epoch': '1.762'}
+{'loss': '0.236', 'grad_norm': '4.111', 'learning_rate': '2.5e-05', 'entropy': '0.3253', 'mean_token_accuracy': '0.8718', 'num_tokens': '2.039e+04', 'epoch': '1.81'}
+{'loss': '0.4068', 'grad_norm': '6.117', 'learning_rate': '2e-05', 'entropy': '0.3027', 'mean_token_accuracy': '0.8261', 'num_tokens': '2.091e+04', 'epoch': '1.857'}
+{'loss': '0.3964', 'grad_norm': '6.637', 'learning_rate': '1.5e-05', 'entropy': '0.576', 'mean_token_accuracy': '0.8889', 'num_tokens': '2.146e+04', 'epoch': '1.905'}
+{'loss': '0.4967', 'grad_norm': '3.097', 'learning_rate': '1e-05', 'entropy': '0.6051', 'mean_token_accuracy': '0.8571', 'num_tokens': '2.201e+04', 'epoch': '1.952'}
+{'loss': '0.5909', 'grad_norm': '4.166', 'learning_rate': '5e-06', 'entropy': '0.6132', 'mean_token_accuracy': '0.8654', 'num_tokens': '2.243e+04', 'epoch': '2'}
+{'train_runtime': '641.1', 'train_samples_per_second': '0.259', 'train_steps_per_second': '0.066', 'train_loss': '0.818', 'epoch': '2'}
+adapter saved to runs/instinct-sft/adapter
+merged model saved to runs/instinct-sft/merged
+done in 647.9 s: runs/instinct-sft/adapter

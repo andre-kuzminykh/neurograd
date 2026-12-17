@@ -1,0 +1,11 @@
+{
+  "trained": {
+    "examples": 30,
+    "scored": 30,
+    "passed": 1,
+    "rate": 0.0333,
+    "low": 0.0059,
+    "high": 0.1667,
+    "unscored": 0
+  }
+}

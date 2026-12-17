@@ -2146,6 +2146,65 @@ def cmd_security(app: App) -> int:
     raise SystemExit(f"neuronium: unknown security command {what!r}")
 
 
+def cmd_desktop(app: App) -> int:
+    """Computer Use on this computer: status | stop (the kill switch, from any terminal) | reset | demo."""
+    from .desktop.adapter import STOP_FILE, TerminalApprover
+    from .workspace import Workspace
+
+    a = app.args
+    what = a.what or "status"
+    stop = Workspace.find(None, a.workspace).home / STOP_FILE
+    if what == "stop":
+        stop.parent.mkdir(parents=True, exist_ok=True)
+        stop.write_text("The desktop was stopped here. `neuronium desktop reset` lifts the stop.\n", encoding="utf-8")
+        _out(f"stopped: no desktop command runs while {stop} exists; sessions it ended stay ended "
+             "(`neuronium desktop reset` lifts the stop)")
+        return 0
+    if what == "reset":
+        was = stop.exists()
+        stop.unlink(missing_ok=True)
+        _out("the stop is lifted: a new desktop session asks the person again" if was
+             else "the desktop was not stopped")
+        return 0
+    e = app.open(trace=False)
+    if what == "status":
+        cfg = e.workspace.config.get("desktop") or {}
+        info = {"enabled": e.desktop is not None, "backend": cfg.get("backend") if e.desktop else None,
+                "stopped": stop.exists(), "stop_file": str(stop),
+                "policy": e.desktop.policy.describe() if e.desktop is not None else None}
+        if a.json:
+            _json(info)
+            return 0
+        if e.desktop is None:
+            _out("the desktop is off (desktop.enabled in config.json); `neuronium desktop demo` shows it on the mock")
+        else:
+            pol = info["policy"]
+            _out(f"the desktop is on: backend {info['backend']}, mode {pol['mode']}")
+            _out(f"  applications: {', '.join(f'{k} ({v})' for k, v in pol['apps'].items()) or 'none'}")
+            _out(f"  actions: {', '.join(pol['actions']) or 'none (looking only)'}")
+        _out(f"stopped: {'yes' if info['stopped'] else 'no'} ({stop})")
+        return 0
+    if what == "demo":
+        from .desktop.demo import run_demo
+
+        if a.approve == "ask":  # the person at this terminal answers, as on a real desktop
+            approve, allow = TerminalApprover(), None
+        else:  # answered for the mock desktop only: the demo never drives a real one
+            yes = a.approve == "yes"
+            approve = allow = (lambda request: yes)
+        out = run_demo(e, approve=approve, allow=allow, say=(lambda line: None) if a.json else _out)
+        if a.json:
+            _json(out)
+            return 0 if out["saved"] else 1
+        saved = out["saved"]
+        _out(f"saved: {saved['kind']} {saved['id']} version {saved['version']} (sha256 {saved['sha256']})" if saved
+             else "nothing was saved")
+        _out(f"{out['inputs']} inputs reached the mock desktop; nothing on your screen was touched. The run's "
+             f"trace: neuronium trace {out['run_id']}")
+        return 0 if saved else 1
+    raise SystemExit(f"neuronium: unknown desktop command {what!r}")
+
+
 def cmd_info(app: App) -> int:
     e = app.open(trace=False)
     _json(e.info())
@@ -2458,6 +2517,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("what", nargs="?", choices=["probe", "scan", "list"])
     sp.add_argument("args", nargs="*")
     sp.add_argument("--skill", help="probe: run the probes as this skill")
+
+    sp = add("desktop", cmd_desktop, "Computer Use: status | stop (the kill switch, from any terminal) | reset | "
+                                     "demo (the mock desktop, a scripted stand-in)")
+    sp.add_argument("what", nargs="?", choices=["status", "stop", "reset", "demo"])
+    sp.add_argument("--approve", choices=["ask", "yes", "no"], default="ask",
+                    help="demo: who answers the person's questions (yes or no: for the mock desktop only)")
 
     add("info", cmd_info, "workspace, model and memory at a glance")
     return p

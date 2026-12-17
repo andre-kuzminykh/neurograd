@@ -1,0 +1,109 @@
+{
+  "format": "neurograd.artifact/1",
+  "id": "art_instinct_e62357eceabd",
+  "kind": "model",
+  "producer": {
+    "framework": "syntropy",
+    "version": "0.2.0",
+    "component": "train"
+  },
+  "created": "2026-12-16T18:12:54+00:00",
+  "journal": {
+    "entries": 0,
+    "first": null,
+    "last": null,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "ids": [],
+    "origins": []
+  },
+  "applies_to": {
+    "purposes": [
+      "guard",
+      "checklist",
+      "verify"
+    ]
+  },
+  "payload": {
+    "format": "syntropy.workmodel/1",
+    "role": "instinct",
+    "does": "decides: a checklist item's yes or no, an action allowed or held, one option of several",
+    "base": "../models/qwen3.5-0.8b",
+    "method": "sft",
+    "adapter": {
+      "path": "runs/instinct-sft/adapter",
+      "sha256": "3909f4ec966169bf7516ad2a1e1632a5510dbee631cda3270470cc1960b51ea0",
+      "kind": "lora"
+    },
+    "merged": "runs/instinct-sft/merged",
+    "serve": {
+      "engine": "llama.cpp",
+      "quantization": "gguf-q4_k_m",
+      "merge": true,
+      "name": "instinct"
+    },
+    "template": {
+      "enable_thinking": false
+    },
+    "data": {
+      "counts": {
+        "sft": {
+          "synthetic": 83
+        },
+        "pairs": {
+          "synthetic": 63
+        },
+        "binary": {
+          "synthetic": 231
+        },
+        "rl": {
+          "synthetic": 83
+        },
+        "eval": {}
+      },
+      "real_share": {
+        "sft": 0.0,
+        "pairs": 0.0,
+        "binary": 0.0
+      },
+      "synthetic_only": true,
+      "dropped_synthetic": {
+        "sft": 0,
+        "pairs": 0,
+        "binary": 0
+      },
+      "options": {
+        "min_real": 0.0,
+        "eval_share": 0.1,
+        "seed": 0
+      },
+      "synthesis": {
+        "seed": 0,
+        "teacher": "base",
+        "families": [
+          "refund_decision"
+        ]
+      },
+      "warnings": [
+        "no people's examples held out: nothing to measure the trained model on; the gate cannot admit it by measurement",
+        "left out as the same prompt as a held-out example: sft 6, pairs 5, binary 17, rl 6"
+      ]
+    },
+    "recipe_sha256": "282ca59e28f30a0f22ca8dd4aae77168148da1bc620fbc111932a86279b38bb1",
+    "notes": [
+      "serves the host's yardstick: admitted only by agreement with people's held-out verdicts, which Neuronium's gate does not measure yet"
+    ]
+  },
+  "metrics": {
+    "held_out": null,
+    "loss": {
+      "first": 3.8777012825012207,
+      "last": 0.5908703207969666
+    },
+    "reward": {
+      "first": null,
+      "last": null
+    },
+    "examples": 83,
+    "steps": 42
+  }
+}

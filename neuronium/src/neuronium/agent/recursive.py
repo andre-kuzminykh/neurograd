@@ -39,7 +39,7 @@ from ..skills.expr import REF, refs, render
 from ..skills.ir import Op, SkillGraph, needs_inputs
 from ..skills.library import Skill
 from ..skills.runtime import OpError, OpState, Outcome, Runtime, join_part
-from ..util import as_text, canonical_json, clip, head_tail, share, short_hash, tokenize
+from ..util import as_text, canonical_json, clip, head_tail, kept, share, short_hash, tokenize
 from . import rulecode
 from .loop import WHY, ToolLoop
 
@@ -176,7 +176,7 @@ class Agent:
                     outcome = self.loop.run(task, context, ctx)
                 else:
                     outcome = self.runtime.run(self.plan(task, context, ctx), ctx, inputs=inputs)
-        e.runs.save_graph(ctx.run_id, outcome.realized())
+        e.runs.save_graph(ctx.run_id, outcome.realized(e.tools.sensitive))
 
         output, score, issues, verdict = outcome.output, None, [], None
         if outcome.status == "ok":
@@ -188,7 +188,7 @@ class Agent:
                 mode = "plan"
                 ctx.emit("solve.mode", mode=mode)
                 outcome = self.runtime.run(self.plan(task, context, ctx), ctx, inputs=inputs)
-                e.runs.save_graph(ctx.run_id, outcome.realized())
+                e.runs.save_graph(ctx.run_id, outcome.realized(e.tools.sensitive))
                 output, score, issues, verdict = outcome.output, None, [], None
                 if outcome.status == "ok":
                     score, issues, output, verdict = self.accept(task, output, ctx, chosen,
@@ -208,7 +208,7 @@ class Agent:
             return Result(ctx.run_id, "failed", None, None, run.get("task_type") or "general", None, "graph",
                           needs_inputs("the graph", missing))
         outcome = self.runtime.run(graph, ctx, inputs=given)
-        self.engine.runs.save_graph(ctx.run_id, outcome.realized())
+        self.engine.runs.save_graph(ctx.run_id, outcome.realized(self.engine.tools.sensitive))
         run = self.engine.runs.get(ctx.run_id) or {}
         return Result(ctx.run_id, outcome.status, outcome.output, None, run.get("task_type") or "general", None,
                       "graph", outcome.error, notes=self.notes(ctx))
@@ -291,6 +291,8 @@ class Agent:
             return mode
         if ctx.offline("plan"):
             return "plan"
+        if getattr(self.engine, "desktop", None) is not None:
+            return "loop"  # a desktop step acts on the observation the step before it returned: one at a time
         return "loop" if task_type in ("code", "ops") else "plan"
 
     # == the fast path ============================================================================================
@@ -368,7 +370,7 @@ class Agent:
         if ctx.harness.get("_context"):
             title = str(ctx.harness.get("_context_title") or "Context from the parent agent")
             text = f"## {title}\n{ctx.harness['_context']}\n" + text
-        return clip(text, int(ctx.h("context_tokens", 24000)) * 3)
+        return clip(text, ctx.context_tokens() * 3)
 
     def records_note(self, task: str) -> str:
         """What the planner learns of the typed records: the schema of the types the task names, or, when it
@@ -523,7 +525,7 @@ class Agent:
         run (Business Bench pilot)."""
         shown = [i for i in graph.topo() if states.get(i) and states[i].status in ("done", "failed", "skipped")]
         results = {i: " ".join(as_text(states[i].output).split()) for i in shown if states[i].status == "done"}
-        each = max(80, share([len(r) for r in results.values()], int(ctx.h("context_tokens", 24000)) // 3))
+        each = max(80, share([len(r) for r in results.values()], ctx.context_tokens() // 3))
         lines = []
         for i in shown:
             op, st = graph.op(i), states[i]
@@ -673,7 +675,7 @@ class Agent:
         except BudgetExceeded as exc:
             e.close_run(child, "failed", error=str(exc))
             raise
-        e.runs.save_graph(child.run_id, outcome.realized())
+        e.runs.save_graph(child.run_id, outcome.realized(e.tools.sensitive))
         e.close_run(child, outcome.status, output=outcome.output, error=outcome.error or None)
         if ctx.record:
             change = e.skills.record(name, sk.version, ok=outcome.status == "ok", model=e.model_name(),
@@ -756,7 +758,7 @@ class Agent:
         drawn from: "(13 earlier steps not shown)" hid the policy and five reports; and it cut every result past
         6,000 characters, so a dump of the input files lost the notes that held the task's rules, though the
         room left beside the short steps would have held them whole (Business Bench pilot)."""
-        budget = int(ctx.h("context_tokens", 24000))
+        budget = ctx.context_tokens()
         parts = []
         given = str(ctx.harness.get("_context") or "").strip()
         if given:  # bounded as the run's own context is (engine.run): the check reads what the run read
@@ -767,7 +769,10 @@ class Agent:
             if op.id == outcome.graph.output or st is None or st.status not in ("done", "failed"):
                 continue  # the answer itself is shown as the result
             heads.append(f"- {step_line(op)} → ")
-            bodies.append((as_text(st.output) if st.status == "done" else f"FAILED: {st.error}").strip())
+            body = as_text(st.output) if st.status == "done" else f"FAILED: {st.error}"
+            if op.kind == "tool" and self.engine.tools.sensitive(op.tool):  # the check reads the status, not the
+                body = kept(body)                                            # screen (untrusted, and not kept)
+            bodies.append(body.strip())
         room = 2 * budget  # the bound the context given with the task has (engine.run)
         each = share([len(b) for b in bodies], room - sum(len(h) + 40 for h in heads))  # 40: a cut's marker
         if each < EVIDENCE_STEP:
@@ -1065,7 +1070,7 @@ class Agent:
         parts = []
         given = str(ctx.harness.get("_context") or "").strip()
         if given:
-            parts.append("## Context given with the task\n" + head_tail(given, int(ctx.h("context_tokens", 24000)) * 2))
+            parts.append("## Context given with the task\n" + head_tail(given, ctx.context_tokens() * 2))
         held = [f"- {k}: {head_tail(as_text(v).strip(), EVIDENCE_STEP)}" for k, v in env.items()
                 if k not in ("task", "nodes") and v not in (None, "")]
         if held:

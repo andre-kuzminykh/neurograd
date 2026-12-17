@@ -27,7 +27,7 @@ PURPOSE_ROLES = {
     "direct": "worker",  # the fast path: one answer, or a request for a plan
 }
 
-OPENAI_LIKE = {"openai", "openai-compatible", "ollama", "vllm", "lmstudio", "llamacpp"}
+OPENAI_LIKE = {"openai", "openai-compatible", "ollama", "vllm", "sglang", "lmstudio", "llamacpp"}
 
 
 def role_of(purpose: str) -> str:
@@ -64,7 +64,8 @@ def build_model(cfg: Mapping[str, Any], secret: Callable[[str], str]) -> Model:
                               timeout=timeout, max_tokens=max_tokens, retries=retries,
                               temperature=None if temperature is None else float(temperature),
                               cache=cfg.get("cache", True))
-    raise ValueError(f"unknown model provider {provider!r} (offline, openai, ollama, vllm, lmstudio, anthropic)")
+    raise ValueError(f"unknown model provider {provider!r} "
+                     "(offline, openai, openai-compatible, ollama, vllm, sglang, llamacpp, lmstudio, anthropic)")
 
 
 class Router:

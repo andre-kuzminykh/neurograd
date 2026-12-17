@@ -7,7 +7,7 @@ published and moved out on its own. They work together only through shared **con
 | Folder | Framework | What it is for | State |
 |---|---|---|---|
 | [`neuronium/`](neuronium/) | **Neuronium** | the operating system: a skill graph of model and code calls searched by agentic GraphRAG, a typed data graph, acceptance checklists, the decision journal, gated self-improvement | implemented |
-| [`syntropy/`](syntropy/) | **Syntropy** | learning from people's corrections: prompt and few-shot compilers for API models, fine-tuning in a closed perimeter | contract and a reference few-shot compiler |
+| [`syntropy/`](syntropy/) | **Syntropy** | learning from people's corrections: few-shot packs for API models; the **Work Models** (cortex, reflex) that Neuronium's Work Graphs run on, trained from metrics, people's data and verified synthetic tasks (SFT, DPO, KTO, GRPO; LoRA, QLoRA; served quantized) | few-shot compiler; the Work Models' loop, its trainer run on a tiny model only |
 | [`pygmalion/`](pygmalion/) | **Pygmalion** | personas that live in time (Human, Self, Social as of a date) and their persona-time prompt, to pre-test results on a twin of the user and to remember an assistant's users and relationships | contract, Ryzhov's periodization, the persona-time prompt, the memory (pyramid of summaries, reflection, relationships; in SQLite at scale, searched through the host) and a reference simulator |
 | — | six more | planned; each gets its own folder and this table's row when it starts | — |
 
@@ -30,10 +30,13 @@ Picking up the work in progress? [HANDOFF.md](HANDOFF.md) says where it stands, 
    `NOTICE`, tests and changelog, and nothing in it reaches outside the folder except the contract copies.
 4. **Offline and deterministic by default; secrets in environment variables only; honest behaviour beats green
    output.** The details are in each framework's `AGENTS.md`; they apply to all of them.
-5. **Synthetic data never trains synthetic.** Syntropy learns from real people's decisions and reference data,
-   not from Pygmalion's simulated verdicts (the one exception, a validated simulator reward inside a closed
-   perimeter, must be switched on explicitly and is labelled in the journal). Everything a plugin produces goes
-   live only through Neuronium's gate, which includes the security suite.
+5. **Synthetic judgements never train.** Syntropy learns from real people's decisions, reference data and
+   synthetic *tasks* whose right result is computed by code (a verifier), never from a model's opinion of an
+   answer: not from Pygmalion's simulated verdicts (the one exception, a validated simulator reward inside a
+   closed perimeter, must be switched on explicitly and is labelled in the journal) and not from an LLM judge.
+   Verified synthetic examples stay within a minimum share of people's and reference data, and a trained model is
+   measured on people's held-out examples only. Everything a plugin produces goes live only through Neuronium's
+   gate, which includes the security suite.
 6. **No personal data and no model identifiers** in code, docs, commits or pull requests.
 
 ## Before you push

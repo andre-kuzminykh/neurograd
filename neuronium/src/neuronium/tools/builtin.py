@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from ..util import clip, head_tail
-from .base import Tool, ToolCtx, ToolError, schema
+from .base import SPILL_DIR, Tool, ToolCtx, ToolError, schema, spill
 from .documents import decode_text, is_binary, kind_of, read_document
 
 SKIP_DIRS = {".git", ".neuronium", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache",
@@ -32,10 +32,17 @@ MAX_READ = 40_000
 
 
 def confine(root: Path, path: str) -> Path:
+    """The path inside the workspace, or ``ToolError``. Neuronium's own folder (``.neuronium``: its settings, the
+    keys in ``secrets.env``, its records) is out of bounds too, but for the run's spilled outputs: a tool that could
+    read the keys or rewrite the permissions would hand a prompt injection both."""
     base = root.resolve()
     target = (base / (path or ".")).resolve()
     if target != base and base not in target.parents:
         raise ToolError(f"{path!r} is outside the workspace")
+    own, spilled = base / ".neuronium", (base / SPILL_DIR).resolve()
+    if (target == own or own in target.parents) and not (target == spilled or spilled in target.parents):
+        raise ToolError(f"{path!r} is in Neuronium's own folder (its settings, keys and records), which tools do "
+                        "not read or change")
     return target
 
 
@@ -134,7 +141,7 @@ def fs_grep(args: dict[str, Any], t: ToolCtx) -> str:
     files = [base] if base.is_file() else sorted(base.rglob(glob))
     hits = []
     for f in files:
-        if not f.is_file() or any(part in SKIP_DIRS for part in f.parts):
+        if not f.is_file() or (f != base and any(part in SKIP_DIRS for part in f.relative_to(base).parts)):
             continue
         try:
             if f.stat().st_size > 2_000_000:
@@ -210,7 +217,7 @@ def http_get(args: dict[str, Any], t: ToolCtx) -> str:
     if "html" in ctype or raw.lstrip().lower().startswith("<!doctype html") or "<html" in raw[:500].lower():
         raw = html.unescape(_TAGS.sub(" ", raw))
         raw = re.sub(r"\s+\n", "\n", re.sub(r"[ \t]+", " ", raw))
-    return head_tail(raw.strip(), int(args.get("max_chars") or 20_000))
+    return spill(raw.strip(), t, "http_get", int(args.get("max_chars") or 20_000))
 
 
 SAFE_ENV = {"PATH", "HOME", "LANG", "LANGUAGE", "TZ", "TMPDIR", "TERM", "USER", "LOGNAME", "SHELL"}
@@ -307,7 +314,7 @@ def shell(args: dict[str, Any], t: ToolCtx) -> str:
     out = f"exit {code}\n{stdout}"
     if stderr.strip():
         out += f"\n[stderr]\n{stderr}"
-    return head_tail(out, 20_000) + (LEFT if left else "")
+    return spill(out, t, "shell", 20_000) + (LEFT if left else "")
 
 
 FENCED = re.compile(r"```[\w+.-]*[^\n]*\n(.*?)```", re.DOTALL)
@@ -342,7 +349,7 @@ def python_run(args: dict[str, Any], t: ToolCtx) -> str:
         raise ToolError(f"python: {exc}") from None
     out = stdout + (("\n[stderr]\n" + stderr) if stderr else "")
     note = "\n[note] the code came in a markdown fence; the code inside it was run" if inner is not None else ""
-    return head_tail(f"exit {status}\n{out}".strip(), 20_000) + note + (LEFT if left else "")
+    return spill(f"exit {status}\n{out}".strip(), t, "python", 20_000) + note + (LEFT if left else "")
 
 
 def builtin_tools() -> list[Tool]:

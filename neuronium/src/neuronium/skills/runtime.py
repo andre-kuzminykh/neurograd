@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable
 
 from ..events import BudgetExceeded
-from ..util import as_text, clip, extract_json
+from ..util import as_text, clip, extract_json, kept
 from .expr import ExprError, render, route, truthy
 from .ir import Op, SkillGraph
 
@@ -60,11 +60,17 @@ class Outcome:
     error: str = ""
     edits: list[dict[str, Any]] = field(default_factory=list)
 
-    def realized(self) -> dict[str, Any]:
-        """The realized graph: the template as it ran (after repairs), with every op's state."""
-        return {"graph": self.graph.to_dict(), "states": {k: v.to_dict() for k, v in self.states.items()},
-                "edits": self.edits, "status": self.status, "error": self.error,
-                "output": clip(as_text(self.output), 4000)}
+    def realized(self, hide: Callable[[str | None], bool] | None = None) -> dict[str, Any]:
+        """The realized graph: the template as it ran (after repairs), with every op's state. ``hide`` names the
+        tools whose output is not kept (``ToolRegistry.sensitive``: what a screen shows): their steps keep the
+        status line the tool wrote (``util.kept``)."""
+        hidden = {op.id for op in self.graph.ops if hide is not None and op.kind == "tool" and hide(op.tool)}
+        states = {k: v.to_dict() for k, v in self.states.items()}
+        for k in hidden & set(states):
+            states[k]["output"], states[k]["error"] = kept(states[k]["output"]), kept(states[k]["error"])
+        output = clip(as_text(self.output), 4000)
+        return {"graph": self.graph.to_dict(), "states": states, "edits": self.edits, "status": self.status,
+                "error": self.error, "output": kept(output) if self.graph.output in hidden else output}
 
 
 Executor = Callable[[Op, dict[str, Any], "Ctx"], Any]
