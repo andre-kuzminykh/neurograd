@@ -10,22 +10,27 @@ words in the conversation.
   person before acting, checks results, remembers and learns. Any OpenAI-compatible model can drive it, the
   owner's own model included; Claude Code and Codex are its tools for code. It ships as an open-source product:
   **your own agent in Telegram, installed with one command** (`install.sh`, `neuronium setup`).
-* **State:** PRs #1 to #7 and #9 to #11 are merged into `main`; #10 brought the τ² runbook per role for models
-  the owner serves, the cheap-first cascade, and backlog items NG-004, 005 and 507. What is newer is on the branch
-  `claude/zen-cori-yz95ff`, for a new PR:
-  * the five commits after PR #7 (the setup key fix, Claude Code and Codex as tools, a model of your own on any
-    server, the fixes a real Qwen found, the DeepSeek backlog), merged in from
-    `claude/neuronium-after-pr7-179734042330979`;
-  * the work of section 8.2, all of it landed: context compaction, telecom, self-improvement on the train split,
-    the reference arm `checked`, the local series on vLLM (section 1's table).
-  * Until that PR is merged, `install.sh` from `main` installs the version without them: install from the branch
-    (section 6).
+* **State:** PRs #1 to #7 and #9 to #12 are merged into `main`. #12 brought everything that was on
+  `claude/zen-cori-yz95ff`: the commits after PR #7, Syntropy 0.2 (PR #8's branch), the work of section 8.2
+  (context compaction, telecom, self-improvement on the train split, the reference arm `checked`, the local series
+  on vLLM), and Computer Use M1 (PR #16). `install.sh` from `main` installs all of it. Open: #8, whose last commit
+  alone is not in `main` (0de4cc7, Syntropy's eval reads a decision's labels as the trainer does); #13 and #15
+  (research articles); #14 (Pygmalion's search).
   * Run live in a cloud session: a real Qwen3 (1.7B and 4B) on llama.cpp's server, on a CPU; a real
     `neuronium telegram run` against a local stand-in for the Bot API; the real Claude Code and Codex programs
     (flags checked, not logged in).
   * Never run live: Telegram itself, a logged-in Claude Code or Codex, vLLM, macOS, Windows.
-* **Computer Use (M1)** came on `claude/computer-use-179746541812765` as PR #16, which the owner merged into this
-  branch on 2026-12-17 (push nothing more to it; its two later fixes are here too). Section 14: the desktop as
+* **The newest work is on `claude/vibrant-hopper-clrjap`** (2026-12-17, Neuronium only, no PR yet): the harness
+  items of the DeepSeek backlog (section 9). Wave 1 is complete: subscriptions to the agent's events (NG-101), read
+  before an edit and `fs_edit` (NG-302, 303), the project's `AGENTS.md` and the environment's lines in the loop
+  (NG-407, 408). From wave 2: a question to the person with a wait and a late answer (NG-803), what a run changed
+  in the folder (NG-306), a step retried after a passing failure (NG-505), and a schema version with migrations
+  (NG-506). One line changed outside `neuronium/`: `benchmarks/tau2_agent.py` turns the environment's lines off,
+  since τ²'s policy names its own date; the offline τ² check passes as before. All offline and tested; nothing of it
+  was run against a paid model.
+* **Computer Use (M1)** came on `claude/computer-use-179746541812765` as PR #16, which the owner merged into
+  `claude/zen-cori-yz95ff` on 2026-12-17, and so into `main` with #12 (push nothing more to it; its two later fixes
+  are in too). Section 14: the desktop as
   tools of the registry, checked twice by code, on a mock desktop only.
 * **Next, in order:**
   1. The owner runs the measures (section 11 has the commands): the local series on their GPU first, free; LEARN
@@ -33,6 +38,7 @@ words in the conversation.
   2. The owner's live test on their VM (section 6). Fix what it finds.
   3. The totals of the honest τ² retail measure on the 19 unseen tasks (the owner launched it, section 7).
   4. Then the owner's Work Models (section 10). Data comes first. The bot's open items and the sandbox come after.
+  5. In Neuronium's harness, next: resume after a crash (NG-501…504, section 9).
 
 ## 1. Where to work
 
@@ -40,9 +46,10 @@ words in the conversation.
 * **Branch:** each session commits and pushes on its own branch only and opens a draft PR for it; never merge, the
   owner does. Sessions of 2026-12-16: `claude/optimistic-johnson-5na57g` (Pygmalion; merged as #9 and #11),
   `claude/happy-hopper-8suhbx` (Syntropy 0.2 and the Work Models, section 10, and the research in
-  `research/syntropic-learning/`; its draft PR #8 is open) and `claude/zen-cori-yz95ff` (merged as #10). The last
-  now holds every open branch: `claude/neuronium-after-pr7-179734042330979` and `claude/happy-hopper-8suhbx` are
-  merged into it.
+  `research/syntropic-learning/`; its draft PR #8 is open) and `claude/zen-cori-yz95ff` (merged as #10, then whole
+  as #12, with `claude/neuronium-after-pr7-179734042330979` and `claude/happy-hopper-8suhbx` merged into it). Session
+  of 2026-12-17: `claude/vibrant-hopper-clrjap`, from `main` after #12: Neuronium's harness (section 0); push
+  nothing more to `claude/zen-cori-yz95ff`.
   * PRs #1 to #7 came from `claude/cool-feynman-5v6tc7` and are merged. Push nothing more to it, nor to
     `claude/neuronium-after-pr7-179734042330979`: its commits are in this branch.
   * A merged PR takes no later pushes: check `gh api repos/andre-kuzminykh/neurograd/pulls/<n> --jq .merged` before
@@ -57,7 +64,7 @@ words in the conversation.
   | b41dfc6, a336bde, 8903fb8 | a stronger model for the loop turns that change records (`harness.write_model`); the rules as code (`harness.guard_code`); the runbook |
   | b9fa2ce | the Telegram bot: `neuronium telegram check \| pair \| run` |
   | ebab48f | `install.sh`, `neuronium setup`, `web_search`, the Telegram status, voice messages, files both ways, Docker |
-  | **after #7, not in `main` yet:** 6a040bf | `setup` saves a key kept from the shell, so the bot's service sees it |
+  | **after #7, in `main` since #12:** 6a040bf | `setup` saves a key kept from the shell, so the bot's service sees it |
   | b4d778a, a1bbb33 | Claude Code and Codex as tools; a model of your own on any server; `export trajectories` carries the tools |
   | ff84283 | found with a real Qwen: a tool call's turn is sent with empty content, not null; the bot says when its check did not pass |
   | **PR #10, merged:** 45039f5 | the τ² runbook per role on models the owner serves (`LOCAL_BASE`, `CRITIC`, `GRADER`, `CUSTOMER_TEMPERATURE`) |
@@ -297,16 +304,16 @@ python3 -m pytest -q integration benchmarks/tests
 
 ## 6. What the owner does next: the live test on their VM
 
-Give them these, each in its own block. While the branch is not in `main`, install from it:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/claude/zen-cori-yz95ff/install.sh | NEURONIUM_REF=claude/zen-cori-yz95ff sh
-```
-
-Once it is in `main`:
+Give them these, each in its own block. Everything up to PR #12 is in `main`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/main/install.sh | sh
+```
+
+To try the harness of section 0 before it is merged, install from its branch:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/claude/vibrant-hopper-clrjap/install.sh | NEURONIUM_REF=claude/vibrant-hopper-clrjap sh
 ```
 
 1. In Telegram, @BotFather → `/newbot` → copy the token.
@@ -441,37 +448,39 @@ The owner's backlog of 79 items, NG-001 to NG-1112, about 165 person-days, read 
 | NG-004 | DeepSeek's cache counted; `cache_ratio` in `llm.result` |
 | NG-005 | A cancel ends a retry's wait (`ModelRequest.cancel`, `Budget.stopped`) |
 | NG-006 / NG-301 | Atomic `fs_write` |
+| NG-101 | Subscriptions to the agent's events (`loop_hooks`): refuse, ask, rewrite a call, change a result, send the loop on, remind, see a compaction |
+| NG-302 / NG-303 | Read before an edit, refused if the file changed since; `fs_edit`, an exact replacement that keeps the encoding and line ends |
+| NG-306 | What a run changed in the folder, `shell`'s changes too: the answer's `changes`, `workspace.changes`, `GET /v1/runs/{id}/changes`, a line of the CLI |
 | NG-401…406 | The loop's context: a stable prefix (`prefix_hash`), a summary the cache serves, the limit from `context_window`, one hard compaction after a refusal as too long, long output spilled to `.neuronium/spill/`, the size from the provider's count |
+| NG-407 / NG-408 | The project's `AGENTS.md` and `NEURONIUM.md` end the loop's system prompt; the date, folder, system and mode lead its first turn, the time once an hour after |
+| NG-505 | A loop step asked again after a passing failure (`step.retry`) |
+| NG-506 | The database names its schema version; a backup, then migrations; a newer file refused |
 | NG-507 | A time limit on every tool (`harness.tool_timeouts`, `tool.timeout`) |
 | NG-707 | An outside agent as a helper: `claude_code`, `codex` |
+| NG-803 | `ask_person`: the loop asks, waits a while, goes on with a named assumption, and takes a late answer; questions withdrawn at the end |
 | NG-901 | Web search |
 | NG-1101…1106, NG-1112 | The Telegram bot, its access, reliable intake, buttons, commands, safety |
 | NG-1107 | Files both ways (pictures are not seen) |
 | NG-1108 | Voice |
 | NG-1110 | The live status (no `notify_chat` for runs started elsewhere yet) |
 
+Wave 1 of the backlog is complete. Not done in it, by choice: Neuronium's own checks as subscriptions (NG-102), and
+plan mode reading `AGENTS.md`.
+
 **Take next, in this order:**
 
-1. **NG-803:** a question to a person in loop mode, waiting, and taking a late answer. The bot needs it for long tasks.
-2. **NG-501…506, resume after a crash:**
-   * the run's journal as the source of the request;
-   * write barriers before the request and before an action;
-   * closing the tail;
-   * a guard against endless crash loops;
-   * a step retry;
-   * a schema version for the database.
-
-   This is the product's reliability.
-3. **NG-302 and NG-303:** read before an edit, check it is not stale, and `fs_edit` for a targeted replacement. Cheaper and safer file work.
-4. **NG-306:** a summary of what changed in the folder after any run. `tools/agents.py` already has one to reuse.
-5. **NG-905:** pictures to the model (8.1 item 4).
-6. **NG-201…205:** the sandbox (bwrap or Landlock on Linux, the macOS sandbox), before strangers get `shell`.
-7. **NG-1111 and NG-1001:** a running task as a conversation that can be interrupted. **NG-1002:** schedules.
+1. **NG-501…504, resume after a crash:** the run's journal as the source of the request (a `transcript` table,
+   "the model saw it ⟺ it is written"), write barriers before a request and before an action, closing the tail on
+   resume (a read retried, an action that may have run marked unknown, a call never started marked so), and
+   `resume` with a guard against crash loops. This is the product's reliability; about two weeks of careful work.
+2. **NG-905:** pictures to the model (8.1 item 4).
+3. **NG-201…205:** the sandbox (bwrap or Landlock on Linux, the macOS sandbox), before strangers get `shell`.
+4. **NG-1111 and NG-1001:** a running task as a conversation that can be interrupted. **NG-1002:** schedules.
+5. **NG-102, NG-801, NG-802:** Neuronium's own checks as subscriptions, hooks in Claude Code's format, a reviewer
+   for `auto`.
 
 **Later:**
 
-* hooks (NG-101, 102, 801);
-* a reviewer for `auto` (NG-802);
 * background helpers and a todo list (NG-701…706);
 * `run_code` (NG-705);
 * goals with rounds (NG-601…603);
@@ -723,7 +732,7 @@ docker run -d --name series --network host --user "$(id -u):$(id -g)" -e HOME=/t
 * A fix read from a task's conversation is measured on tasks it was not read from.
 * Run every suite and the τ² offline check before one batched push. CI is the gate, not the debugger.
 
-## 14. Computer Use (M1): PR #16, merged into `claude/zen-cori-yz95ff`
+## 14. Computer Use (M1): PR #16, merged into `claude/zen-cori-yz95ff`, in `main` since #12
 
 * **Asked by the owner** (2026-12-17) in a brief, on a separate branch: an optional Computer Use execution adapter
   for Neuronium, not a new framework; M0 (audit) and M1 (a vertical slice on a mock); M2 and later only once

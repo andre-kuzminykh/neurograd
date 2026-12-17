@@ -4,8 +4,8 @@ ends, and the exact lines the file tools changed.
 The snapshot keeps each file's path, modification time and size, so it sees what ``shell``, ``python`` or a coding
 agent changed as well as what ``fs_write`` and ``fs_edit`` did; those two also say how many lines they added and
 removed. Folders that hold no work of the project (``.git``, ``.neuronium``, ``node_modules``, virtual environments,
-caches) are not walked, and the walk stops at ``MAX_FILES`` files: past that, a file added or deleted beyond the
-first ``MAX_FILES`` is not seen, and the summary says it is partial."""
+caches, build output) are not walked, and the walk stops at ``MAX_FILES`` files: past that, a file added or deleted
+beyond the first ``MAX_FILES`` is not seen, and the summary says it is partial."""
 from __future__ import annotations
 
 import difflib
@@ -15,9 +15,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+# folders that hold no work of the project: version control, Neuronium's own, dependencies, environments, caches and
+# build output (the coding-agent tools list their changes with the same walk)
 SKIP_DIRS = frozenset({".git", ".hg", ".svn", ".neuronium", ".neurograd", "node_modules", "__pycache__", ".venv",
                        "venv", ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".cache", ".idea",
-                       ".gradle", ".terraform"})
+                       ".gradle", ".terraform", ".next", "dist", "build", "target"})
 MAX_FILES = 20_000
 MAX_DIFF_LINES = 20_000  # past this many lines on a side, a file's lines are counted by length, not compared
 SHOWN = 200  # the files a summary lists; the counts cover them all

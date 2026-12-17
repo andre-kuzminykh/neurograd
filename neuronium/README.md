@@ -41,9 +41,10 @@ contracts and are never imported: [Syntropy](../syntropy/) learns from people's 
   bench with case classes and a response cache, and experiments decided by people's verdicts.
 * **Security.** Eight prompt-injection probes measure the attack success rate; content that addresses the agent
   is flagged and teaches nothing by itself; nothing that learns may loosen its own yardstick.
-* **Open core.** Pure Python ≥ 3.10 with no dependencies, offline and deterministic by default, everything in
-  one SQLite file. A CLI, an HTTP JSON API (with SSE and an approval queue) for user interfaces, and an MCP
-  server for other agents. Apache-2.0.
+* **Open core.** Pure Python ≥ 3.10 with no required third-party dependencies (PDF reading and pgvector are
+  optional extras), offline and deterministic by default, a workspace's records in one SQLite file. A CLI, an
+  HTTP JSON API (with SSE and an approval queue) for user interfaces, and an MCP server for other agents.
+  Apache-2.0.
 
 ```mermaid
 flowchart LR

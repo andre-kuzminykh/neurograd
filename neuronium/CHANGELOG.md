@@ -37,8 +37,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   event, `GET /v1/runs/{id}/changes` and a line of the CLI list the files added, modified and deleted by any tool of
   the run's tree, `shell` included, with the lines `fs_write` and `fs_edit` added and removed; a failed run's too.
   The folder is walked just before the first call that may change it and at the end, so a run that only reads
-  never walks it; `.git`, `.neuronium`, `node_modules`, virtual environments and caches are skipped, and a walk
-  stops at 20,000 files (`complete: false`). `harness.changes` false turns it off.
+  never walks it; `.git`, `.neuronium`, `node_modules`, virtual environments, caches and build output are skipped,
+  and a walk stops at 20,000 files (`complete: false`). The coding-agent tools now list their changes with the same
+  walk. `harness.changes` false turns it off.
 * **A loop step survives a passing failure.** When a request's own retries are spent on the network, a rate limit or
   a server's error, the tool loop asks its step again, up to `harness.step_retries` times (5), with a growing pause
   a cancel ends (`step.retry`); a refused key or request is not asked again. `ModelError` now carries the

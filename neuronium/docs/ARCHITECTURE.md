@@ -1,7 +1,8 @@
 # Architecture
 
-Neuronium is one Python package with no third-party dependencies. All state lives in a single SQLite file
-per workspace. Behind one `Engine` object sit:
+Neuronium is one Python package with no required third-party dependencies (`pdf` and `pgvector` are optional
+extras). A workspace's records live in one SQLite file, with a few files beside it ([Storage](#storage)). Behind
+one `Engine` object sit:
 
 * the **data graph** (what documents say) and the **typed records** (what the business's own systems say, on two
   time axes), each searched by agentic GraphRAG;
@@ -325,7 +326,8 @@ sequenceDiagram
   changed counts as one of each. The folder is walked (path, modification time, size) just before the tree's first
   call of a tool whose risk is not `read` or `internal`, and again when the run ends, failed or not, so a run that
   only reads never walks it. Folders that hold no work of the project are skipped: `.git`, `.neuronium`,
-  `node_modules`, virtual environments and caches. A walk stops at 20,000 files; past that the summary is partial
+  `node_modules`, virtual environments, caches and build output (`dist`, `build`, `target`); the coding-agent tools
+  list what they changed with the same walk. A walk stops at 20,000 files; past that the summary is partial
   (`complete: false`) and names only files changed among those it saw on both walks. `harness.changes` false turns
   it off; a shadow run changes nothing and keeps none.
 * **Recording.** Recording updates the case memory, the skill's statistics and the harness arm's reward. It
