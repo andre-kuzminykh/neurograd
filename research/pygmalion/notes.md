@@ -1,10 +1,11 @@
 # Pygmalion: material for a paper
 
 Written 2026-12-16 from the conversation with the owner and the measurements on the branch
-`claude/optimistic-johnson-5na57g` (draft PR #14, head 52cbdd7). This is material, not the paper: the owner writes
-the paper. Every figure below comes from a file in this repository, named beside it; a figure that is not in a
-file is not here. A source marked "verified" was checked on arXiv or Crossref on the date given; the rest of the
-sources are in [pygmalion/LITERATURE.md](../../pygmalion/LITERATURE.md), each checked there.
+`claude/optimistic-johnson-5na57g` (draft PR #14, head 52cbdd7). This is material, not the paper. (On 2026-12-17 the
+owner asked for the article itself: [article.md](article.md), [article.ru.md](article.ru.md).) Every figure below
+comes from a file in this repository, named beside it; a figure that is not in a file is not here. A source marked
+"verified" was checked on arXiv or Crossref on the date given; the rest of the sources are in
+[pygmalion/LITERATURE.md](../../pygmalion/LITERATURE.md), each checked there.
 
 ## 1. The idea, as the owner put it
 
@@ -51,7 +52,7 @@ Short quotes are the owner's words (in Russian in the conversation); the rest pa
 |---|---|---|
 | Records in the third person; a first-person record is refused | `persona.py` (`Event`), CHANGELOG "Records in the third person" | old memories are seen from outside, the more so the more the person changed (Nigro & Neisser 1983; Libby & Eibach 2002); self-distanced reflection is calmer and wiser (Kross et al. 2014; Grossmann & Kross 2014) |
 | Two times on everything: when it happened, and when it was written or learned | `summaries.py` (a summary's period and `written_at`) | the prompt as of t holds nothing learned after t, by construction |
-| A calendar pyramid: closed epochs, years of this epoch, months of this year, weeks of this month, days of this week, today in full; at most about 40 summaries for a whole life | `periods.py` | the self-memory system: lifetime periods, general events, specific episodes (Conway & Pleydell-Pearce 2000; Conway 2005); nested time windows and event segmentation (Hasson, Chen & Honey 2015; Baldassano et al. 2017; Zacks et al. 2007). The periods are calendar periods, not "the last 7 days", so that a closed period is summarized once and kept |
+| A calendar pyramid: closed epochs, years of this epoch, months of this year, weeks of this month, days of this week, today in full; at most 39 closed periods before 85 with the default epochs (reached), then about one more a year | `periods.py` | the self-memory system: lifetime periods, general events, specific episodes (Conway & Pleydell-Pearce 2000; Conway 2005); nested time windows and event segmentation (Hasson, Chen & Honey 2015; Baldassano et al. 2017; Zacks et al. 2007). The periods are calendar periods, not "the last 7 days", so that a closed period is summarized once and kept |
 | The reference summarizer keeps a period's peak, its most intense moment and its end; a model writes summaries only through a function the host passes | `summaries.py` (`Extractive`) | peak–end (Fredrickson & Kahneman 1993); offline and deterministic by default (family rule 4) |
 | Reflection writes a new version of a past period's summary; it never overwrites. The prompt as of t takes the latest version written by t | `summaries.py` (`reflect`) | people rewrite their past to fit who they are now (Ross 1989; Wilson & Ross 2003); recall makes a memory labile again (Nader, Schafe & LeDoux 2000); reflection over memories (Park et al. 2023) |
 | Three levels of personality: traits (a Big Five baseline plus mean-level drift with age plus the shifts of past events), motives (the leading motivation of the Ryzhov epoch), the life story (the pyramid) | `persona.py` (`big5(as_of)`, `AGE_TRENDS`), `stages.py` | McAdams & Pals 2006. The drift follows the directions and timing of Roberts, Walton & Viechtbauer 2006 (*Psychological Bulletin* 132(1), as cited in `persona.py`); the sizes are chosen small, not fitted. Ryzhov 2012 (*Системная психология и социология* No. 5 (I), 5–24, Table 2) gives the eight epochs in four eras with their leading motivations and closing crises; only the leading motivations are encoded, not his motivation test (СПМ) or its curves |
@@ -235,9 +236,11 @@ Mem0 paper, Chhikara et al. 2025, arXiv 2504.19413, verified 2026-12-16):
 | LangMem | 58.1% |
 | a commercial assistant's memory | 52.9% |
 | A-Mem | 48.4% |
-| plain RAG over chunks | 48–61% |
+| plain RAG over chunks, 14 configurations | 36.84–60.97% |
 
-The memory systems put 1,700–3,900 tokens in context.
+Tokens of memory per query (same table): Mem0 1,764, Mem0 with a graph 3,616, Zep 3,911, LangMem 127, the
+commercial assistant's memory 4,437, A-Mem 2,520; the whole conversation 26,031. Corrected on 2026-12-17 from
+the paper's Table 2 (this line first said 1,700–3,900 for all of them, and the RAG row said 48–61%).
 
 **LongMemEval_S** (from the Zep paper, Rasmussen et al. 2025, arXiv 2501.13956, verified):
 
@@ -252,8 +255,8 @@ The LongMemEval authors (Wu et al. 2024, arXiv 2410.10813, verified) report:
 
 **Caveats.**
 * The numbers depend heavily on the answering model and the judge.
-* The teams dispute each other's numbers: Mem0 reports 66% for Zep, while Zep reports a different figure for
-  itself.
+* A figure depends on who ran it: Zep's 65.99% on LoCoMo comes from the Mem0 team's runs; Zep's own paper reports
+  other benchmarks (DMR, LongMemEval). No source for a dispute between the teams was read; corrected on 2026-12-17.
 * Only a comparison with one's own runs of the baselines (whole conversation, plain RAG), on the same model and
   judge, is fair.
 

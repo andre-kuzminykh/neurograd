@@ -89,10 +89,14 @@ is done, what is left and in what order, the owner's open question, and the pitf
     commit, what each found, what others report, the critique of the standard benchmarks, the proposed consistency
     bench, threats to validity, and new sources, verified;
   * `plan.md`: hypotheses with their status;
-  * `summary.ru.md`.
+  * `summary.ru.md`;
+  * `article.md` and `article.ru.md`: the scientific article, written at the owner's ask on 2026-12-17 from this
+    material (a system paper: the formal model with four propositions and their proofs, the offline measurements,
+    the twelve defects, the critique of the benchmarks, and a consistency protocol to be pre-registered before its first
+    run). It reports no model's answers, and was revised after an independent review.
 
-  The owner writes the paper; keep the folder current when something is measured, and do not write the paper's
-  text unasked.
+  Keep the folder current when something is measured; when a measurement changes a figure the article quotes,
+  update both languages.
 * `integration/` — tests across the frameworks. `contracts/`, `reports/`, `research/` (material for papers).
 * `benchmarks/` — every benchmark driver and its tests. `README.md` says how each runs; `RESULTS.md` is the
   write-up (section 7 is τ²-bench). τ²: `tau2_agent.py` (the driver: Neuronium arm and τ²'s standard arm),

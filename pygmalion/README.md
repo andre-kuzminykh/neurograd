@@ -307,13 +307,14 @@ Reason about this person in the third person. Everything above holds as of 2026-
 
 ## Remembering: the pyramid, summaries and reflection
 
-**The pyramid.** As of a moment, `pyramid(persona, as_of)` cuts the time from birth without gaps or overlaps:
-the completed epochs, the years of the current epoch before this year, the months of this year before this month,
-the weeks (Monday to Sunday) of this month before this week, the days of this week before today, and today so far.
-Each unit is cut at the edges of the larger ones, so the periods nest and each keeps one key (`year:2015-01-01/
+**The pyramid.** As of a moment, `pyramid(persona, as_of)` cuts the time from birth without gaps or overlaps: the
+completed epochs, the years of the current epoch before this year, the months of this year before this month, the
+weeks (Monday to Sunday) of this month before this week, the days of this week before today, and today so far. Each
+unit is cut at the edges of the larger ones, so the periods nest and each keeps one key (`year:2015-01-01/
 2016-01-01`) in the pyramid of every later moment. Yesterday is a day, last week a week, and further back the
-resolution keeps falling: the past costs at most forty summaries, however long it is. An assistant's eras are its
-own stages, when it names any. Days, weeks and months are UTC's. A record belongs to the period it began in.
+resolution keeps falling: before 85, with the default epochs, the past costs at most thirty-nine summaries (after 85
+the last epoch, which has no end, adds about one a year). An assistant's eras are its own stages, when it names any.
+Days, weeks and months are UTC's. A record belongs to the period it began in.
 
 **Consolidation.** Once a period has closed, it can be summarized: `consolidate(persona, store, until)` writes the
 summary of every closed period that has none yet, from the days up, each *as of the period's end*, so it sees
