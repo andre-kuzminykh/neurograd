@@ -1,6 +1,6 @@
 # Handoff: where the work stands and what comes next
 
-Last updated 2026-12-16. Written for the next agent (or person) who picks this work up. Read it whole before acting,
+Last updated 2026-12-17. Written for the next agent (or person) who picks this work up. Read it whole before acting,
 then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the conversation.
 
 ## 1. Where to work
@@ -10,7 +10,9 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
   owner does. Sessions of 2026-12-16: `claude/optimistic-johnson-5na57g` (Pygmalion; merged as #9),
   `claude/zen-cori-yz95ff` (merged as #10) and `claude/happy-hopper-8suhbx` (Syntropy 0.2 and the Work Models,
   section 9, and the research in `research/syntropic-learning/`; its draft PR,
-  https://github.com/andre-kuzminykh/neurograd/pull/8, was opened at the owner's ask and is open). PRs #1 to #7 are
+  https://github.com/andre-kuzminykh/neurograd/pull/8, was opened at the owner's ask and is open) and
+  `claude/exciting-pasteur-ks7w6q` (the scientific article, section 10; draft PR
+  https://github.com/andre-kuzminykh/neurograd/pull/13, stacked on PR 8). PRs #1 to #7 are
   merged into `main` (#7, 962b82f, brought these commits of the branch `claude/cool-feynman-5v6tc7`):
 
   | Commit | What |
@@ -73,6 +75,9 @@ then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the
   draft, an experiment plan, a reviewer's report, a Russian summary with the owner's open questions, and the smoke
   run's record. No experiment has been run; the experiment goes on a branch of its own once the owner agrees.
   The owner writes the paper separately (2026-12-16): `paper.md` stays as it is, as material; do not rewrite it.
+  At the owner's ask, `article.md` (English) and `article.ru.md` (Russian) are a scientific article built from that
+  material and revised after an independent review (a method paper with the pre-registered protocol and the pipeline
+  check; no results), generated from `article-src/`; `paper.md` is unchanged. Section 10 has all of it.
 * `benchmarks/` — every benchmark driver and its tests. `README.md` says how each runs; `RESULTS.md` is the
   write-up (section 7 is τ²-bench). τ²: `tau2_agent.py` (the driver: Neuronium arm and τ²'s standard arm),
   `tau2_show.py` (reads a pilot's conversations), `tau2_guard_replay.py` (the check again on recorded writes),
@@ -367,3 +372,98 @@ linear-attention layers run on slow reference code.
 4. **`neurograd.trajectory/1`** in `contracts/`, so `syntropy.real.from_trajectories` reads a versioned format.
 5. **Multi-turn families** (a simulated customer, as APIGen-MT, arXiv 2504.03601, does for τ-bench), with the
    result checked on the environment's final state.
+
+## 10. The Syntropic Learning article (2026-12-16 and 17)
+
+**The owner's words.** 2026-12-16: «напиши статью научную - посмотри про синтропию все
+research/syntropic-learning/paper.md», then «сделай ревизию статьи и на англ это». The owner writes their own paper;
+`paper.md` stays as it is, as material: the article is a separate text, and `paper.md` is unchanged (check with
+`git diff --quiet research/syntropic-learning/paper.md` against the base). Ask before touching `paper.md`.
+
+**Where it is.** Branch `claude/exciting-pasteur-ks7w6q`, draft PR https://github.com/andre-kuzminykh/neurograd/pull/13
+(title "Research: a scientific article on Syntropic Learning (English and Russian)"). It is **stacked on PR 8**: the
+research folder and Syntropy 0.2 exist only on `claude/happy-hopper-8suhbx`, so PR 13's base is that branch and its
+diff is the article alone. Commits: d58f1a3 (the Russian article), 66c331b (a merge of PR 8's branch, which had
+moved), d7a141b (the revision and the English version), then this handoff. CI was green on d7a141b (10 of 10), no
+merge conflict, no reviews. Check-ins on the PR stopped on 2026-12-17 after three empty ones; GitHub events still
+reach the session that subscribed.
+
+* If PR 8's branch moves: `git fetch origin claude/happy-hopper-8suhbx && git merge --no-edit FETCH_HEAD`, never a
+  rebase.
+* When PR 8 merges: `gh api -X PATCH repos/andre-kuzminykh/neurograd/pulls/13 -f base=main`, then merge `origin/main`
+  into the branch if GitHub reports a conflict. Never merge PR 13 yourself.
+
+**What exists.**
+
+* `research/syntropic-learning/article.md` (English) and `article.ru.md` (Russian, with an English abstract), version
+  1.1, the same text. A method paper with a pre-registered protocol: **no results**, and it says so in a box at the
+  top. Sections 1–10 (introduction; related work with Table 1, the positioning; the formal model: three graphs,
+  operation contracts, decision nodes, three functions served by two Work Models; the method; implementation and
+  environments with Table 3, what is implemented and what is proposed; the protocol: hypotheses H1, H1′, H2–H5,
+  arms, power, decision rules, the lean first experiment; the pipeline check of 2026-12-16 as a check, not a result;
+  threats to validity; limitations; conclusion), Appendices A–C (data record schema, proofs, the arithmetic of every
+  number), equations (1)–(21), Tables 1–7, two mermaid figures, 89 references.
+* What it adds to `paper.md`: **Statement 1** (properties of Syntropy's gap rule, formula (13), as `needs.plan` codes
+  it); **Statement 2** (gap-proportional allocation is optimal for every budget if and only if
+  $f_i(n) = u_i\,g(n/u_i) + \text{const}_i$: one curve shape stretched by the gap, no transfer, equal cost per example);
+  **Statement 3** (greedy marginal allocation is optimal for separable concave returns at equal batch cost, and within
+  $\max_i \Delta_i(0)$ with different costs); the proposed gain allocator (16) as a noisy estimate of that rule; regret
+  (19) and failure attribution (20) made formal. Formula (13) reproduces the smoke run's plan, 89 and 211 of 300.
+* `research/syntropic-learning/article-src/`: the sources (citations as `[pN]` from `paper.md`'s list), `build.py`
+  and `checks/`. Its `README.md` says how to edit, build and check; read it before any edit. The generated articles
+  must never be edited by hand: `build.py --check` catches it.
+
+**The revision (2026-12-16).** An independent reviewer read version 1.0 against the code; every finding was
+confirmed, and each is fixed in both languages. Do not undo any of these:
+
+1. Statement 2 was a sufficient condition stated as if necessary; now an if-and-only-if with hypotheses ($J \ne
+   \varnothing$, $B > 0$, strict concavity, an interior optimum) and a proof both ways.
+2. The gain allocator is "a noisy estimate of the greedy rule", not "optimal". UCB (16): $\hat{s}_i$ is the standard
+   error of $\hat{g}_i$, one probe per slice first, $t$ the total number of probes.
+3. "The loop is implemented" became "its steps are implemented as separate commands"; multi-round orchestration,
+   replay of earlier rounds and the near-duplicate and policy filters are marked proposed (Table 3, abstract,
+   contributions, Limitations).
+4. The labelling discipline follows the family's rule 5: RQ4 and H4 compare an executing verifier with training on
+   unverified teacher answers (`none`, a labelled sandbox-only control); a judge that only removes samples after the
+   verifier is a secondary arm that runs only under a written exception and never touches the validation set or the
+   test. Contribution 3: admission to work only on people's held-out examples.
+5. The pipeline check is said exactly: built with `--min-real 0` (synthetic only, recorded as `synthetic_only`;
+   Syntropy's default is 0.2); defect 2 = held-out prompts coincided with synthesized ones and were left out before
+   training (not "leaked into training"); defect 4 = the paired test was computed but cannot be re-checked from the
+   record.
+6. Algorithm 1 never reads the locked test: only its prompt hashes; a match halts the run as a split error.
+7. Statistics: McNemar per seed; the pooled analysis averages each task over seeds and bootstraps tasks clustered by
+   split group (family × motif); one primary comparison per hypothesis (H1: `gap` vs `uniform`; H2: non-inferiority
+   of two vs three models on decisions, margin 3 points; H3: unseen compositions).
+8. A round is syntropic on the validation set; a series is syntropic if the locked test, opened once, confirms it.
+9. Symbols no longer collide (Table 2 lists them); every proof states its hypotheses; citations of SwS and of the
+   spurious-rewards work say only what those papers say.
+10. Russian wording throughout (the terms are in `article-src/README.md`).
+
+The revision itself has not been reviewed independently.
+
+**Open for the owner — ask, do not decide.**
+
+1. **H4's `none` arm** (training on unverified teacher answers, as the control) is a deliberate, labelled,
+   sandbox-only exception to rule 5. Keep it, or drop it (then H4 compares the verifier with verifier+judge, and that
+   arm itself needs a written exception). Asked on 2026-12-16; no answer yet.
+2. **The title and the authors.** The header says "Authors: to be given by the project owner".
+3. **The model name.** The article names the smoke run's open base model (Qwen3.5-0.8B), as the other research
+   documents do, twice: the lean experiment's base (Section 6.9) and the pipeline check (Section 7.1); rule 6 forbids
+   model identifiers in docs. If the owner reads rule 6 strictly, write "an open 0.8B-parameter model" there in both
+   sources.
+4. **An arXiv version** (LaTeX, the figures redrawn as PDF): not asked for; do not start it unasked.
+
+**Next, each on the owner's word.**
+
+1. A second independent review of version 1.1. Brief the reviewer with the code and the record, not with these
+   conclusions: `syntropy/src/syntropy/needs.py`, `build.py`, `roles.py`, `research/syntropic-learning/smoke-2026-12-16/`.
+2. Results only after the lean experiment (Section 6.9; `plan.md`) runs on its own branch
+   (`research/syntropic-learning-exp`) with the owner's yes — on the owner's GPU (RTX 8000, 48 GB, Turing: fp16,
+   GGUF), not on paid APIs. Then a new version: the status box, the abstract, Section 7's place and the results
+   tables change, and every table is filled from run logs only.
+3. When code changes what Table 3 says (the gain allocator, orchestration, replay, the near-duplicate filter, the
+   gate), update the article in both languages in the same branch.
+
+**Before a push.** `build.py --check` (exit 0), both JavaScript checks with 0 errors, `paper.md` unchanged. Only docs
+change here, so no framework's suite is needed; CI runs them anyway.

@@ -1,0 +1,9 @@
+{
+  "name": "article-checks",
+  "private": true,
+  "description": "Checks for the Syntropic Learning article: every formula parses in MathJax, every mermaid diagram renders.",
+  "dependencies": {
+    "mathjax-full": "^3.2.1",
+    "mermaid": "^11.17.2"
+  }
+}
