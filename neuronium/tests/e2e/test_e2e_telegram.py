@@ -18,6 +18,10 @@ from conftest import base_env, make_project
 
 TOKEN = "123456:e2e-bot-token-for-the-fake-api"
 OWNER, STRANGER = 555, 777
+# Ctrl-C as a terminal gives it: a suite started in the background (`cmd &` in a script) hands its children an
+# ignored SIGINT, and Python then installs no Ctrl-C handler, so the bot is started with the default one.
+AS_FOREGROUND = ("import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); "
+                 "os.execv(sys.executable, [sys.executable, '-m', 'neuronium', *sys.argv[1:]])")
 
 
 class FakeBotApi:
@@ -88,12 +92,14 @@ class FakeBotApi:
 
 
 def test_install_pair_and_talk_to_your_bot(tmp_path: Path) -> None:
+    """Regression: the suite run as a background job from a script: Ctrl-C reached a bot that had inherited an
+    ignored SIGINT, it went on polling, and the test timed out. The bot now starts as from a terminal."""
     fake = FakeBotApi()
     env = base_env(TELEGRAM_BOT_TOKEN=TOKEN)
     cli = make_project(tmp_path, env, {"channels": {"telegram": {"api_url": fake.url}}, "learn": {"explore": False}})
     check = cli("telegram", "check")
     assert "@e2e_bot" in check.stdout and "nobody yet" in check.stdout
-    proc = subprocess.Popen([sys.executable, "-m", "neuronium", "telegram", "run"], cwd=cli.root, env=env,
+    proc = subprocess.Popen([sys.executable, "-c", AS_FOREGROUND, "telegram", "run"], cwd=cli.root, env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         code = None
