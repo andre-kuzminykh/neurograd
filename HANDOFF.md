@@ -166,6 +166,15 @@ python3 -m pytest -q integration benchmarks/tests
   v310/bin/python -m pytest
   ```
   CI also runs a CLI smoke test (`init`, `-q run "Say hello"`, `doctor`) and `python -m build` (see `.github/workflows/ci.yml`).
+* **The seven PostgreSQL tests** (`tests/test_passages.py`) skip unless `NEURONIUM_TEST_PG_DSN` names a database
+  with pgvector. On Ubuntu: `apt-get install postgresql-16 postgresql-16-pgvector`, a cluster of your own on a
+  spare port, then `pip install -e 'neuronium[pgvector]'`. Run that way on 2026-12-17: all 693 passed, none skipped.
+* **A suite started in the background from a script** (`./run.sh &`) hands its children an ignored Ctrl-C. Tests
+  that stop a process with Ctrl-C start it with the default handler (`AS_FOREGROUND` in
+  `tests/e2e/test_e2e_telegram.py`); a new such test must do the same, or it passes in CI and hangs there.
+* **`benchmarks/adapters/business_bench.sh` runs Python with `-P`** (3.11 and later), so its test fails on 3.10.
+  CI runs the benchmarks on 3.12 and the benchmark runs use a 3.12 venv; not fixed (the owner, 2026-12-17: only
+  Neuronium now).
 * **The τ² offline check** needs τ² at its pinned commit in a Python 3.12 venv (once per machine):
 
   ```bash
@@ -721,11 +730,23 @@ docker run -d --name series --network host --user "$(id -u):$(id -g)" -e HOME=/t
   there is a real computer to test on.
 * **Built:** `neuronium/src/neuronium/desktop/` and `neuronium/docs/COMPUTER-USE.md`, which holds the architecture,
   the threat model, the requirement table, the upstream comparison with pinned commits and licenses, and the
-  VERIFIED / IMPLEMENTED_UNVERIFIED / PARTIAL / NOT_IMPLEMENTED table. 61 tests in `tests/test_desktop.py`.
+  VERIFIED / IMPLEMENTED_UNVERIFIED / PARTIAL / NOT_IMPLEMENTED table. 62 tests in `tests/test_desktop.py`, two
+  in `tests/e2e/test_e2e_desktop.py`.
 * **Not built, and why:** no real macOS or Windows backend and no paired runtime (no computer to test on here);
   nothing has run on a real desktop or with a real model driving it.
 * **Upstream** was read only, nothing run or copied. One repository the brief lists could not be read: adding it
   to the session was refused; it is not assessed. Do not work around that refusal.
+* **Fixed after M1 (2026-12-17):** the person's yes at the terminal never worked. `adapter.TerminalApprover`
+  opened `/dev/tty` in text mode for reading and writing at once, which any terminal refuses (it cannot seek); the
+  failure read as "no terminal", so every session and every send was a no nobody was asked for, and
+  `neuronium desktop demo` in a terminal saved nothing. The unit tests answered for the person with a function, so
+  none saw it. It opens the terminal twice now; `test_the_terminal_prompt_asks_the_person_and_reads_the_answer` and
+  `tests/e2e/test_e2e_desktop.py` type the answers into a pseudo-terminal. COMPUTER-USE.md's status says VERIFIED
+  for it now (in a pseudo-terminal; no person's terminal window, no real desktop).
+* **The six open PRs, checked together on 2026-12-17:** #8, #12, #13, #14, #15 and #16 each pass every suite, and
+  merged into one copy (#16, which holds #12, then #8, #13, #14, #15) they pass too, with the τ² offline check
+  (75 checks), the PostgreSQL tests and the three package builds. Only `HANDOFF.md` and `neuronium/CHANGELOG.md`
+  conflict: the CHANGELOG is a union of both sides; each branch rewrote HANDOFF, and this branch's is the fullest.
 * **Next (M2), when the owner has a test computer:** a macOS accessibility backend behind the `Backend` protocol,
   then the runtime as its own process with its own config (the ceiling), then pairing with a server. Read
   COMPUTER-USE.md's threat model first: in M1 the runtime shares the agent's process.
