@@ -15,7 +15,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   limits, and a stop that is final. It acts once, observes again and verifies the effect; an effect that may have
   happened is never repeated blind. Each command and outcome is an event of the run, each answer of the person a
   journal entry. `neuronium desktop status | stop | reset | demo`: the kill switch from any terminal, and a demo on
-  a mock desktop. No real desktop backend ships yet.
+  a mock desktop. No real desktop backend ships yet. The person's questions are asked at the computer's terminal,
+  opened once to read and once to write (one text-mode handle to do both is refused by any terminal, which made
+  every answer a no nobody was asked for); tests type the answers into a pseudo-terminal.
 * **What a screen shows is not kept.** A tool marked sensitive (the desktop's) is read whole by the model, while
   the trace, the realized graph, the evidence a check reads and a compacted loop's summary keep only the status it
   wrote; such output is never spilled to a file, and a fault of such a tool keeps only its kind (`KeyError`), not
