@@ -24,9 +24,9 @@ words in the conversation.
     `neuronium telegram run` against a local stand-in for the Bot API; the real Claude Code and Codex programs
     (flags checked, not logged in).
   * Never run live: Telegram itself, a logged-in Claude Code or Codex, vLLM, macOS, Windows.
-* **Computer Use (M1)** is on its own branch, `claude/computer-use-179746541812765`, stacked on
-  `claude/zen-cori-yz95ff` (section 14): the desktop as tools of the registry, checked twice by code, on a mock
-  desktop only.
+* **Computer Use (M1)** came on `claude/computer-use-179746541812765` as PR #16, which the owner merged into this
+  branch on 2026-12-17 (push nothing more to it; its two later fixes are here too). Section 14: the desktop as
+  tools of the registry, checked twice by code, on a mock desktop only.
 * **Next, in order:**
   1. The owner runs the measures (section 11 has the commands): the local series on their GPU first, free; LEARN
      and the arm `checked` beside it. Fix what the runs find, on tasks not counted.
@@ -723,7 +723,7 @@ docker run -d --name series --network host --user "$(id -u):$(id -g)" -e HOME=/t
 * A fix read from a task's conversation is measured on tasks it was not read from.
 * Run every suite and the τ² offline check before one batched push. CI is the gate, not the debugger.
 
-## 14. Computer Use (M1), branch `claude/computer-use-179746541812765`
+## 14. Computer Use (M1): PR #16, merged into `claude/zen-cori-yz95ff`
 
 * **Asked by the owner** (2026-12-17) in a brief, on a separate branch: an optional Computer Use execution adapter
   for Neuronium, not a new framework; M0 (audit) and M1 (a vertical slice on a mock); M2 and later only once
@@ -743,8 +743,8 @@ docker run -d --name series --network host --user "$(id -u):$(id -g)" -e HOME=/t
   none saw it. It opens the terminal twice now; `test_the_terminal_prompt_asks_the_person_and_reads_the_answer` and
   `tests/e2e/test_e2e_desktop.py` type the answers into a pseudo-terminal. COMPUTER-USE.md's status says VERIFIED
   for it now (in a pseudo-terminal; no person's terminal window, no real desktop).
-* **The six open PRs, checked together on 2026-12-17:** #8, #12, #13, #14, #15 and #16 each pass every suite, and
-  merged into one copy (#16, which holds #12, then #8, #13, #14, #15) they pass too, with the τ² offline check
+* **The open PRs, checked together on 2026-12-17:** #8, #12 (with #16 in it), #13, #14 and #15 each pass every
+  suite, and merged into one copy (#12, then #8, #13, #14, #15) they pass too, with the τ² offline check
   (75 checks), the PostgreSQL tests and the three package builds. Only `HANDOFF.md` and `neuronium/CHANGELOG.md`
   conflict: the CHANGELOG is a union of both sides; each branch rewrote HANDOFF, and this branch's is the fullest.
 * **Next (M2), when the owner has a test computer:** a macOS accessibility backend behind the `Backend` protocol,
