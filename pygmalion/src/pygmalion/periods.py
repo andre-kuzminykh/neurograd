@@ -10,12 +10,13 @@ As of a moment *t*, the time from birth to *t* is cut, without gaps or overlaps,
 * **today** so far, which is not summarized: its records are kept as they are.
 
 Each unit is cut at the edges of the larger ones (a week at the first of a month, a year where an epoch begins), so
-the periods nest: every day lies in one week, every week in one month, and so on up to the era. The life as a
-whole sits on top. So yesterday is a day, last week is a week, last month a month, and further back the
-resolution keeps falling: a persona's past costs at most forty summaries however long it is, which is how
-autobiographical memory is organised too — lifetime periods, general events, specific episodes (Conway &
-Pleydell-Pearce, 2000, Psychological Review 107:261–288) — and how the brain integrates over nested time windows
-(Hasson, Chen & Honey, 2015, Trends in Cognitive Sciences 19:304–313).
+the periods nest: every day lies in one week, every week in one month, and so on up to the era. The life as a whole
+sits on top. So yesterday is a day, last week is a week, last month a month, and further back the resolution keeps
+falling: before 85, with the default epochs, a person's past costs at most thirty-nine summaries (after 85 the last
+epoch, which has no end, adds about one a year), which is how autobiographical memory is organised too — lifetime
+periods, general events, specific episodes (Conway & Pleydell-Pearce, 2000, Psychological Review 107:261–288) — and
+how the brain integrates over nested time windows (Hasson, Chen & Honey, 2015, Trends in Cognitive Sciences
+19:304–313).
 
 Every period but today is **closed** by *t*: everything in it has happened, so its summary can be written once
 and kept. Only the reflection of a later moment rewrites it (``summaries``). Periods are calendar units, not

@@ -9,7 +9,7 @@ can pick it up. On 2026-12-17 the owner asked for the article itself; it is in `
 | [notes.md](notes.md) | the owner's idea and decisions; the design and what grounds each part; every measurement, with its file and commit; what each measurement found and what changed; what other systems report; a critique of the standard benchmarks; the proposed measure of personality consistency and "a Turing test over time"; threats to validity; commands to reproduce; new sources, verified |
 | [plan.md](plan.md) | hypotheses and experiments, each marked done, ready, proposed or waiting on the owner, and where it runs (offline, the owner's GPU, people) |
 | [summary.ru.md](summary.ru.md) | the same, short, in Russian |
-| [article.md](article.md) | the scientific article, written from this material: the formal model (a persona as of a date, the calendar pyramid, bitemporal reflection, scopes) with four propositions proved in an appendix; the offline measurements; the twelve defects; what the standard benchmarks miss; the pre-registered protocol for personality consistency and "a Turing test over time". It reports no model's answers |
+| [article.md](article.md) | the scientific article, written from this material: the formal model (a persona as of a date, the calendar pyramid, bitemporal reflection, scopes) with four propositions proved in an appendix; the offline measurements; the twelve defects; what the standard benchmarks miss; a protocol for personality consistency, to be pre-registered before its first run, and "a Turing test over time". It reports no model's answers |
 | [article.ru.md](article.ru.md) | the same article in Russian, with an English abstract |
 
 **Where it stands (2026-12-16).**

@@ -2,17 +2,17 @@
 
 ### Persona-time prompts, a calendar pyramid of summaries and bitemporal reflection, for an assistant that stays one personality over decades
 
-*Preprint, version 1.0, 17 December 2026. Authors: to be given by the project owner. Type: a system paper with
-offline measurements and a pre-registered protocol for the main measurement. A Russian version of the same text:
-[article.ru.md](article.ru.md).*
+*Preprint, version 1.0, 17 December 2026. Authors: to be given by the project owner. Type: a system paper with offline
+measurements and a proposed protocol for the main measurement, to be pre-registered. A Russian version of the same
+text: [article.ru.md](article.ru.md).*
 
-> **Status of results.** No language model answered anything in the measurements reported here. They measure
-> what an answering model would be shown (whether the evidence a question needs reaches the prompt), how a
-> thirty-year history written in compressed time holds up, and what the memory costs at a million interactions.
-> All of it ran offline on 4 CPUs. The measurement this work is aimed at, the consistency of a personality over
-> years and a figurative "Turing test over time", is designed and pre-registered in Section 7. It has not been
-> built. What this paper calls *implemented* is open code at the commit named in Appendix C. What it calls
-> *proposed* is not.
+> **Status of results.** No language model answered anything in the measurements reported here. They measure what an
+> answering model would be shown (whether the evidence a question needs reaches the prompt), how a thirty-year history
+> written in compressed time holds up, and what the memory costs at a million interactions. All of it ran offline on 4
+> CPUs. The measurement this work is aimed at, the consistency of a personality over years and a figurative "Turing
+> test over time", is designed in Section 7 as a protocol to be pre-registered before its first run. It has not been
+> built. What this paper calls *implemented* is open code at the commit named in Appendix C. What it calls *proposed*
+> is not.
 
 ## Abstract
 
@@ -35,7 +35,8 @@ holds:
 
 We show three properties of this construction:
 
-1. The pyramid is a cut of a fixed calendar tree, with at most 40 closed periods before age 85.
+1. The pyramid is a cut of a fixed calendar tree. With the default epoch starts it has at most 39 closed periods
+   before age 85, and 39 is reached.
 2. Summaries are written once, when a period closes, and versioned bitemporally. So a *reflection* (a later view of
    a past period) adds a version and never overwrites the earlier one.
 3. Nothing that began at or after $t$ can reach the prompt as of $t$.
@@ -46,19 +47,20 @@ under a versioned contract.
 
 The measurements, all offline:
 
-* **LoCoMo.** A prompt of 8,000 characters holds 0.599 of the evidence turns a question needs. With a small
-  embedding model in the host it holds 0.650, and 0.584 on held-out conversations. The pyramid of summaries alone
+* **LoCoMo.** A prompt of 8,000 characters holds 0.599 of the evidence turns a question needs, and 0.584 on
+  held-out conversations. With a small embedding model in the host it holds 0.650. The pyramid of summaries alone
   holds 0.3%. The pyramid gives the shape of a life; a question has to be searched for.
-* **Thirty simulated years in compressed time.** Identity, current facts, the latest preferences and all eight
-  highlights are in a 9,000-character context at years 1, 10 and 30. At year 30 the context is built in 63 ms.
+* **Thirty simulated years in compressed time.** Identity, current facts, the latest preferences and every highlight
+  that has happened by then (1, 4 and 8) are in a 9,000-character context at years 1, 10 and 30. At year 30 the
+  context is built in 63 ms.
 * **A million interactions.** Recording one takes 0.43 ms, building a context 22 ms and forgetting a user 4 ms
   (medians).
 
-We report twelve defects these measurements found, each one fixed. We argue that fact-recall benchmarks do not
-measure what such an assistant is for. We then pre-register a protocol that does. It measures trait test–retest
-and drift, contradictions about the past, and leaks from the future. Its centre is a blind pairwise comparison
-against an *oracle witness* who knows the whole life up to the date, run with known-bad controls and safeguards
-against the biases of model judges.
+We report twelve defects these measurements found, each one fixed. We argue that fact-recall benchmarks do not measure
+what such an assistant is for. We then propose a protocol that does, to be pre-registered before its first run. It
+measures trait test–retest and drift, contradictions about the past, and leaks from the future. Its centre is a blind
+pairwise comparison against an *oracle witness* who knows the whole life up to the date, run with known-bad controls
+and safeguards against the biases of model judges.
 
 **Keywords:** long-term memory; language-model agents; personas; autobiographical memory; temporal databases;
 reflection; personality consistency; evaluation.
@@ -104,7 +106,7 @@ a persona too, and its memory of its users is a set of such relationships, read 
 2. **A calendar pyramid with bitemporal reflection** (Sections 3.4–3.5), with three properties proved in
    Appendix B:
    * the pyramid is a cut of a fixed tree;
-   * it holds at most 40 closed periods before age 85;
+   * with the default epoch starts it holds at most 39 closed periods before age 85, and 39 is reached;
    * no record that began at or after $t$ reaches the prompt as of $t$, whatever summaries and reflections were
      written.
 3. **An assistant's memory of its users** (Section 3.8): relationships by persona id, interactions recorded on both
@@ -113,8 +115,8 @@ a persona too, and its memory of its users is a set of such relationships, read 
 4. **Offline measurements** (Section 5): evidence recall on LoCoMo, with a held-out half; thirty years in
    compressed time; scale to a million interactions. Also **twelve defects** the measurements found, each with its
    fix (Section 5.4).
-5. **A critique and a protocol** (Sections 6–7). Fact-recall benchmarks do not measure whether an assistant stays
-   one personality. We pre-register a measurement that does, against an oracle witness, with controls and
+5. **A critique and a protocol** (Sections 6–7). Fact-recall benchmarks do not measure whether an assistant stays one
+   personality. We propose a measurement that does, to be pre-registered, against an oracle witness, with controls and
    judge-bias safeguards. It names the circularity of a synthetic life and says how to remove it.
 
 **What this paper does not claim.**
@@ -169,7 +171,8 @@ The mean levels of traits change with age. Conscientiousness rises and neurotici
 Agreeableness rises in later adulthood. Openness rises in youth and falls in old age [11]. The rank order
 of traits grows more stable with age [31]. A trait can be seen as a density distribution of momentary
 states, with as much variation within a person as between people [32]. B. N. Ryzhov's systemic
-periodization divides life into four eras of two twelve-year epochs each. Each epoch has a leading motivation (vital,
+periodization divides life into four eras of two epochs each. An epoch lasts twelve years, except the first
+(thirteen) and the last, which has no end. Each epoch has a leading motivation (vital,
 cognitive, reproductive, self-realization, moral, altruistic, self-defence, self-preservation) and is closed by a
 crisis. The scheme rests on a population study of motivation: 1,100 people aged 15 to 91 in four regions of Russia,
 2006–2011 [15]. The motivation test the study used is described elsewhere [33]. Pygmalion encodes
@@ -188,8 +191,8 @@ facts about a user [3]. Zep keeps agent memory as a temporal knowledge graph wit
 fact held and when it was learned [4]. Surveys cover the field [40]. The benchmarks are LoCoMo
 [1] and LongMemEval [2]. Pygmalion's place among these systems is as follows.
 
-* Recall multiplies relevance, salience and recency rather than adding them. So a memory that shares nothing with
-  the question never comes back, however important it is.
+* Recall multiplies relevance, salience and recency rather than adding them. So a memory the search does not return
+  never comes back, however important it is. With words alone, that is a memory sharing no word with the question.
 * The tree of summaries is cut by the calendar, not by clustering. A closed period therefore has one summary that
   serves every later moment.
 * Bitemporality is applied to summaries, so reflection is versioned. Zep applies it to facts.
@@ -240,7 +243,7 @@ Table 1 sets each of Pygmalion's design choices beside the closest prior work an
 | Choice in Pygmalion | Closest prior | Difference |
 |---|---|---|
 | Every question takes a moment $t$; nothing that began at or after $t$ is visible | TimeChara [5] (evaluation); ChronoDossier [45] (dated timeline) | enforced by construction for records, summaries, facts, preferences and relations; Proposition 3 |
-| Life cut into a calendar pyramid: closed epochs, years, months, weeks and days, then today in full | self-memory system [7]; RAPTOR [38]; MemoryBank [35] | cut by the calendar, not by clustering. A closed period has one key in every later pyramid; at most 40 periods before 85 (Propositions 1–2) |
+| Life cut into a calendar pyramid: closed epochs, years, months, weeks and days, then today in full | self-memory system [7]; RAPTOR [38]; MemoryBank [35] | cut by the calendar, not by clustering. A closed period has one key in every later pyramid; at most 39 periods before 85 with the default epochs (Propositions 1–2) |
 | A summary is written once, at the period's end; a reflection writes a new version later | reflections in [34]; recursive summaries [37]; reconstruction [9] | versioned by when written; the version in force is the latest written by $t$, so the persona as of 2016 sees its 2015 as it did then |
 | Valid time and written time | temporal databases [14]; Zep [4] | applied to summaries of a life; records carry valid time only (Section 9) |
 | Recall = relevance × salience × recency, recency counting half when a question is asked | Generative Agents add the three [34] | a memory with no relevance never returns; the half was chosen on measured data (Section 5.4) |
@@ -285,7 +288,10 @@ never "I switched". Four reasons support this.
   little.
 
 A record whose text contains a first-person word ("I", "my", "we", "я", "мне", "наш" and so on) is refused. This is
-a word check. A Roman numeral ("Peter I"), an acronym in capitals or an initial passes.
+a word check, not a parser. A word in capitals passes as an acronym. "I" passes as the Roman numeral one in a text
+written mostly in Cyrillic ("Пётр I"), after a word that takes a number ("Part I", "World War I"), or after a name at
+the end of a clause ("Peter I."). "Peter I founded the city" is still refused, and so is the English initial "I.";
+the Russian initial "Я." passes.
 
 ### 3.2 Personality as of a date
 
@@ -350,7 +356,9 @@ its root. Its levels are:
 Each node is a half-open interval $[\mathrm{start}, \mathrm{end})$ with a level and a stable key
 `level:start/end`. The tree depends on the persona's birth and era starts and on the calendar, not on $t$.
 
-The **pyramid** as of $t$ is a set of nodes $\mathcal{P}(t)$ plus *today*, $[d(t), t)$. It consists of:
+The **pyramid** as of $t$ is a set of nodes $\mathcal{P}(t)$ plus *today*, $[s(t), t)$. Here $s(t)$ is the later
+of $d(t)$ and the start of the current era (for a persona with no eras, of birth); it differs from $d(t)$ only on
+the day an era begins, birth included. The pyramid consists of:
 
 * the completed eras;
 * the years of the current era before the current year;
@@ -361,19 +369,26 @@ The **pyramid** as of $t$ is a set of nodes $\mathcal{P}(t)$ plus *today*, $[d(t
 Yesterday is a day, last week a week, last month a month, and the resolution keeps falling further back.
 
 **Proposition 1 (a cut of a fixed tree).** For every $t$, the nodes of $\mathcal{P}(t)$ belong to
-$\mathcal{T}_P$, each of them has closed by $t$, and together they partition $[\beta_P, d(t))$ without gaps or
+$\mathcal{T}_P$, each of them has closed by $t$, and together they partition $[\beta_P, s(t))$ without gaps or
 overlaps.
 
 **Proposition 2 (bounded size).** Let $m$ be the epoch at $t$, and $Y_m$ the number of calendar years of epoch $m$
 before the current year. Then
 
-$$|\mathcal{P}(t)| \le (m - 1) + Y_m + 11 + 5 + 6. \tag{6}$$
+$$|\mathcal{P}(t)| \le (m - 1) + Y_m + 11 + 10. \tag{6}$$
 
-For a person with the default epoch starts, $Y_1 \le 13$ and $Y_m \le 12$ for $m \le 7$. So before age 85 a pyramid
-has at most $6 + 12 + 22 = 40$ closed periods. With the life summary on top, that is at most 41 summaries in a
-prompt, however long the life. In a check of every day of 84 years for four birth dates, and of 12,000 random
-moments, the largest pyramid had 37 closed periods. Every pyramid partitioned $[\beta_P, d(t))$ by nodes of the
-tree. For an assistant with no eras, the bound grows by one period per year of service: 37 periods at thirty years.
+The months number at most 11, and the weeks and days together at most 10 (Appendix B). For a person with the default
+epoch starts, $Y_1 \le 13$ and $Y_m \le 12$ for $2 \le m \le 7$. So before age 85 a pyramid has at most
+$6 + 12 + 21 = 39$ closed periods, and 39 is reached: for a person born on 31 December 1944, as of 30 December 2029.
+With the life summary on top, that is at most 40 summaries in a prompt before 85. Epoch VIII has no end, so after 85
+the pyramid gains about one year piece a year: 46 closed periods just before 105. A persona's own epoch starts change
+the bound, since a longer epoch holds more years.
+
+The propositions were also checked on the code. In 12,000 random moments of 300 random lives (30 of them assistants'),
+every part of the pyramid was a node of the tree and had closed, and the parts partitioned $[\beta_P, s(t))$. Over
+20,000 more random moments before 85, and every day of the last 400 days before 85 for births on each day of 1944, the
+largest pyramid had 39 closed periods. For an assistant with no eras the years are the top level, so the bound grows
+by one period per year of service: at most 51 in its thirtieth year, and 51 was reached.
 
 The proofs are in Appendix B. Proposition 1 is the property the design needs. A closed period has one key in the
 pyramid of every later moment, as a part of it or under a part of it. So its summary can be written once and
@@ -392,9 +407,9 @@ A **summary** $\sigma$ has:
 
 The store $\mathcal{S}$ only grows, except when something is forgotten (Section 3.8).
 
-**Consolidation** writes, for each period $\pi$ that has closed and has no summary yet, one summary as of the
-period's end, $w = \mathrm{end}(\pi)$, from the days up. It reads the records that began inside the period and the
-summaries of its children in force at $w$:
+**Consolidation** writes, for each period $\pi$ that has closed, holds a record in the scope and has no summary
+yet, one summary as of the period's end, $w = \mathrm{end}(\pi)$, from the days up. It reads the records that began
+inside the period and the stored summaries of its children in force at $w$:
 
 $$\sigma_{\mathrm{cons}}(\pi) = \mathrm{Sum}\Big( \lbrace e : b(e) \in \pi \rbrace,\ \lbrace \sigma^{*}(\pi', w) : \pi' \in \mathrm{children}(\pi) \rbrace \Big). \tag{7}$$
 
@@ -428,14 +443,20 @@ and the summary names what the period "led on to". A summary written by a model 
 passes. A summary in the first person, or an empty one, is refused, whoever wrote it.
 
 **Proposition 3 (nothing from the future).** Let the store hold only summaries written by consolidation and
-reflection. Then every summary $\sigma$ depends only on records that began before $w(\sigma)$. The persona-time
-prompt as of $t$ depends only on $K_P(t)$ and on the summaries with $w \le t$. Hence adding, changing or removing a
-record with $b(e) \ge t$ changes nothing in the prompt as of $t$.
+reflection. Let the search be Pygmalion's own, or a host's that ranks only the candidates it may return, by their
+own statistics. Then every summary $\sigma$ depends only on records that began before $w(\sigma)$. Besides the
+persona's timeless fields (the invariant traits, the Big Five baseline, the texts of relations), the persona-time
+prompt as of $t$ depends only on $K_P(t)$, on layers, relations and interactions that began before $t$, and on the
+summaries with $w \le t$. Hence adding, changing or removing a record with $b(e) \ge t$ changes nothing in the
+prompt as of $t$.
 
 The proof (Appendix B) is by induction on the order in which summaries are written. The property is also checked by
 tests in the suite: a recall never returns a later event, and a relation's change reveals nothing later. A scratch
 run of 15,000 random prompts and 3,000 random contexts found nothing from the future and nothing of another user;
-that run is not in the repository.
+that run is not in the repository. The condition on a host matters. A host that ranked with statistics over all its
+passages, such as a global inverse document frequency, or that searched an approximate vector index, could let a
+later record change the order of earlier ones, and so the recall lines. Neuronium's host, in SQLite or in
+PostgreSQL, filters first and ranks the candidates by their own BM25 statistics and exact cosines.
 
 ### 3.6 Recall: what a question brings to mind
 
@@ -464,7 +485,9 @@ The record at place $r$ of the fused order gets relevance $\mathrm{BM25}_{(r)} /
 BM25 score over the best. Past BM25's matches, the last value falls as $1/r$. So the scale of relevance is the same
 with or without vectors, and does not depend on $k$. When a host searches (Section 4), its ranking is already a
 fusion of words and vectors. It is taken whole, and Pygmalion's own BM25 only adds, after it, what the host did not
-return. Fused with the host as an equal, the words counted twice (Section 5.4).
+return. Fused with the host as an equal, the words counted twice (Section 5.4). If Pygmalion also has an embedder of its
+own (one not marked offline), its vectors' ranking is fused with that order by (11). With vectors or a host, a record
+that shares no word with the question can have a place in the order, and so a relevance above 0.
 
 ### 3.7 The persona-time prompt
 
@@ -489,16 +512,19 @@ The parts are as follows.
   `embody` mode it speaks as the person, as of the date, knowing nothing later. Only this section differs between
   the two.
 
-The prompt has a character budget (6,000 by default). Lines are dropped from the least needed up:
+The prompt has a character budget (6,000 by default). Lines are dropped from the least needed up, in three rounds:
 
-1. first the years, further preferences and facts, and further memories of each epoch;
-2. then defining moments beyond the fifth, months, weeks, epochs, further people and memories, the oldest periods
-   first;
-3. then the first five defining moments, the days, the life, the Big Five and the traits.
+1. the preferences beyond the fifth and the facts beyond the eighth, then the years, the oldest first;
+2. the defining moments beyond the fifth; the people and the recall results beyond the third and today's records
+   beyond the last eight; then the months, weeks and completed eras with their highlights, the oldest first;
+3. in this order: the first five defining moments, the first three people, the first three recall results, the last
+   eight of today's records, the life summary, the first preferences and facts, the Human layers, the Big Five, the
+   traits, and last the days.
 
-The core and the use section are never dropped. If they alone exceed the budget, the prompt says so. The same
-persona, moment and options give the same text and the same SHA-256 digest, and the prompt lists every record,
-summary, layer and relation that went into it. Its order, budget and wording are chosen, not measured.
+The title, birth and age, the epoch with its crisis, and the use section are never dropped. If they alone exceed the
+budget, the prompt says so. The same persona, moment and options give the same text and the same SHA-256 digest, and
+the prompt lists every record, summary, layer and relation that went into it. Its order, budget and wording are
+chosen, not measured.
 
 ### 3.8 An assistant's memory: relationships and scopes
 
@@ -533,13 +559,14 @@ $\mathrm{ctx}(A, U, t)$, and no summary built from such a record is in it. Summa
 
 The isolation is on records. If $U$ tells the assistant about someone else, that is $U$'s record.
 
-**Forgetting.** `forget(U)` removes the persona $U$ and everything about it held elsewhere:
+**Forgetting.** `forget(U)` removes the persona $U$ and everything that refers to it by id:
 
-* the relations to $U$;
+* the relations to $U$, and the records of others in which $U$ took part, named by the relation's id;
 * $U$'s interactions on the other side;
 * every summary that covered a removed record.
 
-It returns what it removed. Copies outside the memory (backups, logs, prompts already sent) are out of its reach,
+It returns what it removed. A record of another persona that mentions $U$ only in its text, not by id, stays.
+Copies outside the memory (backups, logs, prompts already sent) are out of its reach,
 and the documentation says so.
 
 ## 4. Implementation
@@ -586,7 +613,8 @@ journal as *simulated*. Synthetic data never trains synthetic:
 
 ## 5. Offline evaluation
 
-Every figure in this section comes from a results file in the repository (Appendix C). The machine has 4 CPUs.
+Every figure in this section comes from a file in the repository: a results file or, where Appendix C says so,
+the results document `benchmarks/RESULTS.md` or Pygmalion's README. The machine has 4 CPUs.
 Intervals are percentile-bootstrap 95% intervals over questions, with 1,000 resamples and a fixed seed.
 
 ### 5.1 LoCoMo: does the evidence reach the prompt?
@@ -614,10 +642,10 @@ files hold the row.*
 |---|---|---|---|---|---|
 | — | the most recent turns (a baseline) | 0.002 | 0.010 [0.006, 0.015] | 0.034 | 0.078 |
 | 1085af4 | Pygmalion, first version: words alike × recency × salience | 0.385 | 0.446 | 0.551 | 0.640 |
-| 35f11cd | rare words weigh more; recency counts half when a question is asked | 0.474 | 0.560 | 0.664 | 0.729 |
+| 35f11cd | rare words weigh more; recency counts half when a question is asked | 0.475 | 0.560 | 0.665 | 0.729 |
 | 52cbdd7 | Neuronium's BM25, ported, recency half when asked | 0.528 [0.505, 0.552] | 0.599 [0.577, 0.623] | 0.695 | 0.750 |
 | 52cbdd7 | the host alone (Neuronium's passages, BM25) | 0.525 [0.500, 0.549] | 0.600 [0.577, 0.625] | 0.696 | 0.753 |
-| 1085af4 | Pygmalion with the host's ranking, first version | 0.413 | 0.562 | 0.685 | 0.751 |
+| 1085af4 | Pygmalion with the host's ranking, first version | 0.413 | 0.562 | 0.686 | 0.751 |
 | 52cbdd7 | Pygmalion with the host's ranking | 0.528 [0.505, 0.552] | 0.599 [0.577, 0.623] | 0.695 | 0.750 |
 | | *with a small English embedding model in the host, on the CPU* | | | | |
 | 52cbdd7 | the host alone: BM25 and vectors fused by rank | 0.558 [0.536, 0.582] | 0.651 [0.629, 0.675] | 0.732 | 0.818 |
@@ -657,13 +685,15 @@ and on the thirty-year bench. On the other five alone (775 questions), offline:
 * **The summaries carry the shape of a life, not its facts.** The pyramid alone holds 0.3% of the evidence at
   every budget. The reference summarizer names a period's peak, its most intense moment and its end, and the turns
   LoCoMo asks about are almost never among them. A question must be searched for.
-* **With Neuronium's search ported, Pygmalion finds what the host finds:** 0.599 against 0.600 at 10. The two
-  intervals overlap almost entirely. No paired test was run, and none is needed to say they are level. This is the
+* **With Neuronium's search ported, Pygmalion finds what the host finds:** 0.599 against 0.600 at 10. The means
+  differ by 0.001 and the intervals overlap almost entirely. No paired test was run, so neither a difference nor an
+  equivalence was tested. This is the
   level of BM25, the classic baseline.
 * **Meaning adds what words miss.** With an embedding model in the host, a prompt of 8,000 characters holds 0.650
-  instead of 0.599. The gain is largest for multi-hop questions (+0.092) and smallest for single-hop (+0.036), and
-  the model loses a little on adversarial questions. Our reading is that multi-hop evidence shares the fewest words
-  with the question. That reading is a hypothesis: word overlap was not measured.
+  instead of 0.599. In that prompt the gain is largest for multi-hop questions (0.313 → 0.404, +0.090) and smallest
+  for open-domain (+0.031) and single-hop (+0.036) ones, and the model loses a little on adversarial questions
+  (−0.015). The search at 10 shows a similar pattern (Table 5). Our reading is that multi-hop evidence shares the
+  fewest words with the question. That reading is a hypothesis: word overlap was not measured.
 * **The held-out half agrees.** On the held-out conversations the search is level with the host, as on all ten,
   and the earlier ranking falls about as far behind as it did on all ten.
 * **These are not answer accuracies.** Published LoCoMo scores are F1 or a model judge's verdict on a model's
@@ -674,13 +704,14 @@ and on the thirty-year bench. On the other five alone (775 questions), offline:
 **Setting.** A seeded generator (seed 7) writes one assistant and one user over thirty simulated years, starting in
 January 2026:
 
-* small talk on about three days in five, 6,528 interactions in all, each with a detail that can be looked for;
+* small talk on about three days in five, 6,513 conversations, each with a detail that can be looked for;
 * eight highlights (a wedding, a child, a doctorate, an accident, a vineyard, a child leaving home, a parent's
   death, early retirement);
 * four cities and three jobs, each change written with the fact it states, as an assistant's intake would;
 * seven statements of preference over three topics.
 
-The store is consolidated up to each probe, and a context of 9,000 characters is built there. Nothing calls a model.
+With the news of each highlight and the seven changes of state, that makes 6,528 interactions. The store is
+consolidated up to each probe, and a context of 9,000 characters is built there. Nothing calls a model.
 
 *Table 6. Probes at years 1, 10 and 30.*
 
@@ -697,7 +728,10 @@ The store is consolidated up to each probe, and a context of 9,000 characters is
 | context: characters (budget 9,000), time to build | 5,137, 5 ms | 8,923, 25 ms | 8,961, 63 ms |
 | summaries written by the consolidation at this probe | 1,212 | 10,516 | 23,193 |
 
-The three consolidations wrote 34,921 summaries in all. Writing the thirty years took 2.5 s, and the file is 31 MB.
+A highlight counts as in the context when its keyword ("married", "daughter", "doctorate", "accident", "vineyard",
+"university", "parent", "boats") appears anywhere in it, and as found when asked when a search for the keyword returns
+a line that contains it. The three consolidations wrote 34,921 summaries in all. Writing the thirty years took 2.5 s,
+and the file is 31 MB.
 
 **Ablation.** In this variant every change of state is written as an ordinary record, with no fact attached. When
 asked, the search still puts the present city and work first at every probe. Without a question they are in the
@@ -755,13 +789,13 @@ fixed, and each has a regression test that fails on the old code.
 | 11 | A prompt near an epoch's end said the crisis was "in 0.0 years" | months or days | — |
 | 12 | A meeting refused on its second side left its id taken on the first | both sides or neither | — |
 
-Rows 4, 7 and 9 come from runs whose figures are reported in the repository's results document or in
-Pygmalion's README rather than in a results file. Row 4's first figure came from a run outside the harness, with the same embedding model loaded
-directly, not through the embedding server; that is why the host appears with two figures.
+Rows 4, 7 and 9 come from runs whose figures are reported in the repository's results document or in Pygmalion's
+README rather than in a results file. Row 4's first figure came from a run outside the harness, with the same
+embedding model loaded directly, not through the embedding server; that is why the host appears with two figures.
 
 The pattern matters more than any single row. Four of the twelve (rows 1, 3, 6 and 7) were found only because the
-measurement ran over decades, or over the history a question needs. None of them would show in a test of one
-conversation.
+measurement ran over decades, or over the history a question needs. None of them would show in a test of a single
+session.
 
 ## 6. What the standard benchmarks measure, and what they do not
 
@@ -818,10 +852,11 @@ the order we expect them to pay:
 The chance lies where the benchmarks do not look: memory as of a date, one personality over years, and users kept
 apart.
 
-## 7. The measurement that matters: personality consistency and a "Turing test over time" (pre-registered)
+## 7. The measurement that matters: personality consistency and a "Turing test over time" (a protocol to be pre-registered)
 
-This section is a protocol, not a result. Nothing in it is built beyond the offline checks named as existing. The
-thresholds marked *proposed* are to be fixed before the first run and not changed after it.
+This section is a proposed protocol, not a result, and it is not yet registered anywhere. Nothing in it is built
+beyond the offline checks named as existing. The protocol and the thresholds marked *proposed* are to be fixed and
+registered before the first run, and not changed after it.
 
 ### 7.1 The construct
 
@@ -953,7 +988,7 @@ card with local models.
 | ID | Hypothesis | Measure | Where | Status |
 |---|---|---|---|---|
 | A1 | Searching only what the persona knew as of the date brings the evidence into a bounded prompt as well as the host's search does | evidence recall, Section 5.1 | here | done: 0.599 against 0.600 at 10; held out 0.584 and 0.584 |
-| A2 | Meaning adds what words miss, most where evidence and question share fewest words | the same, with an embedding model | here | done: 0.650 at 8,000 characters; multi-hop 0.310 → 0.402. Open: a multilingual model, Russian data |
+| A2 | Meaning adds what words miss, most where evidence and question share fewest words | the same, with an embedding model | here | done: 0.650 at 8,000 characters; multi-hop 0.313 → 0.404 in that prompt. Open: a multilingual model, Russian data |
 | A3 | A model answering from an 8,000-character prompt comes close to the same model answering from the whole conversation | answer accuracy as LoCoMo's authors score it, three contexts | GPU | ready, tested with a made-up model only |
 | A4 | Where the history does not fit, Pygmalion beats the whole history | LongMemEval, long variant | GPU | proposed |
 | A5 | Summaries written by a model carry more of the evidence than the reference summarizer's 0.3% | the pyramid alone, model against extractive | GPU | proposed (a hook exists) |
@@ -1051,6 +1086,7 @@ None of this is built without the owner's go-ahead.
 * **Social:** one persona's events do not change another's traits or preferences. What the two sides say happened
   is not reconciled. Circles are ordered by closeness, not cut into layers [56], and a shrinking time horizon
   does not narrow them [57].
+* **Forgetting is by id.** A record that mentions a forgotten person only in its text stays.
 * **Reading less at scale:** a context reads its whole scope, so its cost grows with a relationship.
 * **Human** holds descriptions and references to files. Nothing makes or checks a face or a voice.
 * **Not built:** the free interview, summaries written by a model, LongMemEval, and the consistency bench of
@@ -1065,7 +1101,8 @@ belong in a repository.
 
 * A persona built from a real person is marked as such and carries that person's consent: who gave it, when, and for
   what. Without consent it is refused.
-* `forget` removes a person and everything that names them from the memory. It cannot reach copies outside the
+* `forget` removes a person and every record and summary that refers to them by id. A mention by name in another
+  record's text is not an id, and stays. It cannot reach copies outside the
   memory, and the documentation says so.
 * Every persona in this paper's measurements is synthetic.
 
@@ -1151,23 +1188,26 @@ pieces emitted at level $\ell$ are the children of that node that lie before $s_
 is either $\mathrm{lo}$ or a unit boundary $u_\ell(t) \ge \mathrm{lo}$, so the cut at unit boundaries starting from
 $\mathrm{lo}$ reproduces the children exactly. These pieces cover $[\mathrm{lo}, s_\ell)$ contiguously, and the next
 level starts at $s_\ell$. Chaining the levels, the completed eras and the pieces cover $[\beta_P, s_{\text{day}})$
-without gaps or overlaps. Here $s_{\text{day}} = \max(d(t), \mathrm{lo})$ is the start of today, or the start of
-the current era if that era began during today. Every piece ends at or before $s_\ell \le t$, so it has closed.
+without gaps or overlaps. Here $s_{\text{day}} = \max(d(t), \mathrm{lo}) = s(t)$: the start of today, or the start
+of the current era if that era began during today. Every piece ends at or before $s_\ell \le t$, so it has closed.
 $\square$
 
 **Proposition 2.** Count the pieces level by level.
 
 * **Eras.** The completed eras number $m - 1$.
 * **Years.** The year pieces lie in $[e_m, u_{\text{year}}(t))$, where $e_m$ is the start of the current era. There
-  is one for each calendar year begun in that interval: $Y_m$.
+  is one for each calendar year that meets that interval, the first possibly in part: $Y_m$.
 * **Months.** There are at most 11: the months of the current year before the current one.
-* **Weeks.** A month of at most 31 days meets at most six Monday-to-Sunday weeks. One of them is the current week,
-  so at most 5 week pieces come before it.
-* **Days.** At most 6 days of the current week come before today.
+* **Weeks and days.** A month's first week piece runs from the 1st to the first Sunday, and the others from
+  Monday to Sunday, so the $j$-th piece, for $j \ge 2$, begins on day $7j - 12$ or later. A month of at most 31 days
+  therefore has at most six pieces, and a sixth begins on the 30th at the earliest, so it has at most two days. If
+  today lies in the $j$-th piece, $j - 1$ week pieces and at most 6 days come before it, and at most 1 day when
+  $j = 6$. Together they number at most $\max(4 + 6, 5 + 1) = 10$.
 
 An epoch of $L$ years that starts within a calendar year meets at most $L + 1$ calendar years, so $Y_m \le L$. With
 the default starts, $L = 13$ for epoch I and $L = 12$ for epochs II–VII. For $m \le 7$ (before age 85) the bound is
-$\max(0 + 13, 6 + 12) + 22 = 40$. $\square$
+$\max(0 + 13, 6 + 12) + 11 + 10 = 39$. The bound is reached: a person born on 31 December 1944 is 84 on Sunday
+30 December 2029, and has then 6 eras, 12 years, 11 months, 4 weeks and 6 days. $\square$
 
 **Proposition 3.** Order the summaries by the moment they were computed, and show by induction that each summary
 $\sigma$ depends only on records with $b(e) < w(\sigma)$.
@@ -1182,7 +1222,9 @@ Now consider the prompt as of $t$, part by part.
 
 * The traits (2) sum over $K_P(t)$, and $\lambda_e$ uses $f(e)$ only if $f(e) < t$.
 * Facts, preferences, defining moments and recall read $K_P(t)$, and recall uses an end only if it lies before $t$.
-* Today's records begin in $[d(t), t)$.
+  Recall's BM25 is computed over $K_P(t)$ alone. A host, under the proposition's condition, ranks only candidates
+  that began before $t$, by their own statistics.
+* Today's records begin in $[s(t), t)$.
 * The life shows, for each period, either a stored summary with $w \le t$ (9), which depends on records before
   $w \le t$, or a reference summary made on the spot as of $\mathrm{end}(\pi) \le t$.
 * Human layers, relations, changes of relations and interactions are read only if they began before $t$.
@@ -1195,23 +1237,28 @@ long as the end stays at or after $t$. $\square$
 `self` keeps the records shared with no other persona, and `with:X` those shared with $X$ alone. A record whose group
 includes $U'$ therefore passes none of the three views. Summaries are written and kept per scope, from the records
 of that scope's view only, so no summary in these scopes was built from such a record. A host's search names the
-scope's groups, and Pygmalion drops any hit outside the view before using it. $\square$
+scope's groups, and Pygmalion drops any hit outside the view before using it. When $A$ is $U$'s only link, the view
+`self+A` leaves nothing out, so it reads $U$'s summaries kept under the scope `all`. These cover $U$'s own records
+only, and a record shared with a persona since forgotten went, with every summary that covered it, when that
+persona was forgotten. $\square$
 
 ## Appendix C. Checking the numbers
 
-All results files were produced on 16 December 2026, on a machine with 4 CPUs. The files of Sections 5.1 and 5.2 were
-committed in 52cbdd7; earlier versions are in git history at the commits named in Tables 3 and 4. The code
-measured is that of 52cbdd7.
+All results files were produced on 16 December 2026, on a machine with 4 CPUs. Each records the commit it ran on,
+with uncommitted changes. The files of Sections 5.1 and 5.2 record `486b4ca+dirty`; the changes measured were
+committed, with the files, in 52cbdd7, whose parent is 486b4ca. The earlier versions, committed in 1085af4 and
+35f11cd, record their parents, `207234d+dirty` and `c302e3c+dirty`. The files give four
+decimals; the tables round them to three, a final 5 upwards.
 
 | Figures | Source |
 |---|---|
-| Tables 3–5, the held-out figures except the first ranking | `benchmarks/results/locomo-offline.json`, `locomo-offline-held-out.json`, `locomo-bge-small.json`; keys `search/<name>/recall@k` and `prompt/<name>/recall@B`, field `1-4` |
+| Tables 3–5, the held-out figures except the first ranking | `benchmarks/results/locomo-offline.json`, `locomo-offline-held-out.json`, `locomo-bge-small.json`; keys `search/<name>/recall@k` and `prompt/<name>/recall@B`; field `1-4` for Tables 3 and 4, the per-category fields for Table 5 |
 | rows of 1085af4 and 35f11cd | the same files at those commits |
 | the first ranking on the held-out half (0.369, 0.429); Table 8 rows 4 and 7 | `benchmarks/RESULTS.md`, section 8 |
 | Table 6 | `benchmarks/results/continuity-offline.json`, `probes`; the summaries row is `consolidated.summaries` of each probe, summing to `summaries` (34,921) |
 | the ablation without facts | `benchmarks/RESULTS.md`, section 8 |
 | Table 7, Table 8 row 9, the differential test | `pygmalion/README.md`, "At scale" |
-| the pyramid sizes (37; at most 40) | a check run for this paper with `pygmalion.periods.pyramid` (Section 3.4) |
+| the pyramid sizes (39 before 85, reached; 46 at 105; 51 for an assistant) | a check run for this paper with `pygmalion.periods.pyramid` (Section 3.4) |
 | Section 6 | Table 2 of [3]; Table 2 of [4]; read on 16 December 2026 |
 | sample sizes, Section 7.7 | normal approximations, computed for this paper |
 
@@ -1235,10 +1282,11 @@ python -m benchmarks.continuity
 python -m benchmarks.continuity --no-facts --label no-facts
 ```
 
-The embedding model's run takes about 30 minutes on a CPU. Its config is in `benchmarks/README.md`:
+The embedding model's run takes about 30 minutes on a CPU. The server's default model is the one measured, and the
+config is in `benchmarks/README.md`:
 
 ```bash
-python -m benchmarks.embed_server --model BAAI/bge-small-en-v1.5 --port 8089
+python -m benchmarks.embed_server --port 8089
 ```
 
 ```bash
