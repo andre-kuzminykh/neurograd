@@ -3,6 +3,12 @@ feedback, the playbook, cases, harness arms and learning proposals.
 
 SQLite ships with Python, works offline and copies as one file — the right default for a CLI that
 must also run inside closed perimeters. Writes are serialized by a lock; WAL lets readers proceed.
+
+The file says which shape it has (``meta.schema_version``, NG-506). Opening a file of an older shape copies it
+beside itself first (``<file>.v<n>.bak``) and then brings it to ``SCHEMA_VERSION`` one step at a time, each step a
+migration of ``MIGRATIONS`` in a transaction of its own; a step that fails leaves the file at the step before. A
+file of a newer shape than this code knows is not opened (``SchemaTooNew``): an older Neuronium would otherwise
+write into tables it does not understand. A file from before versions has the first shape.
 """
 from __future__ import annotations
 
@@ -10,7 +16,9 @@ import json
 import sqlite3
 import threading
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
+
+SCHEMA_VERSION = 1  # the shape this code writes; raise it together with a migration in MIGRATIONS
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -71,6 +79,16 @@ CREATE TABLE IF NOT EXISTS artifacts (
 """
 
 
+# from version n to n + 1: fn(store), run in a transaction before the schema's CREATE statements, so a step may
+# add a column the schema's indexes then use; a table it changes may not exist yet in an old file (ensure_columns
+# then does nothing, and the schema creates the table whole)
+MIGRATIONS: dict[int, Callable[["Store"], None]] = {}
+
+
+class SchemaTooNew(ValueError):
+    """The file was written by a newer Neuronium, in a shape this code does not know."""
+
+
 class Store:
     """A thin, thread-safe wrapper over one SQLite database."""
 
@@ -84,7 +102,58 @@ class Store:
         if self.path != ":memory:":
             self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=OFF")
+        self.migrated: list[int] = []  # the versions this opening brought the file to
+        try:
+            self._upgrade()
+        except BaseException:
+            self.db.close()
+            raise
+
+    # -- the file's shape ------------------------------------------------------------------------
+    def schema_version(self) -> int | None:
+        """The file's ``meta.schema_version``; None for a new file or one from before versions."""
+        if not self.query("SELECT name FROM sqlite_master WHERE type='table' AND name='meta'"):
+            return None
+        row = self.one("SELECT value FROM meta WHERE key='schema_version'")
+        try:
+            return int(row["value"]) if row else None
+        except (TypeError, ValueError):
+            return None
+
+    def _upgrade(self) -> None:
+        version = self.schema_version()
+        if version is None:  # a new file, or one from before versions: that has the first shape
+            existed = bool(self.query("SELECT name FROM sqlite_master WHERE type='table' AND name='runs'"))
+            version = 1 if existed else SCHEMA_VERSION
+        if version > SCHEMA_VERSION:
+            raise SchemaTooNew(f"{self.path} was written by a newer Neuronium (its schema is version {version}; this "
+                               f"one knows up to {SCHEMA_VERSION}): upgrade Neuronium to open it, or use another "
+                               "workspace")
+        if version < SCHEMA_VERSION and self.path != ":memory:":
+            self.backup(f"{self.path}.v{version}.bak")
+        while version < SCHEMA_VERSION:
+            step = MIGRATIONS.get(version)
+            if step is None:
+                raise RuntimeError(f"no migration from schema version {version} to {version + 1}")
+            with self.transaction():
+                step(self)
+                self.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+                self.set_meta("schema_version", str(version + 1))
+            version += 1
+            self.migrated.append(version)
         self.db.executescript(SCHEMA)
+        self.set_meta("schema_version", str(version))
+
+    def backup(self, target: str | Path) -> Path:
+        """A consistent copy of the database (what the write-ahead log holds included) at ``target``."""
+        target = Path(target)
+        with self._lock:
+            copy = sqlite3.connect(str(target))
+            try:
+                self.db.backup(copy)
+            finally:
+                copy.close()
+        return target
 
     # -- low level -------------------------------------------------------------------------------
     def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
@@ -118,6 +187,8 @@ class Store:
         ``CREATE TABLE IF NOT EXISTS`` leaves an existing table as it was, so new columns need this."""
         with self._lock:
             have = {r["name"] for r in self.query(f"PRAGMA table_info({table})")}
+            if not have:  # no such table yet: whoever creates it creates it whole
+                return []
             added = [c for c in columns if c not in have]
             for col in added:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {columns[col]}")

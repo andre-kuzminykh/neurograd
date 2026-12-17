@@ -100,7 +100,15 @@ class ModelResponse:
 
 
 class ModelError(RuntimeError):
-    """A provider call failed in a way retries could not fix."""
+    """A provider call failed in a way retries could not fix. ``status``: the provider's HTTP status, when it
+    answered; ``transient``: a later attempt may work (the network, a rate limit, a server's error, an answer that
+    was not JSON), which the tool loop's step retry reads (NG-505); a key, a request or a model the provider refuses
+    is not."""
+
+    def __init__(self, message: str = "", *, status: int | None = None, transient: bool = False) -> None:
+        super().__init__(message)
+        self.status = status
+        self.transient = transient
 
 
 class ContextOverflow(ModelError):
@@ -166,21 +174,22 @@ def post_json(url: str, headers: dict[str, str], payload: dict[str, Any], *, tim
             if attempt < retries:
                 _pause(_backoff(attempt, None), sleep, cancel)
                 continue
-            raise ModelError(last) from exc
+            raise ModelError(last, transient=True) from exc
         if 200 <= status < 300:
             try:
                 return json.loads(raw.decode("utf-8") or "{}")
             except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                raise ModelError(f"{host} answered with something that is not JSON") from exc
+                raise ModelError(f"{host} answered with something that is not JSON", status=status,
+                                 transient=True) from exc
         text = raw.decode("utf-8", errors="replace")[:600]
         last = f"{host} answered {status}: {text}"
         if status in _RETRY_STATUS and attempt < retries:
             _pause(_backoff(attempt, _retry_after(resp_headers)), sleep, cancel)
             continue
         if status in (400, 413, 422) and _OVERFLOW.search(text):
-            raise ContextOverflow(last)
-        raise ModelError(last)
-    raise ModelError(last)
+            raise ContextOverflow(last, status=status)
+        raise ModelError(last, status=status, transient=status in _RETRY_STATUS)
+    raise ModelError(last, transient=True)
 
 
 def _pause(seconds: float, sleep: Callable[[float], None], cancel: threading.Event | None) -> None:

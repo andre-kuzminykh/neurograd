@@ -22,6 +22,13 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   (`hook_continues`, 3), add a reminder to one request without touching the cached prefix, and look at the
   transcript before it is compacted; in the tool loop and in a plan's tool steps alike. The first refusal wins; a
   subscription that fails is passed over unless it is required, and then the safe answer holds (`hook.*` events).
+* **The store names its shape and migrates.** `meta.schema_version` says which version of the schema a workspace's
+  database has. An older file is copied first (`neuronium.db.v<n>.bak`) and brought up step by step, each step in
+  a transaction; a file written by a newer Neuronium is refused with a sentence instead of being written into.
+* **A loop step survives a passing failure.** When a request's own retries are spent on the network, a rate limit or
+  a server's error, the tool loop asks its step again, up to `harness.step_retries` times (5), with a growing pause
+  a cancel ends (`step.retry`); a refused key or request is not asked again. `ModelError` now carries the
+  provider's `status` and whether it is `transient`.
 * **`fs_edit`: change an exact piece of a file**, not the whole file. `old` must occur once (or `replace_all`);
   the answer is the changed lines with three around them; the file keeps its encoding and its line endings (CR LF
   stays CR LF though the model writes LF).

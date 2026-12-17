@@ -83,6 +83,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "read_before_edit": True,
         # the times a subscription's on_stop may send the tool loop on for another turn, per run (loop_hooks)
         "hook_continues": 3,
+        # a tool loop step whose model call failed in a way a later attempt may fix (the network, a rate limit, a
+        # server's error), once the request's own retries are spent, is asked again this many times, with a pause
+        "step_retries": 5,
     },
     "ingest": {"extract": "auto", "chunk_chars": 1200, "overlap": 150, "max_llm_chunks": 200,
                "max_file_bytes": 5_000_000},

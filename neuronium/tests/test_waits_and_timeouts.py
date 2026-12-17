@@ -1,6 +1,7 @@
 """How long a run waits, and on what: the pause before a provider's retry ends when the run is cancelled; a tool
-with no time limit of its own gets one (``harness.tool_timeouts``); and the model-result event says how much of
-the prompt the provider's cache served (``cache_ratio``)."""
+with no time limit of its own gets one (``harness.tool_timeouts``); a loop step whose model call failed in a
+passing way is asked again (``harness.step_retries``, NG-505); and the model-result event says how much of the
+prompt the provider's cache served (``cache_ratio``)."""
 from __future__ import annotations
 
 import json
@@ -192,3 +193,50 @@ def test_the_model_result_event_carries_the_share_of_the_prompt_read_from_the_ca
     assert loop and loop[0]["cached"] == 1536 and loop[0]["cache_ratio"] == 0.768
     plain = [ev["data"] for ev in e.events.of_run(r.run_id, ("llm.result",)) if ev["data"]["purpose"] != "loop"]
     assert all("cache_ratio" not in d for d in plain)  # a provider that reported no cache gets no ratio
+
+
+# -- NG-505: a loop step is asked again after a failure a later attempt may fix ------------------------------------
+def _failing(errors: list[ModelError], then: str):
+    def answer(request: Any) -> str:
+        if errors:
+            raise errors.pop(0)
+        return then
+    return answer
+
+
+def test_a_loop_step_is_asked_again_after_a_passing_failure_and_not_after_a_refusal(make_engine,
+                                                                                    monkeypatch) -> None:
+    from neuronium.agent import loop as loop_mod
+
+    monkeypatch.setattr(loop_mod.random, "uniform", lambda a, b: 0.0)  # the pause, without the wait
+    busy = [ModelError("api.example answered 503: busy", status=503, transient=True) for _ in range(2)]
+    e, _ = make_engine({"loop": _failing(busy, "Done."), "verify": PASS}, NO_EXPLORE)
+    r = e.run("Say done", mode="loop")
+    assert r.ok and r.output == "Done."
+    retries = [ev["data"] for ev in e.events.of_run(r.run_id, ("step.retry",))]
+    assert [(d["attempt"], d["status"]) for d in retries] == [(1, 503), (2, 503)]
+    refused = [ModelError("api.example answered 401: bad key", status=401)]
+    e, _ = make_engine({"loop": _failing(refused, "Done."), "verify": PASS}, NO_EXPLORE)
+    r = e.run("Say done", mode="loop")
+    assert not r.ok and "401" in r.error and not e.events.of_run(r.run_id, ("step.retry",))
+    down = [ModelError("cannot reach api.example: refused", transient=True) for _ in range(9)]
+    e, _ = make_engine({"loop": _failing(down, "Done."), "verify": PASS}, NO_EXPLORE)
+    r = e.run("Say done", mode="loop", harness={"step_retries": 2})
+    assert not r.ok and len(e.events.of_run(r.run_id, ("step.retry",))) == 2
+
+
+def test_the_provider_says_which_failures_may_pass(monkeypatch) -> None:
+    def send(status: int):
+        return lambda url, headers, body, timeout: (status, b'{"error": "no"}', {})
+
+    for status, transient in ((503, True), (429, True), (401, False), (400, False), (404, False)):
+        with pytest.raises(ModelError) as caught:
+            post_json("https://api.example/v1", {}, {}, retries=0, transport=send(status))
+        assert (caught.value.status, caught.value.transient) == (status, transient)
+
+    def down(url, headers, body, timeout):
+        raise ConnectionError("refused")
+
+    with pytest.raises(ModelError) as caught:
+        post_json("https://api.example/v1", {}, {}, retries=0, transport=down)
+    assert caught.value.transient and caught.value.status is None

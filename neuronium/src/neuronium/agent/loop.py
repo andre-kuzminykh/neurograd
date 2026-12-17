@@ -23,6 +23,7 @@ arguments missing, of the wrong type or outside their values. The cheap model an
 from __future__ import annotations
 
 import json
+import random
 import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Callable
@@ -55,6 +56,7 @@ KEEP_RECENT_TOOL_RESULTS = 6
 ELIDE_ABOVE = 1500
 ELIDE_BATCH = 4  # old outputs are shortened four at a time: every rewrite of earlier text costs the prompt cache
 RESERVE_CALLS = 3  # model calls a loop keeps when it stops: its final answer and the check after it
+STEP_RETRIES = 5  # times a loop step whose model call failed in a passing way is asked again (harness.step_retries)
 STOPPED = {"turns": "The turn limit is reached.", "llm_calls": "The run's budget of model calls is nearly spent.",
            "ops": "The run's budget of tool calls is spent.", "seconds": "The run's time is nearly up.",
            "stuck": "You keep repeating the same call."}
@@ -446,7 +448,29 @@ class ToolLoop:
 
     def _ask(self, messages: list[Message], specs: list[ToolSpec] | None, ctx: "Ctx", limit: tuple[int, str],
              meter: TokenMeter) -> ModelResponse:
-        """The loop's model call. A request the provider refuses as over its window (``ContextOverflow``) is
+        """The loop's model call, asked again when it fails in a way a later attempt may fix (NG-505): the request's
+        own retries spent on the network, a rate limit or a server's error (``ModelError.transient``), the step is
+        asked again up to ``harness.step_retries`` times (5), after ``min(0.5·2ⁿ⁻¹, 10)`` seconds ±10%, a wait a
+        cancel ends at once; each is a ``step.retry`` event. A refused key, request or model is not asked again."""
+        retries, attempt = max(0, int(ctx.h("step_retries", STEP_RETRIES) or 0)), 0
+        while True:
+            try:
+                return self._ask_once(messages, specs, ctx, limit, meter)
+            except ContextOverflow:
+                raise
+            except ModelError as exc:
+                if not exc.transient or attempt >= retries:
+                    raise
+                attempt += 1
+                wait = min(0.5 * 2 ** (attempt - 1), 10.0) * random.uniform(0.9, 1.1)
+                ctx.emit("step.retry", attempt=attempt, of=retries, seconds=round(wait, 2),
+                         status=exc.status, error=clip(str(exc), 300))
+                if ctx.budget.stopped.wait(wait):
+                    raise BudgetExceeded(ctx.budget.cancelled or "cancelled") from None
+
+    def _ask_once(self, messages: list[Message], specs: list[ToolSpec] | None, ctx: "Ctx", limit: tuple[int, str],
+                  meter: TokenMeter) -> ModelResponse:
+        """One model call of the loop. A request the provider refuses as over its window (``ContextOverflow``) is
         compacted hard once, every tool output shortened and the middle summarized from a short transcript, and
         asked again; refused again, the run stops with ``context_overflow`` (NG-404)."""
         hooks = ctx.engine.loop_hooks

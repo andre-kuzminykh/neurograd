@@ -1,12 +1,15 @@
-"""Text utilities, the safe calculator, permissions, the store and the workspace."""
+"""Text utilities, the safe calculator, permissions, the store (its schema version and migrations, NG-506) and the
+workspace."""
 from __future__ import annotations
 
 import json
+import sqlite3
 
 import pytest
 
 from neuronium.events import Budget, BudgetExceeded
-from neuronium.store import Store
+from neuronium import store as store_mod
+from neuronium.store import SCHEMA_VERSION, SchemaTooNew, Store
 from neuronium.tools.builtin import confine, safe_eval_math
 from neuronium.tools.base import ToolError
 from neuronium.tools.policy import Policy
@@ -126,6 +129,84 @@ def test_store_roundtrip_and_event_ids(tmp_path) -> None:
         s.set_meta("k", "v")
     assert s.get_meta("k") == "v"
     s.close()
+
+
+def _from_before_versions(path) -> None:
+    """A store as Neuronium wrote it before the file named its shape: the tables, no ``schema_version``."""
+    s = Store(path)
+    s.insert("runs", {"id": "run_old", "task": "kept", "status": "ok"})
+    s.execute("DELETE FROM meta WHERE key='schema_version'")
+    s.close()
+
+
+def test_a_store_names_its_shape_and_one_from_before_versions_opens_as_the_first(tmp_path) -> None:
+    s = Store(tmp_path / "new.db")
+    assert s.schema_version() == SCHEMA_VERSION and s.migrated == []
+    s.close()
+    _from_before_versions(tmp_path / "old.db")
+    s = Store(tmp_path / "old.db")
+    assert s.schema_version() == SCHEMA_VERSION and s.one("SELECT task FROM runs")["task"] == "kept"
+    s.close()
+    assert not list(tmp_path.glob("*.bak"))  # nothing to change, nothing copied
+
+
+def test_an_older_store_is_copied_then_brought_up_to_date_step_by_step(tmp_path, monkeypatch) -> None:
+    _from_before_versions(tmp_path / "w.db")
+    steps = []
+
+    def two(s: Store) -> None:
+        steps.append(2)
+        s.ensure_columns("runs", {"owner_pid": "INTEGER"})
+        s.ensure_columns("no_such_table_yet", {"x": "TEXT"})  # a table an old file lacks: created whole later
+
+    def three(s: Store) -> None:
+        steps.append(3)
+        s.execute("UPDATE runs SET owner_pid=0")
+
+    monkeypatch.setattr(store_mod, "SCHEMA_VERSION", 3)
+    monkeypatch.setattr(store_mod, "MIGRATIONS", {1: two, 2: three})
+    s = Store(tmp_path / "w.db")
+    assert steps == [2, 3] and s.migrated == [2, 3] and s.schema_version() == 3
+    assert s.one("SELECT owner_pid, task FROM runs") == {"owner_pid": 0, "task": "kept"}
+    s.close()
+    bak = sqlite3.connect(tmp_path / "w.db.v1.bak")
+    assert bak.execute("SELECT task FROM runs").fetchone() == ("kept",)  # the file as it was, before any step
+    assert "owner_pid" not in [r[1] for r in bak.execute("PRAGMA table_info(runs)")]
+    bak.close()
+    assert Store(tmp_path / "w.db").migrated == []  # opened again: already current
+
+
+def test_a_step_that_fails_leaves_the_store_at_the_step_before(tmp_path, monkeypatch) -> None:
+    _from_before_versions(tmp_path / "w.db")
+
+    def broken(s: Store) -> None:
+        s.ensure_columns("runs", {"owner_pid": "INTEGER"})
+        raise RuntimeError("the step is wrong")
+
+    monkeypatch.setattr(store_mod, "SCHEMA_VERSION", 2)
+    monkeypatch.setattr(store_mod, "MIGRATIONS", {1: broken})
+    with pytest.raises(RuntimeError, match="the step is wrong"):
+        Store(tmp_path / "w.db")
+    raw = sqlite3.connect(tmp_path / "w.db")
+    assert "owner_pid" not in [r[1] for r in raw.execute("PRAGMA table_info(runs)")]  # rolled back whole
+    raw.close()
+
+
+def test_a_store_from_a_newer_neuronium_is_not_opened(tmp_path, capsys) -> None:
+    s = Store(tmp_path / "w.db")
+    s.set_meta("schema_version", str(SCHEMA_VERSION + 5))
+    s.close()
+    with pytest.raises(SchemaTooNew, match=f"its schema is version {SCHEMA_VERSION + 5}; this one knows up to "
+                                           f"{SCHEMA_VERSION}"):
+        Store(tmp_path / "w.db")
+    from neuronium.cli import main
+
+    ws = Workspace.init(tmp_path / "proj")
+    s = Store(ws.db_path)
+    s.set_meta("schema_version", "99")
+    s.close()
+    assert main(["--workspace", str(ws.home), "doctor"]) == 1  # said in a sentence, not a traceback
+    assert "was written by a newer Neuronium (its schema is version 99" in capsys.readouterr().err
 
 
 def test_workspace_init_find_and_secrets(tmp_path, monkeypatch) -> None:
