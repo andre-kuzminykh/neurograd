@@ -572,6 +572,23 @@ def test_a_question_the_run_asks_is_answered_by_the_chats_next_message(make_bot)
     assert bot.store.q("SELECT * FROM updates") == []  # an answer, not a task
 
 
+def test_a_question_the_run_withdraws_leaves_the_chats_next_message_a_task(make_bot) -> None:
+    """NG-803: once a run no longer waits for its question (it went on, and ended), the chat's next message is a
+    new task again, not an answer to a question nobody reads."""
+    bot, fake, _ = make_bot()
+    bot.chat_of_run["run_q"] = ME
+    got: list[Any] = []
+    t = threading.Thread(target=lambda: got.append(bot.engine.approver(
+        {"kind": "question", "prompt": "Which customer?", "run_id": "run_q", "question_id": "q_1"})))
+    t.start()
+    fake.wait_for(lambda p: p["text"] == "Question: Which customer?")
+    assert ME in bot.questions and "q_1" in bot.asked
+    bot.engine.approver.withdraw("q_1")
+    t.join(5)
+    assert got == [None] and ME not in bot.questions and bot.asked == {}
+    bot.engine.approver.withdraw("q_1")  # twice, or one never asked: nothing happens
+
+
 def test_a_request_from_a_run_no_chat_started_is_refused() -> None:
     class E:
         approver = None

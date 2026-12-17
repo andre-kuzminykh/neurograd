@@ -86,6 +86,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # a tool loop step whose model call failed in a way a later attempt may fix (the network, a rate limit, a
         # server's error), once the request's own retries are spent, is asked again this many times, with a pause
         "step_retries": 5,
+        # the tool loop's top run may ask the person a question (ask_person) when an approver can answer one; it
+        # waits ask_wait seconds (a plan's human step too), then goes on, and a later answer reaches its next turn
+        "ask_person": True, "ask_wait": 120,
     },
     "ingest": {"extract": "auto", "chunk_chars": 1200, "overlap": 150, "max_llm_chunks": 200,
                "max_file_bytes": 5_000_000},

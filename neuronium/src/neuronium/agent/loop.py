@@ -38,6 +38,7 @@ from ..tools.builtin import FileLedger
 from ..util import as_text, canonical_json, clip, estimate_tokens, head_tail, kept
 from . import project
 from .hooks import HOOK_CONTINUES, Call, Result
+from .questions import Questions
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..runctx import Ctx
@@ -51,6 +52,20 @@ DELEGATE = ToolSpec(
         "task": {"type": "string", "description": "the sub-task, self-contained"},
         "context": {"type": "string", "description": "only what the sub-agent needs to know"}},
      "required": ["task"]})
+ASK_PERSON = ToolSpec(
+    "ask_person",
+    "Ask the person a question when you cannot go on well without their answer: a choice that is theirs to make, or "
+    "a fact only they know and no tool can read. Ask one clear question. It waits up to wait_seconds for the "
+    "answer; when none comes, go on with the most reasonable assumption and name it, and an answer that comes later "
+    "reaches you as a message.",
+    {"type": "object", "properties": {
+        "question": {"type": "string", "description": "one clear question, with what the person needs to answer it"},
+        "options": {"type": "array", "items": {"type": "string"},
+                    "description": "the answers to choose from, when it is a choice"},
+        "wait_seconds": {"type": "number", "minimum": 0,
+                         "description": "seconds to wait for the answer before going on; leave it out for the "
+                                        "workspace's usual wait"}},
+     "required": ["question"]})
 
 KEEP_RECENT_TOOL_RESULTS = 6
 ELIDE_ABOVE = 1500
@@ -120,16 +135,28 @@ class ToolLoop:
         self.agent = agent
 
     def run(self, task: str, context: str, ctx: "Ctx") -> Outcome:
+        # NG-803: the questions this loop asks a person; whatever ends the loop withdraws those still open
+        before, ctx.questions = ctx.questions, Questions()
+        try:
+            return self._run(task, context, ctx)
+        finally:
+            ctx.questions.close(ctx)
+            ctx.questions = before
+
+    def _run(self, task: str, context: str, ctx: "Ctx") -> Outcome:
         e = self.agent.engine
         max_depth = int(ctx.h("max_depth", 1))
         tools = self.agent.tools_for(task, ctx)
         allowed = self.agent.granted(ctx)  # a caller's exact grant: delegation only when named, no skills
         delegate = ctx.depth < max_depth and (allowed is None or "delegate" in allowed)
         # the tools render first in a request: the stable ones lead, in name order, and what is chosen for this
-        # task (delegation, matching skills) follows, so a provider's prompt cache keeps serving the prefix
+        # task (delegation, a person to ask, matching skills) follows, so a provider's prompt cache keeps serving
+        # the prefix
         specs = [t.spec() for t in tools]
         if delegate:
             specs.append(DELEGATE)
+        if self._can_ask(ctx, allowed):
+            specs.append(ASK_PERSON)
         skill_tools: dict[str, str] = {}
         skill_specs: list[ToolSpec] = []
         hits = e.skill_rag.search(task, k=4, exclude=ctx.skills, model=e.model_name()) if allowed is None else []
@@ -173,6 +200,7 @@ class ToolLoop:
         ctx.files = FileLedger() if ctx.h("read_before_edit", True) else None
         while not (why := self._stop_reason(ctx, turns, cap)):
             turns += 1
+            self._late(messages, ctx)  # a person's answer that came after its question's wait
             if self._elide(messages, limit, meter):
                 meter.reset()
             if self._compact(messages, specs, ctx, limit, meter):
@@ -182,6 +210,9 @@ class ToolLoop:
             if not resp.tool_calls:  # an answer cut off at the output limit is asked to go on (Ctx.continued)
                 more = {} if who == "loop" else {"role": who}  # a stronger model's words go on on its model
                 answer = ctx.continued(who, messages, resp, **more).strip()
+                if ctx.questions.has_due() and not self._stop_reason(ctx, turns, cap):
+                    messages.append(Message("assistant", answer))  # answered on an assumption the person has now
+                    continue  # answered: the next turn brings their answer, once
                 again, by = hooks.on_stop(answer, ctx) if len(hooks) and continues < int(
                     ctx.h("hook_continues", HOOK_CONTINUES) or 0) else ("", "")
                 if again and not self._stop_reason(ctx, turns, cap):  # a subscription sends it on, once a time
@@ -221,6 +252,7 @@ class ToolLoop:
                                                 "results you already have, try a different approach, or give the "
                                                 "final answer."))
         ctx.emit("loop.turn_limit", turns=turns, reason=why)
+        self._late(messages, ctx)
         messages.append(Message("user", f"{STOPPED[why]} Give the best final answer now from what you have, and "
                                         "say plainly what is unfinished."))
         resp = self._ask(messages, None, ctx, limit, meter)
@@ -396,6 +428,8 @@ class ToolLoop:
                                                                                                  ctx):
                 ctx.emit("tool.denied", tool=call.name, reason="a person did not allow it")
                 return f"ERROR: {call.name} was not allowed: a person was asked and did not say yes", False
+            if call.name == "ask_person":
+                return self._ask_person(args, ctx)
             if call.name == "delegate":
                 if ctx.depth >= int(ctx.h("max_depth", 1)):
                     return "ERROR: delegation is not available at this depth; do the work yourself", False
@@ -420,6 +454,50 @@ class ToolLoop:
         except Exception as exc:  # a failing tool is an answer the model can react to; recorded for a reader
             ctx.emit("tool.error", tool=call.name, error=clip(f"{type(exc).__name__}: {exc}", 300))
             return f"ERROR: {type(exc).__name__}: {exc}", False
+
+    @staticmethod
+    def _can_ask(ctx: "Ctx", allowed: "set[str] | None") -> bool:
+        """``ask_person`` is offered to the top loop of a run (a sub-agent reports what it needs instead) when the
+        workspace has a person to ask: an approver, and not one that says it answers no questions (the terminal's
+        prompt with no terminal); ``harness.ask_person`` false turns it off, and a caller's exact grant must name it."""
+        approver = ctx.engine.approver
+        return (approver is not None and getattr(approver, "answers_questions", True) is not False
+                and ctx.depth == 0 and bool(ctx.h("ask_person", True))
+                and (allowed is None or "ask_person" in allowed))
+
+    def _ask_person(self, args: dict[str, Any], ctx: "Ctx") -> tuple[str, bool]:
+        """The model's question to the person (NG-803): their answer within the wait, or the word to go on with an
+        assumption while the question stays open for a later answer."""
+        question = str(args.get("question") or "").strip()
+        if not question:
+            return "ERROR: ask_person needs the question to ask", False
+        options = args.get("options")
+        options = [str(o) for o in options] if isinstance(options, list) else []
+        wait = args.get("wait_seconds")
+        try:
+            wait = None if wait is None or isinstance(wait, bool) else float(wait)
+        except (TypeError, ValueError):
+            wait = None
+        asked = self.agent.engine.ask_person(question, ctx, options=options, wait=wait, keep=ctx.questions)
+        if asked.state == "shadow":
+            return str(asked.answer), True
+        if asked.state == "answered":
+            return prompts.person_answer(str(asked.answer)), True
+        if asked.state == "waiting":
+            return prompts.person_waiting(asked.id, asked.waited), True
+        if asked.state == "nobody":
+            return prompts.person_unanswered("no person can be asked in this run"), True
+        return prompts.person_unanswered("the person did not answer", asked.id), True
+
+    @staticmethod
+    def _late(messages: list[Message], ctx: "Ctx") -> bool:
+        """Adds each answer that came after its question's wait, as the person's message, before the next request.
+        True when it added one."""
+        due = ctx.questions.due() if ctx.questions is not None else []
+        for q in due:
+            messages.append(Message("user", prompts.person_late(q.id, q.text, str(q.answer))))
+            ctx.emit("question.delivered", id=q.id)
+        return bool(due)
 
     def _yes(self, name: str, args: dict[str, Any], ctx: "Ctx") -> bool:
         """A person's yes to a sub-agent or a skill a subscription wants asked about; no one to ask is a no."""
@@ -670,5 +748,9 @@ def _op(oid: str, call: ToolCall, skill_tools: dict[str, str]) -> Op:
                   meta={"context": args.get("context", "")} if args.get("context") else {})
     if call.name in skill_tools:
         return Op(oid, "skill", name=call.name, skill=skill_tools[call.name], inputs=dict(args))
+    if call.name == "ask_person":  # a skill made from the run asks its person the way a plan does
+        return Op(oid, "human", name="ask_person", prompt=prompts.person_question(
+            str(args.get("question") or ""), [str(o) for o in args.get("options") or []]
+            if isinstance(args.get("options"), list) else None))
     return Op(oid, "tool", name=call.name, tool=call.name, args=dict(args))
 

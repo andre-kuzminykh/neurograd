@@ -58,12 +58,15 @@ class Response:
 # == approvals ================================================================================================
 
 class ApprovalQueue:
-    """The engine's approver while serving: a request waits until a person answers over the API."""
+    """The engine's approver while serving: a request waits until a person answers over the API. A run's question
+    (NG-803) can be taken back with ``withdraw`` when the run no longer waits for it: it is then ``withdrawn``, and
+    an answer to it is refused like one to any approval that is no longer pending."""
 
     def __init__(self, engine: "Engine", timeout: float = 300.0) -> None:
         self.engine = engine
         self.timeout = float(timeout)
         self.waiting: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
+        self.questions: dict[str, str] = {}  # the run's question id → its approval
         self.lock = threading.Lock()
 
     def __call__(self, req: dict[str, Any]) -> Any:
@@ -76,13 +79,22 @@ class ApprovalQueue:
         e.store.insert("approvals", {"id": aid, "run_id": req.get("run_id"), "node": req.get("node"), "kind": kind,
                                      "prompt": prompt, "status": "pending", "answer": None, "created": now()})
         done, holder = threading.Event(), {}
+        qid = str(req.get("question_id") or "")
         with self.lock:
             self.waiting[aid] = (done, holder)
+            if qid:
+                self.questions[qid] = aid
+        extra = {"options": req["options"]} if kind == "question" and req.get("options") else {}
         e.events.emit(req.get("run_id"), "approval.request", req.get("node"), id=aid, kind=kind, prompt=prompt,
-                      tool=req.get("tool"), risk=req.get("risk"))
-        answered = done.wait(self.timeout)
-        with self.lock:
+                      tool=req.get("tool"), risk=req.get("risk"), **extra)
+        done.wait(self.timeout)
+        with self.lock:  # an answer that came as the wait ended is taken: the two are decided under the lock
             self.waiting.pop(aid, None)
+            if qid:
+                self.questions.pop(qid, None)
+            answered = done.is_set()
+        if holder.get("withdrawn"):
+            return None
         if not answered:
             e.store.update("approvals", {"id": aid}, {"status": "expired"})
             e.events.emit(req.get("run_id"), "approval.expired", req.get("node"), id=aid)
@@ -97,25 +109,42 @@ class ApprovalQueue:
 
     def answer(self, aid: str, answer: Any) -> dict[str, Any]:
         e = self.engine
-        row = e.store.one("SELECT * FROM approvals WHERE id=?", [aid])
-        if row is None:
-            raise HttpError(404, f"no approval {aid!r}")
-        if row["status"] != "pending":
-            raise HttpError(409, f"approval {aid} is already {row['status']}")
-        with self.lock:
+        with self.lock:  # one decision per approval: an answer, its expiry or its withdrawal
+            row = e.store.one("SELECT * FROM approvals WHERE id=?", [aid])
+            if row is None:
+                raise HttpError(404, f"no approval {aid!r}")
+            if row["status"] != "pending":
+                raise HttpError(409, f"approval {aid} is already {row['status']}")
             waiter = self.waiting.get(aid)
-        if waiter is None:  # the run that asked is gone (a restart): nothing is waiting for it
-            e.store.update("approvals", {"id": aid}, {"status": "expired"})
-            raise HttpError(410, f"approval {aid} is no longer awaited")
-        status = "answered"
-        if row["kind"] == "tool":
-            status = "allowed" if str(answer).lower() in ("allow", "yes", "y", "approve", "true", "always") \
-                or answer is True else "denied"
-        e.store.update("approvals", {"id": aid}, {"status": status, "answer": json.dumps(answer, ensure_ascii=False)})
-        done, holder = waiter
-        holder["answer"] = answer
-        done.set()
+            if waiter is None:  # the run that asked is gone (a restart): nothing is waiting for it
+                e.store.update("approvals", {"id": aid}, {"status": "expired"})
+                raise HttpError(410, f"approval {aid} is no longer awaited")
+            status = "answered"
+            if row["kind"] == "tool":
+                status = "allowed" if str(answer).lower() in ("allow", "yes", "y", "approve", "true", "always") \
+                    or answer is True else "denied"
+            e.store.update("approvals", {"id": aid}, {"status": status,
+                                                      "answer": json.dumps(answer, ensure_ascii=False)})
+            done, holder = waiter
+            holder["answer"] = answer
+            done.set()
         return e.store.one("SELECT * FROM approvals WHERE id=?", [aid]) or {}
+
+    def withdraw(self, question_id: str) -> None:
+        """The run no longer waits for its question ``question_id``: a pending approval for it becomes
+        ``withdrawn`` (event ``approval.withdrawn``)."""
+        e = self.engine
+        with self.lock:
+            aid = self.questions.pop(str(question_id), None)
+            waiter = self.waiting.get(aid) if aid else None
+            if waiter is None or waiter[0].is_set():
+                return
+            e.store.update("approvals", {"id": aid}, {"status": "withdrawn"})
+            done, holder = waiter
+            holder["withdrawn"] = True
+            done.set()
+        row = e.store.one("SELECT run_id, node FROM approvals WHERE id=?", [aid]) or {}
+        e.events.emit(row.get("run_id"), "approval.withdrawn", row.get("node"), id=aid)
 
     def list(self, status: str | None = "pending", limit: int = 100) -> list[dict[str, Any]]:
         if status:

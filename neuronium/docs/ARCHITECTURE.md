@@ -545,7 +545,7 @@ use one IR (`skills/ir.py`).
 | `code` | `code`, `args` | one deterministic operation: `template`, `json.parse`, `json.get`, `json.dump`, `text.split`, `text.join`, `text.regex`, `text.replace`, `text.truncate`, `list.filter`, `list.unique`, `list.sort`, `list.take`, `list.flatten`, `list.count`, `math.eval`, `data.csv`, `data.table` |
 | `skill` | `skill`, `inputs` | calls another skill as a sub-graph in a child run |
 | `agent` | `task`, plus `context`, `tools`, `role`, `check`, `mode` | a [sub-agent](#recursion) that plans and runs its own graph |
-| `human` | `prompt` | asks a person and waits (CLI prompt or the API's approval queue) |
+| `human` | `prompt` | asks a person (the CLI's prompt, the API's approval queue, the chat) and waits up to `harness.ask_wait`; no answer fails the step ([Asking the person](#asking-the-person)) |
 
 Every op may also carry:
 
@@ -786,6 +786,36 @@ benefits from depth 2 can learn it.
 
 The loop's trajectory is saved as a realized graph, so verification, learning and crystallization treat both
 modes the same way.
+
+### Asking the person
+
+The loop's model can ask the person a question with `ask_person(question, options?, wait_seconds?)` (NG-803,
+`agent/questions.py`); a plan's `human` step asks the same way. The question goes through the engine's approver
+(`kind: "question"`, with a `question_id`), and how long the run waits depends on the approver:
+
+* **One that can take a question back** has a `withdraw(question_id)` method: the serving API's approval queue and
+  the Telegram channel. It is asked on a thread of its own, and the run waits up to the call's `wait_seconds`, else
+  `harness.ask_wait` (120), never into the last 30 seconds of its time. An answer in that time is the call's result
+  (`The person answered: …`). With none, the model reads that there is no answer yet, to go on with the most
+  reasonable assumption and to name it (`question.waiting`). An answer that comes later, while the question is
+  still open on the approver's side (`approval_timeout`, 300), is added before the loop's next request as the
+  person's message, once (`question.answered` with `late: true`, then `question.delivered`). If the model has just
+  answered on its assumption, the loop takes one more turn with it. When the loop ends, however it ends, the
+  questions still open are withdrawn (`question.withdrawn`): the API marks them `withdrawn`, and the chat's next
+  message is a new task again, not an answer to a question nobody reads. A cancelled run stops waiting at once.
+* **One that cannot** (the terminal's prompt, a plain function) is asked and waited for, as before.
+* **A shadow run** (and an injection probe) asks nobody: the model reads that no person was asked
+  (`human.dry_run`).
+
+`ask_person` is offered to the top loop of a run only: a sub-agent says what it needs in its result. It is offered
+only when there is someone to ask (an approver, and not the terminal's prompt with no terminal, whose
+`answers_questions` is false), unless `harness.ask_person` is false, and under a grant of tools only when the grant
+names it. The realized graph records the question as a `human` step, so a skill made from the run asks its person
+too. A chat has one open question at a time: a new question takes the place of the last.
+
+A plan's later steps may use a `human` step's answer as data (a tool's argument, a code step's input), so a plan
+does not go on with an assumption: with no answer within the wait, the step fails, the question is withdrawn, and
+the plan's repair decides whether to go on without it.
 
 ### Subscriptions to the agent's events
 
@@ -1248,6 +1278,7 @@ stream.
 | recursion | `child.start`, `agent.inline` |
 | models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.truncated`, `input.clipped`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `tool.refused`, `tool.error`, `tool.timeout`, `tool.dry_run`, `mcp.error` |
 | loop mode | `context.instructions`, `loop.compacted`, `loop.stuck`, `loop.turn_limit`, `step.retry` |
+| questions to a person | `question.asked`, `question.answered` (`late`), `question.unanswered`, `question.waiting`, `question.delivered`, `question.withdrawn`, `question.error`, `human.dry_run` |
 | subscriptions | `hook.denied`, `hook.asked`, `hook.rewrote`, `hook.changed`, `hook.reminded`, `hook.continued`, `hook.error` |
 | verification and recording | `verify`, `verify.skipped`, `guard`, `guard.checklist`, `checklist`, `checklist.invalid`, `checklist.refined`, `checklist.undecided`, `counted` |
 | improving | `improve.start`, `improve.attempt`, `improve.done` |
@@ -1255,7 +1286,7 @@ stream.
 | learning | `learn.diagnosis`, `learn.gradients`, `learn.backward_skipped`, `learn.proposal`, `learn.done` |
 | integrity | `integrity.suspect`, `integrity.held` |
 | plug-ins and experiments | `plugin.applied`, `plugin.error`, `plugin.admit`, `plugin.simulated`, `experiment.assigned` |
-| approvals | `approval.request`, `approval.expired` |
+| approvals | `approval.request`, `approval.expired`, `approval.withdrawn` |
 | the desktop | `desktop.session` (the person's answer and the grant), `desktop.command` (with the check made here), `desktop.outcome` (status, error, revisions before and after, latency), `desktop.artifact` (a verified save) |
 
 `llm.call` carries the purpose, the `role`, the model, the tools offered, the parameters the request carried
@@ -1385,8 +1416,9 @@ router.
   the chat whose run made it, with the buttons *Allow*, *Always* (for this process) and *Deny*; an allowed person
   answers (only an `admins` one, when the list names any), the first answer wins, and no answer in
   `approval_timeout` seconds is no. A chat's `/mode` (an admin's command) answers for it: `auto` yes, `read-only`
-  no. A question a run asks is sent to the chat, and the chat's next message answers it. A request from a run no
-  chat started is refused. *Always* is saved: the tool joins `permissions.allow` in the config.
+  no. A question a run asks is sent to the chat, and the chat's next message answers it, until `approval_timeout`
+  or until the run no longer waits for it: once the run has ended, the next message is a new task again
+  ([Asking the person](#asking-the-person)). A request from a run no chat started is refused. *Always* is saved: the tool joins `permissions.allow` in the config.
 * **What it is doing.** A task's first message is a status, edited every `status_every` seconds from the run's
   events: what it does now (searching the web for …, reading a file, running a command, checking the rules or
   the result), up to four things it did, the time it has taken, the actions so far and a spinner. A "this waits
@@ -1422,7 +1454,7 @@ router.
 | `model` | `provider` (`offline`; `openai`, `openai-compatible`, `vllm`, `sglang`, `llamacpp`, `ollama`, `lmstudio`, `anthropic`), `name`, `base_url`, `api_key_env`, `timeout` (120), `retries` (3), `json_mode` (true), `max_tokens` (2048), `context_window` (none: the window in tokens, which sets the loop's compaction threshold), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
 | `roles` | `{role: {…}}`: any key of `model`, per role; a role on another provider inherits nothing (see [Models and roles](#models-and-roles)) |
 | `embeddings` | `provider` (`hashing`), `dim` (1024), `name`, `base_url`, `api_key_env`, `min_similarity` (0.2 for hashing, 0 for models) |
-| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (0: the loop's transcript from the model's `context_window`, else 24000; the rest 24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `cascade` (false: true asks the `cascade` role's model again for a loop turn whose answer has a fault of form), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `tool_timeouts` (`{"default": 300}`: seconds a tool with no time limit of its own may take; a tool's own entry wins; 0: none), `instructions` (`["AGENTS.md", "NEURONIUM.md"]`: the project's instruction files the tool loop's system prompt ends with; `[]`: none), `instructions_chars` (32000), `environment` (true: the tool loop's first user turn states the date, the folder, the system and the permission mode), `read_before_edit` (true: in the tool loop a file that exists is changed only after the run read it, and while it is as read), `hook_continues` (3: the times a subscription's `on_stop` may send the tool loop on, per run), `step_retries` (5: the times a tool loop step whose model call failed in a passing way is asked again), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
+| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (0: the loop's transcript from the model's `context_window`, else 24000; the rest 24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `cascade` (false: true asks the `cascade` role's model again for a loop turn whose answer has a fault of form), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `tool_timeouts` (`{"default": 300}`: seconds a tool with no time limit of its own may take; a tool's own entry wins; 0: none), `instructions` (`["AGENTS.md", "NEURONIUM.md"]`: the project's instruction files the tool loop's system prompt ends with; `[]`: none), `instructions_chars` (32000), `environment` (true: the tool loop's first user turn states the date, the folder, the system and the permission mode), `read_before_edit` (true: in the tool loop a file that exists is changed only after the run read it, and while it is as read), `hook_continues` (3: the times a subscription's `on_stop` may send the tool loop on, per run), `step_retries` (5: the times a tool loop step whose model call failed in a passing way is asked again), `ask_person` (true: the tool loop's top run may ask the person a question when someone can answer), `ask_wait` (120: seconds a question is waited for before the run goes on; a plan's `human` step too), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
 | `ingest` | `extract` (`auto`), `chunk_chars` (1200), `overlap` (150), `max_llm_chunks` (200), `max_file_bytes` (5 MB) |
 | `memory` | `episodes` (true), `rag_types` (`chunk`, `note`), `links` (true), `link_seeds` (5) |
 | `trace` | `full` (true), `max_chars` (20000) |

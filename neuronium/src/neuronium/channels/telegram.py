@@ -661,6 +661,20 @@ def pairing_pending(store: Store, clock: Callable[[], float] = time.time) -> boo
 
 # == the bot ======================================================================================================
 
+class ChatApprover:
+    """The engine's approver while a bot serves: ``TelegramBot.approve`` asks in the chat that started the run, and
+    ``withdraw`` takes back a question the run no longer waits for (NG-803)."""
+
+    def __init__(self, bot: "TelegramBot") -> None:
+        self.bot = bot
+
+    def __call__(self, req: dict[str, Any]) -> Any:
+        return self.bot.approve(req)
+
+    def withdraw(self, question_id: str) -> None:
+        self.bot.withdraw(question_id)
+
+
 class TelegramBot:
     """Messages in, runs, answers out (see the module's notes). ``serve_forever`` polls until ``stop``; ``receive``
     takes one update, which is how the tests drive it."""
@@ -682,13 +696,14 @@ class TelegramBot:
         self.modes: dict[int, str] = {}  # a chat's own mode, set with /mode
         self.waiting: dict[str, tuple[threading.Event, dict[str, Any], int, int]] = {}  # approval → (…, chat, msg)
         self.questions: dict[int, tuple[threading.Event, dict[str, Any]]] = {}  # chat → its run's open question
+        self.asked: dict[str, tuple[int, threading.Event]] = {}  # a run's question id → (chat, its wait), NG-803
         self.statuses: dict[str, Status] = {}  # a run started from a chat → its status message
         self.run_root: dict[str, str | None] = {}  # any run under one started from a chat → that root
         self.notices: dict[int, int] = {}  # an update waiting its turn → the notice that said so
         self.errors: list[str] = []
         self.speech_transport: Any = None  # the tests' stand-in for a speech model
         self.album_wait = ALBUM_WAIT
-        engine.approver = self.approve
+        engine.approver = ChatApprover(self)
         self.unsubscribe = engine.events.subscribe(self.on_event)
         engine.tools.add(self._send_file_tool())
 
@@ -1238,7 +1253,7 @@ class TelegramBot:
         if chat is None or self.stopping.is_set():
             return None if kind == "question" else False
         if kind == "question":
-            return self.ask(chat, str(req.get("prompt") or ""))
+            return self.ask(chat, str(req.get("prompt") or ""), str(req.get("question_id") or ""))
         mode = self.mode_of(chat)
         if mode != "ask":
             return mode == "auto"
@@ -1275,21 +1290,36 @@ class TelegramBot:
         with self.lock:
             return next((s for s in self.statuses.values() if s.chat == chat), None)
 
-    def ask(self, chat: int, question: str) -> str | None:
-        """A question a run asks: sent to the chat; the chat's next message answers it."""
+    def ask(self, chat: int, question: str, question_id: str = "") -> str | None:
+        """A question a run asks: sent to the chat; the chat's next message answers it, until ``approval_timeout``
+        or until the run withdraws it. A chat has one open question: a new one takes the place of the last."""
         done, holder = threading.Event(), {}
         status = self._status_of(chat)
         if status is not None:
             status.note("st_wait", {})
         with self.lock:
             self.questions[chat] = (done, holder)
+            if question_id:
+                self.asked[question_id] = (chat, done)
         self.send(chat, self.t("question", question=question))
         done.wait(float(self.cfg.get("approval_timeout") or 300))
         with self.lock:
             if self.questions.get(chat, (None,))[0] is done:
                 self.questions.pop(chat, None)
+            if question_id:
+                self.asked.pop(question_id, None)
         answer = holder.get("answer")
         return str(answer) if answer else None
+
+    def withdraw(self, question_id: str) -> None:
+        """The run no longer waits for its question: the chat's next message is a new task again, not an answer."""
+        with self.lock:
+            chat, done = self.asked.pop(str(question_id), (None, None))
+            if done is None:
+                return
+            if self.questions.get(chat, (None,))[0] is done:  # type: ignore[arg-type]
+                self.questions.pop(chat, None)  # type: ignore[arg-type]
+        done.set()
 
     def on_button(self, cq: dict[str, Any]) -> None:
         user = int((cq.get("from") or {}).get("id") or 0)

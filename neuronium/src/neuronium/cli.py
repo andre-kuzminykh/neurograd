@@ -302,6 +302,8 @@ class Prompter:
         self.read = reader or (lambda: sys.stdin.readline())
         self.stream = stream or sys.stderr
         self.lock = threading.Lock()
+        # with no terminal nobody answers a question, so the loop does not offer to ask one (ask_person)
+        self.answers_questions = self.interactive
 
     def __call__(self, req: dict[str, Any]) -> Any:
         kind = req.get("kind")

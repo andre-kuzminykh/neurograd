@@ -39,6 +39,9 @@ class Ctx:
     # what a run of the tool loop has read of each file (tools.builtin.FileLedger, NG-302): a change of a file that
     # exists needs a read first; None outside the loop (a plan's steps write as planned) or when it is off
     files: Any = None
+    # the questions a run of the tool loop asked a person and still waits on (agent.questions.Questions, NG-803):
+    # their late answers reach its next turn; None outside the loop
+    questions: Any = None
 
     # -- tracing ---------------------------------------------------------------------------------
     def emit(self, type: str, **data: Any) -> dict[str, Any]:

@@ -598,12 +598,14 @@ class Agent:
             return self.call_skill(op.skill, inputs, ctx)
         if op.kind == "agent":
             return self.delegate(op, env, ctx)
-        if op.kind == "human":
-            question = as_text(render(op.prompt, env))
-            answer = e.ask_human(question, ctx)
-            if answer is None:
-                raise OpError("nobody answered the question")
-            return answer
+        if op.kind == "human":  # the loop's way of asking (NG-803); a plan's later steps may use the answer as
+            # data, so with none within harness.ask_wait the step fails, the question is withdrawn, and the
+            # plan's repair decides whether to go on without it
+            asked = e.ask_person(as_text(render(op.prompt, env)), ctx)
+            if asked.answer is None:
+                raise OpError("nobody can be asked in this run" if asked.state == "nobody" else
+                              f"nobody answered the question within {asked.waited:.0f}s")
+            return asked.answer
         raise OpError(f"unknown operation kind {op.kind!r}")
 
     def bounded(self, template: Any, env: dict[str, Any], op: Op, ctx: "Ctx") -> str:

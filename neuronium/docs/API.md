@@ -220,10 +220,12 @@ const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
 ## Approvals
 
 While the server runs, the engine's approver is a queue. A tool call that needs a person (in `ask` mode,
-anything but reads and internal memory) and every `human` op wait in it.
+anything but reads and internal memory), every `human` op and every question the tool loop asks with
+`ask_person` wait in it.
 
-1. The run emits `approval.request` with `data: {id, kind: "tool" | "question", prompt, tool, risk}`, and a
-   `pending` row appears in `GET /v1/approvals`.
+1. The run emits `approval.request` with `data: {id, kind: "tool" | "question", prompt, tool, risk}`, plus
+   `options` for a question that offers choices, and a `pending` row appears in `GET /v1/approvals`. A
+   question's `prompt` ends with its choices, as `Options: a · b`.
 2. Someone answers with `POST /v1/approvals/{id}`:
 
    | Body | Effect |
@@ -231,15 +233,21 @@ anything but reads and internal memory) and every `human` op wait in it.
    | `{"answer": "allow"}` | run this call (`yes` and `true` work too) |
    | `{"answer": "always"}` | run it, and allow this tool until the server restarts |
    | `{"answer": "deny"}` | refuse; the agent sees a refusal and adapts |
-   | `{"answer": "<text>"}` | the answer to a `human` question |
+   | `{"answer": "<text>"}` | the answer to a question |
 
 3. If nobody answers within `server.approval_timeout` seconds (300), the request expires and counts as a
    denial (`approval.expired`).
 
+A run waits for a question's answer for a while (`harness.ask_wait`, 120 seconds, or the wait the model asked
+for), then goes on without it. The question stays `pending` until `server.approval_timeout`: an answer that comes
+in that time reaches a tool loop's next request as the person's message (`question.answered` with `late: true`,
+then `question.delivered`). When the run ends, or a plan's `human` step stops waiting, the questions it still waits
+on become `withdrawn` (`approval.withdrawn`), and an answer to one gets 409.
+
 | Route | |
 |---|---|
-| `GET /v1/approvals?status=pending` | `{approvals: [{id, run_id, node, kind, prompt, status, answer, created}]}`; `status` is `pending`, `allowed`, `denied`, `answered`, `expired` or `all` |
-| `POST /v1/approvals/{id}` | the updated row. 404 if unknown, 409 if already answered, 410 if the run that asked is gone (a restart) |
+| `GET /v1/approvals?status=pending` | `{approvals: [{id, run_id, node, kind, prompt, status, answer, created}]}`; `status` is `pending`, `allowed`, `denied`, `answered`, `expired`, `withdrawn` or `all` |
+| `POST /v1/approvals/{id}` | the updated row. 404 if unknown, 409 if already answered, expired or withdrawn, 410 if the run that asked is gone (a restart) |
 
 ## Memory and the data graph
 

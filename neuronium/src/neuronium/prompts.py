@@ -258,6 +258,35 @@ def hook_denied(tool: str, hook: str, reason: str = "") -> str:
             ". Do not make the same call again: do the task another way, or say what stands in the way.")
 
 
+def person_question(question: str, options: list[str] | None = None) -> str:
+    """What a person is shown when a run asks them (NG-803): the question, and the choices when it gave any."""
+    return question + ("\nOptions: " + " · ".join(options) if options else "")
+
+
+def person_answer(answer: str) -> str:
+    """The result of ``ask_person`` when the person answered within the wait."""
+    return f"The person answered: {answer}"
+
+
+def person_waiting(question_id: str, seconds: float) -> str:
+    """The result of ``ask_person`` with no answer within the wait: the question stays open."""
+    return (f"No answer yet (question {question_id}, waited {seconds:.0f}s). Go on with the most reasonable "
+            "assumption and name it in your answer. Do not ask the same question again: if the person answers "
+            "later, the answer reaches you as a message, and you can then correct what rests on the assumption.")
+
+
+def person_unanswered(why: str, question_id: str = "") -> str:
+    """The result of ``ask_person`` when no answer will come (nobody to ask, or the person did not answer)."""
+    return (f"No answer: {why}" + (f" (question {question_id})" if question_id else "") +
+            ". Go on with the most reasonable assumption and name it in your answer.")
+
+
+def person_late(question_id: str, question: str, answer: str) -> str:
+    """The message that brings a late answer to the loop, before its next request."""
+    return (f"The person has now answered your earlier question {question_id} (\"{question[:300]}\"): {answer}\n"
+            "Where you went on with an assumption that this answer changes, correct what you did.")
+
+
 def guard_blocked(name: str, reason: str, instead: str = "") -> str:
     """What the agent reads in place of a tool's result when the check before the action stopped it: why, and what
     to do instead when the check said."""

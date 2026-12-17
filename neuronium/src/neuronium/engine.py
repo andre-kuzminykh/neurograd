@@ -39,7 +39,9 @@ from .learn.memory import Cases, Feedback, Playbook
 from .models.base import Model
 from .models.embed import build_embedder
 from .models.router import Router
+from .agent import questions
 from .agent.hooks import LoopHooks
+from .agent.questions import Asked, Questions
 from .plugins import Plugins
 from .processes import Processes
 from .security import Security, scan
@@ -645,16 +647,17 @@ class Engine:
         return self.agent.crystallize_run(run_id, ctx)
 
     # == people in the loop ============================================================================================
+    def ask_person(self, question: str, ctx: Ctx, *, options: list[str] | None = None, wait: float | None = None,
+                   keep: Questions | None = None) -> Asked:
+        """Asks a person through the approver and waits up to ``wait`` seconds (``harness.ask_wait``); ``keep``
+        holds a question with no answer yet for a later one (the tool loop's), and without it such a question is
+        withdrawn. A shadow run asks nobody. See ``agent.questions`` (NG-803)."""
+        return questions.ask(ctx, question, options=options, wait=wait, keep=keep)
+
     def ask_human(self, question: str, ctx: Ctx) -> str | None:
-        if ctx.harness.get("_shadow"):  # a shadow run (and an injection probe) never asks a person
-            ctx.emit("human.dry_run", question=clip(question, 2000))
-            return f"(shadow run: no person was asked: {clip(question, 300)})"
-        if self.approver is None:
-            return None
-        answer = self.approver({"kind": "question", "prompt": question, "run_id": ctx.run_id, "node": ctx.node})
-        if answer is None or answer is False:
-            return None
-        return as_text(answer)
+        """The person's answer to ``question``, or None when none came within ``harness.ask_wait``; in a shadow run,
+        a line that says nobody was asked."""
+        return self.ask_person(question, ctx).answer
 
     # == introspection =================================================================================================
     def model_name(self) -> str:

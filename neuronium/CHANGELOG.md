@@ -25,6 +25,13 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 * **The store names its shape and migrates.** `meta.schema_version` says which version of the schema a workspace's
   database has. An older file is copied first (`neuronium.db.v<n>.bak`) and brought up step by step, each step in
   a transaction; a file written by a newer Neuronium is refused with a sentence instead of being written into.
+* **The loop can ask the person, and goes on while it waits.** `ask_person(question, options?, wait_seconds?)` asks
+  through the approver. With the API's queue or a Telegram chat the run waits up to `wait_seconds` (else
+  `harness.ask_wait`, 120), then goes on with an assumption it names, and an answer that comes later reaches the
+  loop's next request as the person's message. Questions still open when the loop ends are withdrawn (the API marks
+  them `withdrawn`; the chat's next message is a task again); the terminal is asked and waited for, as before. A
+  shadow run asks nobody. Offered to a run's top loop when someone can answer; `harness.ask_person` false turns it
+  off. A plan's `human` step asks the same way and fails, its question withdrawn, when nobody answers in the wait.
 * **A loop step survives a passing failure.** When a request's own retries are spent on the network, a rate limit or
   a server's error, the tool loop asks its step again, up to `harness.step_retries` times (5), with a growing pause
   a cancel ends (`step.retry`); a refused key or request is not asked again. `ModelError` now carries the
@@ -71,6 +78,11 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Changed
 
+* **HTTP API: a question can be withdrawn.** A question the run no longer waits for (it went on, and ended, or a
+  plan's `human` step stopped waiting) becomes `withdrawn` in `GET /v1/approvals` (`approval.withdrawn`), and an
+  answer to it gets 409. `approval.request` carries `options` for a question with choices. The queue decides an
+  answer, an expiry and a withdrawal under one lock: an answer that came just as the wait ended was marked
+  `expired` although the run had taken it.
 * **With the desktop on, `auto` works in the loop**: a desktop step acts on the observation the step before it
   returned, which a plan made in advance cannot name.
 * **The engine is Neuronium**, the first framework of the Neurograd family, in its own folder with its own

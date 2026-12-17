@@ -131,6 +131,44 @@ def test_unanswered_approval_is_denied(engine) -> None:
     assert call(api, "GET", "/v1/approvals?status=expired", token=None)[1]["approvals"]
 
 
+def test_a_loops_question_answered_late_over_the_api_reaches_it_and_one_left_open_is_withdrawn(make_engine) -> None:
+    """NG-803: a run's question waits in the queue; answered after the run went on, it reaches the loop's next
+    request; still open when the run ends, it is withdrawn, and an answer to it is refused."""
+    from neuronium.tools.base import Tool, schema
+
+    ask = {"tool_calls": [{"name": "ask_person", "arguments": {"question": "Which colour?", "options": ["red", "blue"],
+                                                               "wait_seconds": 0}}]}
+    e, model = make_engine({"loop": [ask, {"tool_calls": [{"name": "pause", "arguments": {}}]}, "Blue.",
+                                     ask, "Red, on an assumption."],
+                            "verify": {"pass": True, "score": 1.0, "issues": []}}, {"learn": {"explore": False}})
+    api = Api(e, token=TOKEN, approval_timeout=5)
+    answered = threading.Event()
+    e.events.subscribe(lambda ev: answered.set() if ev["type"] == "question.answered" else None)
+    asked: list[dict] = []
+
+    def pause(args: dict, t) -> str:  # the person answers over the API while the run does other work
+        [item] = call(api, "GET", "/v1/approvals")[1]["approvals"]
+        asked.append(item)
+        assert call(api, "POST", f"/v1/approvals/{item['id']}", {"answer": "blue"})[0] == 200
+        assert answered.wait(5)
+        return "paused"
+    e.tools.add(Tool("pause", "Wait a moment.", schema({}), pause))
+    status, run, _ = call(api, "POST", "/v1/runs", {"task": "Paint the fence", "mode": "loop"})
+    assert status == 200 and run["status"] == "ok" and run["output"] == "Blue."
+    assert asked[0]["kind"] == "question" and asked[0]["prompt"] == "Which colour?\nOptions: red · blue"
+    late = [c for c in model.calls if c.purpose == "loop"][2].messages[-1].content
+    assert late.startswith("The person has now answered your earlier question") and late.endswith(
+        "): blue\nWhere you went on with an assumption that this answer changes, correct what you did.")
+    status, run, _ = call(api, "POST", "/v1/runs", {"task": "Paint the gate", "mode": "loop"})
+    assert status == 200 and run["output"] == "Red, on an assumption."
+    [left] = call(api, "GET", "/v1/approvals?status=withdrawn")[1]["approvals"]
+    assert left["run_id"] == run["run_id"] and call(api, "GET", "/v1/approvals")[1]["approvals"] == []
+    status, body, _ = call(api, "POST", f"/v1/approvals/{left['id']}", {"answer": "red"})
+    assert status == 409 and "withdrawn" in body["error"]
+    assert [ev["type"] for ev in e.events.of_run(run["run_id"]) if ev["type"].startswith("approval.")] == [
+        "approval.request", "approval.withdrawn"]
+
+
 def test_invalid_graph_is_refused(api) -> None:
     graph = {"steps": [{"id": "x", "kind": "tool", "tool": "no_such_tool"}], "output": "x"}
     status, body, _ = call(api, "POST", "/v1/runs", {"task": "t", "graph": graph})
