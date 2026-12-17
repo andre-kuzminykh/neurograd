@@ -14,7 +14,7 @@ from . import prompts
 from .events import Budget, BudgetExceeded
 from .models.base import Message, ModelError, ModelRequest, ModelResponse, ToolSpec, Truncated
 from .models.router import role_of
-from .util import canonical_json, clip, extract_json, short_hash
+from .util import canonical_json, clip, extract_json, kept, short_hash
 
 if TYPE_CHECKING:  # pragma: no cover
     from .engine import Engine
@@ -114,8 +114,13 @@ class Ctx:
                 if getattr(request, k) is not None}
         if sent:  # the parameters this call carries (the role's, or what the code gave): none means the provider's
             call_data["params"] = sent
+        tools_reg = getattr(self.engine, "tools", None)
+        hide = (lambda m: m.role == "tool" and tools_reg.sensitive(m.name)) if tools_reg is not None else \
+            (lambda m: False)
+        if msgs and hide(msgs[-1]):
+            call_data["prompt"] = kept(msgs[-1].content)
         if full:
-            call_data["messages"] = [_message_dict(m, limit) for m in msgs]
+            call_data["messages"] = [_message_dict(m, limit, hidden=hide(m)) for m in msgs]
         self.emit("llm.call", **call_data)
         try:
             response = model.complete(request)
@@ -192,8 +197,8 @@ class Ctx:
         raise Truncated(f"the answer was cut off at the output limit ({limit} tokens)")
 
 
-def _message_dict(m: Message, limit: int) -> dict[str, Any]:
-    d: dict[str, Any] = {"role": m.role, "content": clip(m.content, limit)}
+def _message_dict(m: Message, limit: int, *, hidden: bool = False) -> dict[str, Any]:
+    d: dict[str, Any] = {"role": m.role, "content": kept(m.content) if hidden else clip(m.content, limit)}
     if m.tool_calls:
         d["tool_calls"] = [{"id": c.id, "name": c.name, "arguments": c.arguments} for c in m.tool_calls]
     if m.tool_call_id:

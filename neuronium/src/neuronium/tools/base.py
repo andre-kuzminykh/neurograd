@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from ..models.base import ToolSpec
-from ..util import as_text, bm25, clip, head_tail, stems
+from ..util import as_text, bm25, clip, head_tail, kept, stems
 from .policy import Policy
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -109,6 +109,13 @@ class ToolRegistry:
         self._load()
         return sorted(self._tools)
 
+    def sensitive(self, name: str | None) -> bool:
+        """Whether a tool's output is not to be kept: what a screen shows (``meta["sensitive"]``). The model reads
+        it whole; the trace, the realized graph and the prompts kept with a run keep its first line only. Looked up
+        without starting deferred tool sources."""
+        tool = self._tools.get(str(name or ""))
+        return bool(tool is not None and tool.meta.get("sensitive"))
+
     def list(self, source: str | None = None) -> list[Tool]:
         self._load()
         return [t for n, t in sorted(self._tools.items()) if source is None or t.source == source]
@@ -139,6 +146,7 @@ class ToolRegistry:
         if tool is None:
             known = ", ".join(self.names()[:40])
             return ToolResult(False, error=f"unknown tool {name!r}; available: {known}")
+        sensitive = bool(tool.meta.get("sensitive"))  # what a screen shows: the records keep its status only
         missing = [k for k in (tool.parameters or {}).get("required") or [] if k not in args]
         if missing:
             return ToolResult(False, error=f"{name}: missing argument(s) {', '.join(missing)}")
@@ -164,22 +172,29 @@ class ToolRegistry:
         try:
             out = _bounded(tool, args, ToolCtx(self.root, ctx), _time_limit(tool, ctx), emit)
         except ToolError as exc:
-            emit("tool.result", tool=tool.name, ok=False, error=str(exc))
+            emit("tool.result", tool=tool.name, ok=False, error=kept(str(exc)) if sensitive else str(exc))
             return ToolResult(False, error=str(exc))
         except Exception as exc:  # a tool bug is reported, not raised
-            emit("tool.result", tool=tool.name, ok=False, error=f"{type(exc).__name__}: {exc}")
-            return ToolResult(False, error=f"{tool.name} failed: {type(exc).__name__}: {exc}")
+            # a sensitive tool's own words may quote the screen or the text it typed: only the kind of fault is kept
+            said = type(exc).__name__ if sensitive else f"{type(exc).__name__}: {exc}"
+            emit("tool.result", tool=tool.name, ok=False, error=said)
+            return ToolResult(False, error=f"{tool.name} failed: {said}")
         text = as_text(out)
         if len(text) > SPILL_AT:  # a tool with no output limit of its own (an API, an MCP server, a skill)
-            text = spill(text, ToolCtx(self.root, ctx), tool.name, SPILL_AT // 2)
-        emit("tool.result", tool=tool.name, ok=True, chars=len(text), preview=clip(text, 240))
-        if ctx is not None and ctx.h("guard_code", False) and len(text) <= READ_LIMIT:
+            # what a screen shows is never written to a file: the model gets its head and tail
+            text = head_tail(text, SPILL_AT // 2) if sensitive else spill(text, ToolCtx(self.root, ctx), tool.name,
+                                                                          SPILL_AT // 2)
+        emit("tool.result", tool=tool.name, ok=True, chars=len(text),
+             preview=kept(text) if sensitive else clip(text, 240))
+        if ctx is not None and ctx.h("guard_code", False) and len(text) <= READ_LIMIT and not sensitive:
             ctx.reads.append({"tool": tool.name, "args": args, "result": out})  # what a rule's test may read
             del ctx.reads[:-READS_KEPT]
         from ..security import scan  # a tool's output is content: text in it that instructs the agent is flagged
 
         found = scan(text)
         if found:
+            if sensitive:  # the finding's kind is kept, not the screen's words
+                found = [{k: v for k, v in f.items() if k != "snippet"} for f in found]
             emit("integrity.suspect", source=f"tool:{tool.name}", findings=found[:3])
         return ToolResult(True, text, data=out)
 

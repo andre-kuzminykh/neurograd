@@ -33,7 +33,7 @@ from ..models.base import ContextOverflow, Message, ModelError, ModelResponse, T
 from ..runctx import CONTEXT_TOKENS
 from ..skills.ir import Edge, Op, SkillGraph
 from ..skills.runtime import OpState, Outcome
-from ..util import as_text, canonical_json, clip, estimate_tokens, head_tail
+from ..util import as_text, canonical_json, clip, estimate_tokens, head_tail, kept
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..runctx import Ctx
@@ -184,6 +184,8 @@ class ToolLoop:
                 graph.ops.append(_op(oid, call, skill_tools))
                 if prev:
                     graph.edges.append(Edge(prev, oid))
+                if e.tools.sensitive(call.name):  # the model read the screen; the run's records keep the status
+                    text = kept(text)
                 states[oid] = OpState("done" if ok else "failed", text if ok else None, "" if ok else text,
                                       attempts=1)
                 prev = oid
@@ -422,8 +424,10 @@ class ToolLoop:
         summary, how = ("", "transcript") if hard else (self._summary(messages[:cut], specs, ctx), "cache")
         if not summary:
             how = "transcript"
-            transcript = "\n".join(f"{m.role}: {clip(m.content, 2000)}" + (
-                f" [calls: {', '.join(c.name for c in m.tool_calls)}]" if m.tool_calls else "") for m in middle)
+            hidden = ctx.engine.tools.sensitive  # a summary is a record too: of the screen, the status only
+            transcript = "\n".join(
+                f"{m.role}: {kept(m.content) if m.role == 'tool' and hidden(m.name) else clip(m.content, 2000)}"
+                + (f" [calls: {', '.join(c.name for c in m.tool_calls)}]" if m.tool_calls else "") for m in middle)
             summary = ctx.text("compact", None, prompts.compact(transcript))
         messages[2:cut] = [Message("user", SUMMARY + summary.strip())]
         ctx.emit("loop.compacted", removed=len(middle), how=how, tokens_before=before,

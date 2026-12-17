@@ -5,6 +5,22 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ## Unreleased
 
+### Added
+
+* **Computer Use, off by default** (`desktop` in the config; [docs/COMPUTER-USE.md](docs/COMPUTER-USE.md)). The
+  agent works in the desktop applications a workspace names, through eleven `desktop_*` tools of the registry
+  (contract `neuronium.desktop/1`). Code checks each operation twice, by the workspace's policy and again by the
+  local runtime: the session the person allowed on that computer, the latest observation of the window and its
+  freshness, the person's own input first, the person's yes for an action that sends (bound to that exact action),
+  limits, and a stop that is final. It acts once, observes again and verifies the effect; an effect that may have
+  happened is never repeated blind. Each command and outcome is an event of the run, each answer of the person a
+  journal entry. `neuronium desktop status | stop | reset | demo`: the kill switch from any terminal, and a demo on
+  a mock desktop. No real desktop backend ships yet.
+* **What a screen shows is not kept.** A tool marked sensitive (the desktop's) is read whole by the model, while
+  the trace, the realized graph, the evidence a check reads and a compacted loop's summary keep only the status it
+  wrote; such output is never spilled to a file, and a fault of such a tool keeps only its kind (`KeyError`), not
+  its message.
+
 ### Security
 
 * **Tools no longer read or change Neuronium's own folder.** `fs_read` read `.neuronium/secrets.env`, and
@@ -23,6 +39,8 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Changed
 
+* **With the desktop on, `auto` works in the loop**: a desktop step acts on the observation the step before it
+  returned, which a plan made in advance cannot name.
 * **The engine is Neuronium**, the first framework of the Neurograd family, in its own folder with its own
   package, tests and release. What users already have keeps working: a `.neurograd/` workspace and its
   `neurograd.db` are still found, a `NEUROGRAD_*` variable is read when its `NEURONIUM_*` name is unset, and

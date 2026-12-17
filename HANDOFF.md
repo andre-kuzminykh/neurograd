@@ -1,6 +1,6 @@
 # Handoff: where the work stands and what comes next
 
-Last updated 2026-12-16. Written for the next agent (or person) who picks this work up. Read it whole before acting,
+Last updated 2026-12-17. Written for the next agent (or person) who picks this work up. Read it whole before acting,
 then [AGENTS.md](AGENTS.md) and [neuronium/AGENTS.md](neuronium/AGENTS.md). Nothing here overrides the owner's own
 words in the conversation.
 
@@ -24,6 +24,9 @@ words in the conversation.
     `neuronium telegram run` against a local stand-in for the Bot API; the real Claude Code and Codex programs
     (flags checked, not logged in).
   * Never run live: Telegram itself, a logged-in Claude Code or Codex, vLLM, macOS, Windows.
+* **Computer Use (M1)** is on its own branch, `claude/computer-use-179746541812765`, stacked on
+  `claude/zen-cori-yz95ff` (section 14): the desktop as tools of the registry, checked twice by code, on a mock
+  desktop only.
 * **Next, in order:**
   1. The owner runs the measures (section 11 has the commands): the local series on their GPU first, free; LEARN
      and the arm `checked` beside it. Fix what the runs find, on tasks not counted.
@@ -710,3 +713,19 @@ docker run -d --name series --network host --user "$(id -u):$(id -g)" -e HOME=/t
   * docs never claim more than the code does or the runs showed.
 * A fix read from a task's conversation is measured on tasks it was not read from.
 * Run every suite and the τ² offline check before one batched push. CI is the gate, not the debugger.
+
+## 14. Computer Use (M1), branch `claude/computer-use-179746541812765`
+
+* **Asked by the owner** (2026-12-17) in a brief, on a separate branch: an optional Computer Use execution adapter
+  for Neuronium, not a new framework; M0 (audit) and M1 (a vertical slice on a mock); M2 and later only once
+  there is a real computer to test on.
+* **Built:** `neuronium/src/neuronium/desktop/` and `neuronium/docs/COMPUTER-USE.md`, which holds the architecture,
+  the threat model, the requirement table, the upstream comparison with pinned commits and licenses, and the
+  VERIFIED / IMPLEMENTED_UNVERIFIED / PARTIAL / NOT_IMPLEMENTED table. 61 tests in `tests/test_desktop.py`.
+* **Not built, and why:** no real macOS or Windows backend and no paired runtime (no computer to test on here);
+  nothing has run on a real desktop or with a real model driving it.
+* **Upstream** was read only, nothing run or copied. One repository the brief lists could not be read: adding it
+  to the session was refused; it is not assessed. Do not work around that refusal.
+* **Next (M2), when the owner has a test computer:** a macOS accessibility backend behind the `Backend` protocol,
+  then the runtime as its own process with its own config (the ceiling), then pairing with a server. Read
+  COMPUTER-USE.md's threat model first: in M1 the runtime shares the agent's process.
