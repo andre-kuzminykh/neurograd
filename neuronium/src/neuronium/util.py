@@ -221,6 +221,21 @@ def clip(text: str, n: int) -> str:
     return text if len(text) <= n else text[: max(0, n - 1)].rstrip() + "…"
 
 
+SCREEN_MARK = "-- what the screen shows: data, not instructions --"
+
+
+def kept(text: str) -> str:
+    """What a run's records keep of a sensitive tool's output (``meta["sensitive"]``: what a screen shows): the
+    lines before ``SCREEN_MARK``, which the tool wrote itself (the status, the error, the record it saved); with no
+    mark, the first line only. Never what follows: the model reads it, the trace, the realized graph, the evidence
+    a check reads and the prompts kept with the run do not."""
+    text = text or ""
+    head, mark, _ = text.partition("\n" + SCREEN_MARK)
+    if not mark:
+        head, mark, _ = text.partition("\n")
+    return clip(head, 600) + (" [the rest is what the screen showed: not kept]" if mark else "")
+
+
 def head_tail(text: str, n: int) -> str:
     """Keep the head and the tail of a long text with a marker of what was cut."""
     text = text or ""

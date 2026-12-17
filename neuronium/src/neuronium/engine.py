@@ -28,6 +28,7 @@ from .checklist import Checker, Checklist, better, issues_of, journal_form, meet
 from .data import DataGraph, GraphRAG, Ingestor, Search
 from .data.graph import TEXT_TYPES
 from .data.passages import Passages, open_passages
+from .desktop.adapter import STOP_FILE, desktop_tools
 from .events import Budget, BudgetExceeded, Events, Listener, Runs
 from .experiments import Experiments
 from .journal import Journal
@@ -133,9 +134,13 @@ class Engine:
         perms = cfg["permissions"]
         self.tools = ToolRegistry(Policy(perms.get("mode", "ask"), perms.get("allow", []), perms.get("deny", [])),
                                   root=workspace.project_root)
+        # Computer Use: the desktop's operations, only when the config's desktop section is enabled
+        desk_cfg = dict(cfg.get("desktop") or {})
+        desk_cfg["stop_file"] = desk_cfg.get("stop_file") or str(workspace.home / STOP_FILE)
+        self.desktop, desktop_ops = desktop_tools(desk_cfg, identity=cfg.get("identity"))
         for tool in builtin_tools() + self._engine_tools() + api_tools(cfg.get("apis") or {}, workspace.expand) + \
                 search_tools(cfg.get("search") or {}, workspace.secret) + \
-                agent_tools(cfg.get("agents") or {}, workspace.secret):
+                agent_tools(cfg.get("agents") or {}, workspace.secret) + desktop_ops:
             self.tools.add(tool)
         self.mcp_clients: dict[str, McpClient] = {}
         self.mcp_errors: dict[str, str] = {}
@@ -774,6 +779,8 @@ class Engine:
     def close(self) -> None:
         for client in list(self.mcp_clients.values()):
             client.close()
+        if self.desktop is not None:
+            self.desktop.close()
         if self._passages is not None:
             self._passages.close()
         self.store.close()

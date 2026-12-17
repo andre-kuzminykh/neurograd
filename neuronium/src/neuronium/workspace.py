@@ -116,6 +116,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
                               "api_url": "https://api.telegram.org"}},
     # who decides in this workspace: opaque ids only (never a name or an e-mail address)
     "identity": {"person": "local", "team": "", "company": ""},
+    # Computer Use (neuronium.desktop): off unless enabled. backend "mock" (a fixture desktop, fixture its JSON) or a
+    # factory "module:attr"; mode read-only | dry-run | act; apps {id: read | act | [operations]} (none: none);
+    # actions: the acting operations allowed (none: none); approve / deny / keys / limits: see desktop/policy.py;
+    # approver: who says yes on the computer itself ("terminal" or "none"); minutes: a session's length
+    "desktop": {"enabled": False, "backend": "mock", "fixture": "", "device": "local", "mode": "act", "apps": {},
+                "actions": [], "approver": "terminal", "indicator": "terminal", "minutes": 30, "coordinates": False,
+                "action_timeout": 15},
     # plug-ins from other frameworks of the family: {name: {"use": "module:attr", "options": {...}}}
     "plugins": {},
     # the security suite: injection probes in the gates (a model is needed to measure them)

@@ -194,6 +194,22 @@ runs reads and asks a person before anything else; you can answer "always". Othe
 `read-only`, and allow/deny rules are globs such as `fs_write:docs/*` or `mcp__github__*`. With nobody to ask,
 the answer is no. `neuronium tools` lists every tool with its risk and permission.
 
+## Computer Use (the desktop)
+
+Off by default. When it is on, the agent works in the desktop applications you name, through their accessibility
+tree: `desktop_observe`, `desktop_click`, `desktop_type_text` and eight more, tools of the same registry. Code
+checks each operation twice, here and on the computer, acts once on the latest observation of the window, and
+verifies the effect on a fresh one. You allow each task's session, and each action that sends, at the computer's
+terminal; `--yes` does not answer for you. `neuronium desktop stop` stops everything from any terminal. What the
+screen shows goes to your model, not into the trace.
+
+```bash
+neuronium desktop demo        # the mock desktop and a scripted stand-in: nothing on your screen is touched
+```
+
+No real desktop backend ships yet: M1 is the contract, the checks, the runtime and a mock, tested offline. See
+[docs/COMPUTER-USE.md](docs/COMPUTER-USE.md) for what is verified, what is not, and the threat model.
+
 ## Skills and workflows
 
 ```bash
@@ -479,6 +495,7 @@ learning review. Nothing in the engine depends on it, and you are welcome to bui
 | `runs` · `trace` · `harness` · `tools` · `export` | history, traces, harness arms, tools, trajectories (JSONL) |
 | `serve` · `mcp serve` · `mcp list` | the HTTP API · neuronium as an MCP server · configured MCP clients |
 | `telegram check` · `pair` · `run` | your agent in Telegram: check the token · a one-time code to let a person in · the bot |
+| `desktop` | Computer Use: status · stop (the kill switch) · reset · demo (the mock desktop) |
 
 `-w PATH` picks a workspace, `-v`/`-vv` shows more of the trace, `-q` prints only the answer, and `--json`
 gives machine-readable output.
@@ -502,6 +519,8 @@ gives machine-readable output.
   caught only by the check that follows it. Switch it off with `harness.fast_path: false`.
 * **Learning is bounded by its signal.** A skill edit without eval cases is only provisional. Add cases with
   `neuronium eval add`, or every `--fix` you give becomes one. Small samples get wide intervals, honestly.
+* **Computer Use has run on a mock desktop only.** No real backend ships, and the runtime shares the agent's
+  process; see [docs/COMPUTER-USE.md](docs/COMPUTER-USE.md#status).
 * Most results this design draws on are recent single-lab preprints; see [docs/RESEARCH.md](docs/RESEARCH.md).
 
 ## Documentation
@@ -510,6 +529,8 @@ gives machine-readable output.
   records, learning and its gate, measuring, the journal, plug-ins, processes and security
 * [docs/API.md](docs/API.md): the HTTP API, Server-Sent Events, approvals and the MCP server
 * [docs/RESEARCH.md](docs/RESEARCH.md): the research, mapped to code, with what we did not do
+* [docs/COMPUTER-USE.md](docs/COMPUTER-USE.md): Computer Use: the checks, the person's yes, stop, privacy, the
+  threat model, upstream projects and status
 * [AGENTS.md](AGENTS.md): how to contribute · [CHANGELOG.md](CHANGELOG.md)
 
 ## License

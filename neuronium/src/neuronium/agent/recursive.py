@@ -39,7 +39,7 @@ from ..skills.expr import REF, refs, render
 from ..skills.ir import Op, SkillGraph, needs_inputs
 from ..skills.library import Skill
 from ..skills.runtime import OpError, OpState, Outcome, Runtime, join_part
-from ..util import as_text, canonical_json, clip, head_tail, share, short_hash, tokenize
+from ..util import as_text, canonical_json, clip, head_tail, kept, share, short_hash, tokenize
 from . import rulecode
 from .loop import WHY, ToolLoop
 
@@ -176,7 +176,7 @@ class Agent:
                     outcome = self.loop.run(task, context, ctx)
                 else:
                     outcome = self.runtime.run(self.plan(task, context, ctx), ctx, inputs=inputs)
-        e.runs.save_graph(ctx.run_id, outcome.realized())
+        e.runs.save_graph(ctx.run_id, outcome.realized(e.tools.sensitive))
 
         output, score, issues, verdict = outcome.output, None, [], None
         if outcome.status == "ok":
@@ -188,7 +188,7 @@ class Agent:
                 mode = "plan"
                 ctx.emit("solve.mode", mode=mode)
                 outcome = self.runtime.run(self.plan(task, context, ctx), ctx, inputs=inputs)
-                e.runs.save_graph(ctx.run_id, outcome.realized())
+                e.runs.save_graph(ctx.run_id, outcome.realized(e.tools.sensitive))
                 output, score, issues, verdict = outcome.output, None, [], None
                 if outcome.status == "ok":
                     score, issues, output, verdict = self.accept(task, output, ctx, chosen,
@@ -208,7 +208,7 @@ class Agent:
             return Result(ctx.run_id, "failed", None, None, run.get("task_type") or "general", None, "graph",
                           needs_inputs("the graph", missing))
         outcome = self.runtime.run(graph, ctx, inputs=given)
-        self.engine.runs.save_graph(ctx.run_id, outcome.realized())
+        self.engine.runs.save_graph(ctx.run_id, outcome.realized(self.engine.tools.sensitive))
         run = self.engine.runs.get(ctx.run_id) or {}
         return Result(ctx.run_id, outcome.status, outcome.output, None, run.get("task_type") or "general", None,
                       "graph", outcome.error, notes=self.notes(ctx))
@@ -291,6 +291,8 @@ class Agent:
             return mode
         if ctx.offline("plan"):
             return "plan"
+        if getattr(self.engine, "desktop", None) is not None:
+            return "loop"  # a desktop step acts on the observation the step before it returned: one at a time
         return "loop" if task_type in ("code", "ops") else "plan"
 
     # == the fast path ============================================================================================
@@ -673,7 +675,7 @@ class Agent:
         except BudgetExceeded as exc:
             e.close_run(child, "failed", error=str(exc))
             raise
-        e.runs.save_graph(child.run_id, outcome.realized())
+        e.runs.save_graph(child.run_id, outcome.realized(e.tools.sensitive))
         e.close_run(child, outcome.status, output=outcome.output, error=outcome.error or None)
         if ctx.record:
             change = e.skills.record(name, sk.version, ok=outcome.status == "ok", model=e.model_name(),
@@ -767,7 +769,10 @@ class Agent:
             if op.id == outcome.graph.output or st is None or st.status not in ("done", "failed"):
                 continue  # the answer itself is shown as the result
             heads.append(f"- {step_line(op)} → ")
-            bodies.append((as_text(st.output) if st.status == "done" else f"FAILED: {st.error}").strip())
+            body = as_text(st.output) if st.status == "done" else f"FAILED: {st.error}"
+            if op.kind == "tool" and self.engine.tools.sensitive(op.tool):  # the check reads the status, not the
+                body = kept(body)                                            # screen (untrusted, and not kept)
+            bodies.append(body.strip())
         room = 2 * budget  # the bound the context given with the task has (engine.run)
         each = share([len(b) for b in bodies], room - sum(len(h) + 40 for h in heads))  # 40: a cut's marker
         if each < EVIDENCE_STEP:

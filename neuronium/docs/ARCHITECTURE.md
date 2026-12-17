@@ -110,6 +110,7 @@ flowchart TB
 | `bench.py` · `experiments.py` | Harness variants over an eval suite with intervals and case classes; experiments decided by people's verdicts. |
 | `processes.py` | Static processes: versions pinned to skill versions, shadow runs, approval, rollback, drift, healing. |
 | `security.py` | Prompt-injection probes, the integrity scan, the yardstick guard. |
+| `desktop/` | Computer Use, off by default: the `neuronium.desktop/1` operations as tools, the policy checked here and again by the local runtime, sessions the person allows on the computer, the mock desktop and its demo (see [COMPUTER-USE.md](COMPUTER-USE.md)). |
 | `serve/` | The HTTP API and the MCP server. |
 | `channels/` | The agent from a chat: `telegram.py`, a Telegram bot over the Bot API (see [Channels](#channels-telegram)). |
 | `wizard.py` | `neuronium setup`: a model, web search, voice and the Telegram bot by questions, each checked by one call; keys into `secrets.env`. |
@@ -1206,6 +1207,7 @@ stream.
 | integrity | `integrity.suspect`, `integrity.held` |
 | plug-ins and experiments | `plugin.applied`, `plugin.error`, `plugin.admit`, `plugin.simulated`, `experiment.assigned` |
 | approvals | `approval.request`, `approval.expired` |
+| the desktop | `desktop.session` (the person's answer and the grant), `desktop.command` (with the check made here), `desktop.outcome` (status, error, revisions before and after, latency), `desktop.artifact` (a verified save) |
 
 `llm.call` carries the purpose, the `role`, the model, the tools offered, the parameters the request carried
 (`params`) and, with `trace.full`, the messages. `llm.result` carries the `role`, the model, the tokens (`input`,
@@ -1223,6 +1225,10 @@ with `ok: false`. `tool.timeout` is a call that gave no answer within its time l
   * Rules are globs over `tool` or `tool:subject`. Deny wins over allow, and allow wins over the mode.
   * With nobody to ask, the answer is no: a non-interactive CLI, an MCP server, or an unanswered approval
     after `server.approval_timeout`.
+* **The desktop** (Computer Use) is off by default. Its operations are checked by code twice, by the workspace's
+  policy and again by the runtime on the computer; a session and every action that sends need the person's yes on
+  that computer, never `--yes`; what the screen shows is not kept in the run's records. See
+  [COMPUTER-USE.md](COMPUTER-USE.md), with its threat model.
 * **MCP tools** take their risk from their annotations (`readOnlyHint`). Otherwise they are treated as `write`,
   so the default policy asks before they run.
 * **Files.** `fs_*` tools are confined to the project folder. So is `POST /v1/ingest` with a `path`; outside it
