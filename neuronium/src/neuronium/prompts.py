@@ -665,6 +665,12 @@ def environment(facts: dict[str, str]) -> str:
             f"Permissions: {mode}" + (f" ({rule})" if rule else ""))
 
 
+def time_now(facts: dict[str, str]) -> str:
+    """The date and the time in a long run of the loop (NG-408): a message at the end, at most once an hour, so the
+    first turn, which states only the date, stays the same and the cache keeps serving it."""
+    return f"The time now: {facts['weekday']}, {facts['date']}, {facts['time']} (time zone {facts['zone']})."
+
+
 def project_instructions(files: list[tuple[str, str]], cut: Iterable[str] = (), left_out: Iterable[str] = ()) -> str:
     """The project's instruction files (``AGENTS.md``, ``NEURONIUM.md``) as the last section of the loop's system
     message, the folder at the repository's root first (NG-407): the same for every task of a project, so they stay

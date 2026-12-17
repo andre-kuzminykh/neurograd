@@ -336,9 +336,37 @@ def test_the_first_user_turn_states_the_date_the_folder_the_system_and_the_mode(
     assert "Permissions: read-only (only tools that read run" in _of(model, "loop")[2].messages[1].content
 
 
+def test_a_long_run_is_told_the_time_at_the_end_once_an_hour(make_engine, monkeypatch) -> None:
+    """NG-408: the first turn states only the date; an hour into a run, the time comes as a message at the end, once
+    an hour, never by changing an earlier message (the cached prefix stays the same)."""
+    from neuronium.agent import loop
+
+    clock = [1000.0]
+    monkeypatch.setattr(loop, "monotonic", lambda: clock[0])
+    tick = {"tool_calls": [{"name": "tick", "arguments": {}}]}
+    e, model = make_engine({"loop": [tick, tick, tick, "Done."], "verify": PASS}, NO_EXPLORE)
+    steps = iter([3601.0, 10.0, 3600.0])  # an hour passes, then ten seconds, then another hour
+    e.tools.add(Tool("tick", "Work a while.", schema({}), lambda a, t: clock.__setitem__(0, clock[0] + next(steps))
+                     or "worked"))
+    r = e.run("Work through the night", mode="loop")
+    assert r.ok
+    calls = _of(model, "loop")
+    told = [[m.content for m in c.messages if m.content.startswith("The time now: ")] for c in calls]
+    assert [len(t) for t in told] == [0, 1, 1, 2]
+    assert re.fullmatch(r"The time now: [A-Z][a-z]+day, \d{4}-\d{2}-\d{2}, \d\d:\d\d \(time zone UTC.+\)\.",
+                        told[1][0])
+    assert calls[1].messages[-1].content == told[1][0]  # at the end, after the tool's result
+    assert [m.content for m in calls[3].messages[:2]] == [m.content for m in calls[0].messages[:2]]
+    assert len(e.events.of_run(r.run_id, ("context.time",))) == 2
+    clock[0] += 7200
+    assert e.run("Say hello", mode="loop", harness={"environment": False}).ok
+    assert not any(m.content.startswith("The time now: ") for m in _of(model, "loop")[-1].messages)
+
+
 def test_the_environment_keeps_a_moments_own_zone() -> None:
     moment = dt.datetime(2026, 12, 17, 9, 30, tzinfo=dt.timezone(dt.timedelta(hours=3), "MSK"))
     facts = project.environment(Path("."), "auto", now=moment)
     assert (facts["date"], facts["weekday"], facts["zone"]) == ("2026-12-17", "Thursday", "UTC+03:00 (MSK)")
+    assert facts["time"] == "09:30"
     utc = project.environment(Path("."), "ask", now=dt.datetime(2026, 1, 5, tzinfo=dt.timezone.utc))
     assert (utc["weekday"], utc["zone"]) == ("Monday", "UTC+00:00")

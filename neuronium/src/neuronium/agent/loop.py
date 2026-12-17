@@ -26,6 +26,7 @@ import json
 import random
 import re
 from concurrent.futures import ThreadPoolExecutor
+from time import monotonic
 from typing import TYPE_CHECKING, Any, Callable
 
 from .. import prompts
@@ -72,6 +73,7 @@ ELIDE_ABOVE = 1500
 ELIDE_BATCH = 4  # old outputs are shortened four at a time: every rewrite of earlier text costs the prompt cache
 RESERVE_CALLS = 3  # model calls a loop keeps when it stops: its final answer and the check after it
 STEP_RETRIES = 5  # times a loop step whose model call failed in a passing way is asked again (harness.step_retries)
+TIME_EVERY = 3600.0  # seconds of a run between reminders of the time (NG-408), with harness.environment on
 STOPPED = {"turns": "The turn limit is reached.", "llm_calls": "The run's budget of model calls is nearly spent.",
            "ops": "The run's budget of tool calls is spent.", "seconds": "The run's time is nearly up.",
            "stuck": "You keep repeating the same call."}
@@ -196,11 +198,13 @@ class ToolLoop:
         turns, cap, repeats = 0, int(ctx.h("max_turns", 0) or 0), 0
         hooks, continues = e.loop_hooks, 0
         limit, meter = self._context_limit(ctx), TokenMeter()
+        told = monotonic()  # when the run was last told the time: its first turn states the date
         # NG-302: the files this loop has read, and so may change; what it knows is what its own transcript holds
         ctx.files = FileLedger() if ctx.h("read_before_edit", True) else None
         while not (why := self._stop_reason(ctx, turns, cap)):
             turns += 1
             self._late(messages, ctx)  # a person's answer that came after its question's wait
+            told = self._clock(messages, ctx, told)
             if self._elide(messages, limit, meter):
                 meter.reset()
             if self._compact(messages, specs, ctx, limit, meter):
@@ -488,6 +492,18 @@ class ToolLoop:
         if asked.state == "nobody":
             return prompts.person_unanswered("no person can be asked in this run"), True
         return prompts.person_unanswered("the person did not answer", asked.id), True
+
+    @staticmethod
+    def _clock(messages: list[Message], ctx: "Ctx", told: float) -> float:
+        """In a long run, the date and time as a message at the end, once ``TIME_EVERY`` has passed since the run was
+        last told (NG-408): the first turn says only the date, and a run may outlast an hour, or a day. Returns when
+        it was last told."""
+        if monotonic() - told < TIME_EVERY or not ctx.h("environment", True):
+            return told
+        facts = project.environment(ctx.engine.tools.root, "")
+        messages.append(Message("user", prompts.time_now(facts)))
+        ctx.emit("context.time", date=facts["date"], time=facts["time"], zone=facts["zone"])
+        return monotonic()
 
     @staticmethod
     def _late(messages: list[Message], ctx: "Ctx") -> bool:

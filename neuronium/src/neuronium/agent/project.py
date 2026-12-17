@@ -113,6 +113,7 @@ def environment(folder: Path, mode: str, now: _dt.datetime | None = None) -> dic
         zone += f" ({name})"
     system = SYSTEMS.get(platform.system(), platform.system() or "unknown")
     machine = platform.machine()
-    return {"date": moment.strftime("%Y-%m-%d"), "weekday": moment.strftime("%A"), "zone": zone,
+    return {"date": moment.strftime("%Y-%m-%d"), "time": moment.strftime("%H:%M"), "weekday": moment.strftime("%A"),
+            "zone": zone,
             "folder": str(Path(folder).resolve()), "system": f"{system} ({machine})" if machine else system,
             "mode": mode}

@@ -14,8 +14,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   nearest kept whole first; `context.instructions` names the files. Plan mode does not read them yet.
 * **The loop knows the date and where it works.** Its first user turn states today's date, the day of the week and
   the time zone, the working folder, the system and the permission mode, after the context and before the task, so
-  the system prompt stays the same from day to day. A Telegram chat passes its own mode. `harness.environment`
-  false leaves the lines out; the τ²-bench driver does, since its policy names a date of its own.
+  the system prompt stays the same from day to day. A run that goes on for an hour is told the date and the time in
+  a message at the end, at most once an hour. A Telegram chat passes its own mode. `harness.environment` false
+  leaves the lines out; the τ²-bench driver does, since its policy names a date of its own.
 * **Subscriptions to the agent's events** (`loop_hooks` in the config, `engine.loop_hooks` in code). Code between
   the model and the tools may refuse a call with a reason the model reads, ask a person even where the permissions
   allow it, rewrite the arguments, change what the model reads of a result, send the loop on for another turn
