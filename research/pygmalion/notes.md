@@ -1,10 +1,11 @@
 # Pygmalion: material for a paper
 
 Written 2026-12-16 from the conversation with the owner and the measurements on the branch
-`claude/optimistic-johnson-5na57g` (draft PR #14, head 52cbdd7). This is material, not the paper: the owner writes
-the paper. Every figure below comes from a file in this repository, named beside it; a figure that is not in a
-file is not here. A source marked "verified" was checked on arXiv or Crossref on the date given; the rest of the
-sources are in [pygmalion/LITERATURE.md](../../pygmalion/LITERATURE.md), each checked there.
+`claude/optimistic-johnson-5na57g` (draft PR #14, head 52cbdd7). This is material, not the paper. (On 2026-12-17 the
+owner asked for the article itself: [article.md](article.md), [article.ru.md](article.ru.md).) Every figure below
+comes from a file in this repository, named beside it; a figure that is not in a file is not here. A source marked
+"verified" was checked on arXiv or Crossref on the date given; the rest of the sources are in
+[pygmalion/LITERATURE.md](../../pygmalion/LITERATURE.md), each checked there.
 
 ## 1. The idea, as the owner put it
 
@@ -235,9 +236,11 @@ Mem0 paper, Chhikara et al. 2025, arXiv 2504.19413, verified 2026-12-16):
 | LangMem | 58.1% |
 | a commercial assistant's memory | 52.9% |
 | A-Mem | 48.4% |
-| plain RAG over chunks | 48–61% |
+| plain RAG over chunks, 14 configurations | 36.84–60.97% |
 
-The memory systems put 1,700–3,900 tokens in context.
+Tokens of memory per query (same table): Mem0 1,764, Mem0 with a graph 3,616, Zep 3,911, LangMem 127, the
+commercial assistant's memory 4,437, A-Mem 2,520; the whole conversation 26,031. Corrected on 2026-12-17 from
+the paper's Table 2 (this line first said 1,700–3,900 for all of them, and the RAG row said 48–61%).
 
 **LongMemEval_S** (from the Zep paper, Rasmussen et al. 2025, arXiv 2501.13956, verified):
 
