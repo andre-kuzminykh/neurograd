@@ -24,6 +24,7 @@ from . import prompts
 from ._version import __version__
 from .agent.recursive import Agent, Result
 from .bench import Bench
+from .changes import Changes
 from .checklist import Checker, Checklist, better, issues_of, journal_form, meets, regressed, render
 from .data import DataGraph, GraphRAG, Ingestor, Search
 from .data.graph import TEXT_TYPES
@@ -189,6 +190,7 @@ class Engine:
                               harness={k: v for k, v in (harness or {}).items() if not k.startswith("_")})
         ctx = Ctx(self, rid, depth, budget, harness or {}, record=bool(record))
         if parent is not None:
+            ctx.changes = parent.changes  # one summary of the folder's changes for the whole tree
             parent.emit("child.start", child=rid, kind=kind, task=clip(task, 200))
         else:
             self.live[rid] = budget
@@ -250,6 +252,8 @@ class Engine:
             found = scan(context)
             if found:  # content that addresses the agent: the run goes on, nothing is learned from it by itself
                 ctx.emit("integrity.suspect", source="context", findings=found[:3])
+        if merged.get("changes", True) and not merged.get("_shadow"):
+            ctx.changes = Changes(self.tools.root)  # what the run changes in the folder (NG-306)
         try:
             if graph is not None:
                 result = self.agent.run_graph(task, graph, ctx, inputs=inputs)
@@ -262,8 +266,23 @@ class Engine:
         except Exception as exc:  # a crash is recorded with its traceback and reported, never swallowed silently
             ctx.emit("run.crash", error=f"{type(exc).__name__}: {exc}", traceback=traceback.format_exc()[-4000:])
             result = Result(ctx.run_id, "failed", task_type=task_type, error=f"{type(exc).__name__}: {exc}")
+        result.changes = self._changes(ctx)
         self.close_run(ctx, result.status, output=result.output, error=result.error or None, score=result.score)
         return result
+
+    @staticmethod
+    def _changes(ctx: Ctx) -> dict[str, Any] | None:
+        """The summary of what the run changed in the folder (``workspace.changes``), once a call that could change
+        it was made; a failed run's too, since what it changed stays. Never fails the run."""
+        if ctx.changes is None or not ctx.changes.acted:
+            return None
+        try:
+            summary = ctx.changes.summary()
+        except Exception as exc:
+            ctx.emit("workspace.changes", error=clip(f"{type(exc).__name__}: {exc}", 300))
+            return None
+        ctx.emit("workspace.changes", **summary)
+        return summary
 
     # == the data graph ============================================================================================
     def ingest(self, target: str | Path | None = None, *, text: str | None = None, source: str | None = None,

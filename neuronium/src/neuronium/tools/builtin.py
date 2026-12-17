@@ -24,6 +24,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from ..changes import changes_of
 from ..util import clip, head_tail
 from .base import SPILL_DIR, Tool, ToolCtx, ToolError, schema, spill
 from .documents import decode_text, is_binary, kind_of, read_document
@@ -165,6 +166,8 @@ def fs_write(args: dict[str, Any], t: ToolCtx) -> str:
     ledger = _ledger(t)
     if ledger is not None and not append and path.is_file():
         ledger.check(path, str(args["path"]))
+    changes = changes_of(t.ctx)  # the run's summary of changes counts the lines (NG-306)
+    before = _text_of(path) if changes is not None else None
     path.parent.mkdir(parents=True, exist_ok=True)
     if append:
         known = ledger is not None and ledger.fresh(path)
@@ -176,7 +179,25 @@ def fs_write(args: dict[str, Any], t: ToolCtx) -> str:
         write_atomic(path, content)
         if ledger is not None:
             ledger.saw(path)
+    if changes is not None:
+        changes.edited(path, before, (before or "") + content if append else content)
     return f"wrote {len(content.encode('utf-8'))} bytes to {args['path']}"
+
+
+def _text_of(path: Path) -> str | None:
+    """A file's text as the file tools read it, for counting the lines a change makes; None for no file, or not
+    text."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if is_binary(data[:8192]):
+        return None
+    codec, bom = text_codec(data)
+    try:
+        return data[len(bom):].decode(codec)
+    except UnicodeDecodeError:
+        return None
 
 
 def text_codec(data: bytes) -> tuple[str, bytes]:
@@ -232,7 +253,7 @@ def fs_edit(args: dict[str, Any], t: ToolCtx) -> str:
                         "occurs once, or set replace_all to change every one")
     if old == new:
         raise ToolError("old and new are the same: nothing would change")
-    at = body.index(old)
+    at, was = body.index(old), body
     body = body.replace(old, new) if args.get("replace_all") else body.replace(old, new, 1)
     try:
         payload = bom + (body.replace("\n", "\r\n") if crlf else body).encode(codec)
@@ -241,6 +262,9 @@ def fs_edit(args: dict[str, Any], t: ToolCtx) -> str:
     write_atomic(path, payload)
     if ledger is not None:
         ledger.saw(path, payload)
+    changes = changes_of(t.ctx)
+    if changes is not None:
+        changes.edited(path, was, body)
     lines, first = body.split("\n"), body.count("\n", 0, at)
     span = max(1, new.count("\n") + (0 if new.endswith("\n") else 1))  # the lines the new text takes
     lo, hi = max(0, first - 3), min(len(lines), first + span + 3)

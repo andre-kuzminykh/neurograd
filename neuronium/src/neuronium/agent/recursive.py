@@ -70,6 +70,9 @@ class Result:
     # what a person should know that the status does not say: a plan that fell back to one step, an answer cut
     # off at the output limit, an input shortened, a plan made in parts
     notes: list[str] = field(default_factory=list)
+    # what the run changed in the working folder (NG-306): files added, modified and deleted, with the lines the
+    # file tools changed; None when it made no call that could change a file, or the summary is off
+    changes: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:

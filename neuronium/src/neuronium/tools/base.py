@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable
 
+from ..changes import changes_of
 from ..models.base import ToolSpec
 from ..util import as_text, bm25, clip, head_tail, kept, stems
 from .policy import Policy
@@ -191,6 +192,9 @@ class ToolRegistry:
             return ToolResult(False, error=f"{tool.name} was not allowed ({tool.risk}); "
                                            "change permissions or approve it")
         emit("tool.call", tool=tool.name, args=_preview_args(args))
+        changes = changes_of(ctx)
+        if changes is not None and tool.risk not in ("read", "internal"):
+            changes.prepare()  # the folder as it was before the run's first call that may change it (NG-306)
         try:
             out = _bounded(tool, args, ToolCtx(self.root, ctx), _time_limit(tool, ctx), emit)
         except ToolError as exc:

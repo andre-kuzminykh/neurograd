@@ -169,6 +169,24 @@ def test_a_loops_question_answered_late_over_the_api_reaches_it_and_one_left_ope
         "approval.request", "approval.withdrawn"]
 
 
+def test_what_a_run_changed_in_the_folder_over_the_api(make_engine) -> None:
+    """NG-306: the run's answer and GET /v1/runs/{id}/changes both say what it changed, from any run of its tree."""
+    write = {"tool_calls": [{"name": "fs_write", "arguments": {"path": "a.txt", "content": "x\ny\n"}}]}
+    e, _ = make_engine({"loop": [write, "Done."], "verify": {"pass": True, "score": 1.0, "issues": []}},
+                       {"learn": {"explore": False}})
+    api = Api(e, token=TOKEN, approval_timeout=5)
+    e.approver = lambda request: True  # the person allows the write
+    status, run, _ = call(api, "POST", "/v1/runs", {"task": "Write a.txt", "mode": "loop"})
+    assert status == 200 and run["changes"]["files"] == [{"path": "a.txt", "change": "added", "size_before": None,
+                                                          "size_after": 4, "added": 2, "removed": 0}]
+    status, body, _ = call(api, "GET", f"/v1/runs/{run['run_id']}/changes")
+    assert status == 200 and body["run_id"] == run["run_id"] and body["running"] is False
+    assert {k: v for k, v in body["changes"].items() if k != "depth"} == run["changes"]
+    status, run, _ = call(api, "POST", "/v1/runs", {"task": "Say hello", "mode": "loop"})
+    assert call(api, "GET", f"/v1/runs/{run['run_id']}/changes")[1]["changes"] is None  # it changed nothing
+    assert call(api, "GET", "/v1/runs/run_nope/changes")[0] == 404
+
+
 def test_invalid_graph_is_refused(api) -> None:
     graph = {"steps": [{"id": "x", "kind": "tool", "tool": "no_such_tool"}], "output": "x"}
     status, body, _ = call(api, "POST", "/v1/runs", {"task": "t", "graph": graph})

@@ -465,6 +465,23 @@ def _checklist_args(a: argparse.Namespace) -> list[str] | None:
     return items or None
 
 
+def _changes_line(app: App, changes: dict[str, Any] | None) -> str:
+    """'changed: a.txt (new) · b.txt (+2 −1) · c.txt (deleted)' for what the run changed in the folder; '' when it
+    changed nothing."""
+    files = (changes or {}).get("files") or []
+    if not files:
+        return ""
+    shown = []
+    for f in files[:6]:
+        if f["change"] != "modified":
+            shown.append(f"{f['path']} ({'new' if f['change'] == 'added' else 'deleted'})")
+        else:
+            lines = f" (+{f['added']} −{f['removed']})" if "added" in f else ""
+            shown.append(f"{f['path']}{lines}")
+    more = len(files) - len(shown) + int((changes or {}).get("more") or 0)
+    return "  " + app.style.dim("changed: " + " · ".join(shown) + (f" · {more} more" if more else ""))
+
+
 def _checklist_line(app: App, verdict: dict[str, Any]) -> str:
     """'checklist: 6 of 8 · musts 3/3 · wants 3/5 · …' coloured by its status."""
     s = app.style
@@ -531,6 +548,8 @@ def cmd_run(app: App) -> int:
                 _err(app.style.yellow(f"  {'; '.join(_one_line(i) for i in result.issues[:3])}"))
             if result.checklist:
                 _err(_checklist_line(app, result.checklist))
+            if _changes_line(app, result.changes):
+                _err(_changes_line(app, result.changes))
             for note in result.notes:
                 _err(app.style.yellow(f"  {app.style.g('warn')} {note}"))
             if result.created_skill:
@@ -655,6 +674,8 @@ def cmd_chat(app: App) -> int:
         _err(_summary_line(app, result, started))
         if result.checklist:
             _err(_checklist_line(app, result.checklist))
+        if _changes_line(app, result.changes):
+            _err(_changes_line(app, result.changes))
         for note in result.notes:
             _err(app.style.yellow(f"  {app.style.g('warn')} {note}"))
         last = result.run_id

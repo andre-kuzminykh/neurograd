@@ -180,6 +180,8 @@ class Api:
         r("GET", "/v1/runs/(?P<rid>[^/]+)/stream", self.run_stream, "the run tree's events as Server-Sent Events")
         r("GET", "/v1/runs/(?P<rid>[^/]+)/graph", self.run_graph, "the realized graph (+ mermaid)")
         r("GET", "/v1/runs/(?P<rid>[^/]+)/thoughts", self.run_thoughts, "the reasoning graphs of the tree")
+        r("GET", "/v1/runs/(?P<rid>[^/]+)/changes", self.run_changes,
+          "what the run changed in the working folder: files added, modified, deleted, with lines")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/feedback", self.run_feedback,
           "rate a run: {rating, comment?, correction?, node?, learn?}")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/cancel", self.run_cancel, "stop a running tree")
@@ -516,6 +518,14 @@ class Api:
             raise HttpError(404, f"run {run['id']} has no graph (yet)")
         graph = SkillGraph.from_dict(realized.get("graph") or {})
         return {**realized, "mermaid": graph.mermaid(realized.get("states"))}
+
+    def run_changes(self, rid: str, **_: Any) -> Any:
+        """What the run (its whole tree) changed in the working folder (NG-306): the ``workspace.changes`` summary,
+        or ``changes: null`` while it runs or when it made no call that could change a file."""
+        run = self._run(rid)
+        root = run.get("root_id") or run["id"]
+        found = self.engine.events.of_run(root, ("workspace.changes",))
+        return {"run_id": root, "running": root in self.engine.live, "changes": found[-1]["data"] if found else None}
 
     def run_thoughts(self, rid: str, **_: Any) -> Any:
         run = self._run(rid)

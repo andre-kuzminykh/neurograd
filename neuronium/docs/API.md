@@ -67,7 +67,8 @@ neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS i
 
 ```json
 {"run_id": "run_27ac16c9c59e", "status": "ok", "output": "…", "score": 0.9, "task_type": "general",
- "skill": null, "mode": "plan", "error": "", "issues": [], "created_skill": "describe-list", "notes": []}
+ "skill": null, "mode": "plan", "error": "", "issues": [], "created_skill": "describe-list", "notes": [],
+ "checklist": null, "changes": null}
 ```
 
 * `status` is `ok`, `failed` or `cancelled`.
@@ -82,6 +83,10 @@ neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS i
 * `checklist` is the checklist verdict when a checklist judged the result:
   `{id, version, key, status, score, passed, of, musts, wants, failed, unknown, coverage}`. `score` is then the
   checklist's score. Otherwise it is `null`.
+* `changes` is what the run changed in the working folder, as `GET /v1/runs/{id}/changes` gives it: the files
+  added, modified and deleted by any of its tools (`shell` too), with the lines `fs_write` and `fs_edit` added
+  and removed. A failed run has it too. It is `null` when the run made no call that could change a file, or when
+  `harness.changes` is false.
 
 `wait: false` returns 202 with `{"run_id": "run_…", "status": "running", "stream": "/v1/runs/run_…/stream"}`.
 The run row exists before the id is returned, so the stream can be opened immediately.
@@ -96,6 +101,7 @@ The run row exists before the id is returned, so the stream can be opened immedi
 | `GET /v1/runs/{id}/stream?after=0` | Server-Sent Events of the run tree (below) |
 | `GET /v1/runs/{id}/graph` | `{graph, states, mermaid}` — the realized graph: ops, edges, per-op status, output, error and attempts |
 | `GET /v1/runs/{id}/thoughts` | `{thoughts: [{run_id, node, graph}]}` — the reasoning graphs of the `llm` ops in the tree |
+| `GET /v1/runs/{id}/changes` | `{run_id, running, changes}` — what the run's tree changed in the working folder: `changes` is `{files: [{path, change, size_before, size_after, added?, removed?}], added, modified, deleted, lines: {added, removed}, complete}`, with `change` one of `added`, `modified`, `deleted`, and `added`/`removed` the lines `fs_write` and `fs_edit` changed in that file; `null` while the run goes on, or when it made no call that could change a file |
 | `POST /v1/runs/{id}/cancel` | `{run_id, cancelling: true}`. Stops the whole tree at its next model call or operation, and the run ends `cancelled`. Returns 409 if the run is not running. Optional body: `{"reason": "…"}` |
 
 An event looks like this:

@@ -32,6 +32,12 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   them `withdrawn`; the chat's next message is a task again); the terminal is asked and waited for, as before. A
   shadow run asks nobody. Offered to a run's top loop when someone can answer; `harness.ask_person` false turns it
   off. A plan's `human` step asks the same way and fails, its question withdrawn, when nobody answers in the wait.
+* **A run says what it changed in the working folder.** The run's answer (`changes`), the `workspace.changes`
+  event, `GET /v1/runs/{id}/changes` and a line of the CLI list the files added, modified and deleted by any tool of
+  the run's tree, `shell` included, with the lines `fs_write` and `fs_edit` added and removed; a failed run's too.
+  The folder is walked just before the first call that may change it and at the end, so a run that only reads
+  never walks it; `.git`, `.neuronium`, `node_modules`, virtual environments and caches are skipped, and a walk
+  stops at 20,000 files (`complete: false`). `harness.changes` false turns it off.
 * **A loop step survives a passing failure.** When a request's own retries are spent on the network, a rate limit or
   a server's error, the tool loop asks its step again, up to `harness.step_retries` times (5), with a growing pause
   a cancel ends (`step.retry`); a refused key or request is not asked again. `ModelError` now carries the

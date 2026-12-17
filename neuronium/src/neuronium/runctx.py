@@ -42,6 +42,9 @@ class Ctx:
     # the questions a run of the tool loop asked a person and still waits on (agent.questions.Questions, NG-803):
     # their late answers reach its next turn; None outside the loop
     questions: Any = None
+    # what the run tree changes in the working folder (changes.Changes, NG-306), shared by every run in the tree;
+    # None when it is not kept
+    changes: Any = None
 
     # -- tracing ---------------------------------------------------------------------------------
     def emit(self, type: str, **data: Any) -> dict[str, Any]:
