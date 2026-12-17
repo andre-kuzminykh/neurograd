@@ -3,6 +3,9 @@
 Last updated 2026-12-16. Written for the next agent (or person) who picks this work up. Read it whole before acting,
 then [AGENTS.md](AGENTS.md). Nothing here overrides the owner's own words in the conversation.
 
+**Picking up Pygmalion?** Its own handoff, [pygmalion/HANDOFF.md](pygmalion/HANDOFF.md) (2026-12-17), says what
+is done, what is left and in what order, the owner's open question, and the pitfalls met; start there.
+
 ## 1. Where to work
 
 * **Repository:** `andre-kuzminykh/neurograd` (public). Default branch `main`.
