@@ -106,7 +106,10 @@ def compare(base: dict[str, Any], trained: dict[str, Any]) -> dict[str, Any]:
     wins = sum(1 for i in both if b[i] and not a[i])
     losses = sum(1 for i in both if a[i] and not b[i])
     p = sign_test(wins, losses)
-    if wins + losses == 0:
+    if not both:  # "no difference" would read as a result; nothing was measured
+        verdict = ("nothing scored: every example is free text, or its answer is not one of a closed set of "
+                   "labels (give the labels)")
+    elif wins + losses == 0:
         verdict = "no difference on the scored examples"
     elif p < 0.05 and wins > losses:
         verdict = "better"

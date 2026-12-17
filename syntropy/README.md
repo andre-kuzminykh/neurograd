@@ -81,8 +81,9 @@ people's verdicts, trajectories, reference data ──build─┴─▶ sft · p
    library versions, losses, rewards, the held-out comparison).
 5. **`eval` — measured on people's held-out examples, by code.** The base and the trained model answer the same
    examples; a verifier made from the answer people wanted decides (tool calls, a label, a number); free text is
-   *unscored*, never passed. The two are compared pair by pair with an exact sign test: *better* only when the
-   pairs say so.
+   *unscored*, never passed. A decision's labels (allow, hold …) are read from the held-out examples and the
+   `sft.jsonl` beside them, as the trainer reads them, or given with `--labels`. The two are compared pair by pair
+   with an exact sign test: *better* only when the pairs say so; *nothing scored* when no pair could be decided.
 6. **`manifest`** — the trained model as a `neurograd.artifact/1` (`lora` or `model`) with the journal slice its
    people's examples came from and what its data was, for Neuronium's gate.
 
