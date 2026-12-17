@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import re
 import threading
 import time
@@ -781,6 +782,40 @@ def test_the_registrys_yes_does_not_answer_for_the_person_on_the_computer(make_e
     [entry] = e.journal.query(run_id=r.run_id, actions=["reject"])
     assert entry["target"]["kind"] == "run"
     assert e.desktop.runtime.backend.log == []
+
+
+@pytest.mark.skipif(not hasattr(os, "openpty"), reason="needs a pseudo-terminal (POSIX)")
+def test_the_terminal_prompt_asks_the_person_and_reads_the_answer(tmp_path: Path) -> None:
+    """Regression: Computer Use M1, ``neuronium desktop demo`` in a terminal: the prompt opened the terminal in
+    text mode for reading and writing at once, which a terminal (it cannot seek) always refuses, so every session
+    and every send was a no that nobody was asked for. A pseudo-terminal stands in for the person's."""
+    from neuronium.desktop.adapter import TerminalApprover
+
+    master, slave = os.openpty()
+    try:
+        path = os.ttyname(slave)
+        os.write(master, b"y\n")
+        assert TerminalApprover(path)({"what": "session", "text": "Let the agent use Forms"}) is True
+        shown = _read_terminal(master, "allow? [y/N]: ")
+        assert "[desktop session] Let the agent use Forms" in shown
+        os.write(master, b"n\n")
+        assert TerminalApprover(path)({"what": "action", "text": "click Send"}) is False
+        assert "[desktop action] click Send" in _read_terminal(master, "allow? [y/N]: ")
+    finally:
+        os.close(master)
+        os.close(slave)
+    missing = tmp_path / "no-terminal"
+    assert TerminalApprover(str(missing))({"text": "x"}) is False and not missing.exists()  # none: a no
+
+
+def _read_terminal(fd: int, until: str, seconds: float = 10.0) -> str:
+    import select
+
+    out, end = "", time.time() + seconds
+    while until not in out and time.time() < end:
+        if select.select([fd], [], [], 0.2)[0]:
+            out += os.read(fd, 4096).decode(errors="replace")
+    return out.replace("\r", "")
 
 
 def test_an_action_without_a_known_observation_is_refused_here(make_engine) -> None:

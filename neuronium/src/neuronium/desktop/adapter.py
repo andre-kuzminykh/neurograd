@@ -64,22 +64,31 @@ class LocalLink:
 
 class TerminalApprover:
     """The person's yes on this computer's terminal. A run with no terminal gets a no; ``--yes`` does not answer
-    for it, and there is no "always": each action is asked on its own."""
+    for it, and there is no "always": each action is asked on its own. ``tty`` is the terminal's path (tests give a
+    pseudo-terminal's)."""
 
-    def __init__(self, stream: Any = None) -> None:
-        self.stream = stream
+    def __init__(self, tty: str = "/dev/tty") -> None:
+        self.tty = tty
         self.lock = threading.Lock()
 
     def __call__(self, request: dict[str, Any]) -> bool:
+        # Opened twice, to read the answer and to write the question: a terminal cannot seek, so one text-mode
+        # "r+" handle on it is refused, and every yes was a no that nobody was asked for. Reading first: it fails
+        # on a path that is not there, where opening to write would create a file.
         try:
-            tty = open("/dev/tty", "r+", encoding="utf-8")  # noqa: SIM115 - closed below
+            answer = open(self.tty, encoding="utf-8")  # noqa: SIM115 - closed below
         except OSError:
             return False
-        with self.lock, tty:
+        try:
+            out = open(self.tty, "w", encoding="utf-8")  # noqa: SIM115 - closed below
+        except OSError:
+            answer.close()
+            return False
+        with self.lock, out, answer:
             what = "desktop session" if request.get("what") == "session" else "desktop action"
-            tty.write(f"\n[{what}] {request.get('text')}\n  allow? [y/N]: ")
-            tty.flush()
-            return tty.readline().strip().lower() in ("y", "yes", "д", "да")
+            out.write(f"\n[{what}] {request.get('text')}\n  allow? [y/N]: ")
+            out.flush()
+            return answer.readline().strip().lower() in ("y", "yes", "д", "да")
 
 
 def terminal_indicator(state: str, info: dict[str, Any]) -> None:

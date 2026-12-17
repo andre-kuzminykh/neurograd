@@ -304,10 +304,10 @@ A step is done when its outcome is `verified`, or `executed` where nothing could
 | observe → target → act → verify → result in the run's records | `runtime._act`, `_check`; events and journal | `test_an_action_is_done_once_and_verified_on_a_fresh_observation`, `test_a_task_from_an_api_to_a_form_in_one_trace` | — |
 | dry run, read-only, policy, scope | `policy.py` | the refusal, read-only and dry-run tests | — |
 | stop, stale frame, unknown effect, disconnect, timeout | `runtime.py` | the stop, stale, unknown and link tests | — |
-| same-device approval bound to the action, short expiry | `runtime._approve`, `adapter.TerminalApprover` | the yes tests | the terminal prompt itself runs only with a terminal: not run in CI |
+| same-device approval bound to the action, short expiry | `runtime._approve`, `adapter.TerminalApprover` | the yes tests; `test_the_terminal_prompt_asks_the_person_and_reads_the_answer`, `tests/e2e/test_e2e_desktop.py` (a pseudo-terminal) | — |
 | screen text untrusted, not kept by default | `adapter.render`, `util.kept`, `tools/base.py`, `agent/loop.py`, `agent/recursive.py`, `skills/runtime.py` | the privacy tests | plan mode's guard (above) |
 | a mixed API → GUI scenario on one trace, with an acceptance predicate | — | `test_a_task_from_an_api_to_a_form_in_one_trace` (a local HTTP API on 127.0.0.1) | — |
-| a demo with synthetic data | `desktop/demo.py`, `demo_desktop.json`, `neuronium desktop demo` | `test_the_cli_demo_and_the_kill_switch` | — |
+| a demo with synthetic data | `desktop/demo.py`, `demo_desktop.json`, `neuronium desktop demo` | `test_the_cli_demo_and_the_kill_switch`, `tests/e2e/test_e2e_desktop.py` | — |
 | a real device | — | NOT RUN | no backend; see [Status](#status) |
 
 ## Upstream projects
@@ -356,7 +356,7 @@ license notice, and any driver stays behind both checks.
 | the mixed API → GUI scenario on one trace | VERIFIED (a local HTTP API and the mock) |
 | no screen text in the trace, the graph, the journal or the files | VERIFIED (engine test) |
 | the CLI demo and the kill switch | VERIFIED (CLI test) |
-| the terminal prompt for the person's yes | IMPLEMENTED_UNVERIFIED (needs a terminal; not run in tests) |
+| the terminal prompt for the person's yes | VERIFIED (tests in a pseudo-terminal, which the system treats as a terminal: the prompt, and `neuronium desktop demo` answered yes and no at it) |
 | the `module:attr` backend hook | IMPLEMENTED_UNVERIFIED (no real backend to load) |
 | a real model driving the desktop tools | IMPLEMENTED_UNVERIFIED (scripted model only; not run with a real one) |
 | plan mode with the desktop | PARTIAL (works; its guard may read screen text) |
@@ -374,17 +374,22 @@ computer or an account you do not own.
 
 * Where: a Linux x86_64 container, Python 3.13, no display, no GPU, no network beyond 127.0.0.1 in the tests.
 * Command: `cd neuronium && python -m pytest -q` (the whole suite), `python -m pytest -q tests/test_desktop.py`.
-* Result: 61 desktop tests pass; the whole suite passes (685 passed, 6 skipped, in about 45 seconds). The other
-  frameworks' suites pass too (Syntropy 98 passed and 1 skipped, Pygmalion 168, integration and benchmarks 119),
-  and so does the τ² offline check (`benchmarks.tau2_offline_check`: "all checks passed"), run because the
-  agent's loop changed.
+* Result: 62 desktop tests and 2 end-to-end ones in a terminal pass; the whole suite passes (688 passed,
+  6 skipped, in about 50 seconds). The other frameworks' suites pass too (Syntropy 98 passed and 1 skipped,
+  Pygmalion 168, integration and benchmarks 119), and so does the τ² offline check
+  (`benchmarks.tau2_offline_check`: "all checks passed"), run because the agent's loop changed.
+* Found after M1 by running `neuronium desktop demo` in a terminal, and fixed: the prompt opened the terminal in
+  text mode for reading and writing at once, which a terminal (it cannot seek) always refuses. The failure read as
+  "no terminal", so every session and every send was a no that nobody was asked for, and the demo saved nothing.
+  The unit tests had passed: they answer for the person with a function, never through a terminal. The prompt now
+  opens the terminal twice, to read and to write, and three tests type the answers into a pseudo-terminal.
 * What these numbers are not: no latency, success rate or speed is measured or claimed. The latencies an outcome
   reports are measured on each run; on the mock they say nothing about a real desktop.
 
 ## Files
 
 New: `src/neuronium/desktop/` (`contract.py`, `policy.py`, `runtime.py`, `adapter.py`, `mock.py`, `demo.py`,
-`demo_desktop.json`, `__init__.py`), `tests/test_desktop.py`, this page.
+`demo_desktop.json`, `__init__.py`), `tests/test_desktop.py`, `tests/e2e/test_e2e_desktop.py`, this page.
 Changed: `engine.py` (the desktop's tools and its close), `workspace.py` (the `desktop` defaults), `cli.py`
 (`neuronium desktop`), `tools/base.py` (sensitive outputs), `util.py` (`kept`, `SCREEN_MARK`), `runctx.py` (the
 prompts kept), `agent/loop.py` and `agent/recursive.py` (the records keep the status; auto picks the loop),
