@@ -143,11 +143,35 @@ def test_a_store_names_its_shape_and_one_from_before_versions_opens_as_the_first
     s = Store(tmp_path / "new.db")
     assert s.schema_version() == SCHEMA_VERSION and s.migrated == []
     s.close()
+    assert not list(tmp_path.glob("*.bak"))  # a new file: nothing to copy
     _from_before_versions(tmp_path / "old.db")
-    s = Store(tmp_path / "old.db")
+    s = Store(tmp_path / "old.db")  # the first shape, brought up to date with a copy beside it
     assert s.schema_version() == SCHEMA_VERSION and s.one("SELECT task FROM runs")["task"] == "kept"
+    assert s.migrated == list(range(2, SCHEMA_VERSION + 1))
     s.close()
-    assert not list(tmp_path.glob("*.bak"))  # nothing to change, nothing copied
+    assert [b.name for b in tmp_path.glob("*.bak")] == ["old.db.v1.bak"]
+
+
+def test_a_store_of_the_first_shape_gains_what_a_run_needs_to_go_on(tmp_path) -> None:
+    """Version 2 (NG-501…504): the transcript, the calls that act, and a run's owner, lease and continuations."""
+    raw = sqlite3.connect(tmp_path / "v1.db")
+    raw.executescript("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);"
+                      "INSERT INTO meta VALUES ('schema_version', '1');"
+                      "CREATE TABLE runs (id TEXT PRIMARY KEY, parent_id TEXT, root_id TEXT, kind TEXT, task TEXT, "
+                      "task_type TEXT, skill TEXT, status TEXT, output TEXT, error TEXT, harness TEXT, arm TEXT, "
+                      "score REAL, tokens INTEGER DEFAULT 0, calls INTEGER DEFAULT 0, depth INTEGER DEFAULT 0, "
+                      "started TEXT, ended TEXT);"
+                      "INSERT INTO runs (id, task, status) VALUES ('run_v1', 'kept', 'ok');")
+    raw.commit()
+    raw.close()
+    s = Store(tmp_path / "v1.db")
+    assert s.migrated == [2] and s.schema_version() == 2
+    cols = {r["name"] for r in s.query("PRAGMA table_info(runs)")}
+    assert {"owner", "lease_until", "resumes", "settled", "carried"} <= cols
+    assert s.one("SELECT task, resumes, settled FROM runs") == {"task": "kept", "resumes": 0, "settled": 0}
+    tables = {r["name"] for r in s.query("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert {"transcript", "tool_calls"} <= tables
+    s.close()
 
 
 def test_an_older_store_is_copied_then_brought_up_to_date_step_by_step(tmp_path, monkeypatch) -> None:

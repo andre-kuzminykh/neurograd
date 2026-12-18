@@ -71,7 +71,9 @@ neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS i
  "checklist": null, "changes": null}
 ```
 
-* `status` is `ok`, `failed` or `cancelled`.
+* `status` is `ok`, `failed` or `cancelled`. A run in the list (`GET /v1/runs`) may also be `running`, or
+  `interrupted`: its process died while it ran, and the server found it when it started (`POST /v1/runs/{id}/resume`
+  goes on with it).
 * `score` is the verifier's score in [0, 1]; it is `null` offline or when verification is off.
 * `mode` is `skill`, `direct` (answered in one call by the fast path), `plan` or `loop`.
 * `created_skill` names a provisional skill crystallized from this run.
@@ -103,6 +105,7 @@ The run row exists before the id is returned, so the stream can be opened immedi
 | `GET /v1/runs/{id}/thoughts` | `{thoughts: [{run_id, node, graph}]}` — the reasoning graphs of the `llm` ops in the tree |
 | `GET /v1/runs/{id}/changes` | `{run_id, running, changes}` — what the run's tree changed in the working folder: `changes` is `{files: [{path, change, size_before, size_after, added?, removed?}], added, modified, deleted, lines: {added, removed}, complete}`, with `change` one of `added`, `modified`, `deleted`, and `added`/`removed` the lines `fs_write` and `fs_edit` changed in that file; `null` while the run goes on, or when it made no call that could change a file |
 | `POST /v1/runs/{id}/cancel` | `{run_id, cancelling: true}`. Stops the whole tree at its next model call or operation, and the run ends `cancelled`. Returns 409 if the run is not running. Optional body: `{"reason": "…"}` |
+| `POST /v1/runs/{id}/resume` | The result of the run, as `POST /v1/runs` gives it. Goes on with a run of the tool loop that stopped: one `interrupted` (its process died), still `running` under a process that is gone, `failed` or `cancelled`. Its conversation is read back from the run's transcript; each call of its last turn without a result gets one (the result written when it finished; a call that only reads, made again; `TOOL_OUTCOME_UNKNOWN` for a call that acts and started but did not finish; `TOOL_NOT_STARTED` for one never begun), and the loop goes on under the same run id with the settings it ran with and a new budget. Returns 409 for a run that is still running, finished `ok`, a sub-run, or kept no conversation (a plan, a skill, a shadow run, a run from before the transcript). Body: `{"wait": false}` returns 202 with `{run_id, status: "running", stream}`, as `POST /v1/runs` does |
 
 An event looks like this:
 

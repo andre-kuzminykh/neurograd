@@ -45,6 +45,9 @@ class Ctx:
     # what the run tree changes in the working folder (changes.Changes, NG-306), shared by every run in the tree;
     # None when it is not kept
     changes: Any = None
+    # the transcript a run of the tool loop writes before each request, and its calls that act
+    # (transcript.Transcript, NG-501…504); None outside the loop or when it is not kept
+    transcript: Any = None
 
     # -- tracing ---------------------------------------------------------------------------------
     def emit(self, type: str, **data: Any) -> dict[str, Any]:

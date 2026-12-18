@@ -535,6 +535,38 @@ def cmd_run(app: App) -> int:
     result = e.run(task, skill=a.skill, inputs=_pairs(a.input), harness=_harness_overrides(a), mode=a.engine,
                    context=Path(a.context).read_text(encoding="utf-8") if a.context else None,
                    checklist=_checklist_args(a))
+    _report(app, result, started)
+    if a.rate and sys.stdin.isatty() and not a.json:
+        _rate_interactively(app, result.run_id)
+    return 0 if result.ok else 1
+
+
+def cmd_resume(app: App) -> int:
+    """Goes on with a run of the tool loop that stopped (NG-504): its process died, it failed or was cancelled."""
+    from .transcript import ResumeRefused
+
+    a = app.args
+    e = app.open()
+    app.offline_hint()
+    started = time.time()
+    found = e.recover(auto=False)  # a run whose process died is "interrupted" first
+    if found["interrupted"] and not a.quiet and not a.json:
+        _err(app.style.dim(f"  interrupted when their process died: {', '.join(found['interrupted'])}"))
+    try:
+        result = e.resume(a.run)
+    except LookupError:
+        _err(f"no run {a.run!r}")
+        return 1
+    except ResumeRefused as exc:
+        _err(f"neuronium: {exc}")
+        return 1
+    _report(app, result, started)
+    return 0 if result.ok else 1
+
+
+def _report(app: App, result: Any, started: float) -> None:
+    """A run's answer on stdout and what came of it on stderr (or the whole result as JSON)."""
+    a, e = app.args, app.engine
     if a.json:
         _json({**result.to_dict(), "usage": _tree_usage(e, result.run_id)})
     else:
@@ -563,9 +595,6 @@ def cmd_run(app: App) -> int:
             elif result.ok:
                 _err(app.style.dim("  rate it: `neuronium good` or `neuronium bad -m \"what was wrong\" "
                                    "[--fix \"the right answer\"]`"))
-    if a.rate and sys.stdin.isatty() and not a.json:
-        _rate_interactively(app, result.run_id)
-    return 0 if result.ok else 1
 
 
 def _rate_interactively(app: App, run_id: str) -> None:
@@ -1274,7 +1303,7 @@ def cmd_eval(app: App) -> int:
 def _print_runs(runs: list[dict[str, Any]]) -> None:
     for r in runs:
         score = "" if r.get("score") is None else f"{float(r['score']):.2f}"
-        _out(f"{r['id']}  {_ago(r.get('started'))}  {r['kind']:6} {r['status']:8} {score:>5}  "
+        _out(f"{r['id']}  {_ago(r.get('started'))}  {r['kind']:6} {r['status']:11} {score:>5}  "
              f"{clip(' '.join((r.get('task') or '').split()), 70)}")
     if not runs:
         _out("no runs yet")
@@ -2288,6 +2317,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--rate", action="store_true", help="ask for a rating at the end")
     check_flags(sp)
     run_flags(sp)
+
+    sp = add("resume", cmd_resume, "go on with a run of the tool loop that stopped (its process died, it failed "
+                                   "or was cancelled)")
+    sp.add_argument("run", nargs="?", default="last")
+    sp.add_argument("-y", "--yes", action="store_true", help="approve every tool call (careful)")
 
     sp = add("chat", cmd_chat, "an interactive session: tasks, feedback and learning in one place")
     run_flags(sp)

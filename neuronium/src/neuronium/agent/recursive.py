@@ -204,6 +204,25 @@ class Agent:
             self.record(task, ctx, result, outcome, chosen, replaced=replaced)
         return result
 
+    def resume(self, task: str, ctx: "Ctx", transcript: Any, messages: list[Any]) -> Result:
+        """A run of the tool loop that goes on from its transcript (``Engine.resume``): the loop continues the
+        conversation it had, and its result is checked and recorded as ``solve`` does it."""
+        e = self.engine
+        run = e.runs.get(ctx.run_id) or {}
+        task_type = run.get("task_type") or "general"
+        ctx.emit("solve.mode", mode="loop", resumed=True)
+        outcome = self.loop.run(task, "", ctx, resume=(transcript, messages))
+        e.runs.save_graph(ctx.run_id, outcome.realized(e.tools.sensitive))
+        output, score, issues, verdict = outcome.output, None, [], None
+        if outcome.status == "ok":
+            score, issues, output, verdict = self.accept(task, output, ctx, None, self.evidence(outcome, ctx),
+                                                         outcome)
+        result = Result(ctx.run_id, outcome.status, output, score, task_type, None, "loop", outcome.error, issues,
+                        checklist=verdict, notes=self.notes(ctx))
+        if ctx.record:
+            self.record(task, ctx, result, outcome, None)
+        return result
+
     def run_graph(self, task: str, graph: SkillGraph, ctx: "Ctx", *, inputs: dict[str, Any] | None = None) -> Result:
         """Run a given graph as it is (a candidate skill version under evaluation, a flow file)."""
         given = {"task": task, **(inputs or {})}

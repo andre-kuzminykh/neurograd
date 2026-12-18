@@ -76,7 +76,8 @@ class Runs:
 
     def start(self, task: str, *, kind: str, parent_id: str | None = None, depth: int = 0,
               task_type: str = "general", skill: str | None = None, harness: dict | None = None,
-              arm: str | None = None, run_id: str | None = None) -> str:
+              arm: str | None = None, run_id: str | None = None, owner: str | None = None,
+              lease_until: str | None = None) -> str:
         run_id = run_id or new_id("run")
         root_id = run_id
         if parent_id:
@@ -85,7 +86,8 @@ class Runs:
         self.store.insert("runs", {
             "id": run_id, "parent_id": parent_id, "root_id": root_id, "kind": kind, "task": task,
             "task_type": task_type, "skill": skill, "status": "running", "harness": harness or {},
-            "arm": arm, "depth": depth, "started": now(), "tokens": 0, "calls": 0})
+            "arm": arm, "depth": depth, "started": now(), "tokens": 0, "calls": 0, "owner": owner,
+            "lease_until": lease_until})
         self.events.emit(run_id, "run.start", kind=kind, task=clip(task, 400), depth=depth,
                          parent=parent_id, skill=skill)
         return run_id

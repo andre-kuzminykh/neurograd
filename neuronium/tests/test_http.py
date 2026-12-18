@@ -280,3 +280,55 @@ def test_every_route_is_documented_and_every_documented_route_exists(api) -> Non
     stale = sorted(f"{m} {p}" for m, p in documented if (m, p) not in served)
     assert not missing, "routes missing from docs/API.md:\n" + "\n".join(missing)
     assert not stale, "docs/API.md documents routes the server does not have:\n" + "\n".join(stale)
+
+
+def _stopped_run(e, task: str = "Count the jars") -> str:
+    """A run of the tool loop whose process died after its first words were written (NG-504)."""
+    import socket
+    import subprocess
+    import sys
+
+    from neuronium.models.base import Message
+    from neuronium.transcript import Transcript
+
+    ctx = e.open_run(task)
+    Transcript(e.store, ctx.run_id).sync([Message("system", "You work with tools."), Message("user", task)])
+    e.live.pop(ctx.run_id, None)
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    e.runs.set(ctx.run_id, owner=f"{socket.gethostname()}:{gone.pid}")
+    return ctx.run_id
+
+
+def test_resume_route_goes_on_with_a_stopped_run(make_engine) -> None:
+    e, _ = make_engine({"loop": ["Done after the stop.", "Done too."], "verify": {"pass": True, "score": 1.0,
+                                                                                   "issues": []}},
+                       {"learn": {"explore": False}})
+    api = Api(e, token=TOKEN)
+    rid = _stopped_run(e)
+    status, body, _ = call(api, "POST", f"/v1/runs/{rid}/resume", {})
+    assert status == 200 and body["run_id"] == rid and body["status"] == "ok" and body["output"] == "Done after the stop."
+    status, body, _ = call(api, "POST", f"/v1/runs/{rid}/resume", {})
+    assert status == 409 and "finished" in body["error"]
+    assert call(api, "POST", "/v1/runs/run_nope/resume", {})[0] == 404
+    other = _stopped_run(e, "Count the cups")
+    status, body, _ = call(api, "POST", f"/v1/runs/{other}/resume", {"wait": False})
+    assert status == 202 and body == {"run_id": other, "status": "running", "stream": f"/v1/runs/{other}/stream"}
+    thread = api.jobs.get(other)
+    if thread is not None:
+        thread.join(10)
+    assert e.runs.get(other)["status"] == "ok"
+
+
+def test_the_server_continues_a_stopped_run_by_itself_when_auto_is_on(make_engine) -> None:
+    for auto in (False, True):
+        e, _ = make_engine({"loop": ["Done after the stop."], "verify": {"pass": True, "score": 1.0, "issues": []}},
+                           {"learn": {"explore": False}, "resume": {"auto": auto}})
+        api = Api(e, token=TOKEN)
+        rid = _stopped_run(e)
+        plan = api.recover()
+        assert plan["interrupted"] == [rid] and plan["resume"] == ([rid] if auto else [])
+        thread = api.jobs.get(rid)
+        if thread is not None:
+            thread.join(10)
+        assert e.runs.get(rid)["status"] == ("ok" if auto else "interrupted")

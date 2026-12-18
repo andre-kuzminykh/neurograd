@@ -32,6 +32,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from .._version import __version__
 from ..skills.ir import MissingInputs
 from ..store import loads
+from ..transcript import ResumeRefused
 from ..util import clip, new_id, now
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -185,6 +186,8 @@ class Api:
         r("POST", "/v1/runs/(?P<rid>[^/]+)/feedback", self.run_feedback,
           "rate a run: {rating, comment?, correction?, node?, learn?}")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/cancel", self.run_cancel, "stop a running tree")
+        r("POST", "/v1/runs/(?P<rid>[^/]+)/resume", self.run_resume,
+          "go on with a run of the tool loop that stopped (its process died, it failed or was cancelled): {wait?}")
         r("GET", "/v1/runs/(?P<rid>[^/]+)/checklist", self.run_checklist, "the run's checklist and item verdicts")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/checklist", self.run_check,
           "judge the result by items: {items?, verdicts?: {item: yes|no}, generate?}")
@@ -583,6 +586,39 @@ class Api:
             return self.engine.accept(run["id"], reason=str(body.get("reason") or ""), scope=body.get("scope"))
         except ValueError as exc:
             raise HttpError(400, str(exc)) from exc
+
+    def run_resume(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
+        run = self._run(rid)
+        try:
+            work = self.engine.continuation(run["id"])
+        except ResumeRefused as exc:
+            raise HttpError(409, str(exc)) from exc
+        if body.get("wait", True):
+            return work().to_dict()
+        self._background(run["id"], work)
+        return Response(202, {"run_id": run["id"], "status": "running", "stream": f"/v1/runs/{run['id']}/stream"})
+
+    def _background(self, rid: str, work: Callable[[], Any]) -> None:
+        def go() -> None:
+            try:
+                work()
+            finally:
+                self.jobs.pop(rid, None)
+        thread = threading.Thread(target=go, name=f"run-{rid}", daemon=True)
+        self.jobs[rid] = thread
+        thread.start()
+
+    def recover(self) -> dict[str, list[Any]]:
+        """At the server's start (NG-504): the runs whose process died are marked interrupted, and those
+        ``resume.auto`` continues go on in threads of their own."""
+        plan = self.engine.recover()
+        for rid in list(plan["resume"]):
+            try:
+                self._background(rid, self.engine.continuation(rid, auto=True))
+            except (LookupError, ResumeRefused) as exc:
+                plan["resume"].remove(rid)
+                plan["skipped"].append({"run_id": rid, "reason": str(exc)})
+        return plan
 
     def run_cancel(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
         run = self._run(rid)
@@ -1241,6 +1277,11 @@ def serve(engine: "Engine", *, host: str | None = None, port: int | None = None,
     h, p = server.server_address[:2]
     sys.stderr.write(f"neuronium {__version__} API on http://{h}:{p}/v1"
                      f"{' (token required)' if api.token else ' (no token: loopback only)'}\n")
+    found = api.recover()
+    if found["interrupted"]:
+        sys.stderr.write(f"runs interrupted when their process died: {', '.join(found['interrupted'])}; "
+                         f"continuing {len(found['resume'])} (resume.auto); POST /v1/runs/<id>/resume goes on "
+                         "with one\n")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

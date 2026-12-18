@@ -1,6 +1,6 @@
 # Handoff: where the work stands and what comes next
 
-Last updated 2026-12-17. Written for the next agent (or person) who picks this work up. Read it whole before acting,
+Last updated 2026-12-18. Written for the next agent (or person) who picks this work up. Read it whole before acting,
 then [AGENTS.md](AGENTS.md) and [neuronium/AGENTS.md](neuronium/AGENTS.md). Nothing here overrides the owner's own
 words in the conversation.
 
@@ -20,12 +20,14 @@ words in the conversation.
     `neuronium telegram run` against a local stand-in for the Bot API; the real Claude Code and Codex programs
     (flags checked, not logged in).
   * Never run live: Telegram itself, a logged-in Claude Code or Codex, vLLM, macOS, Windows.
-* **The newest work is on `claude/vibrant-hopper-clrjap`** (2026-12-17, Neuronium only, no PR yet): the harness
-  items of the DeepSeek backlog (section 9). Wave 1 is complete: subscriptions to the agent's events (NG-101), read
-  before an edit and `fs_edit` (NG-302, 303), the project's `AGENTS.md` and the environment's lines in the loop
-  (NG-407, 408). From wave 2: a question to the person with a wait and a late answer (NG-803), what a run changed
-  in the folder (NG-306), a step retried after a passing failure (NG-505), and a schema version with migrations
-  (NG-506). One line changed outside `neuronium/`: `benchmarks/tau2_agent.py` turns the environment's lines off,
+* **The newest work is on `claude/vibrant-hopper-clrjap`** (2026-12-17 and 18, Neuronium only, no PR yet): the
+  harness items of the DeepSeek backlog (section 9). Wave 1 is complete: subscriptions to the agent's events
+  (NG-101), read before an edit and `fs_edit` (NG-302, 303), the project's `AGENTS.md` and the environment's lines
+  in the loop (NG-407, 408). From wave 2: a question to the person with a wait and a late answer (NG-803), what a
+  run changed in the folder (NG-306), a step retried after a passing failure (NG-505), a schema version with
+  migrations (NG-506), and a run that goes on after its process died (NG-501…504: the transcript written before
+  each request, the calls that act written before they run, `neuronium resume` and `POST /v1/runs/{id}/resume`,
+  `resume.auto` with a guard against crash loops; the store is now schema version 2). One line changed outside `neuronium/`: `benchmarks/tau2_agent.py` turns the environment's lines off,
   since τ²'s policy names its own date; the offline τ² check passes as before. All offline and tested; nothing of it
   was run against a paid model.
 * **Computer Use (M1)** came on `claude/computer-use-179746541812765` as PR #16, which the owner merged into
@@ -38,7 +40,7 @@ words in the conversation.
   2. The owner's live test on their VM (section 6). Fix what it finds.
   3. The totals of the honest τ² retail measure on the 19 unseen tasks (the owner launched it, section 7).
   4. Then the owner's Work Models (section 10). Data comes first. The bot's open items and the sandbox come after.
-  5. In Neuronium's harness, next: resume after a crash (NG-501…504, section 9).
+  5. In Neuronium's harness, next: pictures to the model (NG-905), then the sandbox (NG-201…205), section 9.
 
 ## 1. Where to work
 
@@ -453,6 +455,7 @@ The owner's backlog of 79 items, NG-001 to NG-1112, about 165 person-days, read 
 | NG-306 | What a run changed in the folder, `shell`'s changes too: the answer's `changes`, `workspace.changes`, `GET /v1/runs/{id}/changes`, a line of the CLI |
 | NG-401…406 | The loop's context: a stable prefix (`prefix_hash`), a summary the cache serves, the limit from `context_window`, one hard compaction after a refusal as too long, long output spilled to `.neuronium/spill/`, the size from the provider's count |
 | NG-407 / NG-408 | The project's `AGENTS.md` and `NEURONIUM.md` end the loop's system prompt; the date, folder, system and mode lead its first turn, the time once an hour after |
+| NG-501…504 | A run goes on after its process died: the transcript written before each request (what the model saw is what is written), the calls that act written started and finished, every call of the last turn answered on resume (`TOOL_OUTCOME_UNKNOWN`, `TOOL_NOT_STARTED`), `interrupted` runs found when `serve` starts, `neuronium resume`, `POST /v1/runs/{id}/resume`, `resume.auto` continued once unless the continuation finished a turn |
 | NG-505 | A loop step asked again after a passing failure (`step.retry`) |
 | NG-506 | The database names its schema version; a backup, then migrations; a newer file refused |
 | NG-507 | A time limit on every tool (`harness.tool_timeouts`, `tool.timeout`) |
@@ -467,16 +470,18 @@ The owner's backlog of 79 items, NG-001 to NG-1112, about 165 person-days, read 
 Wave 1 of the backlog is complete. Not done in it, by choice: Neuronium's own checks as subscriptions (NG-102), and
 plan mode reading `AGENTS.md`.
 
+Resume after a crash (NG-501…504) is done offline; what it does not cover yet: a run of a plan or a skill (no
+transcript; only the tool loop's runs go on), a sub-agent's own loop (its root goes on; the sub-agent's call reads
+as of unknown outcome), the Telegram channel (it does not sweep or continue; `neuronium resume` does), and a live
+crash on a paid model (never run).
+
 **Take next, in this order:**
 
-1. **NG-501…504, resume after a crash:** the run's journal as the source of the request (a `transcript` table,
-   "the model saw it ⟺ it is written"), write barriers before a request and before an action, closing the tail on
-   resume (a read retried, an action that may have run marked unknown, a call never started marked so), and
-   `resume` with a guard against crash loops. This is the product's reliability; about two weeks of careful work.
-2. **NG-905:** pictures to the model (8.1 item 4).
-3. **NG-201…205:** the sandbox (bwrap or Landlock on Linux, the macOS sandbox), before strangers get `shell`.
-4. **NG-1111 and NG-1001:** a running task as a conversation that can be interrupted. **NG-1002:** schedules.
-5. **NG-102, NG-801, NG-802:** Neuronium's own checks as subscriptions, hooks in Claude Code's format, a reviewer
+1. **NG-905:** pictures to the model (8.1 item 4).
+2. **NG-201…205:** the sandbox (bwrap or Landlock on Linux, the macOS sandbox), before strangers get `shell`.
+3. **NG-1111 and NG-1001:** a running task as a conversation that can be interrupted (NG-1001's session reads the
+   transcript of NG-501). **NG-1002:** schedules.
+4. **NG-102, NG-801, NG-802:** Neuronium's own checks as subscriptions, hooks in Claude Code's format, a reviewer
    for `auto`.
 
 **Later:**

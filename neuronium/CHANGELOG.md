@@ -47,6 +47,17 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 * **`fs_edit`: change an exact piece of a file**, not the whole file. `old` must occur once (or `replace_all`);
   the answer is the changed lines with three around them; the file keeps its encoding and its line endings (CR LF
   stays CR LF though the model writes LF).
+* **A run goes on after its process died.** The tool loop writes its conversation before every request to its
+  model (`transcript`, on the disk before the request leaves: what the model saw is what is written), and each call
+  that may act before it runs and after it returns (`tool_calls`); a root run names its process and the time by
+  which its budget ends. When `neuronium serve` starts, a run whose process is gone is marked `interrupted`.
+  `neuronium resume [run]` and `POST /v1/runs/{id}/resume` go on with it, or with a failed or cancelled run of the
+  loop, under the same run id: every call of the last turn gets its answer (the result written; a read made again;
+  `TOOL_OUTCOME_UNKNOWN` for a call that acts and started but did not finish; `TOOL_NOT_STARTED` for one never
+  begun), and the run keeps its settings and its caller's grant of tools, with a new budget. `resume.auto`
+  continues interrupted runs when the server starts, and a continuation that dies before it finishes a turn is not
+  continued by itself again (`resume.max_auto`, 3). What a screen shows is kept in the transcript as its status
+  line only. A subscription's reminder is now recorded with its text (`hook.reminded`).
 * **Read before you change.** In the tool loop, `fs_write` over a file that exists and `fs_edit` are refused when
   the run has not read the file, or when it changed after the read (a command, a person); the check comes before
   anyone is asked to allow the call (`tool.refused`). New files, appending, plans and shadow runs are as before;
@@ -86,6 +97,10 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Changed
 
+* **The store's schema is version 2** (`transcript`, `tool_calls`; `runs` gains `owner`, `lease_until`, `resumes`,
+  `settled`, `carried`). A workspace's file is copied (`neuronium.db.v1.bak`) and migrated when it is first opened;
+  an older Neuronium then refuses the file. A run's `status` may now also be `interrupted`. The CLI's run list
+  leaves room for the longer status.
 * **HTTP API: a question can be withdrawn.** A question the run no longer waits for (it went on, and ended, or a
   plan's `human` step stopped waiting) becomes `withdrawn` in `GET /v1/approvals` (`approval.withdrawn`), and an
   answer to it gets 409. `approval.request` carries `options` for a question with choices. The queue decides an

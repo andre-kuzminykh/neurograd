@@ -92,6 +92,7 @@ flowchart TB
 | `workspace.py` | Finds the workspace: `-w`, then `NEURONIUM_HOME`, then the nearest `.neuronium/` upward, then `~/.neuronium`. Holds the config with defaults and environment overrides. Secrets are referenced by variable name only. |
 | `store.py` | The SQLite store: WAL, one write lock, JSON columns. The tables are listed under [Storage](#storage). |
 | `events.py` | The append-only event log with live listeners (the CLI printer, SSE); the runs table and its queries; `Budget` and `BudgetExceeded`. |
+| `transcript.py` | What a run of the tool loop needs to go on after its process died: its transcript, its calls that act, its owner and lease, and the sweep that finds runs whose process is gone (see [Going on after a crash](#going-on-after-a-crash)). |
 | `runctx.py` | `Ctx`, a run's context: run id, depth, harness settings, budget, the model call helpers (`ask`, `ask_json`), tool calls through the policy, and `emit`. |
 | `prompts.py` | Every prompt in one registry. Each call names its *purpose* (`plan`, `verify`, `gradient` …). The purpose routes the call to a model role and lets tests script a model per purpose. |
 | `models/` | Provider-neutral types; `EchoModel` (offline) and `ScriptedModel` (tests); OpenAI-compatible and Anthropic adapters over `urllib`; the role router; embedders; the bench's response cache. |
@@ -830,6 +831,51 @@ A plan's later steps may use a `human` step's answer as data (a tool's argument,
 does not go on with an assumption: with no answer within the wait, the step fails, the question is withdrawn, and
 the plan's repair decides whether to go on without it.
 
+### Going on after a crash
+
+A run of the tool loop keeps what it needs to go on after its process died (NG-501…504, `transcript.py`):
+
+* **The transcript** (`transcript`): the loop's conversation, a row per message, nothing cut. It is written before
+  every request to the loop's model, in one transaction that is on the disk before the request leaves (a barrier,
+  `PRAGMA synchronous=FULL` for it), so the rows are the messages the request sends: what the model saw is what is
+  written. A message the loop shortens later (elision, a compaction's summary) is rewritten, so the rows stay the
+  conversation the next request sends. What a sensitive tool returned (what a screen shows) is kept as every other
+  record keeps it, its status line only: a continued run reads the screen again. Three things go with a request
+  and are not part of the conversation: a subscription's reminder for that request (its text is in
+  `hook.reminded`), the request that continues an answer cut off at the output limit, and the one that writes a
+  compaction's summary.
+* **The calls that act** (`tool_calls`): the model's message with its calls is written before any of them runs.
+  Before a call whose risk is not `read` (a sub-agent and a skill count as `exec`), the loop writes that it started,
+  on the disk; after it returns, what it returned. A call that only reads is not written: after a crash it is made
+  again.
+* **Who runs it** (`runs.owner`, `runs.lease_until`): a root run names its process (`host:pid`) and the time by
+  which its budget ends, with two minutes' margin. When `neuronium serve` starts (and before `neuronium resume`), a
+  run still `running` whose owner is gone is marked `interrupted` with its sub-runs (`run.interrupted`), and its
+  pending approvals are withdrawn. On this machine the process decides: gone, the run is interrupted; alive, it
+  is not, even past its lease (a long call can outlast the budget), until a day past it, when that process id is
+  taken to be another program's. A run on another machine is judged by its lease, and so is every run on Windows
+  (signal 0 would end the process it asks about). A run from before this version (no owner) is left as it is.
+
+`neuronium resume [run]` and `POST /v1/runs/{id}/resume` go on with such a run, or with one that failed or was
+cancelled (`Engine.resume`). The conversation is read back, and every call of the last turn without a result gets
+one, each in its place (`loop.resumed` counts them): the result written when it finished (`restored`); a call that
+only reads, made again (`again`); `TOOL_OUTCOME_UNKNOWN` for a call that acts and started but did not finish, since
+it may have changed something (`unknown`); `TOOL_NOT_STARTED` for one never begun (`not_started`). Every
+`tool_call` then has its answer. The loop goes on under the same run id with the settings it ran with: the
+public ones from the run's row, and the private ones a continuation needs (what "done" means, a caller's grant of
+tools, the context and records given with the task, a chat's permission mode), which the run keeps with it
+(`runs.carried`). It gets a new budget of the workspace's size, and is told the time on its first turn. It has
+read nothing yet, so a change of a file needs a new read. Its result is checked and recorded as any run's is
+(`run.resumed`; `runs.resumes` counts the continuations). A plan, a skill run, a shadow run, an evaluation's run
+and a run from before the transcript kept no conversation and are refused, as are a sub-run (continue its root), a
+run still running, and one that finished `ok`.
+
+With `resume.auto` on, the server continues by itself the runs it finds interrupted when it starts. A continuation
+that finished a whole turn sets `runs.settled`. One that stopped again before that is not continued by itself a
+second time (`run.resume_skipped`): a run that kills its process at the same step every time is continued once,
+not forever. A run is continued by itself at most `resume.max_auto` times (3), and each continuation has a budget
+of its own.
+
 ### Subscriptions to the agent's events
 
 A workspace puts code between the model and the tools with subscriptions (NG-101, `agent/hooks.py`): the
@@ -839,7 +885,7 @@ required=…)`. A subscription is any object with some of five methods:
 
 | Point | Called | It may |
 |---|---|---|
-| `before_request(messages, tools, ctx)` | before each request of the tool loop | return a reminder, sent after the transcript with this request only and not kept (`hook.reminded`); it gets a copy of the transcript, so the cached prefix stays the same |
+| `before_request(messages, tools, ctx)` | before each request of the tool loop | return a reminder, sent after the transcript with this request only and not part of it (its text is in the `hook.reminded` event); it gets a copy of the transcript, so the cached prefix stays the same |
 | `before_tool(call, ctx)` | before every call of the loop (tools, skills, `delegate`) and every `tool` step of a plan (`call.mode`) | `allow` (or None), `deny(reason)`: the model reads that the subscription refused the call and why (`hook.denied`), a plan's step fails; `ask(reason)`: a person's yes is asked for even where the permissions allow it (`hook.asked`); `rewrite(args)`: the call, and the later subscriptions, get these arguments (`hook.rewrote`) |
 | `after_tool(call, result, ctx)` | after the call, before the model reads its result | return a new text (or a `Result` with `ok`) for what the model reads (`hook.changed`) |
 | `on_stop(answer, ctx)` | when the loop's model answers with no call | return a message: the answer and the message join the transcript and the loop takes another turn (`hook.continued`), at most `harness.hook_continues` times a run (3), and only while the budget has room |
@@ -1247,7 +1293,8 @@ config, the keys (`secrets.env`), checklists, eval suites, exported skills and a
 
 | Table | Holds |
 |---|---|
-| `runs` | the run tree: parent and root ids, kind, task, task type, skill, status, output, error, harness, arm, score, tokens, calls, depth, times |
+| `runs` | the run tree: parent and root ids, kind, task, task type, skill, status, output, error, harness, arm, score, tokens, calls, depth, times; a root run's owner and lease, its continuations (`resumes`, `settled`) and the private settings a continuation needs (`carried`) |
+| `transcript`, `tool_calls` | the tool loop's conversation as its next request sends it, and its calls that act, started and finished ([Going on after a crash](#going-on-after-a-crash)) |
 | `events` | the append-only trace of every run (see below) |
 | `graphs` | each run's realized graph (ops, edges and per-op states) |
 | `thoughts` | reasoning graphs of `llm` ops |
@@ -1270,8 +1317,8 @@ it beside itself (`neuronium.db.v<n>.bak`, a consistent copy through SQLite's ba
 included), then brings it up one version at a time, each step a migration in a transaction of its own: a step that
 fails leaves the file at the version before and says why. A file written by a newer Neuronium is not opened
 (`SchemaTooNew`, a sentence from the CLI, not a traceback), since an older engine would write into tables it does
-not understand. A file from before versions has the first shape. Version 1 is the shape described here; no
-migration exists yet.
+not understand. A file from before versions has the first shape. Version 2 is the shape described here; its
+migration from version 1 adds the runs' owner, lease and continuations (the two new tables come with the schema).
 
 The file holds whatever you ingest and every trace. `neuronium init` writes a `.gitignore` that keeps it out of
 git. Exported trajectories (`neuronium export trajectories`) stay wherever you write them; nothing is ever
@@ -1284,13 +1331,13 @@ stream.
 
 | Group | Types |
 |---|---|
-| runs | `run.start`, `run.end`, `run.crash`, `context`, `context.clipped`, `solve.mode`, `budget.exceeded`, `workspace.changes` |
+| runs | `run.start`, `run.end`, `run.crash`, `run.interrupted`, `run.resumed`, `run.resume_skipped`, `context`, `context.clipped`, `solve.mode`, `budget.exceeded`, `workspace.changes` |
 | the fast path | `fast.answered`, `fast.escalated` (`needs_plan`, `failed_check` or `empty`), `fast.skipped` (with the reason) |
 | planning | `plan`, `plan.invalid` (with `fallback` when the task then ran as one step, `part` for a later part), `plan.extended`, `plan.extend_failed`, `plan.unfinished`, `skill.selected`, `skill.skipped`, `skill.judged`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
 | the graph | `graph.start`, `graph.end`, `op.start`, `op.end`, `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed` |
 | recursion | `child.start`, `agent.inline` |
 | models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.truncated`, `input.clipped`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `tool.refused`, `tool.error`, `tool.timeout`, `tool.dry_run`, `mcp.error` |
-| loop mode | `context.instructions`, `context.time`, `loop.compacted`, `loop.stuck`, `loop.turn_limit`, `step.retry` |
+| loop mode | `context.instructions`, `context.time`, `loop.compacted`, `loop.stuck`, `loop.turn_limit`, `loop.resumed`, `step.retry` |
 | questions to a person | `question.asked`, `question.answered` (`late`), `question.unanswered`, `question.waiting`, `question.delivered`, `question.withdrawn`, `question.error`, `human.dry_run` |
 | subscriptions | `hook.denied`, `hook.asked`, `hook.rewrote`, `hook.changed`, `hook.reminded`, `hook.continued`, `hook.error` |
 | verification and recording | `verify`, `verify.skipped`, `guard`, `guard.checklist`, `checklist`, `checklist.invalid`, `checklist.refined`, `checklist.undecided`, `counted` |
@@ -1467,10 +1514,11 @@ router.
 | `model` | `provider` (`offline`; `openai`, `openai-compatible`, `vllm`, `sglang`, `llamacpp`, `ollama`, `lmstudio`, `anthropic`), `name`, `base_url`, `api_key_env`, `timeout` (120), `retries` (3), `json_mode` (true), `max_tokens` (2048), `context_window` (none: the window in tokens, which sets the loop's compaction threshold), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
 | `roles` | `{role: {…}}`: any key of `model`, per role; a role on another provider inherits nothing (see [Models and roles](#models-and-roles)) |
 | `embeddings` | `provider` (`hashing`), `dim` (1024), `name`, `base_url`, `api_key_env`, `min_similarity` (0.2 for hashing, 0 for models) |
-| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (0: the loop's transcript from the model's `context_window`, else 24000; the rest 24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `cascade` (false: true asks the `cascade` role's model again for a loop turn whose answer has a fault of form), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `tool_timeouts` (`{"default": 300}`: seconds a tool with no time limit of its own may take; a tool's own entry wins; 0: none), `instructions` (`["AGENTS.md", "NEURONIUM.md"]`: the project's instruction files the tool loop's system prompt ends with; `[]`: none), `instructions_chars` (32000), `environment` (true: the tool loop's first user turn states the date, the folder, the system and the permission mode, and a run past an hour is told the time once an hour), `read_before_edit` (true: in the tool loop a file that exists is changed only after the run read it, and while it is as read), `hook_continues` (3: the times a subscription's `on_stop` may send the tool loop on, per run), `step_retries` (5: the times a tool loop step whose model call failed in a passing way is asked again), `ask_person` (true: the tool loop's top run may ask the person a question when someone can answer), `ask_wait` (120: seconds a question is waited for before the run goes on; a plan's `human` step too), `changes` (true: the run's answer says which files it changed in the working folder), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
+| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (0: the loop's transcript from the model's `context_window`, else 24000; the rest 24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `cascade` (false: true asks the `cascade` role's model again for a loop turn whose answer has a fault of form), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `tool_timeouts` (`{"default": 300}`: seconds a tool with no time limit of its own may take; a tool's own entry wins; 0: none), `instructions` (`["AGENTS.md", "NEURONIUM.md"]`: the project's instruction files the tool loop's system prompt ends with; `[]`: none), `instructions_chars` (32000), `environment` (true: the tool loop's first user turn states the date, the folder, the system and the permission mode, and a run past an hour is told the time once an hour), `read_before_edit` (true: in the tool loop a file that exists is changed only after the run read it, and while it is as read), `hook_continues` (3: the times a subscription's `on_stop` may send the tool loop on, per run), `step_retries` (5: the times a tool loop step whose model call failed in a passing way is asked again), `ask_person` (true: the tool loop's top run may ask the person a question when someone can answer), `ask_wait` (120: seconds a question is waited for before the run goes on; a plan's `human` step too), `changes` (true: the run's answer says which files it changed in the working folder), `transcript` (true: the tool loop writes its conversation before each request and each call that acts before it runs, so a run whose process died can go on), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
 | `ingest` | `extract` (`auto`), `chunk_chars` (1200), `overlap` (150), `max_llm_chunks` (200), `max_file_bytes` (5 MB) |
 | `memory` | `episodes` (true), `rag_types` (`chunk`, `note`), `links` (true), `link_seeds` (5) |
 | `trace` | `full` (true), `max_chars` (20000) |
+| `resume` | `auto` (false: `neuronium serve` continues by itself the runs it finds interrupted when it starts, once, and again only after a continuation that finished a turn), `max_auto` (3) |
 | `permissions` | `mode` (`ask`), `allow`, `deny` |
 | `mcp_servers` | `{name: {command, args, env}}` |
 | `apis` | `{name: {method, url, headers, params, description, risk}}` |

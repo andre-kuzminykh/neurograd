@@ -287,6 +287,23 @@ def person_late(question_id: str, question: str, answer: str) -> str:
             "Where you went on with an assumption that this answer changes, correct what you did.")
 
 
+def tool_outcome_unknown(name: str) -> str:
+    """The answer of a call that started and did not finish before its run stopped (NG-503)."""
+    return (f"TOOL_OUTCOME_UNKNOWN: the run stopped while {name} was running, so it may have run in part or in "
+            "full. Check its effect before you repeat it.")
+
+
+def tool_not_started(name: str) -> str:
+    """The answer of a call the run stopped before beginning (NG-503)."""
+    return (f"TOOL_NOT_STARTED: the run stopped before {name} began; nothing of it was done. Make the call again if "
+            "it is still needed.")
+
+
+def resume_go_on() -> str:
+    """The word to a continued run whose conversation ends with the model's own words (NG-504)."""
+    return "The run stopped and was continued. Go on with the task from where you were."
+
+
 def guard_blocked(name: str, reason: str, instead: str = "") -> str:
     """What the agent reads in place of a tool's result when the check before the action stopped it: why, and what
     to do instead when the check said."""

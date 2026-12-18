@@ -185,7 +185,7 @@ class LoopHooks:
                 continue
             if note and str(note).strip():
                 notes.append(str(note).strip())
-                ctx.emit("hook.reminded", hook=sub.name, chars=len(str(note)))
+                ctx.emit("hook.reminded", hook=sub.name, chars=len(str(note)), note=str(note).strip())
         return "\n\n".join(notes)
 
     def before_tool(self, call: Call, ctx: "Ctx") -> Verdict:

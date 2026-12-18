@@ -263,3 +263,31 @@ def test_prompter_answers() -> None:
     silent = Prompter(interactive=False)
     assert silent({"kind": "tool"}) is False and silent({"kind": "question"}) is None
     assert Prompter(yes=True, interactive=False)({"kind": "tool"}) is True
+
+
+def test_resume_goes_on_with_a_run_whose_process_died(ws, capsys) -> None:
+    """``neuronium resume`` (NG-504): the run is found interrupted, goes on from its transcript and answers; a run
+    that finished is refused in words."""
+    import socket
+    import subprocess
+    import sys
+
+    from neuronium import Engine
+    from neuronium.models.base import Message
+    from neuronium.transcript import Transcript
+    from neuronium.workspace import Workspace
+
+    e = Engine(workspace=Workspace.find(None, str(ws)))
+    ctx = e.open_run("Say hello")
+    Transcript(e.store, ctx.run_id).sync([Message("system", "You work with tools."), Message("user", "Say hello")])
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    e.runs.set(ctx.run_id, owner=f"{socket.gethostname()}:{gone.pid}")
+    e.close()
+    code, out, err = cli(capsys, "-w", str(ws), "resume", ctx.run_id)
+    assert code == 0 and out.strip() and f"interrupted when their process died: {ctx.run_id}" in err
+    code, out, err = cli(capsys, "-w", str(ws), "runs")
+    assert ctx.run_id in out and " ok " in out
+    code, out, err = cli(capsys, "-w", str(ws), "resume", ctx.run_id)
+    assert code == 1 and "finished" in err and not out
+    assert cli(capsys, "-w", str(ws), "resume", "run_nothing")[0] == 1

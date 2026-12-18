@@ -36,6 +36,7 @@ from ..runctx import CONTEXT_TOKENS
 from ..skills.ir import Edge, Op, SkillGraph
 from ..skills.runtime import OpState, Outcome
 from ..tools.builtin import FileLedger
+from ..transcript import NOT_STARTED, OUTCOME_UNKNOWN, Transcript, tail_calls
 from ..util import as_text, canonical_json, clip, estimate_tokens, head_tail, kept
 from . import project
 from .hooks import HOOK_CONTINUES, Call, Result
@@ -136,16 +137,38 @@ class ToolLoop:
     def __init__(self, agent: "Agent") -> None:
         self.agent = agent
 
-    def run(self, task: str, context: str, ctx: "Ctx") -> Outcome:
+    def run(self, task: str, context: str, ctx: "Ctx", *,
+            resume: "tuple[Transcript, list[Message]] | None" = None) -> Outcome:
+        """The loop on ``task``; ``resume``: the transcript of a run that stopped, and its conversation, to go on
+        from (``Engine.resume``)."""
         # NG-803: the questions this loop asks a person; whatever ends the loop withdraws those still open
         before, ctx.questions = ctx.questions, Questions()
+        # NG-501: what the loop's model sees is written first
+        outer, ctx.transcript = ctx.transcript, resume[0] if resume else self._transcript(ctx)
         try:
-            return self._run(task, context, ctx)
+            return self._run(task, context, ctx, resume[1] if resume else None)
         finally:
             ctx.questions.close(ctx)
             ctx.questions = before
+            ctx.transcript = outer
 
-    def _run(self, task: str, context: str, ctx: "Ctx") -> Outcome:
+    @staticmethod
+    def _transcript(ctx: "Ctx") -> "Transcript | None":
+        """A new transcript for this run's loop: kept for a run that records (not an evaluation's, not a shadow
+        run's) while ``harness.transcript`` is on. A root run keeps, with it, the private settings its continuation
+        needs."""
+        if not ctx.record or ctx.harness.get("_shadow") or not ctx.h("transcript", True):
+            return None
+        store = ctx.engine.store
+        with store.transaction():  # a loop that runs again under the same run id starts its transcript afresh
+            store.execute("DELETE FROM transcript WHERE run_id=?", [ctx.run_id])
+            store.execute("DELETE FROM tool_calls WHERE run_id=?", [ctx.run_id])
+        t = Transcript(store, ctx.run_id, hide=ctx.engine.tools.sensitive)
+        if ctx.depth == 0:
+            t.carry(ctx.harness)
+        return t
+
+    def _run(self, task: str, context: str, ctx: "Ctx", resume: "list[Message] | None" = None) -> Outcome:
         e = self.agent.engine
         max_depth = int(ctx.h("max_depth", 1))
         tools = self.agent.tools_for(task, ctx)
@@ -187,10 +210,6 @@ class ToolLoop:
         if cascade and e.router.role_for("cascade") != "cascade":
             cascade = False
             ctx.emit("loop.cascade", off="no cascade entry in the models' roles: every turn stays on the loop's model")
-        messages = [Message("system", prompts.loop_system(ctx.depth, max_depth, delegate=delegate,
-                                                          confirm=confirm or None, compute=compute,
-                                                          instructions=self._instructions(ctx))),
-                    Message("user", prompts.loop_task(task, context, self._environment(ctx)))]
         graph = SkillGraph([], [], "")
         states: dict[str, OpState] = {}
         last_sig, streak, streak_turn = "", 0, 0  # the same call made turn after turn, with no other between
@@ -200,7 +219,17 @@ class ToolLoop:
         limit, meter = self._context_limit(ctx), TokenMeter()
         told = monotonic()  # when the run was last told the time: its first turn states the date
         # NG-302: the files this loop has read, and so may change; what it knows is what its own transcript holds
+        # (a continued run has read nothing yet: a change of a file needs a new read)
         ctx.files = FileLedger() if ctx.h("read_before_edit", True) else None
+        if resume is not None:  # NG-503: the conversation of a run that stopped, every call of it answered
+            messages = self._close_tail(list(resume), ctx, skill_tools, task)
+            prev, turns = self._replay(messages, graph, states, skill_tools, ctx)
+            told -= TIME_EVERY  # it may go on a day later: its first turn is told the time
+        else:
+            messages = [Message("system", prompts.loop_system(ctx.depth, max_depth, delegate=delegate,
+                                                              confirm=confirm or None, compute=compute,
+                                                              instructions=self._instructions(ctx))),
+                        Message("user", prompts.loop_task(task, context, self._environment(ctx)))]
         while not (why := self._stop_reason(ctx, turns, cap)):
             turns += 1
             self._late(messages, ctx)  # a person's answer that came after its question's wait
@@ -224,8 +253,12 @@ class ToolLoop:
                     ctx.emit("hook.continued", hook=by, n=continues, message=clip(again, 300))
                     messages += [Message("assistant", answer), Message("user", again)]
                     continue
+                self._settle(ctx)
                 return self._finish(graph, states, prev, answer, "final answer")
             messages.append(Message("assistant", resp.text, tool_calls=resp.tool_calls))
+            if ctx.transcript is not None:  # NG-502: the calls are written before any of them runs
+                ctx.transcript.sync(messages)
+                ctx.transcript.acting(len(messages) - 1, resp.tool_calls)
             results = self._call_all(resp.tool_calls, ctx, skill_tools, task,
                                      lambda: self.agent.evidence(Outcome("running", None, graph, states), ctx))
             stuck = False
@@ -246,6 +279,7 @@ class ToolLoop:
                 elif streak_turn != turns:  # identical calls in one batch count once
                     streak, streak_turn = streak + 1, turns
                 stuck = stuck or streak >= 3
+            self._settle(ctx)
             if stuck:
                 ctx.emit("loop.stuck")
                 repeats += 1
@@ -260,6 +294,7 @@ class ToolLoop:
         messages.append(Message("user", f"{STOPPED[why]} Give the best final answer now from what you have, and "
                                         "say plainly what is unfinished."))
         resp = self._ask(messages, None, ctx, limit, meter)
+        self._settle(ctx)
         return self._finish(graph, states, prev, ctx.continued("loop", messages, resp).strip(),
                             "answer at the turn limit")
 
@@ -416,11 +451,101 @@ class ToolLoop:
                 return prompts.hook_denied(call.name, verdict.by, verdict.reason), False
             args = verdict.args if verdict.args is not None else args
             asked = verdict.action == "ask"
+        # NG-502: a call that may act is written as started, on the disk, before it runs, and what it returned after
+        journal = ctx.transcript if ctx.transcript is not None and self._risk(call.name, skill_tools) != "read" \
+            else None
+        if journal is not None:
+            journal.started(call, self._risk(call.name, skill_tools), args)
         text, ok = self._dispatch(call, args, ctx, skill_tools, task, steps, asked)
         if len(hooks):
             seen = hooks.after_tool(Call(call.name, args, "loop", call.id), Result(text, ok), ctx)
             text, ok = seen.text, seen.ok
+        if journal is not None:
+            journal.finished(call, text, ok)
         return text, ok
+
+    def _risk(self, name: str, skill_tools: dict[str, str]) -> str:
+        """A call's risk for the journal: a registered tool's own; a sub-agent's or a skill's ``exec`` (they may
+        act, and so does a skill this run no longer finds); a question to the person ``read`` (asking again changes
+        nothing); a name no tool has ``read`` (it only fails)."""
+        if name == "ask_person":
+            return "read"
+        if name == "delegate" or name in skill_tools or name.startswith("skill__"):
+            return "exec"
+        tool = self.agent.engine.tools.get(name)
+        return str(tool.risk) if tool is not None else "read"
+
+    @staticmethod
+    def _settle(ctx: "Ctx") -> None:
+        """A continued run finished a whole turn (NG-504): a later crash is not its continuation's."""
+        if ctx.transcript is not None:
+            ctx.transcript.settle(ctx.engine.runs)
+
+    def _close_tail(self, messages: list[Message], ctx: "Ctx", skill_tools: dict[str, str], task: str
+                    ) -> list[Message]:
+        """The conversation of a stopped run with every call of its last turn answered (NG-503), each in its place
+        after the existing answers of that turn: the result written when the call finished; for a call that only
+        reads, the call made again; ``TOOL_OUTCOME_UNKNOWN`` for one that started and did not finish;
+        ``TOOL_NOT_STARTED`` for one the run never began. A conversation that ends with the model's own words gets
+        a word to go on. ``loop.resumed`` says what was done."""
+        seq, missing = tail_calls(messages)
+        done = {"restored": 0, "again": 0, "unknown": 0, "not_started": 0}
+        if missing:
+            t = ctx.transcript
+            written = t.calls_at(seq) if t is not None else {}
+            if t is not None:
+                t.acting(seq, messages[seq].tool_calls)
+            answers: list[Message] = []
+            for n, call in missing:
+                row = written.get(n)
+                if row and row.get("status") == "finished":
+                    text, kind = str(row.get("result") or ""), "restored"
+                elif self._risk(call.name, skill_tools) == "read":
+                    text, kind = self._call(call, ctx, skill_tools, task)[0], "again"
+                elif row:
+                    text, kind = prompts.tool_outcome_unknown(call.name), "unknown"
+                else:
+                    text, kind = prompts.tool_not_started(call.name), "not_started"
+                done[kind] += 1
+                answers.append(Message("tool", text, tool_call_id=call.id, name=call.name))
+            end = seq + 1
+            while end < len(messages) and messages[end].role == "tool":
+                end += 1
+            messages = messages[:end] + answers + messages[end:]
+        elif messages and messages[-1].role == "assistant":
+            messages.append(Message("user", prompts.resume_go_on()))
+        ctx.emit("loop.resumed", messages=len(messages), **done)
+        return messages
+
+    def _replay(self, messages: list[Message], graph: SkillGraph, states: dict[str, OpState],
+                skill_tools: dict[str, str], ctx: "Ctx") -> tuple[str | None, int]:
+        """The realized graph of the turns a continued run had already made, from its conversation (a result that
+        begins with ``ERROR`` or one of the markers of ``_close_tail`` counts as failed); returns the last step and
+        the turns made."""
+        prev, turns = None, 0
+        sensitive = self.agent.engine.tools.sensitive
+        for i, m in enumerate(messages):
+            if m.role != "assistant":
+                continue
+            turns += 1
+            replies: dict[str | None, str] = {}
+            for x in messages[i + 1:]:  # the answers of this turn: the tool messages right after it
+                if x.role != "tool":
+                    break
+                replies.setdefault(x.tool_call_id, x.content)
+            for call in m.tool_calls:
+                text = replies.get(call.id, "")
+                ok = not text.startswith(("ERROR", OUTCOME_UNKNOWN, NOT_STARTED))
+                oid = f"t{len(graph.ops) + 1}"
+                graph.ops.append(_op(oid, call, skill_tools))
+                if prev:
+                    graph.edges.append(Edge(prev, oid))
+                if sensitive(call.name):
+                    text = kept(text)
+                states[oid] = OpState("done" if ok else "failed", text if ok else None, "" if ok else text,
+                                      attempts=1)
+                prev = oid
+        return prev, turns
 
     def _dispatch(self, call: ToolCall, args: dict[str, Any], ctx: "Ctx", skill_tools: dict[str, str], task: str,
                   steps: "Callable[[], str] | None", asked: bool) -> tuple[str, bool]:
@@ -574,6 +699,8 @@ class ToolLoop:
             return messages + [Message("user", note)] if note else messages
 
         try:
+            if ctx.transcript is not None:  # NG-501/502: the conversation is on the disk before the model sees it
+                ctx.transcript.sync(messages)
             resp = ctx.call("loop", messages=sent(), tools=specs or None)
         except ContextOverflow as exc:
             before = meter.count(messages)
@@ -583,6 +710,8 @@ class ToolLoop:
             ctx.emit("loop.overflow", error=clip(str(exc), 300), tokens_before=before,
                      tokens_after=meter.count(messages), limit=limit[0], limit_from=limit[1])
             try:
+                if ctx.transcript is not None:
+                    ctx.transcript.sync(messages)
                 resp = ctx.call("loop", messages=sent(), tools=specs or None)
             except ContextOverflow as again:
                 raise ContextOverflow(f"context_overflow: the conversation is over the model's context window even "

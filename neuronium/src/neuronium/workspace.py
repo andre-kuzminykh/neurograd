@@ -93,6 +93,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # and deleted, by any tool, and the lines the file tools changed; the folder is walked before the run's
         # first call that may change it, and again at its end
         "changes": True,
+        # the tool loop writes its conversation before each request to its model, and each call that may act before
+        # it runs (the transcript), so a run whose process died can go on (`neuronium resume`)
+        "transcript": True,
     },
     "ingest": {"extract": "auto", "chunk_chars": 1200, "overlap": 150, "max_llm_chunks": 200,
                "max_file_bytes": 5_000_000},
@@ -103,6 +106,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # in the variable dsn_env names); min_similarity: the floor of a vector hit (the embedder's own when unset)
     "passages": {"backend": "sqlite", "path": "passages.db", "dsn_env": "NEURONIUM_PG_DSN", "min_similarity": None},
     "trace": {"full": True, "max_chars": 20000},
+    # a run of the tool loop whose process died is "interrupted" when `neuronium serve` starts; auto: the server
+    # continues it, once, and again only after a continuation that finished a turn, max_auto times at most
+    "resume": {"auto": False, "max_auto": 3},
     "permissions": {"mode": "ask", "allow": [], "deny": []},
     "mcp_servers": {},
     "apis": {},

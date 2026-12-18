@@ -101,6 +101,7 @@ neuronium journal                    # every decision so far
 neuronium ingest docs/               # files and folders into the data graph
 neuronium ask "What does the data graph store?"     # answers with [n] citations
 neuronium trace --mermaid            # the run tree and its realized graphs
+neuronium resume                     # go on with the last run of the tool loop if its process died mid-task
 ```
 
 The answer goes to stdout and the trace to stderr, so `neuronium run -q "…" > answer.md` works in scripts.
