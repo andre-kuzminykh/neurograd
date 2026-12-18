@@ -746,6 +746,29 @@ def test_a_list_and_a_table_look_right_in_telegram() -> None:
     assert to_html("a | b and 2 - 1") == "a | b and 2 - 1"  # not a table, not a list
 
 
+def test_a_comparison_table_becomes_a_card_a_row() -> None:
+    """Regression: "compare 5 CRM systems" came back as a Markdown table of six columns, shown in Telegram as raw
+    pipes ("it looks bad in the post"). A wider table is now a card a row: its name bold, each cell after its
+    column's name."""
+    md = ("| CRM | Functions | Price |\n|---|---|---|\n| HubSpot | Contacts, deals | Free; from $20 |\n"
+          "| Zoho | Leads | from $14 |\n\nIn short: HubSpot is simpler.")
+    assert to_html(md) == ("<b>HubSpot</b>\n• Functions: Contacts, deals\n• Price: Free; from $20\n\n<b>Zoho</b>\n"
+                           "• Functions: Leads\n• Price: from $14\n\nIn short: HubSpot is simpler.")
+
+
+def test_a_file_task_is_answered_in_the_language_the_person_wrote(make_bot) -> None:
+    """Regression: a PDF sent with "что тут" was summarized in English: the bot's own note about the file, in
+    English, outweighed the two Russian words. The run is given the person's own words for its language."""
+    from neuronium import prompts
+
+    bot, fake, model = make_bot({"*": "fine"})
+    feed(bot, document(fake, "notes.txt", b"hello", caption="что тут"))
+    sent = model.calls[0].messages[-1].content
+    assert "Files the person sent" in sent and prompts.person_language("что тут") in sent
+    [run] = bot.engine.runs.list(limit=1)
+    assert "_request" not in str(bot.engine.runs.get(run["id"])["harness"])  # private: not kept with the run
+
+
 def test_a_chat_task_asks_for_an_answer_that_reads_well_on_a_phone(make_bot) -> None:
     from neuronium import prompts
 

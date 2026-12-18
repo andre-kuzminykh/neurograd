@@ -331,6 +331,26 @@ def test_a_plans_steps_write_in_the_language_of_the_persons_request(make_engine)
     assert steps and all(prompts.person_language("яблоки, груши, сливы") in c.messages[0].content for c in steps)
 
 
+def test_a_plan_knows_todays_date_and_the_persons_own_words(make_engine) -> None:
+    """Regression: "what is the weather in Cyprus today" went to a plan, and with no date anywhere in it the answer
+    took summer's +32°C from the search results on 18 December. The planner, the responder and each step are told
+    today's date (harness.environment false: none, as for τ²), and a channel's ``_request`` sets the language."""
+    told = "Today is " + __import__("datetime").date.today().strftime("%A")
+    e, model = make_engine({"direct": "ANSWER: 42"}, FAST)
+    assert e.run("What is 6 times 7?").mode == "direct" and told in model.calls[0].messages[-1].content
+    e, model = make_engine({**LIST_SCRIPT, "verify": VERIFIED}, NO_EXPLORE)
+    r = e.run("apples, pears, plums", mode="plan", harness={"_request": "яблоки"})
+    assert r.ok
+    plan = next(c for c in model.calls if c.purpose == "plan")
+    assert told in plan.messages[-1].content
+    steps = [c for c in model.calls if c.messages[-1].content.startswith(("Describe:", "Combine"))]
+    assert steps and all(prompts.person_language("яблоки") in c.messages[0].content and told in
+                         c.messages[0].content for c in steps)
+    e, model = make_engine({**LIST_SCRIPT, "verify": VERIFIED}, NO_EXPLORE)
+    assert e.run("apples, pears, plums", mode="plan", harness={"environment": False}).ok
+    assert not any("Today is " in m.content for c in model.calls for m in c.messages)
+
+
 def test_the_fast_path_steps_aside_where_a_plan_is_needed(make_engine, engine) -> None:
     e, _ = make_engine({}, FAST)
     with_records(e)

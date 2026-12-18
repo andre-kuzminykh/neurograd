@@ -125,6 +125,14 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 * **An answer reads well in Telegram.** The task's context asks for the main point first in one bold line, short
   paragraphs and lists, and no tables; a Markdown list's marks become "•", a table one line a row with its header
   bold, and a rule line goes.
+* **A plan knows today's date.** Asked for today's weather in Cyprus on 18 December, a plan took summer's +32°C
+  from the search results: only the tool loop was told the date. The planner, the fast path's responder and each
+  step of a plan are now told it too (`harness.environment` false: none, as the τ² driver sets).
+* **A file sent with a short question is answered in the person's language.** A PDF sent with "что тут" was
+  summarized in English: the bot's own English note about the file outweighed the two Russian words. A channel
+  now gives the run the person's own words (`_request`, private) for the language of everything it writes, and a
+  wide table in an answer becomes a card a row in Telegram (its first cell bold, each other cell after its
+  column's name).
 * **The store's schema is version 2** (`transcript`, `tool_calls`; `runs` gains `owner`, `lease_until`, `resumes`,
   `settled`, `carried`). A workspace's file is copied (`neuronium.db.v1.bak`) and migrated when it is first opened;
   an older Neuronium then refuses the file. A run's `status` may now also be `interrupted`. The CLI's run list

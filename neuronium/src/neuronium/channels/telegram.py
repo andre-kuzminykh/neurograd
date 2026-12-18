@@ -346,20 +346,39 @@ _ROW = re.compile(r"^[ \t]*\|(.*)\|[ \t]*$")
 _RULE_ROW = re.compile(r"^[ \t]*\|?[ \t]*:?-{2,}:?[ \t]*(?:\|[ \t]*:?-{2,}:?[ \t]*)*\|?[ \t]*$")
 
 
+def _cells(line: str) -> list[str] | None:
+    row = _ROW.match(line)
+    return [c.strip() for c in row.group(1).split("|")] if row else None
+
+
 def _tables(text: str) -> str:
-    """Markdown tables as lines: each row's cells joined by " · ", the header row (the one above the rule) bold."""
+    """Markdown tables, which Telegram cannot show. A table of two columns: a line a row, its cells joined by " · ",
+    the header bold. A wider one (a comparison): a card a row, its first cell bold and each other cell on a line
+    of its own after its column's name."""
     lines = text.split("\n")
     out: list[str] = []
-    for n, line in enumerate(lines):
-        row = _ROW.match(line)
-        if _RULE_ROW.match(line) and n and _ROW.match(lines[n - 1]):
-            out[-1] = f"<b>{out[-1]}</b>"
+    n = 0
+    while n < len(lines):
+        head = _cells(lines[n])
+        if head is None or n + 1 >= len(lines) or not _RULE_ROW.match(lines[n + 1]):
+            cells = _cells(lines[n])
+            out.append(" · ".join(c for c in cells if c) if cells is not None else lines[n])
+            n += 1
             continue
-        if row:
-            cells = [c.strip() for c in row.group(1).split("|")]
-            out.append(" · ".join(c for c in cells if c))
-        else:
-            out.append(line)
+        rows, n = [], n + 2
+        while n < len(lines) and _cells(lines[n]) is not None:
+            rows.append(_cells(lines[n]) or [])
+            n += 1
+        if len(head) <= 2:
+            out.append(f"<b>{' · '.join(c for c in head if c)}</b>")
+            out += [" · ".join(c for c in row if c) for row in rows]
+            continue
+        for k, row in enumerate(rows):
+            if k:
+                out.append("")
+            out.append(f"<b>{row[0] if row else ''}</b>")
+            out += [f"• {name}: {cell}" if name else f"• {cell}"
+                    for name, cell in zip(head[1:], row[1:]) if cell]
     return "\n".join(out)
 
 
@@ -1142,7 +1161,7 @@ class TelegramBot:
                             (chat, turns))[::-1] if turns else []
         context = "\n\n".join([
             "You are answering in a Telegram chat. To give the person a file you made (a report, a table), call "
-            "send_file with its path.", prompts.CHAT_STYLE,
+            "send_file with its path.", prompts.CHAT_STYLE, prompts.person_language(text),
             *(f"Person: {r['question']}\nAssistant: {clip(r['answer'] or '', 1500)}" for r in past)])
         run_id = new_id("run")
         self.store.x("INSERT INTO started(user_id, at) VALUES(?, ?)", (user, self.clock()))
@@ -1163,7 +1182,8 @@ class TelegramBot:
             # a photo for a model that sees goes to the tool loop: a plan's steps read text only
             result = self.engine.run(task, context=context or None, run_id=run_id,
                                      mode=engine if engine in ("plan", "loop") else "loop" if seeing else None,
-                                     harness={"_permission_mode": self.mode_of(chat) if policy == "ask" else policy})
+                                     harness={"_permission_mode": self.mode_of(chat) if policy == "ask" else policy,
+                                              "_request": text})
             if result.output is not None and result.ok:
                 answer = result.text().strip() or self.t("empty")
                 if not result.passed:  # said, never sent as if it were checked

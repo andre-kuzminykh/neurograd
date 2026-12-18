@@ -40,7 +40,7 @@ from ..skills.ir import Op, SkillGraph, needs_inputs
 from ..skills.library import Skill
 from ..skills.runtime import OpError, OpState, Outcome, Runtime, join_part
 from ..util import as_text, canonical_json, clip, head_tail, kept, share, short_hash, tokenize
-from . import rulecode
+from . import project, rulecode
 from .hooks import Call
 from .hooks import Result as HookResult
 from .loop import WHY, ToolLoop
@@ -397,7 +397,16 @@ class Agent:
         if ctx.harness.get("_context"):
             title = str(ctx.harness.get("_context_title") or "Context from the parent agent")
             text = f"## {title}\n{ctx.harness['_context']}\n" + text
-        return clip(text, ctx.context_tokens() * 3)
+        return clip(text, ctx.context_tokens() * 3) + self.today(ctx)
+
+    @staticmethod
+    def today(ctx: "Ctx") -> str:
+        """Today's date for the planner, the responder and a plan's steps, as the tool loop has it (NG-408): a
+        question about today's weather found summer's in the search results. "" with ``harness.environment``
+        false."""
+        if not ctx.h("environment", True):
+            return ""
+        return "\n" + prompts.today(project.environment(ctx.engine.tools.root, ""))
 
     def records_note(self, task: str) -> str:
         """What the planner learns of the typed records: the schema of the types the task names, or, when it
@@ -418,8 +427,9 @@ class Agent:
             parts.append(f"## {prompts.SKILL_DOC}\n" + str(ctx.harness["_skill_doc"]))
         if ctx.harness.get("_playbook"):
             parts.append("## Lessons learned (follow them where they apply)\n" + str(ctx.harness["_playbook"]))
-        if task.strip():
-            parts.append(prompts.person_language(task))
+        request = str(ctx.harness.get("_request") or task)  # a channel gives the person's own words
+        if request.strip():
+            parts.append(prompts.person_language(request) + self.today(ctx))
         return "\n\n".join(parts)
 
     def memory_tools(self) -> list[str]:

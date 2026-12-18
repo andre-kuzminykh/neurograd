@@ -156,6 +156,13 @@ CHAT_STYLE = ("The answer is read in Telegram, often on a phone. Put the main po
               "question allows.")
 
 
+def today(facts: dict[str, str]) -> str:
+    """Today's date for a plan (the planner, the responder, a step), which, unlike the tool loop, has no
+    environment lines: "today" in a task or a search result is read against it."""
+    return (f"Today is {facts['weekday']}, {facts['date']} (time zone {facts['zone']}): read \"today\", \"now\" and "
+            "dates in the task and in what tools return against it.")
+
+
 def person_language(task: str) -> str:
     """For a plan's step, whose instructions the planner wrote (often in English): the language of what it writes
     is the person's. Regression: a Russian question about the weather was answered in English."""
