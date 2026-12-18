@@ -44,7 +44,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 # the private settings of a run that its continuation needs: what "done" means, what a caller granted, the context
 # and records given with the task, the permission mode a chat chose; written once, when its loop starts
-CARRIED = ("_checklist", "_check", "_tools", "_role", "_permission_mode", "_records", "_context", "_context_title")
+CARRIED = ("_checklist", "_check", "_tools", "_tools_off", "_skills_off", "_role", "_permission_mode", "_records", "_context", "_context_title")
 LEASE_MARGIN = 120.0  # seconds past a run's time budget before its lease ends
 OUTCOME_UNKNOWN = "TOOL_OUTCOME_UNKNOWN"
 NOT_STARTED = "TOOL_NOT_STARTED"

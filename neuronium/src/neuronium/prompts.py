@@ -279,6 +279,11 @@ def link_sources(answer: str, pages: str) -> str:
             f"Pages the run read or found:\n{pages}\n\nAnswer:\n{answer}\n\nReturn only the answer with its links.")
 
 
+def switched_off(why: str) -> str:
+    """What a refused call adds when the person switched the tool off (a chat's /tools): the model can say so."""
+    return ": the person switched it off for this chat" if why == "switched off" else ""
+
+
 def can_line(can: str) -> str:
     """What the agent can do, for a step or the responder: a question about it is answered from this."""
     return (f"What you (this agent) can do, with your tools: {can}. Asked what you can do, say this in plain words, "

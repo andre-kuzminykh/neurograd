@@ -200,7 +200,8 @@ class ToolLoop:
             specs.append(ASK_PERSON)
         skill_tools: dict[str, str] = {}
         skill_specs: list[ToolSpec] = []
-        hits = e.skill_rag.search(task, k=4, exclude=ctx.skills, model=e.model_name()) if allowed is None else []
+        hits = e.skill_rag.search(task, k=4, exclude=self.agent.skipped_skills(ctx), model=e.model_name()) \
+            if allowed is None else []
         for hit in hits:
             sk = hit.skill  # the best seeds, and the skills the graph says they need or run with
             if hit.relevance >= 0.3 or hit.via == "graph":
@@ -454,10 +455,10 @@ class ToolLoop:
         The workspace's subscriptions see it first and its result after (NG-101): they may refuse it, ask a person,
         change its arguments, and change what the model reads of its result."""
         e = self.agent.engine
-        allowed = self.agent.granted(ctx)
-        if allowed is not None and call.name not in allowed:  # a name the model was not shown: not a way round
-            ctx.emit("tool.denied", tool=call.name, reason="not granted")
-            return f"ERROR: {call.name} is not one of the tools this run may use", False
+        why = self.agent.blocked(call.name, ctx)
+        if why:  # a name the model was not shown: not a way round
+            ctx.emit("tool.denied", tool=call.name, reason=why)
+            return f"ERROR: {call.name} is not one of the tools this run may use{prompts.switched_off(why)}", False
         if not ctx.budget.try_op():  # the run can still answer: the loop stops before its next turn
             ctx.emit("tool.error", tool=call.name, error="the run's budget of tool calls is spent")
             return "ERROR: the run's budget of tool calls is spent; this call was not made", False

@@ -444,9 +444,9 @@ class Agent:
         pb = e.playbook.select(task, k=6, min_relevance=float(e.workspace.config["learn"].get(
             "lesson_min_relevance", 0.15))) if ctx.h("use_playbook", True) else []
         cases = e.cases.similar(task, k=3, exclude=ctx.run_id) if ctx.h("use_cases", True) else []
-        matches = e.skills.match(task, k=5, exclude=ctx.skills, model=e.model_name())
+        matches = e.skills.match(task, k=5, exclude=self.skipped_skills(ctx), model=e.model_name())
         # the planner sees a bundle from the skill graph: fused seeds, what they need, what goes with them
-        listed, listing = e.skill_rag.bundle(task, budget=int(ctx.h("skill_tokens", 1200)), exclude=ctx.skills,
+        listed, listing = e.skill_rag.bundle(task, budget=int(ctx.h("skill_tokens", 1200)), exclude=self.skipped_skills(ctx),
                                              model=e.model_name())
         memory = e.memory_snippets(task, k=4) if ctx.h("use_memory", True) else ""
         records = self.records_note(task) if e.has_records() else ""
@@ -530,14 +530,39 @@ class Agent:
     def granted(self, ctx: "Ctx") -> set[str] | None:
         """The tools a run may call when its caller granted an exact set (``_tools``): the set, and the memory
         tools shown with it; None when nothing was granted. ``delegate`` is a tool here like any other: offered
-        under a grant only when named. A sub-agent's grant is never wider than its parent's (``run_child``)."""
+        under a grant only when named. A sub-agent's grant is never wider than its parent's (``run_child``).
+        Tools the person switched off (``_tools_off``) are never in it."""
         grant = ctx.harness.get("_tools")
-        return None if grant is None else {str(n) for n in grant} | set(self.memory_tools())
+        return None if grant is None else ({str(n) for n in grant} | set(self.memory_tools())) - self.off(ctx)
+
+    @staticmethod
+    def off(ctx: "Ctx", what: str = "tools") -> set[str]:
+        """What the person switched off for this run (``_tools_off``, ``_skills_off``: a chat's choice): no plan,
+        loop or sub-agent of it offers or calls them. Unlike a grant (``_tools``) it only takes away: the fast path
+        and the skills stay."""
+        return {str(n) for n in ctx.harness.get(f"_{what}_off") or ()}
+
+    def blocked(self, name: str, ctx: "Ctx") -> str:
+        """Why this run may not call a tool ("" when it may): not granted, or switched off by the person."""
+        if name in self.off(ctx):
+            return "switched off"
+        allowed = self.granted(ctx)
+        return "not granted" if allowed is not None and name not in allowed else ""
 
     def tool_names(self, ctx: "Ctx") -> list[str]:
         """The tool names a plan of this run may use."""
         allowed = self.granted(ctx)
-        return self.engine.tools.names() if allowed is None else sorted(allowed)
+        off = self.off(ctx)
+        return [n for n in self.engine.tools.names() if n not in off] if allowed is None else sorted(allowed)
+
+    def skill_names(self, ctx: "Ctx") -> list[str]:
+        """The skills a plan of this run may call: all but those the person switched off."""
+        off = self.off(ctx, "skills")
+        return [n for n in self.engine.skills.names() if n not in off]
+
+    def skipped_skills(self, ctx: "Ctx") -> list[str]:
+        """The skills this run does not match or list: those it is already inside, and those switched off."""
+        return list(ctx.skills) + sorted(self.off(ctx, "skills"))
 
     def tools_for(self, task: str, ctx: "Ctx") -> list["Tool"]:
         """The tools a task may use, in name order: the same set gives the same bytes, so a prompt cache can
@@ -554,7 +579,8 @@ class Agent:
             k = int(ctx.h("tool_top_k", 12))
             total = len(e.tools.names())
             chosen = e.tools.select(task, total if total <= int(ctx.h("tool_show_all", 24)) else k, include=memory)
-        return sorted(chosen, key=lambda t: t.name)
+        off = self.off(ctx)
+        return sorted((t for t in chosen if t.name not in off), key=lambda t: t.name)
 
     # == planning ===============================================================================================
     def plan(self, task: str, context: str, ctx: "Ctx") -> SkillGraph | None:
@@ -588,7 +614,7 @@ class Agent:
             previous = clip(prompts.as_json(data), 3000)
             graph = SkillGraph.from_plan(data)
             self.mend(graph, ctx)
-            problems = graph.validate(tools=self.tool_names(ctx), skills=e.skills.names(), code=e.ops.names(),
+            problems = graph.validate(tools=self.tool_names(ctx), skills=self.skill_names(ctx), code=e.ops.names(),
                                       can_delegate=ctx.depth < max_depth)
             if len(graph.ops) > max_ops:  # not an error of the task: a long task is planned in parts
                 problems.insert(0, prompts.plan_in_parts(f"{len(graph.ops)} steps in one answer; the limit is "
@@ -614,7 +640,7 @@ class Agent:
         a tool or a skill step, as the planner meant them; the ids mended are returned and said in the trace.
         Regression: a planner wrote "kind": "memory_search" and "kind": "web_search" in its plan and again in the
         corrected one, so both were refused and the task ran without the tools."""
-        tools, skills = set(self.tool_names(ctx)), set(self.engine.skills.names())
+        tools, skills = set(self.tool_names(ctx)), set(self.skill_names(ctx))
         mended = []
         for op in graph.ops:
             if op.kind in OP_KINDS:
@@ -645,7 +671,7 @@ class Agent:
         user = prompts.plan_extend(task, tools=listed, context=str(ctx.harness.get("_plan_context") or ""),
                                    done=self.progress(graph, states, ctx), remaining=graph.remaining or "(not said)",
                                    next_id=next_step(graph), max_ops=max_ops, part=part)
-        known = dict(tools=self.tool_names(ctx), skills=e.skills.names(), code=e.ops.names(),
+        known = dict(tools=self.tool_names(ctx), skills=self.skill_names(ctx), code=e.ops.names(),
                      can_delegate=ctx.depth < max_depth)
         problems: list[str] = []
         previous = ""
@@ -719,10 +745,10 @@ class Agent:
                                          system=self.system(ctx, as_text(env.get("task", "")), given=True))
             return answer
         if op.kind == "tool":
-            allowed = self.granted(ctx)
-            if allowed is not None and op.tool not in allowed:
-                ctx.emit("tool.denied", tool=op.tool, reason="not granted")
-                raise OpError(f"{op.tool} is not one of the tools this run may use")
+            why = self.blocked(op.tool, ctx)
+            if why:
+                ctx.emit("tool.denied", tool=op.tool, reason=why)
+                raise OpError(f"{op.tool} is not one of the tools this run may use{prompts.switched_off(why)}")
             args = render(op.args, env)
             args = args if isinstance(args, dict) else {}
             hooks, asked = e.loop_hooks, False
@@ -875,7 +901,7 @@ class Agent:
         data = ctx.ask_json("repair", system, user)
         action = str(data.get("action") or "").lower()
         why = str(data.get("why") or "")
-        known = dict(tools=self.tool_names(ctx), skills=e.skills.names(), code=e.ops.names(),
+        known = dict(tools=self.tool_names(ctx), skills=self.skill_names(ctx), code=e.ops.names(),
                      can_delegate=ctx.depth < int(ctx.h("max_depth", 1)))
         if action == "retry":
             return {"action": "retry", "why": why}
@@ -1428,7 +1454,7 @@ def escalates(text: str) -> bool:
 EVIDENCE_STEP, EVIDENCE_ARGS = 1500, 2000
 
 # private settings a sub-run keeps: a gate's trial covers the whole tree, and so does a caller's grant of tools
-INHERITED = ("_artifacts", "_tools")
+INHERITED = ("_artifacts", "_tools", "_tools_off", "_skills_off")
 
 
 def step_line(op: Op) -> str:

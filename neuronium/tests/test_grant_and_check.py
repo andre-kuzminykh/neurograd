@@ -239,3 +239,30 @@ def test_the_agent_looks_in_what_it_can_read_before_asking_the_person(make_engin
 def test_the_verify_prompt_without_evidence_is_unchanged() -> None:
     system, user = prompts.verify("say hi", "hi")
     assert user == "Task:\nsay hi\n\nResult:\nhi\n"
+
+
+def test_tools_and_skills_a_person_switched_off_are_neither_offered_nor_run(make_engine) -> None:
+    """A chat's /tools and /skills (the owner, 18.12: "I pick the tools and skills I connect, as checkboxes"): what
+    the person switched off for a run is not offered to the tool loop, refused if the model names it all the same,
+    left out of a plan and of the skills matched; unlike a grant, it leaves the fast path and the other tools."""
+    from scripts import LIST_SCRIPT, NO_EXPLORE
+
+    calls = [{"tool_calls": [{"name": "fs_list", "arguments": {}}]}, "Done."]
+    e, model = make_engine({"loop": calls, "verify": {"pass": True, "score": 0.9, "issues": []}}, NO_EXPLORE)
+    r = e.run("what is in the folder?", mode="loop", harness={"_tools_off": ["fs_list", "shell"]})
+    assert r.ok
+    offered = [t.name for t in next(c for c in model.calls if c.purpose == "loop").tools]
+    assert "fs_list" not in offered and "shell" not in offered and "fs_read" in offered
+    [denied] = [ev["data"] for ev in e.events.of_run(r.run_id) if ev["type"] == "tool.denied"]
+    assert denied["tool"] == "fs_list" and denied["reason"] == "switched off"
+    said = next(c for c in model.calls if c.purpose == "loop" and c.messages[-1].role == "tool").messages[-1].content
+    assert said == "ERROR: fs_list is not one of the tools this run may use: the person switched it off for this chat"
+    ctx = e.open_run("x", harness={"_tools_off": ["fs_list"]}, record=False)
+    assert "fs_list" not in e.agent.tool_names(ctx) and e.agent.fast_skip("What is 6 times 7?", {}, ctx) != "tools granted"
+    e.close_run(ctx, "ok")
+
+    e, model = make_engine(LIST_SCRIPT, NO_EXPLORE)
+    assert e.run("apples, pears, plums").created_skill == "describe-list"
+    r = e.run("apples, pears, plums", harness={"_skills_off": ["describe-list"]})
+    assert r.ok and r.mode == "plan" and r.skill is None  # planned afresh: the skill is switched off
+    assert e.run("apples, pears, plums").skill == "describe-list"  # and on again in a run that did not
