@@ -115,6 +115,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   anything that changes over time is a lookup, so it hands such a task to the planner; an answer that says it has no
   access, in English or Russian, goes to the planner whatever the model wrote (`fast.escalated`, `no_access`).
   Asked what it can do, it answers from those tools.
+* **A plan answers in the person's language.** A Russian question about the weather was planned, and the last step,
+  whose instructions the planner wrote in English, answered in English. Each step of a plan is now given the
+  person's request, for its language only, and writes in it.
 * **The store's schema is version 2** (`transcript`, `tool_calls`; `runs` gains `owner`, `lease_until`, `resumes`,
   `settled`, `carried`). A workspace's file is copied (`neuronium.db.v1.bak`) and migrated when it is first opened;
   an older Neuronium then refuses the file. A run's `status` may now also be `interrupted`. The CLI's run list

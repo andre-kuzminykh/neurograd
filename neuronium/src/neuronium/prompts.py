@@ -149,6 +149,15 @@ def replan(task: str, done: str, failure: str) -> str:
             f"prompts if needed.\n\nTask:\n{task}")
 
 
+def person_language(task: str) -> str:
+    """For a plan's step, whose instructions the planner wrote (often in English): the language of what it writes
+    is the person's. Regression: a Russian question about the weather was answered in English."""
+    head = " ".join(task.split())[:200]
+    return ("The person's request, for its language only: \u00ab" + head + "\u00bb. Write what you produce in the "
+            "language of that request, even when this step's instructions are in another language; keep names, code "
+            "and quoted text as they are.")
+
+
 # --- the fast path: answer at once, or hand the task to the planner ----------------------------------------
 
 NEEDS_PLAN = "NEEDS_PLAN"

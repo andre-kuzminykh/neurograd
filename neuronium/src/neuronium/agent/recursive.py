@@ -409,13 +409,17 @@ class Agent:
         return (f"Schema {schema.id}: record types {', '.join(sorted(schema.entities))}. The task names none of "
                 "them; if it needs them, read them with records_ask or records_find.")
 
-    def system(self, ctx: "Ctx") -> str:
-        """The system prompt of a reasoning step: what changes least comes first (a provider caches prefixes)."""
+    def system(self, ctx: "Ctx", task: str = "") -> str:
+        """The system prompt of a reasoning step: what changes least comes first (a provider caches prefixes).
+        ``task``: the person's own request, whose language a step writes in (a step's instructions are the
+        planner's, often in English)."""
         parts = [prompts.BASE]
         if ctx.harness.get("_skill_doc"):
             parts.append(f"## {prompts.SKILL_DOC}\n" + str(ctx.harness["_skill_doc"]))
         if ctx.harness.get("_playbook"):
             parts.append("## Lessons learned (follow them where they apply)\n" + str(ctx.harness["_playbook"]))
+        if task.strip():
+            parts.append(prompts.person_language(task))
         return "\n\n".join(parts)
 
     def memory_tools(self) -> list[str]:
@@ -581,7 +585,7 @@ class Agent:
         if op.kind == "llm":
             prompt = self.bounded(op.prompt, env, op, ctx)
             answer, _ = e.reasoner.solve(prompt, ctx, op.strategy or str(ctx.h("strategy", "cot")),
-                                         int(ctx.h("k", 3)), system=self.system(ctx))
+                                         int(ctx.h("k", 3)), system=self.system(ctx, as_text(env.get("task", ""))))
             return answer
         if op.kind == "tool":
             allowed = self.granted(ctx)
@@ -660,7 +664,7 @@ class Agent:
                    else "a sub-agent may not receive its parent's task unchanged")
             ctx.emit("agent.inline", reason=why)
             answer, _ = self.engine.reasoner.solve(sub, ctx, op.strategy or str(ctx.h("strategy", "cot")),
-                                                   int(ctx.h("k", 3)), system=self.system(ctx))
+                                                   int(ctx.h("k", 3)), system=self.system(ctx, parent_task))
             return answer
         result = self.run_child(sub, ctx, context=self.bounded(op.meta.get("context", ""), env, op, ctx),
                                 tools=op.meta.get("tools"), role=op.meta.get("role"),

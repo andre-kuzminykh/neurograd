@@ -7,6 +7,7 @@ import json
 import re
 from pathlib import Path
 
+from neuronium import prompts
 from neuronium.agent.loop import ELIDE_ABOVE, ELIDE_BATCH, KEEP_RECENT_TOOL_RESULTS, ToolLoop
 from neuronium.agent.recursive import escalates
 from neuronium.models.anthropic import AnthropicModel
@@ -318,6 +319,16 @@ def test_a_fast_answer_that_it_has_no_access_is_planned_after_all(make_engine) -
         assert "today's weather" in system and "fs_read" in system and "http_get" in system
     e, _ = make_engine({**LIST_SCRIPT, "direct": "ANSWER: 42"}, FAST)
     assert e.run("What is 6 times 7?").mode == "direct"  # an answer it can give stays fast
+
+
+def test_a_plans_steps_write_in_the_language_of_the_persons_request(make_engine) -> None:
+    """Regression: a Russian question about the weather was planned, and the last step, whose instructions the
+    planner wrote in English, answered in English: "the language of the task" was read as the step's own."""
+    e, model = make_engine({**LIST_SCRIPT, "verify": VERIFIED}, NO_EXPLORE)
+    r = e.run("яблоки, груши, сливы", mode="plan")
+    assert r.ok
+    steps = [c for c in model.calls if c.messages[-1].content.startswith(("Describe:", "Combine"))]
+    assert steps and all(prompts.person_language("яблоки, груши, сливы") in c.messages[0].content for c in steps)
 
 
 def test_the_fast_path_steps_aside_where_a_plan_is_needed(make_engine, engine) -> None:
