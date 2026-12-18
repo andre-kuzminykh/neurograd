@@ -191,11 +191,12 @@ def test_a_task_shows_what_it_does_and_the_status_goes_once_the_answer_is_there(
     bot, fake, _ = make_bot(script, telegram={"engine": "loop"})
     feed(bot, message("what is in the folder?"))
     [first] = fake.sent(status=True)[:1]
-    assert first["text"].startswith(tuple(FRAMES)) and "<b>Working</b> · 0:0" in first["text"]
+    # the head is the time alone: no "Working", no count of actions (the owner's ask)
+    assert first["text"].startswith(tuple(FRAMES)) and first["text"].split("\n")[0][1:] == " <b>0:00</b>"
     assert first["parse_mode"] == "HTML"
     edits = [p["text"] for p in fake.sent("editMessageText", status=True)]
-    assert any("✅ 1. Looking through the files" in t and "💭 <i>Thinking</i>" in t and "actions: 1" in t
-               for t in edits)
+    assert any("✅ 1. Looking through the files" in t and "💭 <i>Thinking</i>" in t for t in edits)
+    assert not any("Working" in t or "actions" in t for t in edits)
     order = [m for m, _ in fake.calls if m in ("sendMessage", "deleteMessage")]
     assert order[-2:] == ["sendMessage", "deleteMessage"]  # the answer first, then the status goes
     status_id = int(fake.sent("deleteMessage")[-1]["message_id"])
@@ -220,6 +221,44 @@ def test_the_status_lists_the_plans_steps_by_number_with_their_state(make_bot) -
     text = status.text()
     assert "<b>Plan</b>\n✅ 1. Find the forecast\n▶️ 2. Read &lt;the&gt; page\n▫️ 3. Write the answer" in text
     assert text.endswith("🔎 <i>Searching the web: weather Cyprus</i>") and "Planned" not in text
+
+
+def test_the_status_lists_the_next_part_of_a_plan_and_keeps_the_running_step_in_view(make_bot) -> None:
+    """Research is planned in parts: the steps of the next part are listed after the first part's, numbered on;
+    a plan longer than the status shows keeps the first step not yet done in view, the earlier ones in one line."""
+    from neuronium.channels.telegram import MAX_STEPS, Status
+
+    bot, _, _ = make_bot(start=False)
+    status = Status(bot, ME, 0)
+    bot.statuses["run_r"], bot.chat_of_run["run_r"] = status, ME  # a run this chat started
+    bot.on_event({"type": "plan", "run_id": "run_r", "data": {"ops": 2, "graph": {"ops": [
+        {"id": "s1", "name": "Search the web"}, {"id": "s2", "name": "Read the pages"}]}}})
+    status.step("s1", "done")
+    status.step("s2", "done")
+    bot.on_event({"type": "plan.extended", "run_id": "run_r", "data": {"part": 2, "steps": [
+        {"id": "s3", "name": "Search the register"}, {"id": "s4", "name": "Write the answer"}]}})
+    status.step("s3", "now")
+    assert "✅ 2. Read the pages\n▶️ 3. Search the register\n▫️ 4. Write the answer" in status.text()
+    status.extend([{"id": f"x{i}", "name": f"Check {i}"} for i in range(MAX_STEPS)])
+    for node in ("s3", "s4", "x0"):
+        status.step(node, "done")
+    status.step("x1", "now")
+    text = status.text()
+    assert "✅ 1–4\n✅ 5. Check 0\n▶️ 6. Check 1" in text and "Search the web" not in text
+
+
+def test_a_message_that_is_only_a_name_is_answered_in_the_language_of_the_chat(make_bot) -> None:
+    """Regression: after two Russian questions, a message that was only a company's name ("Acme Labs") was answered
+    in English. The run is given what the person said before, for the language of a request that is only a name."""
+    from neuronium import prompts
+
+    bot, _, model = make_bot({"*": "fine"})
+    feed(bot, message("найди всё про компанию"))
+    feed(bot, message("Acme Labs"))
+    sent = model.calls[-1].messages[-1].content
+    assert prompts.person_language("Acme Labs", ["найди всё про компанию"]) in sent
+    for run in bot.engine.runs.list(limit=2):
+        assert "_earlier" not in str(bot.engine.runs.get(run["id"])["harness"])  # private: not kept with the run
 
 
 def test_a_notice_to_wait_becomes_that_tasks_status(make_bot) -> None:

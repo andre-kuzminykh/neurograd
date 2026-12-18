@@ -348,6 +348,9 @@ def test_a_plan_made_in_parts_grows_while_it_runs_and_later_parts_read_earlier_s
     assert ("s2", "s4") in edges  # and may wait for one ("after")
     extended = [d for _, t, d in ctx.events if t == "plan.extended"]
     assert [(d["part"], d["ops"], d["more"]) for d in extended] == [(2, ["s3", "w2_s2"], True), (3, ["s4"], False)]
+    # the steps added, with their names, so a chat's status lists the next part (research is planned in parts)
+    assert [[o["id"] for o in d["steps"]] for d in extended] == [["s3", "w2_s2"], ["s4"]]
+    assert all(o["name"] for d in extended for o in d["steps"])
     assert [d for _, t, d in ctx.events if t == "graph.end"][-1]["parts"] == 3
 
 

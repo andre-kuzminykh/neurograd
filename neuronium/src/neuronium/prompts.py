@@ -61,6 +61,18 @@ PLAN_SCHEMA = """{
 CONTINUE = "Continue exactly where you stopped. Do not repeat anything and do not start over."
 
 
+# how the planner plans research, in parts so that it sees what the first searches found before it writes.
+# Regression: asked for everything about a company, a plan searched once and wrote up what it got: a founding year
+# from a social profile, which the company register contradicts, unchecked, and nothing more searched for.
+RESEARCH = ("Research (finding out about a company, a person, a product, an event) is planned in parts: the first "
+            "part searches from several angles (the official site, official registers, news) and reads the best "
+            "pages, and sets \"more\": true. Once its results are in: if they are thin, search again with other "
+            "queries or sources before writing; check each key fact (a date, a figure, who owns or runs it) in a "
+            "second, independent source, official ones (registers, the organisation's own site) over profiles and "
+            "aggregators; where sources disagree, give both values with their sources. The answer names the pages "
+            "it rests on.")
+
+
 def plan(task: str, *, context: str, tools: str, code_ops: str, depth: int, max_depth: int,
          max_ops: int) -> tuple[str, str]:
     """The planner's prompt. What never changes between tasks (the rules, the step format, the code ops) is the
@@ -81,7 +93,7 @@ def plan(task: str, *, context: str, tools: str, code_ops: str, depth: int, max_
            "- (delegation to sub-agents is not available at this depth: make every step llm, tool, code or skill)\n")
         + f"\nRules: at most {max_ops} steps in one answer; independent steps must not depend on each other "
         "(they run in parallel); refer to an earlier step's result as {{sN}} and to the task as {{task}}; the "
-        "output step must produce the final answer for the user; use tools for facts you do not have. A tool "
+        "output step must produce the final answer for the user; use tools for facts you do not have. " + RESEARCH + " A tool "
         "step's argument may be an earlier result: code an llm step wrote runs as python's {\"code\": \"{{sN}}\"} "
         "(tell that step to reply with the code alone). A task "
         f"that needs more than {max_ops} steps is planned in parts: plan the first part, set \"more\": true and "
@@ -163,13 +175,21 @@ def today(facts: dict[str, str]) -> str:
             "dates in the task and in what tools return against it.")
 
 
-def person_language(task: str) -> str:
+def person_language(task: str, earlier: Iterable[str] = ()) -> str:
     """For a plan's step, whose instructions the planner wrote (often in English): the language of what it writes
-    is the person's. Regression: a Russian question about the weather was answered in English."""
+    is the person's. ``earlier``: what the person said before in the conversation, for a request that is only a
+    name. Regression: a Russian question about the weather was answered in English.
+    Regression: after two Russian questions, a message that was only a company's name got its answer in English."""
     head = " ".join(task.split())[:200]
-    return ("The person's request, for its language only: \u00ab" + head + "\u00bb. Write what you produce in the "
-            "language of that request, even when this step's instructions are in another language; keep names, code "
-            "and quoted text as they are.")
+    said = [" ".join(str(t).split())[:120] for t in earlier if str(t).strip()][-3:]
+    return ("The person's request, for its language only: \u00ab" + head + "\u00bb. "
+            + ("What they said before it: " + " / ".join("\u00ab" + t + "\u00bb" for t in said) + ". " if said
+               else "")
+            + "Write what you produce in the language of that request"
+            + (" (when it is only a name, a term, a code or a link, in the language of what they said before)"
+               if said else "")
+            + ", even when this step's instructions are in another language; keep names, code and quoted text as "
+            "they are.")
 
 
 # --- the fast path: answer at once, or hand the task to the planner ----------------------------------------
@@ -192,7 +212,8 @@ def direct(task: str, context: str, tools: Iterable[str] = ()) -> tuple[str, str
         f"lookup: reply {NEEDS_PLAN}. Never answer that you have no access to something or that the person should "
         f"look it up elsewhere: reply {NEEDS_PLAN}, and the planner will look."
         + (f"\n\nThe agent you answer for has these tools, which the planner uses: {names}. Asked what you can do, "
-           "say it in plain words from these." if names else "")
+           "say in plain words what these tools let you do (search the web, read and write files, and so on), not "
+           "what an earlier answer said." if names else "")
     )
     return system, (f"{context}\n" if context.strip() else "") + f"Task:\n{task}"
 

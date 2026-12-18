@@ -433,10 +433,10 @@ class Engine:
             self._memory_version = version
         return self._memory_size > 0
 
-    def memory_snippets(self, task: str, k: int = 4) -> str:
+    def memory_snippets(self, task: str, k: int = 4, types: tuple[str, ...] = TEXT_TYPES) -> str:
         if not self.has_memory():
             return ""
-        hits = self.search.hybrid(task, k=k, types=TEXT_TYPES)
+        hits = self.search.hybrid(task, k=k, types=types)
         if getattr(self.embedder, "offline", False):
             hits = [h for h in hits if "bm25" in h["via"]]
         return "\n".join(f"- [{h.get('source') or h['type']}] {clip(' '.join(h['text'].split()), 300)}" for h in hits)

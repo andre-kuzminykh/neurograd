@@ -206,7 +206,9 @@ class Runtime:
             ctx.emit("plan.extended", part=part, ops=[], more=False)
             return False
         added = join_part(g, window, states, prefix=f"w{part}_")
+        named = {o.id: o.name for o in g.ops}
         ctx.emit("plan.extended", part=part, ops=added, more=g.more, output=g.output,
+                 steps=[{"id": i, "name": named.get(i) or i} for i in added],
                  **({"remaining": clip(g.remaining, 300)} if g.more else {}))
         return True
 

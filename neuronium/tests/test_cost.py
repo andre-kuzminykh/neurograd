@@ -321,6 +321,59 @@ def test_a_fast_answer_that_it_has_no_access_is_planned_after_all(make_engine) -
     assert e.run("What is 6 times 7?").mode == "direct"  # an answer it can give stays fast
 
 
+def test_a_fast_answer_that_there_is_no_information_is_planned_after_all(make_engine) -> None:
+    """Regression: asked about a company in Telegram, the responder answered that the data given held nothing
+    about it and the person should search LinkedIn and the registers; the planner, with web_search, was never
+    asked."""
+    for said in (("ANSWER: В предоставленных данных отсутствует информация о компании Acme Labs. Рекомендуется "
+                  "выполнить поиск в LinkedIn."),
+                 "ANSWER: There is no information about Acme Labs in the context. I recommend checking LinkedIn."):
+        e, model = make_engine({**LIST_SCRIPT, "direct": said}, FAST)
+        r = e.run("расскажи про компанию Acme Labs")
+        assert r.mode == "plan" and model.purposes()[:2] == ["direct", "plan"]
+        assert events(e, r.run_id, "fast.escalated") == [{"reason": "no_info"}]
+    for kept in ("ANSWER: Есть три способа.", "ANSWER: Acme Labs is a fictional company in cartoons."):
+        e, _ = make_engine({**LIST_SCRIPT, "direct": kept}, FAST)
+        assert e.run("расскажи про компанию Acme Labs").mode == "direct", kept
+
+
+def test_the_responder_does_not_copy_an_earlier_answer(make_engine) -> None:
+    """Regression: asked what it can do, the bot gave the same general answer each time ("I understand text,
+    translate, suggest gift ideas"), copied from its first one: the responder saw that answer among similar past
+    tasks and in memory as an episode, and never named the tools it has. Earlier answers stay the planner's
+    experience; the responder is told to say what its tools let it do."""
+    e, model = make_engine({**LIST_SCRIPT, "direct": "ANSWER: I can suggest gift ideas."}, FAST)
+    first = e.run("what are your abilities?")
+    assert first.mode == "direct"
+    second = e.run("what are your abilities?")
+    assert events(e, second.run_id, "context")[0]["cases"]  # the first run is a similar past task
+    direct = [c for c in model.calls if c.purpose == "direct"][-1]
+    assert "gift ideas" not in direct.messages[-1].content and "Similar past tasks" not in direct.messages[-1].content
+    assert "not what an earlier answer said" in direct.messages[0].content and "fs_read" in direct.messages[0].content
+
+
+def test_a_plans_steps_see_the_conversation_and_research_is_planned_in_parts(make_engine) -> None:
+    """Regression: after a question about a company, "search the web, then" went to a plan whose step was to write
+    the search query; it saw those words alone, not the conversation, and asked the person what to search for. A
+    step now reads the context given with the task (a conversation, a policy), and the language of a request that is
+    only a name is the language of what the person said before it. The planner plans research in parts: it sees
+    what the first searches found, searches again when that is thin, and checks key facts in a second source."""
+    e, model = make_engine({**LIST_SCRIPT, "verify": VERIFIED}, NO_EXPLORE)
+    said = "Person: найди всё про компанию Acme Labs\nAssistant: Ничего не нашлось."
+    r = e.run("apples, pears, plums", mode="plan", context=said,
+              harness={"_request": "Acme Labs", "_earlier": ["найди всё про компанию Acme Labs"]})
+    assert r.ok
+    steps = [c for c in model.calls if c.messages[-1].content.startswith(("Describe:", "Combine"))]
+    language = prompts.person_language("Acme Labs", ["найди всё про компанию Acme Labs"])
+    assert "What they said before it" in language
+    assert steps and all("## Context given with the task\n" + said in c.messages[0].content and
+                         language in c.messages[0].content for c in steps)
+    plan = next(c for c in model.calls if c.purpose == "plan")
+    assert prompts.RESEARCH in plan.messages[0].content and "second, independent source" in prompts.RESEARCH
+    for run in e.runs.list(limit=5):
+        assert "_earlier" not in str(e.runs.get(run["id"])["harness"])  # private: not kept with the run
+
+
 def test_a_plans_steps_write_in_the_language_of_the_persons_request(make_engine) -> None:
     """Regression: a Russian question about the weather was planned, and the last step, whose instructions the
     planner wrote in English, answered in English: "the language of the task" was read as the step's own."""
@@ -371,6 +424,11 @@ def test_the_fast_path_steps_aside_where_a_plan_is_needed(make_engine, engine) -
     assert why("Which invoices are overdue?") == "records"
     assert why("Summarize notes.txt") == "files or links"
     assert why("What does https://example.org say?") == "files or links"
+    # Regression: "find everything about" a company was answered "there is no information in the data given; search
+    # LinkedIn", with web_search among the agent's tools; "search the web, then" was asked what to search for
+    for lookup in ("найди всю инфу про Acme Labs", "так ты в инете поищи", "Search the web for Acme Labs",
+                   "Can you look up the opening hours?", "выясни, кто владелец"):
+        assert why(lookup) == "lookup", lookup
     assert why("What is 6 times 7?", on=engine) == "offline"
 
 

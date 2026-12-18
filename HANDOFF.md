@@ -15,6 +15,16 @@ words in the conversation.
   old pictures give way to a line; schema version 3 keeps them for a continued run; a Telegram photo for a model
   that sees goes to the tool loop. Offline only: no model that sees was run live. Not done: a picture attached to
   the task itself (a run's input, not a file), pictures in plan mode, `render` of office files (NG-906).
+* **The owner's live test in Telegram (18.12, gpt-4.1-mini, vision on), fixed on this branch after NG-905:** the
+  responder refused the weather ("no access") and "find everything about" a company ("no information; search
+  LinkedIn"): a lookup now skips it, and such answers go to the planner; it copied its own earlier answer to "what
+  can you do" (cases and episodes are no longer in its context); a plan's steps answered in English (they get the
+  person's words, `_request`/`_earlier`), knew no date (`today()`), and did not see the conversation (they read
+  `_context` now); research is planned in parts (`prompts.RESEARCH`: search again when thin, check key facts in a
+  second, official source); Telegram's status lists the plan's steps by number, the head is the time alone, tables
+  become cards. Neuronium 781 passed, 6 skipped; integration and benchmarks 119. Asked and not answered: what the
+  voice message said (the bot answered about Shakespeare); whether to build knowledge bases from folders (the plan
+  given: `neuronium kb add/list/sync`, `/kb` in Telegram, internal search before the web, [док]/[веб] citations).
 * **Branch before:** `claude/vibrant-hopper-clrjap`, HEAD after 513b0e8, pushed, clean. No PR yet: the owner was asked
   whether to open a draft PR into `main` and has not answered. Do not open one without their yes.
 * **Done on it:** DeepSeek backlog wave 1 whole, and from wave 2 NG-306, 501…504, 505, 506, 803 (status table at the

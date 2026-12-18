@@ -52,6 +52,10 @@ if TYPE_CHECKING:  # pragma: no cover
 
 
 PASS_SCORE = 0.5  # a finished run scored below this counts as failed: in case memory, processes and the CLI
+# what a plan's reasoning step reads of the context given with the task, in characters: a conversation so far, a policy
+STEP_CONTEXT = 12_000
+# what the responder reads in memory as facts: documents and notes, not the agent's own earlier answers (episodes)
+FACT_TYPES = ("chunk", "note")
 
 
 @dataclass
@@ -328,7 +332,12 @@ class Agent:
             if why not in ("off", "offline"):  # the trace says why a task that could have been fast was not
                 ctx.emit("fast.skipped", reason=why)
             return None
-        context = self.context_text(used.get("blocks") or {}, ctx, without=("skills",))
+        # the responder answers from facts: the earlier answers (similar past tasks, the agent's own episodes) stay
+        # the planner's experience. Regression: asked what it can do, it gave the same general answer each time,
+        # copied from its first one in memory, and never named the tools it has.
+        blocks = dict(used.get("blocks") or {}, memory=self.engine.memory_snippets(task, k=4, types=FACT_TYPES)
+                      if ctx.h("use_memory", True) else "")
+        context = self.context_text(blocks, ctx, without=("skills", "cases"))
         text = ctx.text("direct", *prompts.direct(task, context, sorted(self.engine.tools.names())))
         if escalates(text):
             ctx.emit("fast.escalated", reason="needs_plan")
@@ -337,8 +346,10 @@ class Agent:
         if not answer:
             ctx.emit("fast.escalated", reason="empty")
             return None
-        if NO_ACCESS.search(answer):  # "I have no access to today's weather": the planner has tools that look
-            ctx.emit("fast.escalated", reason="no_access")
+        refused = "no_access" if NO_ACCESS.search(answer) else "no_info" if NO_INFO.search(answer) else ""
+        if refused:  # "I have no access to today's weather", "there is no information about this company; look it up
+            # on LinkedIn": the planner has tools that look
+            ctx.emit("fast.escalated", reason=refused)
             return None
         ctx.emit("fast.answered", chars=len(answer))
         graph = SkillGraph([Op("s1", "llm", name="direct answer", prompt="{{task}}")], [], "s1")
@@ -347,7 +358,9 @@ class Agent:
     def fast_skip(self, task: str, inputs: dict[str, Any], ctx: "Ctx") -> str:
         """Why the fast path does not apply to this task ("" when it does): it is off, a heavier reasoning
         strategy was chosen, tools are granted, the task has inputs a plan reads, the responder's model is
-        offline, or the task names typed records, a file or a link (reading them takes a tool)."""
+        offline, the task names typed records, a file or a link (reading them takes a tool), or it asks to find or
+        search something (Regression: "find everything about" a company was answered "there is no information in
+        the data given; search LinkedIn", with a web search among the agent's tools)."""
         e = self.engine
         if not ctx.h("fast_path", True):
             return "off"
@@ -363,6 +376,8 @@ class Agent:
             return "records"
         if WORLD.search(task):
             return "files or links"
+        if LOOKUP.search(task):
+            return "lookup"
         return ""
 
     # == context ================================================================================================
@@ -418,10 +433,13 @@ class Agent:
         return (f"Schema {schema.id}: record types {', '.join(sorted(schema.entities))}. The task names none of "
                 "them; if it needs them, read them with records_ask or records_find.")
 
-    def system(self, ctx: "Ctx", task: str = "") -> str:
+    def system(self, ctx: "Ctx", task: str = "", *, given: bool = False) -> str:
         """The system prompt of a reasoning step: what changes least comes first (a provider caches prefixes).
         ``task``: the person's own request, whose language a step writes in (a step's instructions are the
-        planner's, often in English)."""
+        planner's, often in English). ``given``: the context given with the task follows (a plan's step; a
+        refinement reads it in its evidence already).
+        Regression: "search the web, then" after a question about a company: the plan's step that was to write the
+        search query saw only those words, not the conversation, and asked the person what to search for."""
         parts = [prompts.BASE]
         if ctx.harness.get("_skill_doc"):
             parts.append(f"## {prompts.SKILL_DOC}\n" + str(ctx.harness["_skill_doc"]))
@@ -429,7 +447,11 @@ class Agent:
             parts.append("## Lessons learned (follow them where they apply)\n" + str(ctx.harness["_playbook"]))
         request = str(ctx.harness.get("_request") or task)  # a channel gives the person's own words
         if request.strip():
-            parts.append(prompts.person_language(request) + self.today(ctx))
+            parts.append(prompts.person_language(request, ctx.harness.get("_earlier") or ()) + self.today(ctx))
+        context = str(ctx.harness.get("_context") or "").strip() if given else ""
+        if context:  # the same for every step of a run: a provider's cache serves it from the second step on
+            title = str(ctx.harness.get("_context_title") or "Context from the parent agent")
+            parts.append(f"## {title}\n" + head_tail(context, STEP_CONTEXT))
         return "\n\n".join(parts)
 
     def memory_tools(self) -> list[str]:
@@ -595,7 +617,8 @@ class Agent:
         if op.kind == "llm":
             prompt = self.bounded(op.prompt, env, op, ctx)
             answer, _ = e.reasoner.solve(prompt, ctx, op.strategy or str(ctx.h("strategy", "cot")),
-                                         int(ctx.h("k", 3)), system=self.system(ctx, as_text(env.get("task", ""))))
+                                         int(ctx.h("k", 3)),
+                                         system=self.system(ctx, as_text(env.get("task", "")), given=True))
             return answer
         if op.kind == "tool":
             allowed = self.granted(ctx)
@@ -674,7 +697,8 @@ class Agent:
                    else "a sub-agent may not receive its parent's task unchanged")
             ctx.emit("agent.inline", reason=why)
             answer, _ = self.engine.reasoner.solve(sub, ctx, op.strategy or str(ctx.h("strategy", "cot")),
-                                                   int(ctx.h("k", 3)), system=self.system(ctx, parent_task))
+                                                   int(ctx.h("k", 3)),
+                                                   system=self.system(ctx, parent_task, given=True))
             return answer
         result = self.run_child(sub, ctx, context=self.bounded(op.meta.get("context", ""), env, op, ctx),
                                 tools=op.meta.get("tools"), role=op.meta.get("role"),
@@ -1254,6 +1278,22 @@ NO_ACCESS = re.compile(
     r"|\bknowledge cut-?off"
     r"|нет\s+(?:прямого\s+)?доступа|не\s+имею\s+(?:прямого\s+)?доступа|не\s+могу\s+(?:получить\s+доступ|"
     r"просматривать|проверить|посмотреть|искать)|в\s+реальном\s+времени|актуальн\w*\s+(?:информаци|данн)",
+    re.I)
+
+
+# a task that asks to find something out, or to search the web: a lookup, which the responder cannot do
+LOOKUP = re.compile(
+    r"\b(?:find|search\w*|look\s+(?:up|for|into)|google)\b|\b(?:on\s+the\s+)?(?:internet|web)\b"
+    r"|\b(?:найд\w*|найти|поищ\w*|поиск\w*|погугл\w*|загугл\w*|разузна\w*|выясн\w*)"
+    r"|\bв\s+(?:интернете|инете|сети)\b", re.I)
+
+# a responder's answer that it has nothing on the matter, or that the person should look it up elsewhere
+NO_INFO = re.compile(
+    r"\bno (?:information|data|details) (?:about|on|regarding)|\b(?:could not|couldn't|cannot|can't) find"
+    r"|\b(?:do not|don't) have (?:any )?(?:information|data|details)|\bnot (?:found|mentioned) in the"
+    r"|\b(?:I )?(?:recommend|suggest) (?:searching|checking|looking)"
+    r"|(?:отсутству\w*|нет|не\s+найден\w*)\s+(?:\w+\s+){0,2}(?:информаци|данны|сведени)"
+    r"|не\s+(?:располагаю|нашёл|нашел|удалось\s+найти)|рекоменду\w*\s+(?:\w+\s+){0,2}(?:поиск|найти|поискать|проверить)",
     re.I)
 
 

@@ -133,6 +133,20 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   now gives the run the person's own words (`_request`, private) for the language of everything it writes, and a
   wide table in an answer becomes a card a row in Telegram (its first cell bold, each other cell after its
   column's name).
+* **A request to find something goes to the planner, and the responder no longer copies its earlier answers.**
+  "Find everything about" a company was answered "there is no information in the data given; search LinkedIn",
+  with `web_search` among the tools: a task that asks to find, search or look something up (English or Russian)
+  now skips the fast path (`fast.skipped` reason `lookup`), and an answer that there is no information goes to the
+  planner (`fast.escalated` reason `no_info`). Asked what it can do, the bot gave the same general answer each
+  time, copied from its first one: the responder no longer sees similar past tasks or the agent's own episodes, and
+  says what its tools let it do.
+* **A plan's steps see the conversation; research is planned in parts.** "Search the web, then", after a question
+  about a company, reached a step that saw those words alone and asked what to search for: a plan's reasoning step
+  now reads the context given with the task (up to 12,000 characters). A message that is only a name is answered in
+  the language of what the person said before. The planner plans research in parts: it sees what the first searches
+  found, searches again when that is thin, checks key facts (a date, a figure, an owner) in a second source,
+  official ones first, and gives both values where sources disagree; Telegram's status lists each next part's
+  steps. The status's head is now the time alone, without "Working" and the count of actions.
 * **The store's schema is version 2** (`transcript`, `tool_calls`; `runs` gains `owner`, `lease_until`, `resumes`,
   `settled`, `carried`). A workspace's file is copied (`neuronium.db.v1.bak`) and migrated when it is first opened;
   an older Neuronium then refuses the file. A run's `status` may now also be `interrupted`. The CLI's run list
