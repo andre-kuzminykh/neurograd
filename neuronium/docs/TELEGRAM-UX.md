@@ -1,7 +1,7 @@
 # The Telegram bot's interface
 
-**State: proposed, waiting for the owner's yes.** The tools, skills and folder screens of section 4 are built;
-the rest is the plan. The owner's ask (18.12): a button at the bottom to reset the context, a button to make a
+**State:** step 1 of the order below is built (the keyboard at the bottom, the settings, the model list, a skill
+used by hand), with the tools, skills and folder screens; steps 2 to 4 are the plan. The owner's ask (18.12): a button at the bottom to reset the context, a button to make a
 skill that appears once there is work worth keeping, a conversation that keeps and compresses its context the way
 a chat platform does, a choice of several models, and every function reachable with buttons: "the functions work,
 and we put the interface on top".
@@ -80,9 +80,9 @@ Settings of this chat
 [ Done ]
 ```
 
-Each line opens its screen in the same message; each screen has **⬅️ Back** to this one. Anyone the bot allows
-sees the settings; only an admin changes them (`channels.telegram.admins`, or everyone allowed when it is empty).
-Each screen is also its own command.
+Each line opens its screen in the same message; each screen has **⬅️ Back** to this one. The settings are an
+admin's (`channels.telegram.admins`, or everyone the bot allows when it is empty). Each screen is also its own
+command.
 
 * **🤖 Model** (`/model`): one of the models the config lists, as radio buttons:
 
@@ -103,6 +103,10 @@ Each screen is also its own command.
 * **🛠 Tools**, **🧩 Skills**, **📁 Folder** (`/tools`, `/skills`, `/folder`; built, 65c8da0): checkboxes eight a
   page with ◀️ n/m ▶️; folders entered and left, one chosen; 📚 reads it into memory. The run is held to the choice
   (`_tools_off`, `_skills_off`, `_within`).
+* **▶️ Use a skill** (the owner's ask, 18.12: "choose one skill and just use it"): beside each skill in 🧩 Skills.
+  Its card says what it does: the chat's next message is run by that skill (and given to any other input it
+  reads), or **▶️ Run as it is** runs it on its own description; **✖️ Cancel**. Once: the message after is a task
+  again.
 * **🔐 Actions** (`/mode`): ask first · do it · read only, as radio buttons.
 * **🧠 Memory**: how many documents and notes memory has, and the chat's folder's; **📚 Read the folder**.
 
@@ -124,7 +128,8 @@ Each screen is also its own command.
 
 ## Order of work
 
-1. The keyboard at the bottom, the settings menu with ⬅️ Back, the model list and the engine's `_model`.
+1. The keyboard at the bottom, the settings menu with ⬅️ Back, the model list and the engine's `_model`, ▶️ to
+   use a skill (built).
 2. Under an answer: 👍, 👎 with the correction, 🧩 Make a skill; ⏹ Stop on the status.
 3. The conversation: the summary, the budget, a reply to an earlier message.
 4. 🔁 Another model; a question's choices as buttons.

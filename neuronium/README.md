@@ -156,6 +156,17 @@ role can also set its own `temperature`, `max_tokens`, `top_p`, `seed`, `stop`, 
           "critic":  {"provider": "anthropic", "name": "<model>", "max_tokens": 800}}
 ```
 
+**Several models.** The `models` section names models a run may take instead of `model`, each a model section of
+its own with a `note` that says what it is for; a Telegram chat chooses one with `/model` (the HTTP API and the
+command line keep `model`). An entry on the same provider inherits the rest of `model`; a role that names its own
+model keeps it:
+
+```bash
+neuronium config set models.fast '{"name": "<cheap model>", "note": "quick answers"}'
+neuronium config set models.strong '{"name": "<strong model>", "note": "research and long documents"}'
+neuronium config set models.reasoning '{"provider": "anthropic", "name": "<model>", "key_env": "ANTHROPIC_API_KEY", "note": "hard problems"}'
+```
+
 A task that needs no tools is answered in one call, and the planner is asked only when the answer needs more
 (`harness.fast_path`). Prompts put what does not change first, so a provider's prompt cache serves it; each
 `llm.result` event reports the tokens read from the cache. See
@@ -413,8 +424,10 @@ in `config.json`. A variable set in the environment wins over the file. Already 
 in `neuronium/`, then `neuronium setup` in the folder the agent should work in.
 
 **In the chat.** A message is a task. While it runs, one message shows what the agent is doing (searching, reading
-a file, running a command), with the time and the number of actions; when the answer comes, that message goes. The
-bot remembers the chat's last three exchanges.
+a file, running a command), with the time and the plan's steps; when the answer comes, that message goes. The
+bot remembers the chat's last three exchanges. Two buttons stay at the bottom of the chat: **🆕 New conversation**
+and **⚙️ Settings**, a menu of the chat's model, tools, skills, folder, actions and memory, each a screen with
+⬅️ Back ([the design](docs/TELEGRAM-UX.md)).
 
 * **Voice:** a voice message is heard, shown in the status, and run as a task.
 * **Files:** send a document, a table or a photo, with a caption saying what to do, or alone and the task in the
@@ -430,9 +443,11 @@ bot remembers the chat's last three exchanges.
 | `/stop` | stop the task that is running |
 | `/status` | what is running, what waits, the mode and the model |
 | `/files` · `/files clear` | the files sent here · delete them |
-| `/tools` · `/skills` | switch this chat's tools and skills on and off, with buttons (◀️ ▶️ page through them) |
+| `/settings` | the chat's settings, with buttons (the same as ⚙️ Settings) |
+| `/model` | the model this chat uses: the config's `model`, or one of its `models` |
+| `/tools` · `/skills` | switch this chat's tools and skills on and off, with buttons (◀️ ▶️ page through them); ▶️ beside a skill uses it: the next message goes to it, or it runs as it is |
 | `/folder` · `/folder <path>` · `/folder off` | the folder this chat works in: go into its subfolders with buttons and choose one; files sent here are saved in it, memory search reads its documents, 📚 reads it into memory |
-| `/mode ask` · `auto` · `read-only` | how actions are allowed in this chat |
+| `/mode` · `/mode ask` · `auto` · `read-only` | how actions are allowed in this chat (with buttons, or in words) |
 
 **Your yes.** The agent acts on the computer it runs on. A tool call that changes something (writing a file, a
 shell command, Python, a web request) waits for a button under its message: **Allow**, **Always** (this tool from

@@ -545,8 +545,13 @@ LOOP = {"loop": [{"tool_calls": [{"name": "send_invoice", "arguments": {"to": "a
         "verify": {"pass": True, "score": 0.9, "issues": []}}
 
 
+def inline(params: dict[str, Any]) -> bool:
+    """Whether a message has buttons under it (a question, a menu), not the keyboard at the bottom."""
+    return "inline_keyboard" in (params.get("reply_markup") or {})
+
+
 def _approval(fake: FakeTelegram) -> dict[str, Any]:
-    return fake.wait_for(lambda p: "reply_markup" in p)
+    return fake.wait_for(inline)
 
 
 @pytest.mark.parametrize("button,ran,verdict", [("y", True, "Allowed by pat."), ("n", False, "Denied by pat.")])
@@ -582,10 +587,10 @@ def test_always_is_kept_in_the_config_and_the_next_call_is_not_asked(make_bot) -
     assert bot.wait_idle()
     saved = json.loads((bot.engine.workspace.home / "config.json").read_text())
     assert saved["permissions"]["allow"] == ["send_invoice"]
-    asked = len([p for p in fake.sent() if "reply_markup" in p])
+    asked = len([p for p in fake.sent() if inline(p)])
     feed(bot, message("invoice zeta"))
     assert [d["to"] for d in done] == ["acme", "zeta"]
-    assert len([p for p in fake.sent() if "reply_markup" in p]) == asked  # not asked again
+    assert len([p for p in fake.sent() if inline(p)]) == asked  # not asked again
 
 
 def test_a_button_from_someone_the_bot_does_not_allow_changes_nothing(make_bot) -> None:
@@ -620,7 +625,7 @@ def test_a_chats_mode_allows_or_refuses_without_asking(make_bot, mode, ran) -> N
     _tool(bot, done)
     feed(bot, message(f"/mode {mode}"), message("invoice acme"))
     assert bool(done) is ran
-    assert not any("reply_markup" in p for p in fake.sent())
+    assert not any(inline(p) for p in fake.sent())
 
 
 def test_a_question_the_run_asks_is_answered_by_the_chats_next_message(make_bot) -> None:
@@ -838,7 +843,10 @@ def test_markup_telegram_refuses_is_sent_as_plain_text(make_bot) -> None:
     fake.fail["sendMessage"] = [(400, {"ok": False, "error_code": 400,
                                        "description": "Bad Request: can't parse entities"})]
     feed(bot, message("hi"))
-    assert fake.sent()[-1] == {"chat_id": ME, "text": "**fine**", "link_preview_options": {"is_disabled": True}}
+    sent = fake.sent()[-1]
+    assert sent["text"] == "**fine**" and "parse_mode" not in sent
+    # a chat's first answer brings the keyboard at the bottom
+    assert sent["reply_markup"]["keyboard"] == [[{"text": "🆕 New conversation"}, {"text": "⚙️ Settings"}]]
 
 
 def test_a_long_answer_is_split_between_paragraphs_or_sent_as_a_file(make_bot) -> None:
@@ -922,7 +930,7 @@ def test_a_checked_answer_has_no_warning(make_bot) -> None:
 def _menu(fake: FakeTelegram) -> dict[str, Any]:
     """The last menu the bot sent or redrew: its text and its buttons' (text, data), row by row."""
     with fake.lock:
-        last = [p for m, p in fake.calls if m in ("sendMessage", "editMessageText") and "reply_markup" in p][-1]
+        last = [p for m, p in fake.calls if m in ("sendMessage", "editMessageText") and inline(p)][-1]
     rows = [[(b["text"], b["callback_data"]) for b in row] for row in last["reply_markup"]["inline_keyboard"]]
     return {"text": last["text"], "rows": rows, "buttons": [b for row in rows for b in row]}
 
@@ -992,7 +1000,7 @@ def test_skills_are_switched_off_with_buttons_and_a_task_here_does_not_call_them
     feed(bot, message("/skills"))
     menu = _menu(fake)
     assert menu["text"].startswith("Skills of this chat: 2 of 2 on.")
-    assert [t for t, _ in menu["buttons"][:2]] == ["✅ describe", "✅ 🧪 draft"]  # 🧪: still on trial
+    assert [[t for t, _ in row] for row in menu["rows"][:2]] == [["✅ describe", "▶️"], ["✅ 🧪 draft", "▶️"]]
     feed(bot, press(_data(menu, "describe")))
     assert _menu(fake)["buttons"][0][0] == "⬜ describe"
     seen: list[dict] = []
@@ -1058,3 +1066,136 @@ def test_a_menu_press_from_an_old_menu_is_said_to_be_out_of_date(make_bot) -> No
     assert fake.sent("answerCallbackQuery")[-1]["text"] == "This menu is out of date: send the command again."
     feed(bot, press("m:x:o:3"), press("m:f:o:99999"))  # not a menu's data: nothing happens
     assert bot.folder_of(ME) == ""
+
+
+# -- the keyboard at the bottom, the settings, the model, a skill used by hand (docs/TELEGRAM-UX.md) ----------------
+def test_the_keyboard_at_the_bottom_starts_a_new_conversation_and_opens_the_settings(make_bot) -> None:
+    bot, fake, model = make_bot({"*": "noted"})
+    feed(bot, message("/start"))
+    keyboard = fake.sent()[-1]["reply_markup"]
+    assert keyboard == {"keyboard": [[{"text": "🆕 New conversation"}, {"text": "⚙️ Settings"}]],
+                        "resize_keyboard": True, "is_persistent": True}
+    feed(bot, message("My name is Pat."))
+    assert "reply_markup" not in fake.sent()[-1]  # the chat has it already
+    bot.store.put(f"files.{ME}", json.dumps([{"path": "x.txt", "name": "x.txt", "size": 1, "kind": "document"}]))
+    feed(bot, message("🆕 New conversation"))
+    assert fake.texts()[-1] == "Forgot our conversation: the next message starts afresh."
+    assert not bot.store.q("SELECT 1 FROM history WHERE chat_id=?", (ME,)) and not bot.store.get(f"files.{ME}")
+    feed(bot, message("🆕 Новый диалог", chat=-5, chat_type="group"))  # either language; in a group, unmentioned
+    assert fake.texts()[-1].startswith("Forgot our conversation")
+    calls = len(model.calls)
+    feed(bot, message("⚙️ Settings"))
+    assert _menu(fake)["text"] == "Settings of this chat. Press a line to change it." and len(model.calls) == calls
+
+
+def test_the_settings_open_each_menu_and_come_back_and_a_choice_holds_the_chats_runs(make_bot) -> None:
+    bot, fake, _ = make_bot({"*": "ok"}, telegram={"admins": [ME]},
+                            config={"models": {"fast": {"name": "small-model", "note": "quick and cheap"},
+                                               "deep": {"provider": "anthropic", "name": "big-model"}}})
+    feed(bot, message("/settings"))
+    menu = _menu(fake)
+    assert [t for t, _ in menu["buttons"]] == [
+        "🤖 Model: scripted", "🛠 Tools: 8 of 8", "🧩 Skills: 0 of 0", "📁 Folder: none", "🔐 Actions: ask first",
+        "🧠 Memory: 0 documents", "Done"]
+    feed(bot, press(_data(menu, "Model")))
+    menu = _menu(fake)
+    assert menu["text"].startswith("Model of this chat: scripted.")  # the tests' model stands in for every model
+    assert [t for t, _ in menu["buttons"]] == ["🔘 Default: scripted", "⚪ fast: quick and cheap",
+                                               "⚪ deep (big-model)", "⬅️ Back"]
+    feed(bot, press(_data(menu, "fast")))
+    assert _menu(fake)["buttons"][1][0] == "🔘 fast: quick and cheap" and bot.model_of(ME) == "fast"
+    feed(bot, press(_data(_menu(fake), "Back")))
+    menu = _menu(fake)
+    assert menu["buttons"][0][0] == "🤖 Model: fast"
+    feed(bot, press(_data(menu, "Actions")))
+    feed(bot, press(_data(_menu(fake), "do it")))
+    assert bot.mode_of(ME) == "auto" and bot.store.get(f"mode.{ME}") == "auto"  # a restart keeps it
+    feed(bot, press(_data(_menu(fake), "Back")))
+    feed(bot, press(_data(_menu(fake), "Tools")))
+    assert _menu(fake)["rows"][-1][-1][0] == "⬅️ Back"  # opened from the settings: back to them
+    feed(bot, press(_data(_menu(fake), "Back")))
+    feed(bot, press(_data(_menu(fake), "Done")))
+    done = fake.sent("editMessageText")[-1]["text"]
+    assert done.startswith("🤖 Model: fast\n🛠 Tools: 8 of 8") and "🔐 Actions: do it" in done
+    feed(bot, press(_data(menu, "Model"), user=OTHER))
+    assert fake.sent("answerCallbackQuery")[-1]["text"] == "Only an admin of this bot can change this."
+
+    seen: list[dict] = []
+    run = bot.engine.run
+    bot.engine.run = lambda task, **kw: seen.append(kw["harness"]) or run(task, **kw)
+    feed(bot, message("hello"))
+    assert seen[-1]["_model"] == "fast"
+    feed(bot, message("/new"))
+    assert fake.texts()[-1].endswith("\nModel: fast. Folder: none.")
+    bot.store.put(f"model.{ME}", "gone")  # a name the config no longer lists is the default
+    feed(bot, message("hello again"))
+    assert "_model" not in seen[-1]
+
+
+def test_a_run_answers_with_the_model_its_chat_chose() -> None:
+    from neuronium.models.router import Router
+
+    config = {"model": {"provider": "openai", "name": "default-model", "key_env": "KEY", "temperature": 0.2},
+              "models": {"fast": {"name": "small-model", "note": "quick"},
+                         "other": {"provider": "anthropic", "name": "big-model"}},
+              "roles": {"critic": {"name": "check-model"}, "planner": {"temperature": 0}}}
+    router = Router(config, lambda name: "")
+    assert router.settings("worker")["name"] == "default-model"
+    fast = router.settings("worker", "fast")
+    assert fast["name"] == "small-model" and fast["key_env"] == "KEY" and "note" not in fast  # same provider: inherits
+    assert router.settings("worker", "other") == {"provider": "anthropic", "name": "big-model"}
+    assert router.settings("critic", "fast")["name"] == "check-model"  # a role that names its own model keeps it
+    assert router.settings("planner", "fast") == {**fast, "temperature": 0}
+    assert router.settings("worker", "missing")["name"] == "default-model"
+    assert router.for_role("worker", "fast").name == "small-model" and router.for_role("worker").name == "default-model"
+    assert sorted(router.presets()) == ["fast", "other"]
+
+
+def test_a_skill_chosen_in_skills_takes_the_next_message_or_runs_as_it_is(make_bot) -> None:
+    """The owner, 18.12: "choose one skill and just use it: it writes or suggests something, by the skill"."""
+    bot, fake, model = make_bot({"*": "A short description."})
+    graph = SkillGraph.single("Describe: {{task}}")
+    bot.engine.skills.add("describe", graph, description="Describe a fruit in one line.", status="active")
+    seen: list[dict] = []
+    run = bot.engine.run
+    bot.engine.run = lambda task, **kw: seen.append({"task": task, **kw}) or run(task, **kw)
+    feed(bot, message("/skills"))
+    feed(bot, press(_data(_menu(fake), "▶️")))
+    card = _menu(fake)
+    assert card["text"].startswith("🧩 describe: Describe a fruit in one line.\n\nWrite what to apply it to")
+    assert [t for t, _ in card["buttons"]] == ["▶️ Run as it is", "✖️ Cancel"]
+    feed(bot, message("a pear"))
+    assert seen[-1]["task"] == "a pear" and seen[-1]["skill"] == "describe"
+    assert fake.texts()[-1] == "A short description."
+    assert any("Describe: a pear" in m.content for c in model.calls for m in c.messages)  # the skill's own step
+    feed(bot, message("and a plum"))
+    assert seen[-1]["skill"] is None  # once: the next message is a task again
+
+    feed(bot, message("/skills"))
+    feed(bot, press(_data(_menu(fake), "▶️")))  # the card again: run it as it is
+    feed(bot, press("m:u:g:0"))
+    assert seen[-1]["skill"] == "describe" and seen[-1]["task"] == "Describe a fruit in one line."
+    assert fake.sent("editMessageText")[-1]["text"] == "▶️ describe: running."
+    feed(bot, press("m:u:g:0"))  # the card was used
+    assert fake.sent("answerCallbackQuery")[-1]["text"] == "This menu is out of date: send the command again."
+
+    bot.offer_skill(ME, "describe")
+    feed(bot, press("m:u:c:0"))
+    assert fake.sent("editMessageText")[-1]["text"] == "Cancelled: the next message is a task again."
+    feed(bot, message("a quince"))
+    assert seen[-1]["skill"] is None
+
+
+def test_the_memory_menu_says_what_memory_holds_and_reads_the_chats_folder(make_bot) -> None:
+    bot, fake, _ = make_bot()
+    root = bot.engine.workspace.project_root
+    (root / "notes").mkdir()
+    (root / "notes/a.md").write_text("Alpha is the first letter.\n")
+    feed(bot, message("/folder notes"), message("/settings"))
+    feed(bot, press(_data(_menu(fake), "Memory")))
+    menu = _menu(fake)
+    assert menu["text"] == "Memory: 0 documents, 0 notes.\nThe chat's folder notes: 0 documents of it in memory."
+    feed(bot, press(_data(menu, "Read into memory")))
+    assert fake.sent("editMessageText")[-1]["text"].startswith("Read notes into memory: 1 files new or changed")
+    feed(bot, message("/settings"))
+    assert _menu(fake)["buttons"][5][0] == "🧠 Memory: 1 documents"

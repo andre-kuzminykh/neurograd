@@ -153,7 +153,7 @@ def _picture(image: Any, size: int, t: ToolCtx) -> Shown:
         f" of {image.width}×{image.height} pixels" if image.width and image.height else "") + f" ({size} bytes)"
     if not getattr(t.ctx, "vision", False):
         router = getattr(getattr(t.ctx, "engine", None), "router", None)
-        if router is not None and router.vision(t.ctx.role_for("loop")):  # type: ignore[union-attr]
+        if router is not None and router.vision(t.ctx.role_for("loop"), t.ctx.preset):  # type: ignore[union-attr]
             raise ToolError(f"{what}; pictures are shown to the model in the tool loop only (mode loop), and this "
                             "step reads text: say so if the task needs what it shows")
         raise ToolError(f"{what}; this model does not see pictures (a model that does is marked vision: true in the "

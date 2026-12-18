@@ -775,9 +775,10 @@ class Engine:
         return self.ask_person(question, ctx).answer
 
     # == introspection =================================================================================================
-    def model_name(self) -> str:
+    def model_name(self, preset: str | None = None) -> str:
+        """The name of the model that answers (of a ``models`` entry, when one is named)."""
         try:
-            return self.router.for_role("worker").name
+            return self.router.for_role("worker", preset).name
         except ValueError:
             return str(self.workspace.config["model"].get("name") or "")
 

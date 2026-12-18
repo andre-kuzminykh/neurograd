@@ -1092,7 +1092,7 @@ class Agent:
             return "", None
         tools = [(n, getattr(self.engine.tools.get(n), "description", "") or "") for n in names]
         role = ctx.role_for("guard")
-        model = self.engine.router.for_role(role)
+        model = self.engine.router.for_role(role, ctx.preset)
         key = short_hash(canonical_json({"rules": rules, "tools": tools, "role": role,
                                          "model": str(getattr(model, "name", "") or type(model).__name__),
                                          "prompt": prompts.rules_checklist("", [])[0]}))
@@ -1155,7 +1155,7 @@ class Agent:
         alone, and the next check asks again."""
         found = self.engine.tools.get(tool)
         role = ctx.role_for("guard")
-        model = self.engine.router.for_role(role)
+        model = self.engine.router.for_role(role, ctx.preset)
         code_key = short_hash(canonical_json({
             "checklist": key, "tool": tool, "conditions": conditions, "role": role,
             "model": str(getattr(model, "name", "") or type(model).__name__),
@@ -1465,7 +1465,7 @@ def escalates(text: str) -> bool:
 EVIDENCE_STEP, EVIDENCE_ARGS = 1500, 2000
 
 # private settings a sub-run keeps: a gate's trial covers the whole tree, and so does a caller's grant of tools
-INHERITED = ("_artifacts", "_tools", "_tools_off", "_skills_off", "_within")
+INHERITED = ("_artifacts", "_tools", "_tools_off", "_skills_off", "_within", "_model")
 
 
 def step_line(op: Op) -> str:

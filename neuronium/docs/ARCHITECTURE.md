@@ -1202,6 +1202,12 @@ Every change of a process is a journal entry. CLI `process`; `/v1/processes`.
 A purpose not in the table is looked up by its first part (`checklist.judge` → `checklist`). The critic and the
 learner are the yardstick: no plug-in adapts their requests. The fast path's `direct` calls are the worker's.
 
+`models` in the config names models a run may take instead of `model` (a Telegram chat's `/model`): the run's
+`_model` names one, which stands in for the `model` section under the roles' own sections, so a role that names its
+own model keeps it. An entry on `model`'s provider inherits the rest of `model`; one on another provider inherits
+nothing; `note` is shown to the person and never sent. An unknown name is the default. Sub-agents and a
+continuation keep the run's `_model`, and the router keeps a model a name and role.
+
 `roles` in the config gives a role its own model and its own parameters. A role on the default model's provider
 starts from the `model` section and overrides what it sets; a role on another provider inherits nothing, since
 one provider's endpoint, key variable or parameters would be wrong for the other. An entry named after a purpose
@@ -1500,8 +1506,17 @@ router.
   note says so. `send_file` (risk `internal`, added by the bot) sends a project file to the chat the run came
   from, at most 50 MB; the context of a chat's run says it exists.
 * **Commands** never reach a model: `/start`, `/help`, `/new`, `/stop` (cancels the running task), `/status`,
-  `/files` (`/files clear` deletes them), `/mode`, `/tools`, `/skills`, `/folder`. `/new/project` is text, not a
-  command.
+  `/files` (`/files clear` deletes them), `/mode`, `/settings`, `/model`, `/tools`, `/skills`, `/folder`.
+  `/new/project` is text, not a command. The keyboard at the bottom (🆕 New conversation, ⚙️ Settings, in either
+  language) is `/new` and `/settings`; it comes with `/start`, `/help`, `/new` and a chat's first answer. `/new`
+  also forgets the files waiting for a task and a skill chosen to use; the chat's settings stay.
+* **The settings** (`/settings`, an admin's): one line a menu (model, tools, skills, folder, actions, memory),
+  each opened in the same message with ⬅️ Back. `/model` chooses one of the config's `models` (or the default) for
+  the chat's runs (`_model`, see the router); `/mode` with no word is ask · auto · read-only as buttons, kept in
+  `telegram.db` across a restart; the memory screen counts documents and notes and reads the chat's folder.
+  ▶️ beside a skill in `/skills` shows what it does: the chat's next message runs it (`Engine.run(skill=…)`, the
+  message also given to any other input it reads), or ▶️ Run as it is runs it on its description, queued like a
+  message with an id below zero.
 * **A chat's tools, skills and folder** (an admin's, with buttons). `/tools` lists switches, eight a page with
   ◀️ n/m ▶️: the tools that go together are one switch (the web's, the files', commands and Python, memory,
   records, `send_file`, an MCP server's, a coding agent's), any other tool one of its own. `/skills` lists the

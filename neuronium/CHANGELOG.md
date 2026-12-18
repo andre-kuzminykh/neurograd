@@ -7,6 +7,15 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **The Telegram bot's interface, first step** (`docs/TELEGRAM-UX.md`). Two buttons stay at the bottom of the chat,
+  🆕 New conversation and ⚙️ Settings; the settings are one menu (model, tools, skills, folder, actions, memory),
+  each screen with ⬅️ Back; `/settings`, `/model` and `/mode` with no word open them too. A chat's mode is kept
+  across a restart. ▶️ beside a skill in `/skills` uses it: its card says what it does, the next message runs it,
+  or it runs as it is. `/new` also forgets the files waiting for a task.
+* **Several models to choose from.** The config's `models` names models a run may take instead of `model`, each with
+  a `note`; a run's `_model` names one, which stands in for `model` under the roles' own sections (inherited by
+  sub-agents, kept with a continuation). `Router.for_role`, `settings`, `params`, `vision` and `for_purpose` take
+  the name; `Engine.model_name` too. No model is named in the code: the owner lists theirs.
 * **A chat's tools, skills and folder, with buttons.** In Telegram, `/tools` and `/skills` list checkboxes, eight
   a page with ◀️ ▶️, and `/folder` walks the project's folders, into subfolders and up, to choose the one the chat
   works in (`/folder <path>` and `/folder off` in words); only an admin changes them. The engine holds a run to the

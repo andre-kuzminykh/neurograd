@@ -7,6 +7,11 @@ config's ``roles`` section overrides the default model per role (an entry named 
 parameters (``temperature``, ``max_tokens``, ``top_p``, ``seed``, ``stop``, ``reasoning_effort``, ``extra``)
 and connection settings (``timeout``, ``retries``, ``cache``). ``"temperature": null`` says the model takes
 no sampling parameters at all.
+
+The config's ``models`` section names models a run may choose instead of ``model`` (a chat's /model): a run's
+``_model`` names one, which takes the place of the ``model`` section for that run, under the roles' own sections
+as ``model`` would be (a role that names its own model keeps it). An entry on another provider inherits nothing;
+``note`` says what the entry is for and is never sent. An unknown name is the default.
 """
 from __future__ import annotations
 
@@ -82,8 +87,20 @@ class Router:
         self.wrap: Callable[[Model], Model] | None = None  # e.g. a benchmark's response cache around every model
         self._wrapped: dict[int, Model] = {}
 
-    def for_role(self, role: str) -> Model:
-        model = self._resolve(role)
+    def preset(self, name: Any) -> str | None:
+        """A name in the config's ``models``, or None (the default ``model``) for any other."""
+        models = self.config.get("models") or {}
+        return str(name) if name and isinstance(models, Mapping) and isinstance(models.get(str(name)), Mapping) \
+            else None
+
+    def presets(self) -> dict[str, dict[str, Any]]:
+        """The config's ``models``: name → its section."""
+        models = self.config.get("models") or {}
+        return {str(k): dict(v) for k, v in models.items() if isinstance(v, Mapping)} if isinstance(models, Mapping) \
+            else {}
+
+    def for_role(self, role: str, preset: str | None = None) -> Model:
+        model = self._resolve(role, self.preset(preset))
         if self.wrap is None:
             return model
         with self._lock:
@@ -96,20 +113,28 @@ class Router:
             self.wrap = None
             self._wrapped.clear()
 
-    def _resolve(self, role: str) -> Model:
+    def _resolve(self, role: str, preset: str | None = None) -> Model:
         if role in self.fixed:
             return self.fixed[role]
         if self.override is not None:
             return self.override
+        key = f"{preset}\x00{role}" if preset else role
         with self._lock:
-            if role not in self._cache:
-                self._cache[role] = build_model(self.settings(role), self.secret)
-            return self._cache[role]
+            if key not in self._cache:
+                self._cache[key] = build_model(self.settings(role, preset), self.secret)
+            return self._cache[key]
 
-    def settings(self, role: str) -> dict[str, Any]:
-        """The model section with the role's own section over it. A role on another provider inherits nothing:
-        one provider's endpoint, key variable or parameters would be wrong for the other."""
+    def settings(self, role: str, preset: str | None = None) -> dict[str, Any]:
+        """The model section (or the ``models`` entry a run chose) with the role's own section over it. A role or
+        an entry on another provider inherits nothing: one provider's endpoint, key variable or parameters would be
+        wrong for the other."""
         base = dict(self.config.get("model") or {})
+        chosen = self.presets().get(self.preset(preset) or "")
+        if chosen is not None:
+            chosen.pop("note", None)
+            own = str(chosen.get("provider") or "").strip().lower()
+            same = not own or own == str(base.get("provider") or "offline").strip().lower()
+            base = {**base, **chosen} if same else chosen
         role_cfg = (self.config.get("roles") or {}).get(role)
         if isinstance(role_cfg, Mapping):
             own = str(role_cfg.get("provider") or "").strip().lower()
@@ -118,16 +143,16 @@ class Router:
             base.update(role_cfg)
         return base
 
-    def params(self, role: str) -> dict[str, Any]:
+    def params(self, role: str, preset: str | None = None) -> dict[str, Any]:
         """The request parameters the role's config sets (only those it sets: the rest stay the code's or the
         provider's). A ``null`` temperature is kept: it means the model takes none."""
-        cfg = self.settings(role)
+        cfg = self.settings(role, preset)
         return {k: cfg[k] for k in REQUEST_PARAMS if k in cfg}
 
-    def vision(self, role: str) -> bool:
+    def vision(self, role: str, preset: str | None = None) -> bool:
         """Whether the role's model sees pictures: ``vision: true`` in its config (or the model section's) says so
         (NG-905). A model it is not set for is told a picture's name, never sent the picture."""
-        return bool(self.settings(role).get("vision"))
+        return bool(self.settings(role, preset).get("vision"))
 
     def role_for(self, purpose: str) -> str:
         """The role a purpose is served in: a ``roles`` entry named after the purpose itself, else its role. The
@@ -135,8 +160,8 @@ class Router:
         roles = self.config.get("roles") or {}
         return purpose if isinstance(roles, Mapping) and isinstance(roles.get(purpose), Mapping) else role_of(purpose)
 
-    def for_purpose(self, purpose: str) -> Model:
-        return self.for_role(self.role_for(purpose))
+    def for_purpose(self, purpose: str, preset: str | None = None) -> Model:
+        return self.for_role(self.role_for(purpose), preset)
 
     @property
     def offline(self) -> bool:

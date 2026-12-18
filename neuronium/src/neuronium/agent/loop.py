@@ -238,7 +238,7 @@ class ToolLoop:
         # NG-302: the files this loop has read, and so may change; what it knows is what its own transcript holds
         # (a continued run has read nothing yet: a change of a file needs a new read)
         ctx.files = FileLedger() if ctx.h("read_before_edit", True) else None
-        ctx.vision = e.router.vision(ctx.role_for("loop"))  # NG-905: fs_read shows a picture to a model that sees
+        ctx.vision = e.router.vision(ctx.role_for("loop"), ctx.preset)  # NG-905: fs_read shows a picture to a model that sees
         if resume is not None:  # NG-503: the conversation of a run that stopped, every call of it answered
             messages = self._close_tail(list(resume), ctx, skill_tools, task)
             prev, turns = self._replay(messages, graph, states, skill_tools, ctx)
@@ -678,7 +678,7 @@ class ToolLoop:
         explicit = ctx.h("context_tokens", 0)
         if explicit:
             return int(explicit), "context_tokens"
-        window = ctx.engine.router.settings(ctx.role_for("loop")).get("context_window")
+        window = ctx.engine.router.settings(ctx.role_for("loop"), ctx.preset).get("context_window")
         try:
             window = int(window or 0)
         except (TypeError, ValueError):

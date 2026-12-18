@@ -58,13 +58,15 @@ ALBUM_WAIT = 1.5  # seconds to let the rest of an album arrive
 COMMANDS = {"start": "connect this chat (with a code from `neuronium telegram pair`)", "help": "what the bot does",
             "new": "forget this chat's conversation", "stop": "stop the task that is running",
             "files": "the files sent here (/files clear deletes them)",
-            "tools": "switch this chat's tools on and off", "skills": "switch this chat's skills on and off",
+            "settings": "this chat's settings, with buttons", "model": "the model this chat uses",
+            "tools": "switch this chat's tools on and off", "skills": "switch this chat's skills on and off, or use one",
             "folder": "the folder this chat works in",
             "status": "what is running and what waits", "mode": "ask | auto | read-only: how actions are allowed"}
 MODES = ("ask", "auto", "read-only")
 PAGE = 8  # a menu's items a page
 SKIP_DIRS = frozenset({"node_modules", "__pycache__", "venv", "site-packages"})  # never offered by /folder
 GROUPS = ("web", "files", "exec", "memory", "records", "send", "calc", "skills", "agents", "desktop")  # /tools' order
+SCREENS = ("o", "t", "s", "f", "a", "y")  # the settings menu's lines: model, tools, skills, folder, actions, memory
 
 Transport = Callable[[str, "bytes | None", "dict[str, str]", float], "tuple[int, bytes]"]
 
@@ -149,6 +151,27 @@ TEXT = {
         "g_memory": "🧠 Memory", "g_records": "📇 Business records", "g_send": "📤 Sending files to the chat",
         "g_calc": "🧮 Calculator", "g_skills": "🧩 Finding and proposing skills", "g_agents": "🤖 Coding agents",
         "g_desktop": "🖥 Screen and apps",
+        "k_new": "🆕 New conversation", "k_settings": "⚙️ Settings",
+        "new_with": "Model: {model}. Folder: {folder}.",
+        "h_head": "Settings of this chat. Press a line to change it.",
+        "h_model": "🤖 Model: {v}", "h_tools": "🛠 Tools: {on} of {all}", "h_skills": "🧩 Skills: {on} of {all}",
+        "h_folder": "📁 Folder: {v}", "h_mode": "🔐 Actions: {v}", "h_memory": "🧠 Memory: {n} documents",
+        "b_back": "⬅️ Back",
+        "model_head": "Model of this chat: {v}. The default is the config's model; the others are in its models "
+                      "section.",
+        "model_none": "The config lists no other models: add them under models, each with the model section's "
+                      "fields and a note (README, “Several models”).",
+        "model_default": "Default: {name}",
+        "mode_head": "How this chat's tasks act: {v}.",
+        "mode_ask": "ask first", "mode_auto": "do it", "mode_read-only": "read only",
+        "memory_head": "Memory: {docs} documents, {notes} notes.",
+        "memory_folder": "The chat's folder {folder}: {n} documents of it in memory.",
+        "skill_card": "🧩 {name}: {about}\n\nWrite what to apply it to: your next message goes to this skill. Or run "
+                      "it as it is.",
+        "skill_needs": "It also reads: {names}; your message is given to them too.",
+        "b_run": "▶️ Run as it is", "b_cancel": "✖️ Cancel",
+        "skill_running": "▶️ {name}: running.", "skill_cancelled": "Cancelled: the next message is a task again.",
+        "skill_gone": "The skill {name} is no longer there.",
     },
     "ru": {
         "help": "Напишите задачу, и я выполню её здесь, с инструментами этого компьютера. Действие, которое что-то "
@@ -229,8 +252,35 @@ TEXT = {
         "g_memory": "🧠 Память", "g_records": "📇 Бизнес-записи", "g_send": "📤 Отправка файлов в чат",
         "g_calc": "🧮 Калькулятор", "g_skills": "🧩 Поиск и предложение навыков", "g_agents": "🤖 Агенты для кода",
         "g_desktop": "🖥 Экран и приложения",
+        "k_new": "🆕 Новый диалог", "k_settings": "⚙️ Настройки",
+        "new_with": "Модель: {model}. Папка: {folder}.",
+        "h_head": "Настройки этого чата. Нажмите на строку, чтобы изменить.",
+        "h_model": "🤖 Модель: {v}", "h_tools": "🛠 Инструменты: {on} из {all}",
+        "h_skills": "🧩 Навыки: {on} из {all}", "h_folder": "📁 Папка: {v}", "h_mode": "🔐 Действия: {v}",
+        "h_memory": "🧠 Память: документов {n}",
+        "b_back": "⬅️ Назад",
+        "model_head": "Модель этого чата: {v}. По умолчанию — модель из конфига; остальные — из его раздела "
+                      "models.",
+        "model_none": "В конфиге нет других моделей: добавьте их в раздел models, каждую с полями раздела model и "
+                      "пояснением note (README, «Several models»).",
+        "model_default": "По умолчанию: {name}",
+        "mode_head": "Как задачи этого чата выполняют действия: {v}.",
+        "mode_ask": "спрашивать", "mode_auto": "делать сразу", "mode_read-only": "только чтение",
+        "memory_head": "В памяти: документов {docs}, заметок {notes}.",
+        "memory_folder": "Папка чата {folder}: её документов в памяти {n}.",
+        "skill_card": "🧩 {name}: {about}\n\nНапишите, к чему его применить: следующее сообщение пойдёт в этот "
+                      "навык. Или запустите как есть.",
+        "skill_needs": "Ещё он читает: {names}; ваше сообщение передаётся и туда.",
+        "b_run": "▶️ Запустить как есть", "b_cancel": "✖️ Отмена",
+        "skill_running": "▶️ {name}: запускаю.", "skill_cancelled": "Отменено: следующее сообщение — снова задача.",
+        "skill_gone": "Навыка {name} больше нет.",
     },
 }
+
+
+# the bottom keyboard's buttons, in every language: a press sends the text, which is the command
+KEYS = {TEXT[lang][key]: name for lang in TEXT for key, name in (("k_new", "new"), ("k_settings", "settings"))}
+MENUS = {"tools": "t", "skills": "s", "folder": "f", "settings": "h", "model": "o"}  # a command → its menu
 
 
 class TelegramError(Exception):
@@ -329,10 +379,15 @@ class TelegramApi:
                                         "allowed_updates": ["message", "callback_query"]}, timeout=timeout) or []
 
     def send_message(self, chat: int, text: str, *, html: bool = False,
-                     buttons: list[list[dict[str, str]]] | None = None) -> dict[str, Any]:
+                     buttons: list[list[dict[str, str]]] | None = None,
+                     keyboard: list[list[str]] | None = None) -> dict[str, Any]:
+        """A message; ``buttons`` under it, or ``keyboard``: the buttons at the bottom of the chat, which stay
+        until another keyboard comes (a message has one or the other)."""
+        markup = {"inline_keyboard": buttons} if buttons else {
+            "keyboard": [[{"text": t} for t in row] for row in keyboard], "resize_keyboard": True,
+            "is_persistent": True} if keyboard else None
         return self.call("sendMessage", {"chat_id": chat, "text": text, "parse_mode": "HTML" if html else None,
-                                         "reply_markup": {"inline_keyboard": buttons} if buttons else None,
-                                         "link_preview_options": {"is_disabled": True}})
+                                         "reply_markup": markup, "link_preview_options": {"is_disabled": True}})
 
     def edit_message(self, chat: int, message_id: int, text: str, *, html: bool = False,
                      buttons: list[list[dict[str, str]]] | None = None) -> Any:
@@ -951,8 +1006,23 @@ class TelegramBot:
         return self.allowed(user) and (not admins or user in admins)
 
     def mode_of(self, chat: int) -> str:
-        mode = self.modes.get(chat) or str(self.cfg.get("mode") or "ask")
+        mode = self.modes.get(chat) or self.store.get(f"mode.{chat}") or str(self.cfg.get("mode") or "ask")
         return mode if mode in MODES else "ask"
+
+    def set_mode(self, chat: int, mode: str) -> None:
+        self.modes[chat] = mode
+        self.store.put(f"mode.{chat}", mode)  # a restart keeps it
+
+    def model_of(self, chat: int) -> str | None:
+        """The model this chat chose (/model): a name in the config's ``models``, None for the default."""
+        return self.engine.router.preset(self.store.get(f"model.{chat}"))
+
+    def model_label(self, chat: int) -> str:
+        return self.model_of(chat) or self.engine.model_name() or "offline"
+
+    def keyboard(self) -> list[list[str]]:
+        """The buttons at the bottom of the chat: a new conversation, the settings."""
+        return [[self.t("k_new"), self.t("k_settings")]]
 
     def mask(self, text: str) -> str:
         """The values of the environment's secrets, and the bot's token, as [hidden] (no markup reads it)."""
@@ -1068,11 +1138,12 @@ class TelegramBot:
             self.store.put("offset", nxt)
             return
         private = (msg.get("chat") or {}).get("type") == "private"
-        if not private and not self.addressed(msg, text):
+        pressed = KEYS.get(text.strip())  # a button of the keyboard at the bottom
+        if not private and not pressed and not self.addressed(msg, text):
             self.store.put("offset", nxt)  # in a group, only what is said to the bot
             return
         text = self.unmention(text)
-        name, rest = command(text, self.username)
+        name, rest = (pressed, "") if pressed else command(text, self.username)
         if not self.allowed(user):
             self.store.put("offset", nxt)
             if name == "start" and rest:
@@ -1086,7 +1157,7 @@ class TelegramBot:
             return
         if name == "start":
             self.store.put("offset", nxt)
-            self.send(chat, self.t("help"))
+            self.send(chat, self.t("help"), keyboard=self.keyboard())
             return
         with self.lock:
             question = self.questions.pop(chat, None) if text.strip() and not media_of(msg) else None
@@ -1098,6 +1169,10 @@ class TelegramBot:
         if self.store.q("SELECT 1 FROM updates WHERE update_id=?", (uid,)):
             self.store.put("offset", nxt)
             return  # Telegram sent it again: it is running, or ran
+        use = self.store.get(f"use.{chat}")
+        if use and text.strip():  # the skill the person chose to use (/skills ▶️) takes this message
+            msg = {**msg, "_skill": use}
+            self.store.put(f"use.{chat}", "")
         payload = json.dumps(msg, ensure_ascii=False)
         self.store.tx([("INSERT INTO updates(update_id, chat_id, payload, created) VALUES(?, ?, ?, ?)",
                         (uid, chat, payload, self.clock())),
@@ -1151,10 +1226,16 @@ class TelegramBot:
     # -- commands -------------------------------------------------------------------------------------------------
     def on_command(self, name: str, rest: str, chat: int, user: int) -> None:
         if name == "help":
-            self.send(chat, self.t("help"))
-        elif name == "new":
+            self.send(chat, self.t("help"), keyboard=self.keyboard())
+        elif name == "new":  # the conversation goes; the chat's settings stay
             self.store.x("DELETE FROM history WHERE chat_id=?", (chat,))
-            self.send(chat, self.t("new"))
+            for key in ("files", "use"):
+                self.store.put(f"{key}.{chat}", "")
+            said = self.t("new")
+            if self.model_of(chat) or self.folder_of(chat):
+                said += "\n" + self.t("new_with", model=self.model_label(chat),
+                                      folder=self.folder_of(chat) or self.t("folder_none"))
+            self.send(chat, said, keyboard=self.keyboard())
         elif name == "stop":
             run_id = self.running.get(chat)
             if run_id and self.engine.cancel(run_id, "stopped from the chat"):
@@ -1170,16 +1251,16 @@ class TelegramBot:
             with self.lock:
                 waiting = max(0, self.busy.get(chat, 0) - (1 if chat in self.running else 0))
             self.send(chat, self.t("status", running=self.running.get(chat) or "—", waiting=waiting,
-                                   mode=self.mode_of(chat), model=model))
+                                   mode=self.mode_of(chat), model=self.engine.model_name(self.model_of(chat)) or model))
         elif name == "files":
             self.on_files(chat, rest)
-        elif name in ("tools", "skills", "folder"):
+        elif name in MENUS or (name == "mode" and not rest):
             if not self.admin(user):
                 self.send(chat, self.t("menu_admin"))
             elif name == "folder" and rest:
                 self.set_folder(chat, rest)
             else:
-                kind = name[0]  # t, s, f: what the menu's buttons say they are of
+                kind = MENUS.get(name, "a")  # what the menu's buttons say they are of
                 text, rows = self.menu(chat, kind, {"path": self.folder_of(chat)} if kind == "f" else {})
                 self.send(chat, text, buttons=rows or None)
         elif name == "mode":
@@ -1188,7 +1269,7 @@ class TelegramBot:
             elif rest not in MODES:
                 self.send(chat, self.t("bad_mode"))
             else:
-                self.modes[chat] = rest
+                self.set_mode(chat, rest)
                 self.send(chat, self.t("mode_set", mode=rest))
         else:  # an unknown command is text for the agent
             self.send(chat, self.t("help"))
@@ -1230,6 +1311,7 @@ class TelegramBot:
             return
         msg = json.loads(rows[0]["payload"])
         user = int((msg.get("from") or {}).get("id") or 0)
+        skill = str(msg.get("_skill") or "")  # the skill the person chose to use for this message
         text = self.unmention(str(msg.get("text") or msg.get("caption") or ""))
         heard = ""
         files: list[dict[str, Any]] = []
@@ -1284,7 +1366,15 @@ class TelegramBot:
         if msg.get("forward_origin") or msg.get("forward_from") or msg.get("forward_sender_name"):
             task = f"{self.t('forwarded')}\n\n{text}"
         router = self.engine.router  # NG-905: a model that sees pictures is shown a photo by fs_read, in the loop
-        seeing = any(f["kind"] == "photo" for f in files) and router.vision(router.role_for("loop"))
+        preset = self.model_of(chat)
+        sees = router.vision(router.role_for("loop"), preset)
+        seeing = any(f["kind"] == "photo" for f in files) and sees
+        inputs: dict[str, Any] = {}
+        if skill:
+            chosen = self.engine.skills.get(skill)
+            if chosen is None or chosen.status == "retired":
+                return self.answer(chat, update_id, self.t("skill_gone", name=skill))
+            inputs = {n: text for n in chosen.skill_graph().missing({})}  # what else it reads: the same message
         if files:
             photo = ("; a photo: read it with fs_read to see it)" if seeing else
                      "; a photo: you cannot see images, so say so if the task needs what it shows)")
@@ -1304,7 +1394,7 @@ class TelegramBot:
             "You are answering in a Telegram chat." + (" To give the person a file you made (a report, a table), "
                                                         "call send_file with its path." if sends else "")
             + " In this chat you also understand voice messages, take files of any kind "
-            "(documents, PDF, tables" + (", photos, which you see)" if router.vision(router.role_for("loop")) else
+            "(documents, PDF, tables" + (", photos, which you see)" if sees else
                                           "; photos too, but this model does not see pictures)")
             + (" and send the files you make back." if sends else "."), *chosen, prompts.CHAT_STYLE,
             prompts.person_language(text, earlier),
@@ -1328,10 +1418,12 @@ class TelegramBot:
             # a photo for a model that sees goes to the tool loop: a plan's steps read text only
             harness: dict[str, Any] = {"_permission_mode": self.mode_of(chat) if policy == "ask" else policy,
                                        "_request": text, "_earlier": earlier}
-            for key, value in (("_tools_off", tools_off), ("_skills_off", skills_off), ("_within", folder)):
+            for key, value in (("_tools_off", tools_off), ("_skills_off", skills_off), ("_within", folder),
+                               ("_model", preset)):
                 if value:
                     harness[key] = value
-            result = self.engine.run(task, context=context or None, run_id=run_id,
+            result = self.engine.run(task, context=context or None, run_id=run_id, skill=skill or None,
+                                     inputs=inputs or None,
                                      mode=engine if engine in ("plan", "loop") else "loop" if seeing else None,
                                      harness=harness)
             if result.output is not None and result.ok:
@@ -1478,28 +1570,84 @@ class TelegramBot:
         self.send(chat, self.t("folder_set", path=rel, n=self.engine.graph.count_in(rel)))
 
     def menu(self, chat: int, kind: str, state: dict[str, Any]) -> tuple[str, list[list[dict[str, str]]]]:
-        """A menu's text and buttons as things are now (t: tools, s: skills, f: the folder). What it shows is
-        kept with the chat, so a press names an item by its place: ``m:<kind>:<action>:<n>``."""
-        if kind == "f":
-            return self.folder_menu(chat, state)
+        """A menu's text and buttons as things are now: h the settings, o the model, t tools, s skills, f the
+        folder, a actions, y memory. What it shows is kept with the chat, so a press names an item by its place:
+        ``m:<kind>:<action>:<n>``. Opened from the settings, a menu ends with ⬅️ Back (``back`` in its state)."""
+        build = {"h": self.hub_menu, "o": self.model_menu, "a": self.mode_menu, "y": self.memory_menu,
+                 "f": self.folder_menu}.get(kind)
+        if build is not None:
+            text, rows = build(chat, state)
+            self.store.put(f"menu.{chat}.{kind}", json.dumps(state, ensure_ascii=False))
+            return text, rows
         if kind == "t":
             items, off = [(g, self.group_label(g)) for g in self.groups()], set(self.chat_list("tools_off", chat))
         else:
             items, off = self.skills_listed(), set(self.chat_list("skills_off", chat))
         if not items:
-            self.store.put(f"menu.{chat}.{kind}", "")
-            return self.t("skills_none"), []
+            self.store.put(f"menu.{chat}.{kind}", json.dumps(state, ensure_ascii=False))
+            return self.t("skills_none"), [self.close_row(kind, state)]
         pages = pages_of(len(items))
         page = min(max(0, int(state.get("page") or 0)), pages - 1)
         state.update(page=page, keys=[k for k, _ in items])
         self.store.put(f"menu.{chat}.{kind}", json.dumps(state, ensure_ascii=False))
         rows = [[{"text": f"{'⬜' if key in off else '✅'} {label}", "callback_data": f"m:{kind}:x:{i}"}]
+                + ([{"text": "▶️", "callback_data": f"m:s:u:{i}"}] if kind == "s" else [])
                 for i, (key, label) in enumerate(items) if page * PAGE <= i < (page + 1) * PAGE]
         rows += nav(kind, page, pages)
-        rows.append([{"text": self.t("b_all"), "callback_data": f"m:{kind}:a:0"},
-                     {"text": self.t("b_done"), "callback_data": f"m:{kind}:d:0"}])
+        rows.append([{"text": self.t("b_all"), "callback_data": f"m:{kind}:a:0"}, *self.close_row(kind, state)])
         on = sum(1 for k, _ in items if k not in off)
         return self.t("tools_head" if kind == "t" else "skills_head", on=on, all=len(items)), rows
+
+    def close_row(self, kind: str, state: dict[str, Any]) -> list[dict[str, str]]:
+        """⬅️ Back to the settings for a menu opened from them, else Done."""
+        if state.get("back"):
+            return [{"text": self.t("b_back"), "callback_data": f"m:{kind}:b:0"}]
+        return [{"text": self.t("b_done"), "callback_data": f"m:{kind}:d:0"}]
+
+    def settings_lines(self, chat: int) -> dict[str, str]:
+        """Each line of the settings menu, with the chat's value now."""
+        groups, off_t = self.groups(), set(self.chat_list("tools_off", chat))
+        skills, off_s = self.skills_listed(), set(self.chat_list("skills_off", chat))
+        return {"o": self.t("h_model", v=self.model_label(chat)),
+                "t": self.t("h_tools", on=sum(1 for g in groups if g not in off_t), all=len(groups)),
+                "s": self.t("h_skills", on=sum(1 for k, _ in skills if k not in off_s), all=len(skills)),
+                "f": self.t("h_folder", v=self.folder_of(chat) or self.t("folder_none")),
+                "a": self.t("h_mode", v=self.t(f"mode_{self.mode_of(chat)}")),
+                "y": self.t("h_memory", n=self.engine.graph.count_in("", "document"))}
+
+    def hub_menu(self, chat: int, state: dict[str, Any]) -> tuple[str, list[list[dict[str, str]]]]:
+        lines = self.settings_lines(chat)
+        state.update(keys=list(SCREENS))
+        rows = [[{"text": lines[k], "callback_data": f"m:h:o:{i}"}] for i, k in enumerate(SCREENS)]
+        return self.t("h_head"), rows + [[{"text": self.t("b_done"), "callback_data": "m:h:d:0"}]]
+
+    def radio(self, kind: str, state: dict[str, Any], items: list[tuple[str, str]], chosen: str
+              ) -> list[list[dict[str, str]]]:
+        state.update(keys=[k for k, _ in items])
+        return [[{"text": f"{'🔘' if key == chosen else '⚪'} {label}", "callback_data": f"m:{kind}:x:{i}"}]
+                for i, (key, label) in enumerate(items)] + [self.close_row(kind, state)]
+
+    def model_menu(self, chat: int, state: dict[str, Any]) -> tuple[str, list[list[dict[str, str]]]]:
+        presets = self.engine.router.presets()
+        items = [("", self.t("model_default", name=self.engine.model_name() or "offline"))]
+        for name, cfg in presets.items():
+            note = str(cfg.get("note") or "").strip()
+            items.append((name, f"{name}: {clip(note, 60)}" if note else f"{name} ({cfg.get('name') or '?'})"))
+        text = self.t("model_head", v=self.model_label(chat)) + ("" if presets else "\n\n" + self.t("model_none"))
+        return text, self.radio("o", state, items, self.model_of(chat) or "")
+
+    def mode_menu(self, chat: int, state: dict[str, Any]) -> tuple[str, list[list[dict[str, str]]]]:
+        mode = self.mode_of(chat)
+        return self.t("mode_head", v=self.t(f"mode_{mode}")), \
+            self.radio("a", state, [(m, self.t(f"mode_{m}")) for m in MODES], mode)
+
+    def memory_menu(self, chat: int, state: dict[str, Any]) -> tuple[str, list[list[dict[str, str]]]]:
+        graph, folder = self.engine.graph, self.folder_of(chat)
+        lines = [self.t("memory_head", docs=graph.count_in("", "document"), notes=graph.count_in("", "note"))]
+        if folder:
+            lines.append(self.t("memory_folder", folder=folder, n=graph.count_in(folder)))
+        rows = [[{"text": self.t("b_read"), "callback_data": "m:y:i:0"}]] if folder else []
+        return "\n".join(lines), rows + [self.close_row("y", state)]
 
     def folder_menu(self, chat: int, state: dict[str, Any]) -> tuple[str, list[list[dict[str, str]]]]:
         path = str(state.get("path") or "")
@@ -1511,7 +1659,6 @@ class TelegramBot:
         pages = pages_of(len(dirs))
         page = min(max(0, int(state.get("page") or 0)), pages - 1)
         state.update(path=path, page=page, dirs=dirs)
-        self.store.put(f"menu.{chat}.f", json.dumps(state, ensure_ascii=False))
         chosen = self.folder_of(chat)
         lines = [self.t("folder_chosen", chosen=chosen or self.t("folder_none"))]
         if chosen:
@@ -1525,15 +1672,18 @@ class TelegramBot:
         if chosen:
             rows.append([{"text": self.t("b_read"), "callback_data": "m:f:i:0"},
                          {"text": self.t("b_unset"), "callback_data": "m:f:r:0"}])
-        rows.append([{"text": self.t("b_done"), "callback_data": "m:f:d:0"}])
+        rows.append(self.close_row("f", state))
         return "\n".join(lines) + "\n\n" + self.t("folder_hint"), [r for r in rows if r]
 
     def menu_done(self, chat: int, kind: str) -> str:
-        """What a menu's message says once the person pressed Done: the choice, in a line or two."""
+        """What a menu's message says once the person pressed Done: the choice, in a line or a few."""
         if kind == "f":
             folder = self.folder_of(chat)
             return self.t("folder_set", path=folder, n=self.engine.graph.count_in(folder)) if folder else \
                 self.t("folder_unset")
+        if kind in ("h", "o", "a", "y"):
+            lines = self.settings_lines(chat)
+            return "\n".join(lines.values()) if kind == "h" else lines[kind]
         items = [(g, self.group_label(g)) for g in self.groups()] if kind == "t" else self.skills_listed()
         off = set(self.chat_list("tools_off" if kind == "t" else "skills_off", chat))
         labels = [label for k, label in items if k in off]
@@ -1541,11 +1691,13 @@ class TelegramBot:
         return text + ("\n" + self.t("off_list", names=", ".join(labels)) if labels else "")
 
     def on_menu(self, cq: dict[str, Any], user: int, data: str) -> None:
-        """A press in a menu: x switches an item, a switches all on, p turns the page, o opens a folder, u goes up,
-        k chooses the open folder, r chooses none, i reads the chosen one into memory, d closes the menu."""
+        """A press in a menu: x picks an item (switches it, or chooses it), a switches all on, p turns the page,
+        o opens a folder (or, in the settings, a menu), u goes up a folder (or uses a skill), k chooses the open
+        folder, r chooses none, i reads the chosen folder into memory, b goes back to the settings, d closes; a
+        skill's card runs it as it is (g) or cancels (c)."""
         msg = cq.get("message") or {}
         chat, mid = int((msg.get("chat") or {}).get("id") or 0), int(msg.get("message_id") or 0)
-        m = re.fullmatch(r"m:([tsf]):([a-z]):(\d{1,4})", data)
+        m = re.fullmatch(r"m:([tsfhoayu]):([a-z]):(\d{1,4})", data)
         if not m or not chat:
             self._ack(cq, "")
             return
@@ -1553,10 +1705,12 @@ class TelegramBot:
             self._ack(cq, self.t("menu_admin"))
             return
         kind, act, n = m.group(1), m.group(2), int(m.group(3))
-        state = {} if act == "d" else self.menu_state(chat, kind)
+        if kind == "u":
+            return self.on_card(cq, chat, mid, user, act)
+        state = {} if act in ("d", "b") else self.menu_state(chat, kind)
         key = {"t": "tools_off", "s": "skills_off"}.get(kind, "")
-        shown = [str(x) for x in state.get("keys" if key else "dirs") or []]
-        if act in ("x", "o") and n >= len(shown):
+        shown = [str(x) for x in state.get("dirs" if kind == "f" else "keys") or []]
+        if act in ("x", "o") + (("u",) if kind == "s" else ()) and n >= len(shown):
             self._ack(cq, self.t("menu_old"))
             return
         self._ack(cq, "")
@@ -1564,14 +1718,26 @@ class TelegramBot:
             self.store.put(f"menu.{chat}.{kind}", "")
             self._edit(chat, mid, self.menu_done(chat, kind), buttons=[])
             return
-        if act == "i" and kind == "f":
+        if act == "i" and kind in ("f", "y"):
             self.read_folder(chat, mid)
             return
+        if act == "u" and kind == "s":
+            self.offer_skill(chat, shown[n])
+            return
         path = str(state.get("path") or "")
-        if act == "p":
+        if act == "b":
+            kind = "h"
+        elif act == "o" and kind == "h":
+            kind = shown[n]
+            state = {"back": True, **({"path": self.folder_of(chat)} if kind == "f" else {})}
+        elif act == "p":
             state["page"] = n
         elif act == "x" and key:
             self.put_list(key, chat, set(self.chat_list(key, chat)) ^ {shown[n]})
+        elif act == "x" and kind == "o":
+            self.store.put(f"model.{chat}", shown[n])
+        elif act == "x" and kind == "a":
+            self.set_mode(chat, shown[n])
         elif act == "a" and key:
             self.put_list(key, chat, [])
         elif act == "o" and kind == "f":
@@ -1586,6 +1752,54 @@ class TelegramBot:
             return  # the page's number, or a press that means nothing here
         text, rows = self.menu(chat, kind, state)
         self._edit(chat, mid, text, buttons=rows)
+
+    # -- using one skill: /skills ▶️ ------------------------------------------------------------------------------
+    def offer_skill(self, chat: int, name: str) -> None:
+        """A skill's card: what it does; the chat's next message goes to it, or ▶️ runs it as it is."""
+        skill = self.engine.skills.get(name)
+        if skill is None or skill.status == "retired":
+            self.send(chat, self.t("skill_gone", name=name))
+            return
+        self.store.put(f"use.{chat}", name)
+        needs = skill.skill_graph().missing({})
+        text = self.t("skill_card", name=name, about=clip(skill.description or name, 600))
+        if needs:
+            text += "\n" + self.t("skill_needs", names=", ".join(needs))
+        self.send(chat, text, buttons=[[{"text": self.t("b_run"), "callback_data": "m:u:g:0"},
+                                        {"text": self.t("b_cancel"), "callback_data": "m:u:c:0"}]])
+
+    def on_card(self, cq: dict[str, Any], chat: int, mid: int, user: int, act: str) -> None:
+        name = self.store.get(f"use.{chat}")
+        if not name or act not in ("g", "c"):
+            self._ack(cq, self.t("menu_old"))
+            return
+        self._ack(cq, "")
+        self.store.put(f"use.{chat}", "")
+        if act == "c":
+            self._edit(chat, mid, self.t("skill_cancelled"), buttons=[])
+            return
+        skill = self.engine.skills.get(name)
+        self._edit(chat, mid, self.t("skill_running", name=name), buttons=[])
+        self.enqueue(chat, user, (skill.description if skill is not None else "") or name, skill=name)
+
+    def enqueue(self, chat: int, user: int, text: str, *, skill: str = "") -> int:
+        """A task the bot sets itself for a chat (a skill run as it is), queued as a message would be, so it
+        has the chat's status, answer and history; its id is below zero, where Telegram's never are."""
+        uid = -int(self.clock() * 1000)
+        while self.store.q("SELECT 1 FROM updates WHERE update_id=?", (uid,)):
+            uid -= 1
+        msg = {"message_id": 0, "chat": {"id": chat}, "from": {"id": user}, "text": text,
+               **({"_skill": skill} if skill else {})}
+        self.store.x("INSERT INTO updates(update_id, chat_id, payload, created) VALUES(?, ?, ?, ?)",
+                     (uid, chat, json.dumps(msg, ensure_ascii=False), self.clock()))
+        with self.lock:
+            busy = self.busy.get(chat, 0)
+        if busy:
+            mid = self.send(chat, self.t("queued"))
+            with self.lock:
+                self.notices[uid] = mid
+        self.dispatch(chat, uid)
+        return uid
 
     def menu_state(self, chat: int, kind: str) -> dict[str, Any]:
         raw = self.store.get(f"menu.{chat}.{kind}")
@@ -1712,24 +1926,35 @@ class TelegramBot:
             sent.append(int((self.api.send_document(chat, "answer.md", text.encode(), head) or {}).get("message_id")
                             or 0))
         else:
-            for part in parts:
-                sent.append(self.send(chat, part, markdown=True))
+            given = self.store.get(f"kb.{chat}") == json.dumps(self.keyboard(), ensure_ascii=False)
+            for n, part in enumerate(parts):
+                sent.append(self.send(chat, part, markdown=True,
+                                      keyboard=None if given or n else self.keyboard()))
         self.store.x("UPDATE outbox SET status='sent', sent=? WHERE id=?", (json.dumps(sent), oid))
 
     def send(self, chat: int, text: str, *, markdown: bool = False,
-             buttons: list[list[dict[str, str]]] | None = None) -> int:
-        """One message; with ``markdown``, as Telegram's HTML, and as plain text if Telegram refuses the markup."""
+             buttons: list[list[dict[str, str]]] | None = None, keyboard: list[list[str]] | None = None) -> int:
+        """One message; with ``markdown``, as Telegram's HTML, and as plain text if Telegram refuses the markup.
+        ``keyboard`` sets the buttons at the bottom of the chat, which the chat keeps (a chat that has not got them
+        yet gets them with its next answer)."""
         text = self.mask(text)
+        mid, sent = 0, False
         if markdown:
             html = to_html(text)
             if len(html) <= LIMIT:
                 try:
-                    return int((self.api.send_message(chat, html, html=True, buttons=buttons) or {})
-                               .get("message_id") or 0)
+                    mid = int((self.api.send_message(chat, html, html=True, buttons=buttons, keyboard=keyboard)
+                               or {}).get("message_id") or 0)
+                    sent = True
                 except TelegramError as exc:
                     if exc.code != 400:
                         raise
-        return int((self.api.send_message(chat, text[:LIMIT], buttons=buttons) or {}).get("message_id") or 0)
+        if not sent:
+            mid = int((self.api.send_message(chat, text[:LIMIT], buttons=buttons, keyboard=keyboard) or {})
+                      .get("message_id") or 0)
+        if keyboard:
+            self.store.put(f"kb.{chat}", json.dumps(keyboard, ensure_ascii=False))
+        return mid
 
     # -- a person's yes ---------------------------------------------------------------------------------------
     def root_of(self, run_id: str | None) -> str | None:

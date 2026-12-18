@@ -79,7 +79,13 @@ class Ctx:
 
     # -- models ------------------------------------------------------------------------------------
     def offline(self, purpose: str = "answer") -> bool:
-        return self.engine.router.for_purpose(purpose).offline
+        return self.engine.router.for_purpose(purpose, self.preset).offline
+
+    @property
+    def preset(self) -> str | None:
+        """The model this run chose from the config's ``models`` (``_model``: a chat's /model), None for the
+        default."""
+        return str(self.harness.get("_model") or "") or None
 
     def role_for(self, purpose: str, role: str | None = None) -> str:
         """The role a call is made in: the one given, else the purpose's (a sub-agent routed to another model
@@ -94,7 +100,8 @@ class Ctx:
         """The output limit a call of this purpose runs under: its role's parameter, else its model's own."""
         role = self.role_for(purpose, role)
         router = self.engine.router
-        return int(router.params(role).get("max_tokens") or getattr(router.for_role(role), "max_tokens", 0) or 2048)
+        return int(router.params(role, self.preset).get("max_tokens")
+                   or getattr(router.for_role(role, self.preset), "max_tokens", 0) or 2048)
 
     def call(self, purpose: str, *, system: str | None = None, user: str | None = None,
              messages: list[Message] | None = None, tools: list[ToolSpec] | None = None, json: bool = False,
@@ -102,14 +109,14 @@ class Ctx:
              ) -> ModelResponse:
         router = self.engine.router
         role = self.role_for(purpose, role)
-        model = router.for_role(role)
-        params = router.params(role)  # the role's own parameters; what the code passes wins
+        model = router.for_role(role, self.preset)
+        params = router.params(role, self.preset)  # the role's own parameters; what the code passes wins
         msgs = list(messages or [])
         if system is not None:
             msgs.insert(0, Message("system", system))
         if user is not None:
             msgs.append(Message("user", user))
-        if any(m.images for m in msgs) and not router.vision(role):  # NG-905: its name, never the picture
+        if any(m.images for m in msgs) and not router.vision(role, self.preset):  # NG-905: its name, never the picture
             msgs = [unseen(m) if m.images else m for m in msgs]
         self.budget.charge_llm(0)
         request = ModelRequest(messages=msgs, tools=list(tools or []), json=json,
