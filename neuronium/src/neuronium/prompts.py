@@ -69,8 +69,8 @@ RESEARCH = ("Research (finding out about a company, a person, a product, an even
             "pages, and sets \"more\": true. Once its results are in: if they are thin, search again with other "
             "queries or sources before writing; check each key fact (a date, a figure, who owns or runs it) in a "
             "second, independent source, official ones (registers, the organisation's own site) over profiles and "
-            "aggregators; where sources disagree, give both values with their sources. The answer names the pages "
-            "it rests on.")
+            "aggregators; where sources disagree, give both values with their sources. The answer links each fact "
+            "to the page it comes from, right after it: ([site](address)).")
 
 
 def plan(task: str, *, context: str, tools: str, code_ops: str, depth: int, max_depth: int,
@@ -164,8 +164,9 @@ def replan(task: str, done: str, failure: str) -> str:
 # what a chat channel adds to a task's context: the answer is read on a phone, where Telegram shows no tables
 CHAT_STYLE = ("The answer is read in Telegram, often on a phone. Put the main point first, in one short bold line "
               "(**…**); then short paragraphs, or a numbered list for steps and a bulleted list for items; bold only "
-              "the key figures and names. No tables and no headings: a bold line instead. Keep it as short as the "
-              "question allows.")
+              "the key figures and names. No tables and no headings: a bold line instead. A fact taken from a web "
+              "page gets a link to that page right after it, with the site's name: ([LinkedIn](https://…)). Keep it "
+              "as short as the question allows.")
 
 
 def today(facts: dict[str, str]) -> str:
@@ -264,7 +265,18 @@ def search_after_all(said: str) -> str:
             "not stop there: search the web (other queries if the first finds little), read the best pages whole, "
             "check each key fact (a date, a figure, who owns or runs it) in a second, independent source, official "
             "ones (registers, the organisation's own site) over profiles and aggregators, give both values where "
-            "sources disagree, and answer from what you find, naming the pages it rests on.")
+            "sources disagree, and answer from what you find, each fact with a link to its page right after it: "
+            "([site](address)).")
+
+
+def link_sources(answer: str, pages: str) -> str:
+    """An answer drawn from web pages, which links too few of its facts to them: the links put in, nothing else.
+    Regression: an answer about a company listed eight facts and named its two sources only at the end."""
+    return ("Put links to the sources into this answer: right after each fact taken from one of the pages below, put "
+            "the page it comes from as a Markdown link with the site's name, like ([LinkedIn](https://…)). Use only "
+            "the addresses below, each where its page states the fact; a fact none of them states gets no link. Keep "
+            "the text, its language, its order and its formatting as they are: add only the links.\n\n"
+            f"Pages the run read or found:\n{pages}\n\nAnswer:\n{answer}\n\nReturn only the answer with its links.")
 
 
 def can_line(can: str) -> str:

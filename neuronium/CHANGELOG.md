@@ -144,6 +144,11 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   that nothing was found (or that it has no access), where `web_search` or `http_get` may be used and no step used
   them, now goes on in the tool loop, which searches, reads and searches again (`solve.retried` reason
   `found_nothing`; `harness.search_after_all` false: off). Telegram's status then lists the loop's actions.
+* **An answer from the web links each fact to its page.** An answer about a company listed eight facts and named
+  its two sources only at the end. The chat style, the research rule and the tool loop told to search ask for a
+  link right after each fact; an answer drawn from `web_search` or `http_get` that still links too few of its facts
+  (fewer than three lines, or half of a short answer) gets its links in one call from the pages the run read, kept
+  only if every address is one of them and no text was lost (`answer.linked`; `harness.link_sources` false: off).
 * **A plan the planner could not write goes to the tool loop, and a tool written as a kind of step is mended.**
   The owner's trace: the planner wrote `"kind": "web_search"` twice, both plans were refused, and the task ran as
   one step with no tools, which made the company up. A step whose kind is a tool's or a skill's name is now that

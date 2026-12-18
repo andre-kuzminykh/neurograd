@@ -394,6 +394,40 @@ def test_a_step_whose_kind_is_a_tools_name_is_mended_into_a_tool_step(make_engin
     assert [d["tool"] for d in events(e, r.run_id, "tool.call")] == ["calc"] and "42" in r.text()
 
 
+def test_an_answer_from_the_web_links_each_fact_to_its_page(make_engine) -> None:
+    """Regression: an answer about a company listed eight facts taken from its site and its LinkedIn page and named
+    the two only at the end. An answer drawn from the web that links too few of its facts is given its links in one
+    call, from the pages the run read; a link to a page the run never saw keeps the answer as it was."""
+    plain = ("Acme Labs:\n- it was registered in 2024 in Cyprus\n- three people work there today\n"
+             "- it builds an operating system for agents\n- its office is in Larnaca, Cyprus")
+    linked = plain.replace("Cyprus\n", "Cyprus ([Acme](https://example.org/about))\n").replace(
+        "today", "today ([Acme](https://example.org/about))").replace(
+        "agents", "agents ([Acme](https://example.org/about/))")
+    read = {"tool_calls": [{"name": "http_get", "arguments": {"url": "https://example.org/about"}}]}
+
+    def engine(refined):
+        e, model = make_engine({"loop": [read, plain], "refine": refined, "verify": VERIFIED},
+                               {**NO_EXPLORE, "permissions": {"mode": "auto"}})
+        e.tools.get("http_get").fn = lambda args, t: "Acme Labs, registered in 2024, three people, Larnaca."
+        return e, model
+
+    e, model = engine(linked)
+    r = e.run("find everything about Acme Labs", mode="loop")
+    assert r.ok and r.text() == linked
+    assert events(e, r.run_id, "answer.linked") == [{"kept": True, "links": 1}]
+    ask = next(c for c in model.calls if c.purpose == "refine").messages[-1].content
+    assert ask.startswith("Put links to the sources") and "https://example.org/about" in ask
+    e, _ = engine(plain.replace("Cyprus\n", "Cyprus ([x](https://invented.example/a))\n").replace(
+        "today", "today ([x](https://invented.example/a))").replace("agents", "agents ([x](https://invented.example/a))"))
+    r = e.run("find everything about Acme Labs", mode="loop")
+    assert r.text() == plain
+    assert events(e, r.run_id, "answer.linked") == [{"kept": False, "links": 1, "why": "an address the run never saw"}]
+    e, model = make_engine({"loop": plain, "verify": VERIFIED}, NO_EXPLORE)
+    assert e.run("describe Acme Labs", mode="loop").text() == plain  # no page read: nothing to link
+    assert "refine" not in model.purposes()
+    assert "gets a link to that page right after it" in prompts.CHAT_STYLE and "links each fact" in prompts.RESEARCH
+
+
 def test_the_responder_does_not_copy_an_earlier_answer(make_engine) -> None:
     """Regression: asked what it can do, the bot gave the same general answer each time ("I understand text,
     translate, suggest gift ideas"), copied from its first one: the responder saw that answer among similar past

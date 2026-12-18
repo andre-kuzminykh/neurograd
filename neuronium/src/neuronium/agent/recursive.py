@@ -203,6 +203,8 @@ class Agent:
                 if outcome.status == "ok":
                     score, issues, output, verdict = self.accept(task, output, ctx, chosen,
                                                                  self.evidence(outcome, ctx), outcome)
+        if outcome.status == "ok" and ctx.depth == 0:
+            output = self.linked(output, outcome, ctx)
         result = Result(ctx.run_id, outcome.status, output, score, task_type, chosen.name if chosen else None,
                         mode or "", outcome.error, issues, checklist=verdict, notes=self.notes(ctx))
         if ctx.record:
@@ -226,6 +228,30 @@ class Agent:
         ctx.emit("solve.mode", mode="loop")
         note = prompts.search_after_all(as_text(outcome.output))
         return "loop", self.loop.run(task, f"{context}\n\n{note}" if context.strip() else note, ctx)
+
+    def linked(self, output: Any, outcome: Outcome, ctx: "Ctx") -> Any:
+        """An answer drawn from the web, with its facts linked to their pages: one that links too few of them
+        (``links_facts``) is given its links in one call, from the pages the run read or found; the new text is
+        kept only if every address in it is one of those pages and it lost none of the answer. ``harness.
+        link_sources`` false: off.
+        Regression: an answer about a company listed eight facts taken from its site and its LinkedIn page and named
+        the two only at the end; the owner expects each fact's link where the fact is."""
+        if not isinstance(output, str) or not ctx.h("link_sources", True) or ctx.offline("refine"):
+            return output
+        reads = [(op, as_text(outcome.states[op.id].output)) for op in outcome.graph.ops
+                 if op.kind == "tool" and op.tool in WEB_TOOLS and outcome.states.get(op.id) is not None
+                 and outcome.states[op.id].status == "done"]
+        if not reads or links_facts(output):
+            return output
+        known = {_page(u) for op, said in reads for u in URL.findall(f"{canonical_json(op.args)}\n{said}")}
+        pages = "\n\n".join(f"- {op.tool} {clip(canonical_json(op.args), 300)} →\n{head_tail(said, 2000)}"
+                             for op, said in reads)
+        text = ctx.text("refine", self.system(ctx), prompts.link_sources(output, pages)).strip()
+        made = {_page(u) for u in URL.findall(text)}
+        why = ("no links" if not made else "an address the run never saw" if made - known else
+               "text lost" if len(text) < 0.8 * len(output) else "")
+        ctx.emit("answer.linked", kept=not why, links=len(made), **({"why": why} if why else {}))
+        return output if why else text
 
     def found_nothing(self, outcome: Outcome, ctx: "Ctx") -> bool:
         """Whether a plan answered that nothing was found (or that it has no access) without searching the web,
@@ -1361,6 +1387,20 @@ LOOKUP = re.compile(
 
 # the tools that reach the web: a plan that used none of them has not searched it
 WEB_TOOLS = frozenset({"web_search", "http_get"})
+URL = re.compile(r"https?://[^\s<>()\[\]\"'«»`]+")
+
+
+def _page(url: str) -> str:
+    """An address as pages are compared: no trailing punctuation or slash, no fragment."""
+    return url.split("#")[0].rstrip(".,;:!?/").lower()
+
+
+def links_facts(text: str) -> bool:
+    """Whether an answer links its facts: a link on at least three of its lines of text, or on half of them when
+    there are fewer than six (a line of text: four words or more)."""
+    lines = [line for line in text.splitlines() if len(line.split()) >= 4 or URL.search(line)]
+    linked = sum(1 for line in lines if URL.search(line))
+    return linked >= min(3, max(1, (len(lines) + 1) // 2))
 
 # an answer that there is nothing on the matter (memory's own "no answer was found" too), or that the person should
 # look it up elsewhere
