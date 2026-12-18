@@ -393,8 +393,8 @@ class Agent:
         # the responder answers from facts: the earlier answers (similar past tasks, the agent's own episodes) stay
         # the planner's experience. Regression: asked what it can do, it gave the same general answer each time,
         # copied from its first one in memory, and never named the tools it has.
-        blocks = dict(used.get("blocks") or {}, memory=self.engine.memory_snippets(task, k=4, types=FACT_TYPES)
-                      if ctx.h("use_memory", True) else "")
+        blocks = dict(used.get("blocks") or {}, memory=self.engine.memory_snippets(
+            task, k=4, types=FACT_TYPES, within=self.within(ctx)) if self.recalls(ctx) else "")
         context = self.context_text(blocks, ctx, without=("skills", "cases"))
         text = ctx.text("direct", *prompts.direct(task, context, self.tool_names(ctx), self.abilities(ctx)))
         if escalates(text):
@@ -448,7 +448,7 @@ class Agent:
         # the planner sees a bundle from the skill graph: fused seeds, what they need, what goes with them
         listed, listing = e.skill_rag.bundle(task, budget=int(ctx.h("skill_tokens", 1200)), exclude=self.skipped_skills(ctx),
                                              model=e.model_name())
-        memory = e.memory_snippets(task, k=4) if ctx.h("use_memory", True) else ""
+        memory = e.memory_snippets(task, k=4, within=self.within(ctx)) if self.recalls(ctx) else ""
         records = self.records_note(task) if e.has_records() else ""
         playbook_text = e.playbook.render(pb)
         ctx.harness["_playbook"] = playbook_text
@@ -541,6 +541,17 @@ class Agent:
         loop or sub-agent of it offers or calls them. Unlike a grant (``_tools``) it only takes away: the fast path
         and the skills stay."""
         return {str(n) for n in ctx.harness.get(f"_{what}_off") or ()}
+
+    def recalls(self, ctx: "Ctx") -> bool:
+        """Whether this run reads memory unasked (the snippets the responder and the planner see): not when the
+        harness says so, nor when the person switched memory's tools off."""
+        return bool(ctx.h("use_memory", True)) and not {"memory_search", "memory_ask"} & self.off(ctx)
+
+    @staticmethod
+    def within(ctx: "Ctx") -> str | None:
+        """The folder a person chose for this run (``_within``, a chat's /folder): memory's documents are that
+        folder's files only."""
+        return str(ctx.harness.get("_within") or "") or None
 
     def blocked(self, name: str, ctx: "Ctx") -> str:
         """Why this run may not call a tool ("" when it may): not granted, or switched off by the person."""
@@ -1454,7 +1465,7 @@ def escalates(text: str) -> bool:
 EVIDENCE_STEP, EVIDENCE_ARGS = 1500, 2000
 
 # private settings a sub-run keeps: a gate's trial covers the whole tree, and so does a caller's grant of tools
-INHERITED = ("_artifacts", "_tools", "_tools_off", "_skills_off")
+INHERITED = ("_artifacts", "_tools", "_tools_off", "_skills_off", "_within")
 
 
 def step_line(op: Op) -> str:

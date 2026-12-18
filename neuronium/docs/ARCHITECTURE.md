@@ -1500,7 +1500,19 @@ router.
   note says so. `send_file` (risk `internal`, added by the bot) sends a project file to the chat the run came
   from, at most 50 MB; the context of a chat's run says it exists.
 * **Commands** never reach a model: `/start`, `/help`, `/new`, `/stop` (cancels the running task), `/status`,
-  `/files` (`/files clear` deletes them), `/mode`. `/new/project` is text, not a command.
+  `/files` (`/files clear` deletes them), `/mode`, `/tools`, `/skills`, `/folder`. `/new/project` is text, not a
+  command.
+* **A chat's tools, skills and folder** (an admin's, with buttons). `/tools` lists switches, eight a page with
+  ◀️ n/m ▶️: the tools that go together are one switch (the web's, the files', commands and Python, memory,
+  records, `send_file`, an MCP server's, a coding agent's), any other tool one of its own. `/skills` lists the
+  skills that are not retired (🧪 one on trial). `/folder` walks the project's folders (none hidden, none in
+  `node_modules` or a virtual environment, no link out of the project) and chooses one; `/folder <path>` and
+  `/folder off` say it in words; 📚 reads the chosen folder into memory in the background. A press is
+  `m:<t|s|f>:<action>:<n>`, the item named by its place in what the menu last showed (kept in `telegram.db`, so a
+  press from an old menu is said to be out of date). The choice holds the chat's runs: `_tools_off` (the tools
+  under the switches that are off), `_skills_off` and `_within` (the folder) in the harness, inherited by
+  sub-agents and kept with a continuation; the run's context names what is off and the folder. A file sent to a
+  chat with a folder is saved in it.
 * **Nothing lost, nothing twice.** Each message is written to the workspace's `telegram.db` before the offset
   moves past it, and each answer is written, with its message marked answered, before it is sent. After a crash a
   message not yet answered runs, and an answer not yet sent is sent, once; a message Telegram sends again is not

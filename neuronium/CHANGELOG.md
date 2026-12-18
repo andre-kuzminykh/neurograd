@@ -7,6 +7,16 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **A chat's tools, skills and folder, with buttons.** In Telegram, `/tools` and `/skills` list checkboxes, eight
+  a page with ◀️ ▶️, and `/folder` walks the project's folders, into subfolders and up, to choose the one the chat
+  works in (`/folder <path>` and `/folder off` in words); only an admin changes them. The engine holds a run to the
+  choice: `_tools_off` and `_skills_off` take tools and skills out of the fast path's listing, the plan, the tool
+  loop and every sub-agent (a call named all the same is refused, "the person switched it off for this chat"), and
+  memory switched off is not read unasked; `_within` keeps memory's documents to the folder's files in
+  `memory_search`, `memory_ask` (GraphRAG's hits, walk and names alike) and the snippets a run sees, while notes
+  stay. The run is told what is off and which folder it works in; a file sent to the chat is saved in that folder,
+  and 📚 reads the folder into memory in the background. `Search.hybrid` and `GraphRAG.retrieve` take `within`;
+  `DataGraph.count_in` counts a folder's documents.
 * **Pictures reach a model that sees them** (NG-905). With `vision: true` in the loop's model or role section,
   `fs_read` of a PNG, JPEG, WebP or GIF shows the picture to the tool loop's model: an `image_url` part with a
   `data:` URL for OpenAI-compatible servers (in a user message after the tool's answers, since the chat API takes a

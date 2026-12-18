@@ -132,6 +132,17 @@ class DataGraph:
             rows = self.store.query("SELECT * FROM kg_nodes ORDER BY rowid LIMIT ? OFFSET ?", [limit, offset])
         return [_decode(r) for r in rows]
 
+    def count_in(self, folder: str, type: str = "document") -> int:
+        """How many nodes of a type come from the files in a folder of the project, or below it
+        (``search.in_scope``)."""
+        folder = folder.strip("/")
+        if not folder:
+            row = self.store.one("SELECT COUNT(*) AS n FROM kg_nodes WHERE type=?", [type])
+        else:
+            row = self.store.one("SELECT COUNT(*) AS n FROM kg_nodes WHERE type=? AND (source=? OR "
+                                 "substr(source, 1, ?)=?)", [type, folder, len(folder) + 1, folder + "/"])
+        return int((row or {}).get("n") or 0)
+
     def edges(self, ids: Iterable[str] | None = None, *, limit: int = 5000) -> list[dict[str, Any]]:
         if ids is None:
             rows = self.store.query("SELECT * FROM kg_edges LIMIT ?", [limit])

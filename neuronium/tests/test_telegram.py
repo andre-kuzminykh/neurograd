@@ -15,6 +15,7 @@ import pytest
 from neuronium.channels.telegram import (FRAMES, MAX_PARTS, PART, Store, TelegramApi, TelegramBot, TelegramError,
                                          command, new_pairing_code, phrase, split, to_html)
 from neuronium.cli import main
+from neuronium.skills.ir import SkillGraph
 from neuronium.tools.base import Tool, schema
 
 from scripts import NO_EXPLORE  # noqa: E402
@@ -915,3 +916,145 @@ def test_a_checked_answer_has_no_warning(make_bot) -> None:
                             telegram={"engine": "loop"})
     feed(bot, message("what is the launch date?"))
     assert fake.texts() == ["14 March."]
+
+
+# -- a chat's tools, skills and folder, with buttons (/tools, /skills, /folder) -------------------------------------
+def _menu(fake: FakeTelegram) -> dict[str, Any]:
+    """The last menu the bot sent or redrew: its text and its buttons' (text, data), row by row."""
+    with fake.lock:
+        last = [p for m, p in fake.calls if m in ("sendMessage", "editMessageText") and "reply_markup" in p][-1]
+    rows = [[(b["text"], b["callback_data"]) for b in row] for row in last["reply_markup"]["inline_keyboard"]]
+    return {"text": last["text"], "rows": rows, "buttons": [b for row in rows for b in row]}
+
+
+def _data(menu: dict[str, Any], text: str) -> str:
+    return next(d for t, d in menu["buttons"] if text in t)
+
+
+def test_tools_are_switched_off_with_buttons_and_a_task_here_does_not_use_them(make_bot) -> None:
+    """The owner, 18.12: "I pick the tools I connect as checkboxes in a list, and page left and right"."""
+    read = {"tool_calls": [{"name": "http_get", "arguments": {"url": "https://example.com"}}]}
+    script = {"loop": [read, "Done.", read, "Done."], "verify": {"pass": True, "score": 0.9, "issues": []}}
+    bot, fake, model = make_bot(script, telegram={"engine": "loop", "admins": [ME]},
+                                config={"permissions": {"mode": "auto"}})
+    got: list[dict] = []
+    bot.engine.tools.get("http_get").fn = lambda args, _ctx: got.append(args) or "a page"
+    for name in ("alpha", "beta", "gamma"):  # tools of their own: a switch each, and a second page
+        bot.engine.tools.add(Tool(name, f"The {name} tool.", schema({}, []), lambda args, _ctx: "ok", "read"))
+    feed(bot, message("/tools"))
+    menu = _menu(fake)
+    assert menu["text"].startswith("Tools of this chat: 11 of 11 on.")
+    assert [t for t, _ in menu["buttons"][:8]] == [
+        "✅ 🌐 Web: search and pages", "✅ 📁 Files of the project", "✅ 💻 Commands and Python", "✅ 🧠 Memory",
+        "✅ 📇 Business records", "✅ 📤 Sending files to the chat", "✅ 🧮 Calculator",
+        "✅ 🧩 Finding and proposing skills"]
+    assert [t for t, _ in menu["rows"][8]] == ["◀️", "1/2", "▶️"]
+    assert [t for t, _ in menu["rows"][9]] == ["All on", "Done"]
+    assert all(len(d.encode()) <= 64 for _, d in menu["buttons"])  # Telegram's limit for a button's data
+    feed(bot, press(_data(menu, "Web")))
+    menu = _menu(fake)
+    assert menu["text"].startswith("Tools of this chat: 10 of 11 on.") and menu["buttons"][0][0].startswith("⬜ 🌐")
+    feed(bot, press(_data(menu, "▶️")))
+    menu = _menu(fake)
+    assert [t for t, _ in menu["buttons"][:3]] == ["✅ 🔧 alpha", "✅ 🔧 beta", "✅ 🔧 gamma"]
+    assert [t for t, _ in menu["rows"][3]] == ["◀️", "2/2", "▶️"]
+    feed(bot, press(_data(menu, "beta")))
+    feed(bot, press(_data(menu, "beta"), user=OTHER))  # only an admin changes it
+    assert fake.sent("answerCallbackQuery")[-1]["text"] == "Only an admin of this bot can change this."
+    feed(bot, press(_data(_menu(fake), "Done")))
+    done = fake.sent("editMessageText")[-1]
+    assert done["text"] == "Tools of this chat: 9 of 11 on.\nOff: 🌐 Web: search and pages, 🔧 beta"
+    assert done["reply_markup"] == {"inline_keyboard": []}
+    assert json.loads(bot.store.get(f"tools_off.{ME}")) == ["tool:beta", "web"]
+
+    feed(bot, message("read example.com"))
+    assert got == []  # switched off: neither offered nor run
+    loop = next(c for c in model.calls if c.purpose == "loop")
+    assert "http_get" not in [t.name for t in loop.tools] and "beta" not in [t.name for t in loop.tools]
+    seen = "\n".join(m.content for m in loop.messages)
+    assert "switched these tools off for this chat: 🌐 Web: search and pages, 🔧 beta" in seen
+    assert "/tools" in seen
+
+    feed(bot, message("/tools"))
+    feed(bot, press(_data(_menu(fake), "All on")))
+    assert _menu(fake)["text"].startswith("Tools of this chat: 11 of 11 on.") and not bot.store.get(f"tools_off.{ME}")
+    feed(bot, message("read example.com"))
+    assert got == [{"url": "https://example.com"}]
+
+
+def test_skills_are_switched_off_with_buttons_and_a_task_here_does_not_call_them(make_bot) -> None:
+    bot, fake, _ = make_bot()
+    feed(bot, message("/skills"))
+    assert fake.texts()[-1] == "No skills yet: they are learned from the tasks that went well."
+    graph = SkillGraph.single("Describe: {{task}}")
+    bot.engine.skills.add("describe", graph, description="describe a thing", status="active")
+    bot.engine.skills.add("draft", graph, description="draft a letter")
+    feed(bot, message("/skills"))
+    menu = _menu(fake)
+    assert menu["text"].startswith("Skills of this chat: 2 of 2 on.")
+    assert [t for t, _ in menu["buttons"][:2]] == ["✅ describe", "✅ 🧪 draft"]  # 🧪: still on trial
+    feed(bot, press(_data(menu, "describe")))
+    assert _menu(fake)["buttons"][0][0] == "⬜ describe"
+    seen: list[dict] = []
+    run = bot.engine.run
+    bot.engine.run = lambda task, **kw: seen.append(kw["harness"]) or run(task, **kw)
+    feed(bot, message("describe a pear"))
+    assert seen[-1]["_skills_off"] == ["describe"] and "_tools_off" not in seen[-1] and "_within" not in seen[-1]
+
+
+def test_a_folder_is_chosen_by_going_into_subfolders_and_files_and_memory_follow_it(make_bot) -> None:
+    """The owner, 18.12: "I choose the folder with the files, and can go down into its subfolders"."""
+    bot, fake, _ = make_bot({"*": "ok"})
+    root = bot.engine.workspace.project_root
+    for d in ("docs/clients/acme", "docs/other", ".private", "node_modules/x"):
+        (root / d).mkdir(parents=True)
+    (root / "docs/clients/acme/contract.md").write_text("The Acme contract runs to March 2027.\n")
+    (root / "docs/other/note.md").write_text("The Zeta contract runs to May 2026.\n")
+    feed(bot, message("/folder"))
+    menu = _menu(fake)
+    assert menu["text"].startswith("Folder of this chat: none\nOpen: /\n")
+    assert [t for t, _ in menu["buttons"]] == ["📁 docs", "Done"]  # nothing hidden, no node_modules
+    feed(bot, press(_data(menu, "docs")))
+    menu = _menu(fake)
+    assert "Open: /docs" in menu["text"]
+    assert [t for t, _ in menu["buttons"]] == ["📁 clients", "📁 other", "⬆️ Up", "✅ Choose this folder", "Done"]
+    feed(bot, press(_data(menu, "clients")))
+    feed(bot, press(_data(_menu(fake), "Choose")))
+    menu = _menu(fake)
+    assert menu["text"].startswith("Folder of this chat: docs/clients\nDocuments of it in memory: 0.\n"
+                                   "Open: /docs/clients")
+    assert [t for t, _ in menu["rows"][-2]] == ["📚 Read into memory", "✖️ No folder"]
+    feed(bot, press(_data(menu, "Read into memory")))
+    read = fake.sent("editMessageText")[-1]["text"]
+    assert read.startswith("Read docs/clients into memory: 1 files new or changed")
+    assert bot.engine.graph.count_in("docs/clients") == 1 and bot.engine.graph.count_in("docs") == 1
+
+    feed(bot, document(fake, "brief.txt", b"a brief"))
+    assert fake.texts()[-1] == "Saved brief.txt in docs/clients. Write what to do with it."
+    assert (root / "docs/clients/brief.txt").read_bytes() == b"a brief"
+    seen: list[dict] = []
+    run = bot.engine.run
+    bot.engine.run = lambda task, **kw: seen.append({"task": task, **kw}) or run(task, **kw)
+    feed(bot, message("when does the contract end?"))
+    assert seen[-1]["harness"]["_within"] == "docs/clients"
+    assert "chose the folder docs/clients for this chat" in seen[-1]["context"]
+    assert "- docs/clients/brief.txt (7 B)" in seen[-1]["task"]
+
+    feed(bot, message("/folder docs/other"))
+    assert fake.texts()[-1].startswith("This chat's folder: docs/other.")
+    for bad in ("../outside", ".private", "node_modules", "docs/missing"):
+        feed(bot, message(f"/folder {bad}"))
+        assert fake.texts()[-1].startswith("No such folder in the project:")
+    assert bot.folder_of(ME) == "docs/other"
+    feed(bot, message("/folder off"))
+    assert fake.texts()[-1].startswith("This chat has no folder of its own") and bot.folder_of(ME) == ""
+
+
+def test_a_menu_press_from_an_old_menu_is_said_to_be_out_of_date(make_bot) -> None:
+    bot, fake, _ = make_bot()
+    feed(bot, message("/folder"))
+    bot.store.put(f"menu.{ME}.f", "")  # what the menu showed is gone
+    feed(bot, press("m:f:o:3"))
+    assert fake.sent("answerCallbackQuery")[-1]["text"] == "This menu is out of date: send the command again."
+    feed(bot, press("m:x:o:3"), press("m:f:o:99999"))  # not a menu's data: nothing happens
+    assert bot.folder_of(ME) == ""

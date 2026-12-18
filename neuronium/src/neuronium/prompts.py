@@ -284,6 +284,21 @@ def switched_off(why: str) -> str:
     return ": the person switched it off for this chat" if why == "switched off" else ""
 
 
+def chat_choices(off: list[str] | tuple[str, ...], folder: str = "") -> str:
+    """What the person chose for a chat (/tools, /folder), told to its runs: they say what is off rather than work
+    around it, and work in the folder."""
+    lines = []
+    if off:
+        lines.append(f"The person switched these tools off for this chat: {', '.join(off)}. They turn them on again "
+                     "with /tools. When the task needs one of them, say that it is off and how to turn it on; do not "
+                     "work around it.")
+    if folder:
+        lines.append(f"The person chose the folder {folder} for this chat: the files to work with are there, and "
+                     "the files you make go there, unless the person names another place. Memory search reads that "
+                     "folder's documents only.")
+    return "\n".join(lines)
+
+
 def can_line(can: str) -> str:
     """What the agent can do, for a step or the responder: a question about it is answered from this."""
     return (f"What you (this agent) can do, with your tools: {can}. Asked what you can do, say this in plain words, "

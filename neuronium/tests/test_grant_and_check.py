@@ -266,3 +266,39 @@ def test_tools_and_skills_a_person_switched_off_are_neither_offered_nor_run(make
     r = e.run("apples, pears, plums", harness={"_skills_off": ["describe-list"]})
     assert r.ok and r.mode == "plan" and r.skill is None  # planned afresh: the skill is switched off
     assert e.run("apples, pears, plums").skill == "describe-list"  # and on again in a run that did not
+
+
+def test_a_chats_folder_keeps_memorys_documents_to_its_files(make_engine) -> None:
+    """A chat's /folder (``_within``): memory search, GraphRAG and the snippets a run sees read the documents of
+    that folder's files only; notes belong to no folder and stay. Memory switched off is not read unasked."""
+    e, model = make_engine({"loop": [{"tool_calls": [{"name": "memory_search", "arguments": {"query": "contract"}}]},
+                                     "Done."], "verify": PASS}, NO_EXPLORE)
+    e.ingest(text="The Acme contract runs to March 2027.", source="docs/clients/acme.md")
+    e.ingest(text="The Zeta contract runs to May 2026.", source="docs/other/zeta.md")
+    e.ingest(text="The Docs contract runs to June 2026.", source="docsx/old.md")  # a name that only starts alike
+    e.remember("Every contract is renewed in writing.")
+    def sources(hits):
+        return sorted({h.get("source") or h["type"] for h in hits})
+
+    assert sources(e.search.hybrid("contract", k=10, types=("chunk",))) == [
+        "docs/clients/acme.md", "docs/other/zeta.md", "docsx/old.md"]
+    assert sources(e.search.hybrid("contract", k=10, types=("chunk",), within="docs/clients")) == [
+        "docs/clients/acme.md"]
+    assert sources(e.search.hybrid("contract", k=10, types=("chunk",), within="docs")) == [
+        "docs/clients/acme.md", "docs/other/zeta.md"]
+    found = sources(e.rag.retrieve("When does the contract run to?", k=10, within="docs/clients"))
+    assert "docs/clients/acme.md" in found and not {"docs/other/zeta.md", "docsx/old.md"} & set(found)
+    snippets = e.memory_snippets("contract", k=10, within="docs/other")
+    assert "Zeta" in snippets and "Acme" not in snippets and "renewed in writing" in snippets
+    assert (e.graph.count_in("docs/clients"), e.graph.count_in("docs"), e.graph.count_in("doc")) == (1, 2, 0)
+
+    r = e.run("when does the contract end?", mode="loop", harness={"_within": "docs/clients"})
+    said = next(c for c in model.calls if c.purpose == "loop" and c.messages[-1].role == "tool").messages[-1].content
+    assert r.ok and "docs/clients/acme.md" in said and "zeta" not in said.lower()
+
+    ctx = e.open_run("x", harness={"_tools_off": ["memory_search", "memory_ask"]}, record=False)
+    assert not e.agent.recalls(ctx) and e.agent.within(ctx) is None
+    e.close_run(ctx, "ok")
+    ctx = e.open_run("x", harness={"_within": "docs"}, record=False)
+    assert e.agent.recalls(ctx) and e.agent.within(ctx) == "docs"
+    e.close_run(ctx, "ok")

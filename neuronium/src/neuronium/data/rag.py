@@ -18,7 +18,7 @@ from .. import prompts
 from ..util import _stem, clip, similarity, stems, tokenize
 from .graph import TEXT_TYPES, DataGraph, norm
 from .links import TitleIndex, bridges
-from .search import Search, hit, rrf
+from .search import Search, hit, in_scope, rrf
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..runctx import Ctx
@@ -53,8 +53,10 @@ class GraphRAG:
         self.titles = TitleIndex(graph)
 
     # -- one retrieval step -----------------------------------------------------------------------------
-    def retrieve(self, query: str, *, k: int = 8) -> list[dict[str, Any]]:
-        hits = self.search.hybrid(query, k=k)
+    def retrieve(self, query: str, *, k: int = 8, within: str | None = None) -> list[dict[str, Any]]:
+        """One step: the hits, the walk and the names, fused. With ``within`` (a folder of the project), only that
+        folder's documents and passages are found, walked to or followed by name (``search.in_scope``)."""
+        hits = self.search.hybrid(query, k=k, within=within)
         seeds: dict[str, float] = {}
         for rank, h in enumerate(hits):
             w = 1.0 / (rank + 1)
@@ -75,7 +77,7 @@ class GraphRAG:
             text_ids = [nid for nid, _ in sorted(rank.items(), key=lambda x: -x[1])]
             for nid in text_ids:
                 node = self.graph.node(nid)
-                if node and node["type"] in self.types:
+                if node and node["type"] in self.types and in_scope(node, within):
                     walked.append(nid)
                 if len(walked) >= k:
                     break
@@ -86,6 +88,8 @@ class GraphRAG:
         linked: list[str] = []
         if self.links and "chunk" in self.types:
             order, named, linked = self.follow_names(query, order)
+            if within:
+                order = [nid for nid in order if in_scope(self.graph.node(nid), within)]
         by_id = {h["id"]: h for h in hits}
         out = []
         for nid in order[:k]:
@@ -144,7 +148,8 @@ class GraphRAG:
         return rrf([order, named, linked], weights=[1.0, 2.0, 1.0]), named, linked
 
     # -- the agentic loop ----------------------------------------------------------------------------------
-    def ask(self, question: str, ctx: "Ctx", *, k: int = 8, max_rounds: int | None = None) -> dict[str, Any]:
+    def ask(self, question: str, ctx: "Ctx", *, k: int = 8, max_rounds: int | None = None,
+            within: str | None = None) -> dict[str, Any]:
         online = not ctx.offline("rag.answer")
         rounds = max_rounds or (3 if online else 2)
         queries = [question]
@@ -170,7 +175,7 @@ class GraphRAG:
             for q in todo:
                 asked.append(q)
                 ids = []
-                for h in self.retrieve(q, k=k):
+                for h in self.retrieve(q, k=k, within=within):
                     if h["id"] not in evidence:
                         evidence[h["id"]] = h
                         new += 1

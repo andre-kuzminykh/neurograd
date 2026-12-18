@@ -58,8 +58,13 @@ ALBUM_WAIT = 1.5  # seconds to let the rest of an album arrive
 COMMANDS = {"start": "connect this chat (with a code from `neuronium telegram pair`)", "help": "what the bot does",
             "new": "forget this chat's conversation", "stop": "stop the task that is running",
             "files": "the files sent here (/files clear deletes them)",
+            "tools": "switch this chat's tools on and off", "skills": "switch this chat's skills on and off",
+            "folder": "the folder this chat works in",
             "status": "what is running and what waits", "mode": "ask | auto | read-only: how actions are allowed"}
 MODES = ("ask", "auto", "read-only")
+PAGE = 8  # a menu's items a page
+SKIP_DIRS = frozenset({"node_modules", "__pycache__", "venv", "site-packages"})  # never offered by /folder
+GROUPS = ("web", "files", "exec", "memory", "records", "send", "calc", "skills", "agents", "desktop")  # /tools' order
 
 Transport = Callable[[str, "bytes | None", "dict[str, str]", float], "tuple[int, bytes]"]
 
@@ -68,7 +73,8 @@ TEXT = {
         "help": "Write a task and I will do it here, with the tools this computer gives me. An action that changes "
                 "something waits for your yes, with buttons. /new forgets our conversation, /stop stops the task "
                 "that is running, /status says what is going on, /mode ask|auto|read-only sets how actions are "
-                "allowed.",
+                "allowed. /tools and /skills switch tools and skills on and off for this chat, with buttons; "
+                "/folder chooses the folder it works in.",
         "not_allowed": "This bot is private. Your Telegram id is {user}: its owner can let you in with "
                        "`neuronium telegram pair`.",
         "paired": "Connected: you can write tasks here now.",
@@ -110,11 +116,46 @@ TEXT = {
         "st_step": "Step: {what}",
         "st_wait": "Waiting for your answer below", "st_plan": "Plan",
         "st_more": "… and {n} more",
+        "file_saved_in": "Saved {names} in {folder}. Write what to do with it.",
+        "menu_admin": "Only an admin of this bot can change this.",
+        "menu_old": "This menu is out of date: send the command again.",
+        "tools_head": "Tools of this chat: {on} of {all} on. Press one to switch it on or off: a task here uses "
+                      "only the tools that are on.",
+        "tools_done": "Tools of this chat: {on} of {all} on.",
+        "skills_head": "Skills of this chat: {on} of {all} on. Press one to switch it on or off: a task here "
+                       "never calls a skill that is off. 🧪 is a skill still on trial.",
+        "skills_done": "Skills of this chat: {on} of {all} on.",
+        "skills_none": "No skills yet: they are learned from the tasks that went well.",
+        "off_list": "Off: {names}",
+        "folder_chosen": "Folder of this chat: {chosen}", "folder_open": "Open: {path}",
+        "folder_hint": "Press a folder to go into it. “Choose” makes the open folder this chat's: the files sent "
+                       "here are saved in it, a task works with its files, and memory search reads its documents "
+                       "only.",
+        "folder_none": "none", "folder_empty": "(no folders in it)",
+        "folder_memory": "Documents of it in memory: {n}.",
+        "folder_set": "This chat's folder: {path}. The files sent here are saved in it, and memory search reads "
+                      "its documents only ({n} in memory now: 📚 in /folder reads it).",
+        "folder_unset": "This chat has no folder of its own: files are saved in telegram-files, and memory search "
+                        "reads everything.",
+        "folder_bad": "No such folder in the project: {path}",
+        "folder_reading": "Reading {path} into memory…",
+        "folder_read": "Read {path} into memory: {files} files new or changed, {unchanged} unchanged, "
+                       "{chunks} passages; skipped {skipped}.",
+        "folder_read_failed": "Could not read {path} into memory: {why}",
+        "folder_busy": "Already reading a folder into memory.",
+        "b_all": "All on", "b_done": "Done", "b_up": "⬆️ Up", "b_choose": "✅ Choose this folder",
+        "b_unset": "✖️ No folder", "b_read": "📚 Read into memory",
+        "g_web": "🌐 Web: search and pages", "g_files": "📁 Files of the project", "g_exec": "💻 Commands and Python",
+        "g_memory": "🧠 Memory", "g_records": "📇 Business records", "g_send": "📤 Sending files to the chat",
+        "g_calc": "🧮 Calculator", "g_skills": "🧩 Finding and proposing skills", "g_agents": "🤖 Coding agents",
+        "g_desktop": "🖥 Screen and apps",
     },
     "ru": {
         "help": "Напишите задачу, и я выполню её здесь, с инструментами этого компьютера. Действие, которое что-то "
                 "меняет, ждёт вашего «да» кнопками. /new забывает разговор, /stop останавливает идущую задачу, "
-                "/status показывает, что происходит, /mode ask|auto|read-only задаёт, как разрешаются действия.",
+                "/status показывает, что происходит, /mode ask|auto|read-only задаёт, как разрешаются действия. "
+                "/tools и /skills включают и выключают инструменты и навыки этого чата кнопками, /folder выбирает "
+                "папку, с которой он работает.",
         "not_allowed": "Это частный бот. Ваш id в Telegram: {user}. Владелец может пустить вас командой "
                        "`neuronium telegram pair`.",
         "paired": "Подключено: теперь сюда можно писать задачи.",
@@ -155,6 +196,39 @@ TEXT = {
         "st_step": "Шаг: {what}",
         "st_wait": "Жду вашего ответа ниже", "st_plan": "План",
         "st_more": "… и ещё {n}",
+        "file_saved_in": "Сохранил {names} в {folder}. Напишите, что с этим сделать.",
+        "menu_admin": "Менять это может только администратор бота.",
+        "menu_old": "Это меню устарело: отправьте команду ещё раз.",
+        "tools_head": "Инструменты этого чата: включено {on} из {all}. Нажмите, чтобы включить или выключить: "
+                      "задачи здесь пользуются только включёнными.",
+        "tools_done": "Инструменты этого чата: включено {on} из {all}.",
+        "skills_head": "Навыки этого чата: включено {on} из {all}. Нажмите, чтобы включить или выключить: задача "
+                       "здесь не вызовет выключенный навык. 🧪 — навык, который ещё проходит пробу.",
+        "skills_done": "Навыки этого чата: включено {on} из {all}.",
+        "skills_none": "Навыков пока нет: они появляются из удачно выполненных задач.",
+        "off_list": "Выключены: {names}",
+        "folder_chosen": "Папка этого чата: {chosen}", "folder_open": "Открыта: {path}",
+        "folder_hint": "Нажмите на папку, чтобы войти в неё. «Выбрать» делает открытую папку папкой чата: "
+                       "присланные файлы сохраняются в неё, задачи работают с её файлами, а поиск по памяти читает "
+                       "только её документы.",
+        "folder_none": "не выбрана", "folder_empty": "(вложенных папок нет)",
+        "folder_memory": "Её документов в памяти: {n}.",
+        "folder_set": "Папка чата: {path}. Присланные файлы сохраняются в неё, а поиск по памяти читает только её "
+                      "документы (сейчас в памяти {n}; 📚 в /folder прочитает папку).",
+        "folder_unset": "У чата больше нет своей папки: файлы сохраняются в telegram-files, а поиск по памяти "
+                        "идёт по всему.",
+        "folder_bad": "Такой папки в проекте нет: {path}",
+        "folder_reading": "Читаю {path} в память…",
+        "folder_read": "Прочитал {path} в память: новых и изменённых файлов {files}, без изменений {unchanged}, "
+                       "фрагментов {chunks}; пропущено {skipped}.",
+        "folder_read_failed": "Не удалось прочитать {path} в память: {why}",
+        "folder_busy": "Папка уже читается в память.",
+        "b_all": "Все вкл", "b_done": "Готово", "b_up": "⬆️ Вверх", "b_choose": "✅ Выбрать эту папку",
+        "b_unset": "✖️ Снять выбор", "b_read": "📚 Прочитать в память",
+        "g_web": "🌐 Интернет: поиск и страницы", "g_files": "📁 Файлы проекта", "g_exec": "💻 Команды и Python",
+        "g_memory": "🧠 Память", "g_records": "📇 Бизнес-записи", "g_send": "📤 Отправка файлов в чат",
+        "g_calc": "🧮 Калькулятор", "g_skills": "🧩 Поиск и предложение навыков", "g_agents": "🤖 Агенты для кода",
+        "g_desktop": "🖥 Экран и приложения",
     },
 }
 
@@ -260,9 +334,13 @@ class TelegramApi:
                                          "reply_markup": {"inline_keyboard": buttons} if buttons else None,
                                          "link_preview_options": {"is_disabled": True}})
 
-    def edit_message(self, chat: int, message_id: int, text: str, *, html: bool = False) -> Any:
+    def edit_message(self, chat: int, message_id: int, text: str, *, html: bool = False,
+                     buttons: list[list[dict[str, str]]] | None = None) -> Any:
+        """A message's new text; with ``buttons``, its new keyboard (an empty list takes the keyboard away)."""
         return self.call("editMessageText", {"chat_id": chat, "message_id": message_id, "text": text,
-                                             "parse_mode": "HTML" if html else None})
+                                             "parse_mode": "HTML" if html else None,
+                                             "reply_markup": None if buttons is None else {"inline_keyboard": buttons},
+                                             "link_preview_options": {"is_disabled": True}})
 
     def get_file(self, file_id: str) -> dict[str, Any]:
         return self.call("getFile", {"file_id": file_id}) or {}
@@ -498,6 +576,38 @@ def new_pairing_code(store: Store, minutes: int = PAIR_MINUTES, clock: Callable[
     code = "-".join(secrets.token_hex(2).upper() for _ in range(3))
     store.put("pair", json.dumps({"hash": hashlib.sha256(code.encode()).hexdigest(), "until": clock() + minutes * 60}))
     return code
+
+
+# == a chat's switches: /tools, /skills ===============================================================================
+
+def tool_group(tool: Tool) -> str:
+    """The switch a tool is under in a chat's /tools: the tools that go together are one switch (the web's, the
+    files', an MCP server's), any other tool is a switch of its own (``tool:<name>``)."""
+    name, source = tool.name, str(tool.source or "")
+    if source.startswith("mcp:"):
+        return source
+    if source in ("desktop", "agent"):
+        return "agents" if source == "agent" else "desktop"
+    if name in ("web_search", "http_get") or name.startswith("web_"):
+        return "web"
+    for prefix, group in (("fs_", "files"), ("memory_", "memory"), ("records_", "records"), ("skill_", "skills")):
+        if name.startswith(prefix):
+            return group
+    return {"shell": "exec", "python": "exec", "remember": "memory", "send_file": "send",
+            "calc": "calc"}.get(name, f"tool:{name}")
+
+
+def pages_of(n: int) -> int:
+    return max(1, -(-n // PAGE))
+
+
+def nav(kind: str, page: int, pages: int) -> list[list[dict[str, str]]]:
+    """The row that pages a menu: ◀️ n/m ▶️, around (none for one page)."""
+    if pages <= 1:
+        return []
+    return [[{"text": "◀️", "callback_data": f"m:{kind}:p:{(page - 1) % pages}"},
+             {"text": f"{page + 1}/{pages}", "callback_data": f"m:{kind}:n:0"},
+             {"text": "▶️", "callback_data": f"m:{kind}:p:{(page + 1) % pages}"}]]
 
 
 # == files and voice ================================================================================================
@@ -807,6 +917,7 @@ class TelegramBot:
         self.statuses: dict[str, Status] = {}  # a run started from a chat → its status message
         self.run_root: dict[str, str | None] = {}  # any run under one started from a chat → that root
         self.notices: dict[int, int] = {}  # an update waiting its turn → the notice that said so
+        self.reading: dict[int, threading.Thread] = {}  # chat → its folder being read into memory (/folder 📚)
         self.errors: list[str] = []
         self.speech_transport: Any = None  # the tests' stand-in for a speech model
         self.album_wait = ALBUM_WAIT
@@ -934,7 +1045,7 @@ class TelegramBot:
         end = time.time() + timeout
         while time.time() < end:
             with self.lock:
-                if not any(self.busy.values()):
+                if not any(self.busy.values()) and not self.reading:
                     return True
             time.sleep(0.01)
         return False
@@ -1062,6 +1173,15 @@ class TelegramBot:
                                    mode=self.mode_of(chat), model=model))
         elif name == "files":
             self.on_files(chat, rest)
+        elif name in ("tools", "skills", "folder"):
+            if not self.admin(user):
+                self.send(chat, self.t("menu_admin"))
+            elif name == "folder" and rest:
+                self.set_folder(chat, rest)
+            else:
+                kind = name[0]  # t, s, f: what the menu's buttons say they are of
+                text, rows = self.menu(chat, kind, {"path": self.folder_of(chat)} if kind == "f" else {})
+                self.send(chat, text, buttons=rows or None)
         elif name == "mode":
             if not self.admin(user):
                 self.send(chat, self.t("not_admin"))
@@ -1145,7 +1265,9 @@ class TelegramBot:
                 files.append(self.keep_file(chat, media, data))
         if files and not text.strip():  # a file alone waits for the task that says what to do with it
             self.store.put(f"files.{chat}", json.dumps(self.pending_files(chat) + files))
-            return self.answer(chat, update_id, self.t("file_saved", names=", ".join(f["name"] for f in files)))
+            names, folder = ", ".join(f["name"] for f in files), self.folder_of(chat)
+            return self.answer(chat, update_id, self.t("file_saved_in", names=names, folder=folder) if folder
+                               else self.t("file_saved", names=names))
         files = self.pending_files(chat) + files
         self.store.put(f"files.{chat}", "")
         if not text.strip():
@@ -1172,12 +1294,20 @@ class TelegramBot:
         past = self.store.q("SELECT question, answer FROM history WHERE chat_id=? ORDER BY id DESC LIMIT ?",
                             (chat, turns))[::-1] if turns else []
         earlier = [str(r["question"] or "") for r in past]
+        # what the person chose with /tools, /skills and /folder: the engine holds the run to it (``_tools_off``,
+        # ``_skills_off``, ``_within``), and the run is told, so it says what is off rather than work around it
+        tools_off, skills_off, folder = self.tools_off(chat), self.chat_list("skills_off", chat), self.folder_of(chat)
+        sends = "send_file" not in tools_off
+        chosen = [prompts.chat_choices(sorted({self.group_label(tool_group(t)) for t in self.engine.tools.list()
+                                               if t.name in tools_off}), folder)] if tools_off or folder else []
         context = "\n\n".join([
-            "You are answering in a Telegram chat. To give the person a file you made (a report, a table), call "
-            "send_file with its path. In this chat you also understand voice messages, take files of any kind "
+            "You are answering in a Telegram chat." + (" To give the person a file you made (a report, a table), "
+                                                        "call send_file with its path." if sends else "")
+            + " In this chat you also understand voice messages, take files of any kind "
             "(documents, PDF, tables" + (", photos, which you see)" if router.vision(router.role_for("loop")) else
                                           "; photos too, but this model does not see pictures)")
-            + " and send the files you make back.", prompts.CHAT_STYLE, prompts.person_language(text, earlier),
+            + (" and send the files you make back." if sends else "."), *chosen, prompts.CHAT_STYLE,
+            prompts.person_language(text, earlier),
             *(f"Person: {r['question']}\nAssistant: {clip(r['answer'] or '', 1500)}" for r in past)])
         run_id = new_id("run")
         self.store.x("INSERT INTO started(user_id, at) VALUES(?, ?)", (user, self.clock()))
@@ -1196,10 +1326,14 @@ class TelegramBot:
             # the run is told how its actions are allowed here: the chat's mode answers when the engine would ask
             policy = self.engine.tools.policy.mode
             # a photo for a model that sees goes to the tool loop: a plan's steps read text only
+            harness: dict[str, Any] = {"_permission_mode": self.mode_of(chat) if policy == "ask" else policy,
+                                       "_request": text, "_earlier": earlier}
+            for key, value in (("_tools_off", tools_off), ("_skills_off", skills_off), ("_within", folder)):
+                if value:
+                    harness[key] = value
             result = self.engine.run(task, context=context or None, run_id=run_id,
                                      mode=engine if engine in ("plan", "loop") else "loop" if seeing else None,
-                                     harness={"_permission_mode": self.mode_of(chat) if policy == "ask" else policy,
-                                              "_request": text, "_earlier": earlier})
+                                     harness=harness)
             if result.output is not None and result.ok:
                 answer = result.text().strip() or self.t("empty")
                 if not result.passed:  # said, never sent as if it were checked
@@ -1223,10 +1357,12 @@ class TelegramBot:
             status.remove()  # the answer is there: what led to it goes
 
     def keep_file(self, chat: int, media: dict[str, Any], data: bytes) -> dict[str, Any]:
-        """A file a person sent, in the project folder under telegram-files/<chat>/<date>/ (a name taken gets a
-        number), so the agent's file tools reach it."""
+        """A file a person sent, in the folder the chat chose (/folder), else in the project folder under
+        telegram-files/<chat>/<date>/ (a name taken gets a number), so the agent's file tools reach it."""
         root = self.engine.workspace.project_root
-        folder = root / FILES / str(chat) / time.strftime("%Y-%m-%d", time.localtime(self.clock()))
+        chosen = self.folder_of(chat)
+        folder = root / chosen if chosen else \
+            root / FILES / str(chat) / time.strftime("%Y-%m-%d", time.localtime(self.clock()))
         folder.mkdir(parents=True, exist_ok=True)
         name = safe_name(media["name"])
         path, n = folder / name, 1
@@ -1261,6 +1397,235 @@ class TelegramBot:
         lines = [f"{p.relative_to(root).as_posix()} · {human(p.stat().st_size)}" for p in found[:15]]
         self.send(chat, self.t("files_list", n=len(found), size=human(sum(p.stat().st_size for p in found)),
                                list="\n".join(lines)))
+
+    # -- a chat's tools, skills and folder: /tools, /skills, /folder -------------------------------------------------
+    def chat_list(self, key: str, chat: int) -> list[str]:
+        raw = self.store.get(f"{key}.{chat}")
+        try:
+            return [str(x) for x in json.loads(raw)] if raw else []
+        except ValueError:
+            return []
+
+    def put_list(self, key: str, chat: int, items: set[str] | list[str]) -> None:
+        self.store.put(f"{key}.{chat}", json.dumps(sorted(set(items)), ensure_ascii=False) if items else "")
+
+    def groups(self) -> dict[str, list[str]]:
+        """The switches of /tools, in their order, each with the tools it covers."""
+        found: dict[str, list[str]] = {}
+        for tool in self.engine.tools.list():
+            found.setdefault(tool_group(tool), []).append(tool.name)
+        return {g: found[g] for g in [g for g in GROUPS if g in found] + sorted(g for g in found if g not in GROUPS)}
+
+    def group_label(self, key: str) -> str:
+        if key.startswith("mcp:"):
+            return f"🔌 {key[4:]}"
+        if key.startswith("tool:"):
+            return f"🔧 {key[5:]}"
+        return self.t(f"g_{key}")
+
+    def tools_off(self, chat: int) -> list[str]:
+        """The tools a run from this chat may not use: those under the switches the person turned off."""
+        off = set(self.chat_list("tools_off", chat))
+        return sorted(n for g, names in self.groups().items() if g in off for n in names) if off else []
+
+    def skills_listed(self) -> list[tuple[str, str]]:
+        return [(s.name, ("🧪 " if s.status == "provisional" else "") + s.name) for s in self.engine.skills.list()
+                if s.status != "retired"]
+
+    def inside(self, rel: str) -> Path:
+        """A folder of the project by its path from the project's root; ValueError when that leaves the project or
+        goes through a hidden or skipped folder."""
+        root = self.engine.workspace.project_root.resolve()
+        rel = rel.strip().strip("/")
+        if any(p.startswith(".") or p in SKIP_DIRS for p in Path(rel).parts):
+            raise ValueError(rel)
+        path = (root / rel).resolve() if rel else root
+        if path != root and root not in path.parents:
+            raise ValueError(rel)
+        return path
+
+    def folder_of(self, chat: int) -> str:
+        """The folder this chat chose, from the project's root: "" for none, or when it is no longer there."""
+        rel = self.store.get(f"folder.{chat}")
+        try:
+            return rel if rel and self.inside(rel).is_dir() else ""
+        except ValueError:
+            return ""
+
+    def subfolders(self, rel: str) -> list[str]:
+        try:
+            found = [p.name for p in self.inside(rel).iterdir() if p.is_dir() and not p.is_symlink()]
+        except (OSError, ValueError):
+            return []
+        return sorted((n for n in found if not n.startswith(".") and n not in SKIP_DIRS), key=str.lower)
+
+    def set_folder(self, chat: int, rest: str) -> None:
+        """``/folder <path>`` chooses a folder by its path, ``/folder off`` none."""
+        if rest.strip().lower() in ("off", "none", "-"):
+            self.store.put(f"folder.{chat}", "")
+            self.send(chat, self.t("folder_unset"))
+            return
+        rel = rest.strip().strip("/")
+        try:
+            path = self.inside(rel) if rel else None
+        except ValueError:
+            path = None
+        if path is None or not path.is_dir():
+            self.send(chat, self.t("folder_bad", path=rel))
+            return
+        rel = path.relative_to(self.engine.workspace.project_root.resolve()).as_posix()
+        self.store.put(f"folder.{chat}", rel)
+        self.send(chat, self.t("folder_set", path=rel, n=self.engine.graph.count_in(rel)))
+
+    def menu(self, chat: int, kind: str, state: dict[str, Any]) -> tuple[str, list[list[dict[str, str]]]]:
+        """A menu's text and buttons as things are now (t: tools, s: skills, f: the folder). What it shows is
+        kept with the chat, so a press names an item by its place: ``m:<kind>:<action>:<n>``."""
+        if kind == "f":
+            return self.folder_menu(chat, state)
+        if kind == "t":
+            items, off = [(g, self.group_label(g)) for g in self.groups()], set(self.chat_list("tools_off", chat))
+        else:
+            items, off = self.skills_listed(), set(self.chat_list("skills_off", chat))
+        if not items:
+            self.store.put(f"menu.{chat}.{kind}", "")
+            return self.t("skills_none"), []
+        pages = pages_of(len(items))
+        page = min(max(0, int(state.get("page") or 0)), pages - 1)
+        state.update(page=page, keys=[k for k, _ in items])
+        self.store.put(f"menu.{chat}.{kind}", json.dumps(state, ensure_ascii=False))
+        rows = [[{"text": f"{'⬜' if key in off else '✅'} {label}", "callback_data": f"m:{kind}:x:{i}"}]
+                for i, (key, label) in enumerate(items) if page * PAGE <= i < (page + 1) * PAGE]
+        rows += nav(kind, page, pages)
+        rows.append([{"text": self.t("b_all"), "callback_data": f"m:{kind}:a:0"},
+                     {"text": self.t("b_done"), "callback_data": f"m:{kind}:d:0"}])
+        on = sum(1 for k, _ in items if k not in off)
+        return self.t("tools_head" if kind == "t" else "skills_head", on=on, all=len(items)), rows
+
+    def folder_menu(self, chat: int, state: dict[str, Any]) -> tuple[str, list[list[dict[str, str]]]]:
+        path = str(state.get("path") or "")
+        try:
+            self.inside(path)
+        except ValueError:
+            path = ""
+        dirs = self.subfolders(path)
+        pages = pages_of(len(dirs))
+        page = min(max(0, int(state.get("page") or 0)), pages - 1)
+        state.update(path=path, page=page, dirs=dirs)
+        self.store.put(f"menu.{chat}.f", json.dumps(state, ensure_ascii=False))
+        chosen = self.folder_of(chat)
+        lines = [self.t("folder_chosen", chosen=chosen or self.t("folder_none"))]
+        if chosen:
+            lines.append(self.t("folder_memory", n=self.engine.graph.count_in(chosen)))
+        lines += [self.t("folder_open", path=f"/{path}")] + ([] if dirs else [self.t("folder_empty")])
+        rows = [[{"text": f"📁 {name}", "callback_data": f"m:f:o:{i}"}]
+                for i, name in enumerate(dirs) if page * PAGE <= i < (page + 1) * PAGE]
+        rows += nav("f", page, pages)
+        rows.append(([{"text": self.t("b_up"), "callback_data": "m:f:u:0"}] if path else [])
+                    + ([{"text": self.t("b_choose"), "callback_data": "m:f:k:0"}] if path and path != chosen else []))
+        if chosen:
+            rows.append([{"text": self.t("b_read"), "callback_data": "m:f:i:0"},
+                         {"text": self.t("b_unset"), "callback_data": "m:f:r:0"}])
+        rows.append([{"text": self.t("b_done"), "callback_data": "m:f:d:0"}])
+        return "\n".join(lines) + "\n\n" + self.t("folder_hint"), [r for r in rows if r]
+
+    def menu_done(self, chat: int, kind: str) -> str:
+        """What a menu's message says once the person pressed Done: the choice, in a line or two."""
+        if kind == "f":
+            folder = self.folder_of(chat)
+            return self.t("folder_set", path=folder, n=self.engine.graph.count_in(folder)) if folder else \
+                self.t("folder_unset")
+        items = [(g, self.group_label(g)) for g in self.groups()] if kind == "t" else self.skills_listed()
+        off = set(self.chat_list("tools_off" if kind == "t" else "skills_off", chat))
+        labels = [label for k, label in items if k in off]
+        text = self.t("tools_done" if kind == "t" else "skills_done", on=len(items) - len(labels), all=len(items))
+        return text + ("\n" + self.t("off_list", names=", ".join(labels)) if labels else "")
+
+    def on_menu(self, cq: dict[str, Any], user: int, data: str) -> None:
+        """A press in a menu: x switches an item, a switches all on, p turns the page, o opens a folder, u goes up,
+        k chooses the open folder, r chooses none, i reads the chosen one into memory, d closes the menu."""
+        msg = cq.get("message") or {}
+        chat, mid = int((msg.get("chat") or {}).get("id") or 0), int(msg.get("message_id") or 0)
+        m = re.fullmatch(r"m:([tsf]):([a-z]):(\d{1,4})", data)
+        if not m or not chat:
+            self._ack(cq, "")
+            return
+        if not self.admin(user):
+            self._ack(cq, self.t("menu_admin"))
+            return
+        kind, act, n = m.group(1), m.group(2), int(m.group(3))
+        state = {} if act == "d" else self.menu_state(chat, kind)
+        key = {"t": "tools_off", "s": "skills_off"}.get(kind, "")
+        shown = [str(x) for x in state.get("keys" if key else "dirs") or []]
+        if act in ("x", "o") and n >= len(shown):
+            self._ack(cq, self.t("menu_old"))
+            return
+        self._ack(cq, "")
+        if act == "d":
+            self.store.put(f"menu.{chat}.{kind}", "")
+            self._edit(chat, mid, self.menu_done(chat, kind), buttons=[])
+            return
+        if act == "i" and kind == "f":
+            self.read_folder(chat, mid)
+            return
+        path = str(state.get("path") or "")
+        if act == "p":
+            state["page"] = n
+        elif act == "x" and key:
+            self.put_list(key, chat, set(self.chat_list(key, chat)) ^ {shown[n]})
+        elif act == "a" and key:
+            self.put_list(key, chat, [])
+        elif act == "o" and kind == "f":
+            state.update(path=f"{path}/{shown[n]}".strip("/"), page=0)
+        elif act == "u" and kind == "f":
+            state.update(path=path.rpartition("/")[0], page=0)
+        elif act == "k" and kind == "f" and path:
+            self.store.put(f"folder.{chat}", path)
+        elif act == "r" and kind == "f":
+            self.store.put(f"folder.{chat}", "")
+        else:
+            return  # the page's number, or a press that means nothing here
+        text, rows = self.menu(chat, kind, state)
+        self._edit(chat, mid, text, buttons=rows)
+
+    def menu_state(self, chat: int, kind: str) -> dict[str, Any]:
+        raw = self.store.get(f"menu.{chat}.{kind}")
+        try:
+            return dict(json.loads(raw)) if raw else {}
+        except (ValueError, TypeError):
+            return {}
+
+    def read_folder(self, chat: int, mid: int) -> None:
+        """The chat's folder read into memory in the background, since a large one takes minutes: the menu's
+        message says it is reading, then what was read. One folder a chat at a time."""
+        folder = self.folder_of(chat)
+        if not folder:
+            return
+        with self.lock:
+            if chat in self.reading:
+                busy = True
+            else:
+                busy = False
+                self.reading[chat] = threading.Thread(target=self._read, args=(chat, mid, folder), daemon=True,
+                                                      name=f"telegram-read-{chat}")
+        if busy:
+            self.send(chat, self.t("folder_busy"))
+            return
+        self._edit(chat, mid, self.t("folder_reading", path=folder), buttons=[])
+        self.reading[chat].start()
+
+    def _read(self, chat: int, mid: int, folder: str) -> None:
+        try:
+            try:
+                report = self.engine.ingest(self.inside(folder))
+                text = self.t("folder_read", path=folder, files=report.get("files", 0),
+                              unchanged=report.get("unchanged", 0), chunks=report.get("chunks", 0),
+                              skipped=len(report.get("skipped") or []))
+            except Exception as exc:  # noqa: BLE001 - said in the chat; the ingest run keeps the rest
+                text = self.t("folder_read_failed", path=folder, why=clip(f"{type(exc).__name__}: {exc}", 300))
+            self._edit(chat, mid, text, buttons=[])
+        finally:
+            with self.lock:
+                self.reading.pop(chat, None)
 
     def _send_file_tool(self) -> Tool:
         def run(args: dict[str, Any], t: ToolCtx) -> str:
@@ -1454,6 +1819,9 @@ class TelegramBot:
     def on_button(self, cq: dict[str, Any]) -> None:
         user = int((cq.get("from") or {}).get("id") or 0)
         data = str(cq.get("data") or "")
+        if data.startswith("m:"):  # a press in /tools, /skills or /folder
+            self.on_menu(cq, user, data)
+            return
         m = re.fullmatch(r"a:([0-9a-f]{12}):([yan])", data)
         if not m:
             self._ack(cq, "")
@@ -1482,11 +1850,11 @@ class TelegramBot:
         except TelegramError:
             pass
 
-    def _edit(self, chat: int, mid: int, text: str) -> None:
+    def _edit(self, chat: int, mid: int, text: str, buttons: list[list[dict[str, str]]] | None = None) -> None:
         if not mid:
             return
         try:
-            self.api.edit_message(chat, mid, self.mask(text)[:LIMIT])
+            self.api.edit_message(chat, mid, self.mask(text)[:LIMIT], buttons=buttons)
         except TelegramError:
             pass
 

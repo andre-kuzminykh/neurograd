@@ -435,10 +435,12 @@ class Engine:
             self._memory_version = version
         return self._memory_size > 0
 
-    def memory_snippets(self, task: str, k: int = 4, types: tuple[str, ...] = TEXT_TYPES) -> str:
+    def memory_snippets(self, task: str, k: int = 4, types: tuple[str, ...] = TEXT_TYPES, *,
+                        within: str | None = None) -> str:
+        """What memory says about a task, a line a hit; ``within`` keeps documents to one folder's files."""
         if not self.has_memory():
             return ""
-        hits = self.search.hybrid(task, k=k, types=types)
+        hits = self.search.hybrid(task, k=k, types=types, within=within)
         if getattr(self.embedder, "offline", False):
             hits = [h for h in hits if "bm25" in h["via"]]
         return "\n".join(f"- [{h.get('source') or h['type']}] {clip(' '.join(h['text'].split()), 300)}" for h in hits)
@@ -915,8 +917,12 @@ class Engine:
 
     # == the engine's own tools ==========================================================================================
     def _engine_tools(self) -> list[Tool]:
+        def within(t: ToolCtx) -> str | None:  # the folder a chat chose: its documents are the ones searched
+            return str((t.ctx.harness.get("_within") if t.ctx is not None else "") or "") or None
+
         def memory_search(args: dict[str, Any], t: ToolCtx) -> str:
-            hits = self.search.hybrid(str(args["query"]), k=int(args.get("k") or 6), types=TEXT_TYPES)
+            hits = self.search.hybrid(str(args["query"]), k=int(args.get("k") or 6), types=TEXT_TYPES,
+                                      within=within(t))
             if not hits:
                 return "nothing found in memory"
             return "\n\n".join(f"[{i + 1}] ({h.get('source') or h['type']}) {clip(h['text'], 700)}"
@@ -924,7 +930,7 @@ class Engine:
 
         def memory_ask(args: dict[str, Any], t: ToolCtx) -> str:
             question = str(args["question"])
-            res = self.rag.ask(question, t.ctx) if t.ctx is not None else self.ask(question)
+            res = self.rag.ask(question, t.ctx, within=within(t)) if t.ctx is not None else self.ask(question)
             sources = "\n".join(f"[{e['n']}] {e.get('source') or e['type']}: {clip(e['text'], 200)}"
                                 for e in res.get("evidence") or [])
             return f"{res['answer']}\n\nSources:\n{sources}" if sources else res["answer"]

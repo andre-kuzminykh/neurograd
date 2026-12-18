@@ -430,6 +430,8 @@ bot remembers the chat's last three exchanges.
 | `/stop` | stop the task that is running |
 | `/status` | what is running, what waits, the mode and the model |
 | `/files` · `/files clear` | the files sent here · delete them |
+| `/tools` · `/skills` | switch this chat's tools and skills on and off, with buttons (◀️ ▶️ page through them) |
+| `/folder` · `/folder <path>` · `/folder off` | the folder this chat works in: go into its subfolders with buttons and choose one; files sent here are saved in it, memory search reads its documents, 📚 reads it into memory |
 | `/mode ask` · `auto` · `read-only` | how actions are allowed in this chat |
 
 **Your yes.** The agent acts on the computer it runs on. A tool call that changes something (writing a file, a

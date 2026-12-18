@@ -134,10 +134,16 @@ class Search:
         return [s for s in scored[:k] if s[1] > 0 and s[1] >= self.min_similarity]
 
     # -- fusion ------------------------------------------------------------------------------------------
-    def hybrid(self, query: str, k: int = 10, types: Iterable[str] | None = None, *, rrf_k: int = 60
-               ) -> list[dict[str, Any]]:
+    def hybrid(self, query: str, k: int = 10, types: Iterable[str] | None = None, *, rrf_k: int = 60,
+               within: str | None = None) -> list[dict[str, Any]]:
+        """The ``k`` best nodes; with ``within`` (a folder of the project), the documents and passages of files
+        in that folder only (see :func:`in_scope`): each signal looks deeper, so the scope still fills ``k``."""
         types = list(types or [])
-        lexical, vector = self.bm25(query, k * 3, types), self.vector(query, k * 3, types)
+        deep = k * (12 if within else 3)
+        lexical, vector = self.bm25(query, deep, types), self.vector(query, deep, types)
+        if within:
+            lexical, vector = ([(nid, s) for nid, s in ranking if in_scope(self.graph.node(nid), within)]
+                               for ranking in (lexical, vector))
         fused: dict[str, float] = defaultdict(float)
         via: dict[str, set[str]] = defaultdict(set)
         for nid, _ in vector:
@@ -163,6 +169,18 @@ class Search:
             if node:
                 hits.append(hit(node, score, "+".join(sorted(via[nid]))))
         return hits
+
+
+def in_scope(node: dict[str, Any] | None, within: str | None) -> bool:
+    """Whether a node is in a folder's scope: a document or passage when its file is in the folder (or below it);
+    every other node (notes, episodes, entities) belongs to no folder, and is always in it."""
+    if node is None:
+        return False
+    if not within or node.get("type") not in ("chunk", "document"):
+        return True
+    folder = within.strip("/")
+    source = str(node.get("source") or "").replace("\\", "/")
+    return not folder or source == folder or source.startswith(folder + "/")
 
 
 def hit(node: dict[str, Any], score: float, via: str) -> dict[str, Any]:
