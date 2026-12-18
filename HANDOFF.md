@@ -15,7 +15,7 @@ words in the conversation.
   old pictures give way to a line; schema version 3 keeps them for a continued run; a Telegram photo for a model
   that sees goes to the tool loop. Offline only: no model that sees was run live. Not done: a picture attached to
   the task itself (a run's input, not a file), pictures in plan mode, `render` of office files (NG-906).
-* **The owner's live test in Telegram (18.12, gpt-4.1-mini, vision on), fixed on this branch after NG-905:** the
+* **The owner's live test in Telegram (18.12, a model with vision on), fixed on this branch after NG-905:** the
   responder refused the weather ("no access") and "find everything about" a company ("no information; search
   LinkedIn"): a lookup now skips it, and such answers go to the planner; it copied its own earlier answer to "what
   can you do" (cases and episodes are no longer in its context); a plan's steps answered in English (they get the
