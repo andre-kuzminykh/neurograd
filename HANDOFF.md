@@ -4,6 +4,27 @@ Last updated 2026-12-18. Written for the next agent (or person) who picks this w
 then [AGENTS.md](AGENTS.md) and [neuronium/AGENTS.md](neuronium/AGENTS.md). Nothing here overrides the owner's own
 words in the conversation.
 
+## Start here (2026-12-18, the last session's note)
+
+* **Branch:** `claude/vibrant-hopper-clrjap`, HEAD after 513b0e8, pushed, clean. No PR yet: the owner was asked
+  whether to open a draft PR into `main` and has not answered. Do not open one without their yes.
+* **Done on it:** DeepSeek backlog wave 1 whole, and from wave 2 NG-306, 501…504, 505, 506, 803 (status table at the
+  top of `neuronium/docs/BACKLOG-deepseek.md`: 37 done, 2 partial, 40 not started). The last piece, resume after a
+  crash, is `neuronium/src/neuronium/transcript.py`, `Engine.resume`/`continuation`/`recover`,
+  `ToolLoop._close_tail`, `neuronium resume`, `POST /v1/runs/{id}/resume`; tests in `tests/test_resume.py`. The
+  store is schema version 2. Its gaps are listed in section 9.
+* **Verified offline:** Neuronium 751 passed on Python 3.10–3.13; integration 23; `benchmarks/tests` 96; the τ²
+  offline check; Syntropy 98, Pygmalion 168; CLI smoke in a fresh venv; all three packages build. Nothing of the
+  branch was run against a paid model.
+* **Next in code:** NG-905 (pictures to the model), then NG-201…205 (the sandbox); the order is in section 9.
+* **Waiting on the owner, do not act without them:** the measures (section 11), the live test on their VM
+  (section 6), the paper's open questions (the 19-task retail totals or removing that measure, a paid re-run of
+  about $4–8, releasing per-task rows, the venue, where the revised paper lives; the revision is not committed and
+  must not be), any release or PyPI upload.
+* **Rules that bit before:** answer the owner in Russian, formally, short; no paid API calls without a yes; no
+  personal data or model identifiers in code, docs or commits; run every suite locally before a push (CI only runs
+  on a PR or `main`); a new HTTP route needs `docs/API.md` (a test checks it).
+
 ## 0. In one screen
 
 * **What Neuronium is now:** a control system over models and agents, agnostic about the model. It plans, asks a
