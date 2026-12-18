@@ -144,6 +144,15 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   that nothing was found (or that it has no access), where `web_search` or `http_get` may be used and no step used
   them, now goes on in the tool loop, which searches, reads and searches again (`solve.retried` reason
   `found_nothing`; `harness.search_after_all` false: off). Telegram's status then lists the loop's actions.
+* **A plan the planner could not write goes to the tool loop, and a tool written as a kind of step is mended.**
+  The owner's trace: the planner wrote `"kind": "web_search"` twice, both plans were refused, and the task ran as
+  one step with no tools, which made the company up. A step whose kind is a tool's or a skill's name is now that
+  tool or skill step (`plan.mended`); a plan still unusable twice sends a run that may use tools to the tool loop
+  (`plan.invalid` `fallback` `loop`), and the tool loop told to search checks key facts in a second, official
+  source.
+* **A strategy the self-tuning harness tries no longer keeps a task from the fast path.** It tried a tree of thoughts
+  for a task type on the owner's bot, and every task of that type, "what can you do" among them, was planned. Only
+  a strategy or engine the person chose skips the fast path; one the bandit tries applies to a plan's steps.
 * **Asked what it can do, the agent says what its tools let it do.** The question could reach a plan's step, which
   knew nothing of the tools, and the answer was what a language model does in general ("texts, ideas,
   explanations"). The responder and each reasoning step of a plan are now told, in plain words, what the agent's

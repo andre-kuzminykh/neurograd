@@ -261,8 +261,10 @@ def search_after_all(said: str) -> str:
     """For the tool loop, after a plan answered that nothing was found without searching the web."""
     head = " ".join(str(said).split())[:400]
     return ("A first attempt at this task, which did not search the web, ended with: \u00ab" + head + "\u00bb. Do "
-            "not stop there: search the web (other queries if the first finds little), read the best pages, and "
-            "answer from what you find, naming the pages it rests on.")
+            "not stop there: search the web (other queries if the first finds little), read the best pages whole, "
+            "check each key fact (a date, a figure, who owns or runs it) in a second, independent source, official "
+            "ones (registers, the organisation's own site) over profiles and aggregators, give both values where "
+            "sources disagree, and answer from what you find, naming the pages it rests on.")
 
 
 def can_line(can: str) -> str:

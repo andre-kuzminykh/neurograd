@@ -314,8 +314,9 @@ sequenceDiagram
   any other result, and one that still scores below 0.5 after its refinement is planned after all
   (`fast.escalated`, `failed_check`). The path is skipped, and `fast.skipped` says why, when tools are granted,
   when the task brings inputs besides its text, names a file, a path or a link, asks to find, search or look
-  something up (`lookup`), or names a type of the loaded records, and for a reasoning strategy other than `cot`; it is also skipped offline, when the caller asks for
-  `plan` or `loop`, and when a skill has just failed (a plan that succeeds becomes the skill's next version). The
+  something up (`lookup`), or names a type of the loaded records, and for a reasoning strategy other than `cot`
+  that the person chose (one the self-tuning harness tries applies to a plan's steps and leaves the fast path
+  open; so does an engine it tries); it is also skipped offline, when the caller asks for `plan` or `loop`, and when a skill has just failed (a plan that succeeds becomes the skill's next version). The
   run's mode is `direct`, and a direct answer is never crystallized: one call with the task as its prompt is no
   method.
 * **Acceptance.** With a checklist (the caller's, or the skill's acceptance criteria), the result is judged item
@@ -1339,7 +1340,7 @@ stream.
 |---|---|
 | runs | `run.start`, `run.end`, `run.crash`, `run.interrupted`, `run.resumed`, `run.resume_skipped`, `context`, `context.clipped`, `solve.mode`, `budget.exceeded`, `workspace.changes` |
 | the fast path | `fast.answered`, `fast.escalated` (`needs_plan`, `failed_check` or `empty`), `fast.skipped` (with the reason) |
-| planning | `plan`, `plan.invalid` (with `fallback` when the task then ran as one step, `part` for a later part), `plan.extended`, `plan.extend_failed`, `plan.unfinished`, `skill.selected`, `skill.skipped`, `skill.judged`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
+| planning | `plan`, `plan.invalid` (with `fallback`: `loop` when the task then went to the tool loop, `one step` when the run may use no tools; `part` for a later part), `plan.mended` (steps whose kind was a tool's or a skill's name), `plan.extended`, `plan.extend_failed`, `plan.unfinished`, `skill.selected`, `skill.skipped`, `skill.judged`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
 | the graph | `graph.start`, `graph.end`, `op.start`, `op.end`, `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed` |
 | recursion | `child.start`, `agent.inline` |
 | models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.truncated`, `input.clipped`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `tool.refused`, `tool.error`, `tool.timeout`, `tool.dry_run`, `mcp.error` |

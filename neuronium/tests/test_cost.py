@@ -18,7 +18,7 @@ from neuronium.models.router import Router, build_model
 from neuronium.skills.ir import SkillGraph
 from neuronium.workspace import DEFAULT_CONFIG
 
-from scripts import LIST_SCRIPT, NO_EXPLORE
+from scripts import LIST_SCRIPT, NO_EXPLORE, first_line
 
 VERIFIED = {"pass": True, "score": 0.9, "issues": []}
 FAST = {"harness": {"fast_path": True}, **NO_EXPLORE}
@@ -365,6 +365,33 @@ def test_a_plan_that_found_nothing_without_searching_the_web_goes_on_in_the_tool
     assert e.run("найди всю информацию про Acme Labs").mode == "plan"
     e, _ = make_engine({"plan": answer, "thought.cot": nothing, "verify": VERIFIED}, NO_EXPLORE)
     assert e.run("найди всю информацию про Acme Labs", harness={"_tools": ["calc"]}).mode == "plan"
+
+
+def test_a_strategy_or_engine_the_bandit_tries_leaves_the_fast_path_open(make_engine) -> None:
+    """Regression: on the owner's bot the self-tuning harness tried a tree of thoughts for a task type, and every
+    task of that type skipped the fast path ("strategy"): "what can you do" went to a plan. A strategy or an engine
+    the bandit tries applies to a plan's steps; only one the person chose keeps a task from the fast path."""
+    e, model = make_engine({"direct": "ANSWER: 42"}, FAST)
+    tried = {"strategy": "tot", "engine": "plan"}
+    arm = e.harness.set("general", tried)
+    e.harness.choose = lambda task_type: (arm, dict(tried))
+    r = e.run("What is 6 times 7?")
+    assert r.mode == "direct" and r.text() == "42" and not events(e, r.run_id, "fast.skipped")
+    assert e.runs.get(r.run_id)["arm"] == arm  # the run still counts for the arm it pulled
+    assert e.run("What is 6 times 7?", harness={"strategy": "tot"}).mode != "direct"  # the person's choice holds
+
+
+def test_a_step_whose_kind_is_a_tools_name_is_mended_into_a_tool_step(make_engine) -> None:
+    """Regression: the planner wrote "kind": "memory_search" and "kind": "web_search" in its plan, and again in the
+    corrected one; both were refused and the task ran without its tools. Such a step is a tool step, as meant."""
+    plan = {"steps": [{"id": "s1", "kind": "calc", "name": "multiply", "args": {"expression": "6*7"}},
+                      {"id": "s2", "kind": "llm", "name": "say", "prompt": "Say: {{s1}}", "after": ["s1"]}],
+            "output": "s2"}
+    e, model = make_engine({"plan": plan, "thought.cot": first_line, "verify": VERIFIED}, NO_EXPLORE)
+    r = e.run("multiply six by seven", mode="plan")
+    assert r.ok and len([c for c in model.calls if c.purpose == "plan"]) == 1
+    assert events(e, r.run_id, "plan.mended") == [{"steps": ["s1"]}]
+    assert [d["tool"] for d in events(e, r.run_id, "tool.call")] == ["calc"] and "42" in r.text()
 
 
 def test_the_responder_does_not_copy_an_earlier_answer(make_engine) -> None:

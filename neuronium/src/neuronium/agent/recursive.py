@@ -36,7 +36,7 @@ from ..models.base import Truncated
 from ..models.router import role_of
 from ..reason.thoughts import answer_of
 from ..skills.expr import REF, refs, render
-from ..skills.ir import Op, SkillGraph, needs_inputs
+from ..skills.ir import OP_KINDS, Op, SkillGraph, needs_inputs
 from ..skills.library import Skill
 from ..skills.runtime import OpError, OpState, Outcome, Runtime, join_part
 from ..util import as_text, canonical_json, clip, head_tail, kept, share, short_hash, tokenize
@@ -170,7 +170,9 @@ class Agent:
                 replaced = chosen.name
                 chosen, outcome, mode = None, None, None
         if outcome is None:
-            asked = (mode or str(ctx.h("engine", "auto"))).lower()
+            # an engine the bandit tries is no one's request for a plan: the fast path stays open
+            asked = (mode or ("auto" if "engine" in (ctx.harness.get("_bandit") or ()) else
+                              str(ctx.h("engine", "auto")))).lower()
             mode = self.pick_mode(mode, task_type, ctx)
             # the fast path: only where the planner would have been asked anyway, and never to replace a skill
             # that just failed (a plan that succeeds becomes its next version; one answer is no method)
@@ -213,7 +215,11 @@ class Agent:
         loop is told what the plan ended with.
         Regression: "find everything about" a company was planned as a look in memory, which held nothing, and the
         answer was that there was no information: the web search the agent has was never tried."""
-        outcome = self.runtime.run(self.plan(task, context, ctx), ctx, inputs=inputs)
+        graph = self.plan(task, context, ctx)
+        if graph is None:  # no usable plan: the tool loop plans as it goes
+            ctx.emit("solve.mode", mode="loop")
+            return "loop", self.loop.run(task, context, ctx)
+        outcome = self.runtime.run(graph, ctx, inputs=inputs)
         if not self.found_nothing(outcome, ctx):
             return "plan", outcome
         ctx.emit("solve.retried", reason="found_nothing", said=clip(as_text(outcome.output), 300))
@@ -288,7 +294,8 @@ class Agent:
                 first = clip(str((data.get("problems") or ["no plan came back"])[0]), 200)
                 out.append(f"part {data['part']} of the plan could not be planned ({first}); the run stopped there"
                            if data.get("part") else
-                           f"the planner's plan was not usable twice ({first}); the task ran as one step instead")
+                           f"the planner's plan was not usable twice ({first}); the task ran "
+                           + ("in the tool loop instead" if data.get("fallback") == "loop" else "as one step instead"))
             elif ev["type"] == "plan.extended" and own and data.get("ops"):
                 parts = max(parts, int(data.get("part") or 0))
             elif ev["type"] == "plan.extend_failed" and own and data.get("part") not in invalid:
@@ -389,8 +396,8 @@ class Agent:
         e = self.engine
         if not ctx.h("fast_path", True):
             return "off"
-        if str(ctx.h("strategy", "cot")).lower() != "cot":
-            return "strategy"
+        if str(ctx.h("strategy", "cot")).lower() != "cot" and "strategy" not in (ctx.harness.get("_bandit") or ()):
+            return "strategy"  # one the person chose; one the bandit tries applies to a plan's steps
         if ctx.harness.get("_tools") is not None:
             return "tools granted"
         if set(inputs) - {"task"}:
@@ -524,7 +531,9 @@ class Agent:
         return sorted(chosen, key=lambda t: t.name)
 
     # == planning ===============================================================================================
-    def plan(self, task: str, context: str, ctx: "Ctx") -> SkillGraph:
+    def plan(self, task: str, context: str, ctx: "Ctx") -> SkillGraph | None:
+        """The planner's graph for the task; None when it gave no usable plan twice and the run may use tools (the
+        tool loop takes the task)."""
         e = self.engine
         max_depth = int(ctx.h("max_depth", 1))
         if ctx.offline("plan"):
@@ -552,6 +561,7 @@ class Agent:
                 continue
             previous = clip(prompts.as_json(data), 3000)
             graph = SkillGraph.from_plan(data)
+            self.mend(graph, ctx)
             problems = graph.validate(tools=self.tool_names(ctx), skills=e.skills.names(), code=e.ops.names(),
                                       can_delegate=ctx.depth < max_depth)
             if len(graph.ops) > max_ops:  # not an error of the task: a long task is planned in parts
@@ -561,11 +571,38 @@ class Agent:
             if not problems:
                 break
         if graph is None or problems:
-            # one step that answers the task is still an answer — but the run says it was not the plan
-            ctx.emit("plan.invalid", problems=problems[:6], fallback="one step")
+            # the tool loop, where the run may use tools: it plans as it goes; else one step that answers the task,
+            # which is still an answer. Either way the run says it was not the plan.
+            # Regression: a planner that wrote its tools as kinds of step twice had the task "find everything
+            # about" a company answered by one step with no tools, which made the company up.
+            loop = bool(self.tool_names(ctx))
+            ctx.emit("plan.invalid", problems=problems[:6], fallback="loop" if loop else "one step")
+            if loop:
+                return None
             graph = SkillGraph.single("{{task}}")
         ctx.emit("plan", source="model", ops=len(graph.ops), graph=graph.to_dict())
         return graph
+
+    def mend(self, graph: SkillGraph, ctx: "Ctx") -> list[str]:
+        """Mend the steps whose kind is the name of a tool or a skill (``{"kind": "web_search", "args": …}``) into
+        a tool or a skill step, as the planner meant them; the ids mended are returned and said in the trace.
+        Regression: a planner wrote "kind": "memory_search" and "kind": "web_search" in its plan and again in the
+        corrected one, so both were refused and the task ran without the tools."""
+        tools, skills = set(self.tool_names(ctx)), set(self.engine.skills.names())
+        mended = []
+        for op in graph.ops:
+            if op.kind in OP_KINDS:
+                continue
+            if op.kind in tools:
+                op.tool, op.kind = op.tool or op.kind, "tool"
+            elif op.kind in skills:
+                op.skill, op.kind = op.skill or op.kind, "skill"
+            else:
+                continue
+            mended.append(op.id)
+        if mended:
+            ctx.emit("plan.mended", steps=mended)
+        return mended
 
     def extend(self, graph: SkillGraph, states: dict[str, OpState], ctx: "Ctx", part: int) -> SkillGraph | None:
         """The next part of a plan made in parts. The planner gets its own system prompt again (a provider's
@@ -599,6 +636,7 @@ class Agent:
                 continue
             previous = clip(prompts.as_json(data), 3000)
             nxt = SkillGraph.from_plan(data, known=graph.ids())
+            self.mend(nxt, ctx)
             if not nxt.ops:
                 return nxt  # nothing left to do (or, with "more", a part the runtime refuses)
             problems = []

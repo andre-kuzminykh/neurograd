@@ -120,13 +120,20 @@ def test_an_answer_still_cut_off_is_reported_not_passed_on_as_whole(make_engine)
            "for the worker role" in r.notes
 
 
-def test_a_plan_that_fell_back_to_one_step_says_so(make_engine) -> None:
+def test_a_plan_that_fell_back_says_so(make_engine) -> None:
     """Regression: when the planner's plan was invalid twice the task ran as one step and the result did not
-    say so — only the live trace showed a warning."""
+    say so — only the live trace showed a warning.
+    Regression: that one step had no tools, and "find everything about" a company was answered with a company made
+    up. A run that may use tools goes to the tool loop instead; one with none runs the one step."""
     bad = {"steps": [{"id": "s1", "kind": "tool", "tool": "no_such_tool"}]}
-    e, model = make_engine({"plan": bad, "thought.cot": first_line, **DONE}, NO_EXPLORE)
+    e, model = make_engine({"plan": bad, "thought.cot": first_line, "loop": "done in the loop", **DONE}, NO_EXPLORE)
     r = e.run("do the thing")
-    assert r.ok and len(_calls(model, "plan")) == 2
+    assert r.ok and len(_calls(model, "plan")) == 2 and r.mode == "loop" and r.text() == "done in the loop"
+    assert r.notes == ["the planner's plan was not usable twice (s1: unknown tool 'no_such_tool'); the task ran "
+                       "in the tool loop instead"]
+    e, model = make_engine({"plan": bad, "thought.cot": first_line, **DONE}, NO_EXPLORE)
+    r = e.run("do the thing", harness={"_tools": []})  # no tools for this run: one step answers
+    assert r.ok and r.mode == "plan" and "loop" not in model.purposes()
     assert r.notes == ["the planner's plan was not usable twice (s1: unknown tool 'no_such_tool'); the task ran "
                        "as one step instead"]
 

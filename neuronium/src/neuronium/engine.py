@@ -240,6 +240,8 @@ class Engine:
             else:
                 arm, arm_config = self.harness.choose(task_type)
         merged = {**self.workspace.config["harness"], **arm_config, **(harness or {})}
+        if arm is not None:  # the knobs the bandit tries in this run: no one chose them (``Agent.fast_skip``)
+            merged["_bandit"] = sorted(arm_config)
         # the context given with the task (a conversation so far, a policy, a ticket) may fill two thirds of the
         # context budget; a longer one loses its middle, never its start or its most recent end
         limit = int(merged.get("context_tokens") or CONTEXT_TOKENS) * 2
