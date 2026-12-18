@@ -715,6 +715,30 @@ COMPACT_IN_PLACE = ("Stop the task for a moment. The messages above, after the t
                     "write now, for yourself: the goal, what was done, every fact found (with file names, numbers, "
                     "ids), what was agreed with the person, what failed and what remains. Do not call a tool. Be "
                     "dense; no preamble.")
+# added to the requests above when the messages to be replaced hold pictures (NG-905): they go with them
+COMPACT_PICTURES = " Describe what each picture in them showed that matters for the task: the pictures go too."
+
+
+# --- pictures (NG-905) ------------------------------------------------------------------------------------
+
+
+def picture_of_call(tool: str, call_id: str, name: str) -> str:
+    """Before a picture a tool returned, where the provider takes a tool's answer as text only (OpenAI's chat API):
+    the user message that carries it names the call it belongs to."""
+    return f"The picture {name or '(unnamed)'} that {tool or 'a tool'} returned (call {call_id}):"
+
+
+def picture_left_out(name: str) -> str:
+    """In place of a picture taken out of an old turn to save room (elision): the model saw it then, and what it
+    wrote after says what it saw; a compaction's summary describes the pictures it takes out instead."""
+    return (f"[picture {name or '(unnamed)'}: you saw it in an earlier turn; it was taken out to save room, so go by "
+            "what you noted of it then, or read it again]")
+
+
+def picture_unseen(name: str) -> str:
+    """In place of a picture sent to a model that does not see pictures (a role without ``vision``)."""
+    return (f"[picture {name or '(unnamed)'}: not shown, since this model does not see pictures; say so if the task "
+            "needs what it shows]")
 
 
 # --- setup ------------------------------------------------------------------------------------------------

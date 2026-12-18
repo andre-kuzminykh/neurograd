@@ -25,8 +25,9 @@ from pathlib import Path
 from typing import Any
 
 from ..changes import changes_of
+from ..models.base import MAX_IMAGE_BYTES, image_of
 from ..util import clip, head_tail
-from .base import SPILL_DIR, Tool, ToolCtx, ToolError, schema, spill
+from .base import SPILL_DIR, Shown, Tool, ToolCtx, ToolError, schema, spill
 from .documents import decode_text, is_binary, kind_of, read_document
 
 SKIP_DIRS = {".git", ".neuronium", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache",
@@ -112,9 +113,11 @@ def edit_check(args: dict[str, Any], t: ToolCtx) -> None:
         ledger.check(path, str(args.get("path")))
 
 
-def fs_read(args: dict[str, Any], t: ToolCtx) -> str:
+def fs_read(args: dict[str, Any], t: ToolCtx) -> str | Shown:
     """A file as text: a text file in its encoding, or the text of a workbook, document, slide deck or PDF
-    (``documents``). Any other binary file is refused with what it is, rather than read as noise."""
+    (``documents``). A picture (PNG, JPEG, WebP, GIF) is shown to a tool loop whose model sees pictures (NG-905).
+    Any other binary file, and a picture for a model that does not see, is refused with what it is, rather than
+    read as noise."""
     path = confine(t.root, args["path"])
     if not path.is_file():
         raise ToolError(f"no such file: {args['path']}")
@@ -122,6 +125,12 @@ def fs_read(args: dict[str, Any], t: ToolCtx) -> str:
     if text is None:
         data = path.read_bytes()
         if is_binary(data[:8192]):
+            image = image_of(data, str(args["path"]))
+            if image is not None:
+                shown = _picture(image, len(data), t)
+                if _ledger(t) is not None:
+                    _ledger(t).saw(path, data)  # type: ignore[union-attr]
+                return shown
             raise ToolError(f"{args['path']} is {kind_of(data[:8])} ({len(data)} bytes), not text; fs_read reads "
                             "text, workbooks (xlsx), documents (docx), slides (pptx) and PDFs: open this one with "
                             "the python tool")
@@ -136,6 +145,24 @@ def fs_read(args: dict[str, Any], t: ToolCtx) -> str:
     if len(lines) > start - 1 + limit:
         chunk += f"\n… [{len(lines) - (start - 1 + limit)} more lines; read with offset]"
     return head_tail(chunk, MAX_READ)
+
+
+def _picture(image: Any, size: int, t: ToolCtx) -> Shown:
+    """A picture ``fs_read`` read: shown to a model that sees (``Ctx.vision``), else refused with what it is."""
+    what = f"{image.name} is a {image.media_type.split('/')[1].upper()} picture" + (
+        f" of {image.width}×{image.height} pixels" if image.width and image.height else "") + f" ({size} bytes)"
+    if not getattr(t.ctx, "vision", False):
+        router = getattr(getattr(t.ctx, "engine", None), "router", None)
+        if router is not None and router.vision(t.ctx.role_for("loop")):  # type: ignore[union-attr]
+            raise ToolError(f"{what}; pictures are shown to the model in the tool loop only (mode loop), and this "
+                            "step reads text: say so if the task needs what it shows")
+        raise ToolError(f"{what}; this model does not see pictures (a model that does is marked vision: true in the "
+                        "models' config), so say so if the task needs what it shows, or read its data with the "
+                        "python tool")
+    if size > MAX_IMAGE_BYTES:
+        raise ToolError(f"{what}, larger than the {MAX_IMAGE_BYTES // 1_000_000} MB a picture may be: make a smaller "
+                        "copy with the python tool and read that")
+    return Shown(f"{what}.", [image])  # the picture goes beside the text, in each provider's format
 
 
 def fs_list(args: dict[str, Any], t: ToolCtx) -> str:
@@ -528,7 +555,8 @@ def python_run(args: dict[str, Any], t: ToolCtx) -> str:
 def builtin_tools() -> list[Tool]:
     return [
         Tool("fs_read", "Read a file of the project as text, optionally from a line offset: a text file, or the "
-                        "text of a workbook (xlsx: each sheet as CSV), a document (docx), slides (pptx) or a PDF.",
+                        "text of a workbook (xlsx: each sheet as CSV), a document (docx), slides (pptx) or a PDF; "
+                        "a picture (png, jpg, webp, gif) is shown to a model that sees pictures.",
              schema({"path": "string", "offset": "integer", "limit": "integer"}, ["path"]), fs_read, "read"),
         Tool("fs_list", "List files and folders of the project; pattern is a glob, recursive walks sub-folders.",
              schema({"path": "string", "pattern": "string", "recursive": "boolean"}), fs_list, "read"),

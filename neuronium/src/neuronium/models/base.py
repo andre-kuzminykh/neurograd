@@ -1,9 +1,11 @@
 """Provider-neutral model types and the one HTTP helper every live adapter uses."""
 from __future__ import annotations
 
+import base64
 import json
 import random
 import re
+import struct
 import threading
 import time
 import urllib.error
@@ -12,8 +14,9 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-__all__ = ["ToolCall", "Message", "ToolSpec", "ModelRequest", "Usage", "ModelResponse", "Model",
-           "ModelError", "post_json", "strip_think", "merge_extra", "REQUEST_PARAMS"]
+__all__ = ["ToolCall", "Image", "Message", "ToolSpec", "ModelRequest", "Usage", "ModelResponse", "Model",
+           "ModelError", "post_json", "strip_think", "merge_extra", "REQUEST_PARAMS", "image_of", "IMAGE_TYPES",
+           "MAX_IMAGE_BYTES"]
 
 
 @dataclass
@@ -23,6 +26,90 @@ class ToolCall:
     arguments: dict[str, Any]
 
 
+# the pictures every provider with vision takes (OpenAI, Anthropic, vLLM's and llama.cpp's multimodal servers)
+IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
+# the largest picture sent: Anthropic refuses one over 5 MB, and base64 adds a third
+MAX_IMAGE_BYTES = 3_750_000
+
+
+@dataclass
+class Image:
+    """A picture a model that sees is shown (NG-905): its media type, its bytes in base64 and the name it goes by
+    (a file's path). The text a message carries is what every model reads; a model without vision is told the name
+    instead of the picture (``Ctx.call``)."""
+
+    media_type: str
+    data: str  # base64
+    name: str = ""
+    width: int = 0
+    height: int = 0
+
+    @property
+    def tokens(self) -> int:
+        """An estimate of what the picture costs in a prompt: about one token per 750 pixels, as Anthropic counts,
+        and providers scale a large one down to about 1,600; a size that could not be read counts as that."""
+        if self.width <= 0 or self.height <= 0:
+            return 1600
+        return max(85, min(1600, self.width * self.height // 750))
+
+    def url(self) -> str:
+        """The picture as a ``data:`` URL (OpenAI's ``image_url``)."""
+        return f"data:{self.media_type};base64,{self.data}"
+
+
+def image_of(data: bytes, name: str = "") -> Image | None:
+    """The picture in ``data`` when it is a PNG, a JPEG, a WebP or a GIF, with its size read from its header; None
+    for anything else."""
+    kind, size = _picture(data)
+    if kind is None:
+        return None
+    return Image(kind, base64.b64encode(data).decode("ascii"), name, *size)
+
+
+def _picture(data: bytes) -> tuple[str | None, tuple[int, int]]:
+    try:
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "image/png", struct.unpack(">II", data[16:24])
+        if data[:6] in (b"GIF87a", b"GIF89a"):
+            return "image/gif", struct.unpack("<HH", data[6:10])
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            chunk = data[12:16]
+            if chunk == b"VP8X":
+                return "image/webp", (int.from_bytes(data[24:27], "little") + 1,
+                                      int.from_bytes(data[27:30], "little") + 1)
+            if chunk == b"VP8L":
+                bits = int.from_bytes(data[21:25], "little")
+                return "image/webp", ((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
+            if chunk == b"VP8 ":
+                w, h = struct.unpack("<HH", data[26:30])
+                return "image/webp", (w & 0x3FFF, h & 0x3FFF)
+            return "image/webp", (0, 0)
+        if data.startswith(b"\xff\xd8\xff"):
+            return "image/jpeg", _jpeg_size(data)
+    except struct.error:
+        pass
+    return None, (0, 0)
+
+
+def _jpeg_size(data: bytes) -> tuple[int, int]:
+    """A JPEG's size from its first start-of-frame marker; (0, 0) when none is found."""
+    i = 2
+    while i + 9 < len(data):
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        marker = data[i + 1]
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7 or marker == 0xFF:
+            i += 1 if marker == 0xFF else 2
+            continue
+        length = struct.unpack(">H", data[i + 2:i + 4])[0]
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            h, w = struct.unpack(">HH", data[i + 5:i + 9])
+            return w, h
+        i += 2 + length
+    return 0, 0
+
+
 @dataclass
 class Message:
     role: str  # system | user | assistant | tool
@@ -30,6 +117,7 @@ class Message:
     tool_calls: list[ToolCall] = field(default_factory=list)
     tool_call_id: str | None = None
     name: str | None = None
+    images: list[Image] = field(default_factory=list)  # a user's or a tool's pictures, for a model that sees (NG-905)
 
 
 @dataclass

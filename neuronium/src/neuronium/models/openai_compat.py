@@ -10,8 +10,8 @@ import json
 import re
 from typing import Any
 
-from .base import (Message, Model, ModelRequest, ModelResponse, ToolCall, Transport, Usage, merge_extra, post_json,
-                   strip_think)
+from .base import (Image, Message, Model, ModelRequest, ModelResponse, ToolCall, Transport, Usage, merge_extra,
+                   post_json, strip_think)
 
 DEFAULT_BASE_URLS = {
     "openai": "https://api.openai.com/v1",
@@ -44,7 +44,7 @@ class OpenAICompatModel(Model):
     def payload(self, request: ModelRequest) -> dict[str, Any]:
         body: dict[str, Any] = {
             "model": self.name,
-            "messages": [_message(m) for m in request.messages],
+            "messages": to_messages(request.messages),
             self.token_param: request.max_tokens or self.max_tokens,
         }
         if self.temperature is not None:
@@ -75,6 +75,38 @@ class OpenAICompatModel(Model):
         return response
 
 
+def to_messages(messages: list[Message]) -> list[dict[str, Any]]:
+    """Neutral messages as the chat API's. A message with pictures has a list of content parts, its text first and
+    each picture an ``image_url`` with a ``data:`` URL (NG-905). The API takes a tool's answer as text only, so the
+    pictures of the tool messages that answer one turn follow them in one user message, each named after its call."""
+    out: list[dict[str, Any]] = []
+    shown: list[tuple[Message, Image]] = []
+    for m in messages:
+        if shown and m.role != "tool":
+            out.append(_shown(shown))
+            shown = []
+        out.append(_message(m))
+        if m.role == "tool":
+            shown += [(m, image) for image in m.images]
+    if shown:
+        out.append(_shown(shown))
+    return out
+
+
+def _parts(text: str, images: list[Image]) -> list[dict[str, Any]]:
+    return ([{"type": "text", "text": text}] if text else []) + [
+        {"type": "image_url", "image_url": {"url": image.url()}} for image in images]
+
+
+def _shown(shown: list[tuple[Message, Image]]) -> dict[str, Any]:
+    from .. import prompts
+
+    parts: list[dict[str, Any]] = []
+    for m, image in shown:
+        parts += _parts(prompts.picture_of_call(m.name or "", m.tool_call_id or "", image.name), [image])
+    return {"role": "user", "content": parts}
+
+
 def _message(m: Message) -> dict[str, Any]:
     if m.role == "tool":
         return {"role": "tool", "tool_call_id": m.tool_call_id or "", "content": m.content}
@@ -84,6 +116,8 @@ def _message(m: Message) -> dict[str, Any]:
             {"id": c.id, "type": "function",
              "function": {"name": c.name, "arguments": json.dumps(c.arguments, ensure_ascii=False)}}
             for c in m.tool_calls]}
+    if m.images and m.role == "user":
+        return {"role": "user", "content": _parts(m.content, m.images)}
     return {"role": m.role, "content": m.content}
 
 

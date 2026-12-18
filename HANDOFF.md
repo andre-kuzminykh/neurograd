@@ -6,7 +6,16 @@ words in the conversation.
 
 ## Start here (2026-12-18, the last session's note)
 
-* **Branch:** `claude/vibrant-hopper-clrjap`, HEAD after 513b0e8, pushed, clean. No PR yet: the owner was asked
+* **Branch now:** `claude/gallant-fermi-h2wag7`: all of `claude/vibrant-hopper-clrjap` (below) plus **NG-905, pictures
+  to the model** (section 9). Neuronium 768 passed, 6 skipped, on Python 3.13 and 3.10; integration 23. No PR: the
+  owner has not said yes to one; do not open one without it. The notes below about `claude/vibrant-hopper-clrjap`
+  still hold for its part.
+* **NG-905 in one line:** `vision: true` on the loop's model or role, then `fs_read` of a PNG, JPEG, WebP or GIF
+  shows the picture (OpenAI `image_url`, Anthropic `image` in the `tool_result`); a role without it gets the name;
+  old pictures give way to a line; schema version 3 keeps them for a continued run; a Telegram photo for a model
+  that sees goes to the tool loop. Offline only: no model that sees was run live. Not done: a picture attached to
+  the task itself (a run's input, not a file), pictures in plan mode, `render` of office files (NG-906).
+* **Branch before:** `claude/vibrant-hopper-clrjap`, HEAD after 513b0e8, pushed, clean. No PR yet: the owner was asked
   whether to open a draft PR into `main` and has not answered. Do not open one without their yes.
 * **Done on it:** DeepSeek backlog wave 1 whole, and from wave 2 NG-306, 501…504, 505, 506, 803 (status table at the
   top of `neuronium/docs/BACKLOG-deepseek.md`: 37 done, 2 partial, 40 not started). The last piece, resume after a
@@ -16,7 +25,7 @@ words in the conversation.
 * **Verified offline:** Neuronium 751 passed on Python 3.10–3.13; integration 23; `benchmarks/tests` 96; the τ²
   offline check; Syntropy 98, Pygmalion 168; CLI smoke in a fresh venv; all three packages build. Nothing of the
   branch was run against a paid model.
-* **Next in code:** NG-905 (pictures to the model), then NG-201…205 (the sandbox); the order is in section 9.
+* **Next in code:** NG-201…205 (the sandbox); the order is in section 9. NG-905 is done.
 * **What the owner was told about the product:** the open-source library is an alpha, fit for a pilot with
   conditions, not for production without them. The pilot plan for the product team is a Claude Doc, «План пилота
   Neuronium для продукта» (https://claude.ai/artifact/T99wi8bcnwbBrRY61C1xak); keep what you tell the owner in
@@ -68,7 +77,8 @@ words in the conversation.
   2. The owner's live test on their VM (section 6). Fix what it finds.
   3. The totals of the honest τ² retail measure on the 19 unseen tasks (the owner launched it, section 7).
   4. Then the owner's Work Models (section 10). Data comes first. The bot's open items and the sandbox come after.
-  5. In Neuronium's harness, next: pictures to the model (NG-905), then the sandbox (NG-201…205), section 9.
+  5. In Neuronium's harness, next: the sandbox (NG-201…205), section 9. Pictures to the model (NG-905) are done
+     on `claude/gallant-fermi-h2wag7`.
 
 ## 1. Where to work
 
@@ -79,7 +89,9 @@ words in the conversation.
   `research/syntropic-learning/`; its draft PR #8 is open) and `claude/zen-cori-yz95ff` (merged as #10, then whole
   as #12, with `claude/neuronium-after-pr7-179734042330979` and `claude/happy-hopper-8suhbx` merged into it). Session
   of 2026-12-17: `claude/vibrant-hopper-clrjap`, from `main` after #12: Neuronium's harness (section 0); push
-  nothing more to `claude/zen-cori-yz95ff`.
+  nothing more to `claude/zen-cori-yz95ff`. Session of 2026-12-18: `claude/gallant-fermi-h2wag7`, from
+  `claude/vibrant-hopper-clrjap`'s head (058cd99): NG-905; it holds all of that branch, so a PR from it alone covers
+  both.
   * PRs #1 to #7 came from `claude/cool-feynman-5v6tc7` and are merged. Push nothing more to it, nor to
     `claude/neuronium-after-pr7-179734042330979`: its commits are in this branch.
   * A merged PR takes no later pushes: check `gh api repos/andre-kuzminykh/neurograd/pulls/<n> --jq .merged` before
@@ -398,7 +410,8 @@ Fix with regression tests; the bot's code is in section 2.
    * Say «not checked» when the verdict is empty.
    * Give reasoning roles a larger `max_tokens`.
    * On vLLM and SGLang, `roles.critic.extra = {"chat_template_kwargs": {"enable_thinking": false}}` turns the thinking off for checks. llama-cpp-python ignores it.
-4. **Pictures:** the model cannot see photos (DeepSeek NG-905).
+4. **Pictures:** done offline (NG-905, section 9): a model with `vision: true` sees the photos `fs_read` reads.
+   Left: run it once on a real model that sees; a picture as a run's input (the HTTP API, not a file).
    * Telegram already saves them.
    * Send them as `image_url` content parts to a model that can see, and say so to one that cannot.
 5. **Coding agents:**
@@ -491,7 +504,8 @@ The owner's backlog of 79 items, NG-001 to NG-1112, about 165 person-days, read 
 | NG-803 | `ask_person`: the loop asks, waits a while, goes on with a named assumption, and takes a late answer; questions withdrawn at the end |
 | NG-901 | Web search |
 | NG-1101…1106, NG-1112 | The Telegram bot, its access, reliable intake, buttons, commands, safety |
-| NG-1107 | Files both ways (pictures are not seen) |
+| NG-905 | Pictures to a model that sees them (`vision: true`): `fs_read` shows PNG, JPEG, WebP, GIF in each provider's format; a role without it gets the name; old ones give way to a line; schema v3 keeps them |
+| NG-1107 | Files both ways (photos seen by a model with `vision: true`; no "send changed files" button) |
 | NG-1108 | Voice |
 | NG-1110 | The live status (no `notify_chat` for runs started elsewhere yet) |
 
@@ -505,7 +519,7 @@ crash on a paid model (never run).
 
 **Take next, in this order:**
 
-1. **NG-905:** pictures to the model (8.1 item 4).
+1. ~~NG-905: pictures to the model~~ done on `claude/gallant-fermi-h2wag7`.
 2. **NG-201…205:** the sandbox (bwrap or Landlock on Linux, the macOS sandbox), before strangers get `shell`.
 3. **NG-1111 and NG-1001:** a running task as a conversation that can be interrupted (NG-1001's session reads the
    transcript of NG-501). **NG-1002:** schedules.

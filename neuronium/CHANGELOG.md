@@ -7,6 +7,18 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **Pictures reach a model that sees them** (NG-905). With `vision: true` in the loop's model or role section,
+  `fs_read` of a PNG, JPEG, WebP or GIF shows the picture to the tool loop's model: an `image_url` part with a
+  `data:` URL for OpenAI-compatible servers (in a user message after the tool's answers, since the chat API takes a
+  tool's answer as text only), an `image` block inside the `tool_result` for Anthropic. A model without `vision` is
+  refused with what the file is, as before; a plan's step is told that pictures are shown in the loop only; a
+  picture over 3.75 MB is refused with a hint to make a smaller copy. A request for a role without `vision` (a
+  check, a cascade) carries the picture's name instead of the picture. A picture counts in the transcript's size;
+  those of old turns give way to a line that names them, with the old outputs, and a compaction asks the model to
+  describe the pictures it takes out. The trace names a picture and its size, never its bytes. A Telegram photo
+  for a model that sees goes to the tool loop, and the task says to read it. **Storage:** schema version 3 keeps a
+  message's pictures in the transcript (`transcript.images`), so a continued run shows them again; an older file
+  is backed up and migrated when opened.
 * **The project's instructions reach the tool loop.** The files `harness.instructions` names (`AGENTS.md` and
   `NEURONIUM.md`) in each folder from the repository's root down to the project's folder end the loop's system
   prompt, the root's first and the nearest last, which wins where two differ; read once a run, the same for every

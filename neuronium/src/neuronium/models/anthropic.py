@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .base import Message, Model, ModelRequest, ModelResponse, ToolCall, Transport, Usage, merge_extra, post_json
+from .base import Image, Message, Model, ModelRequest, ModelResponse, ToolCall, Transport, Usage, merge_extra, post_json
 
 DEFAULT_BASE_URL = "https://api.anthropic.com/v1"
 API_VERSION = "2023-06-01"
@@ -80,12 +80,16 @@ class AnthropicModel(Model):
 
 
 def to_messages(messages: list[Message]) -> list[dict[str, Any]]:
-    """Map neutral messages onto alternating user/assistant turns with content blocks."""
+    """Map neutral messages onto alternating user/assistant turns with content blocks. Pictures are ``image``
+    blocks with their bytes in base64, after a user's text or inside a tool's result (NG-905)."""
     out: list[dict[str, Any]] = []
     for m in messages:
         if m.role == "tool":
+            result: Any = m.content
+            if m.images:
+                result = ([{"type": "text", "text": m.content}] if m.content else []) + _images(m.images)
             role, blocks = "user", [{"type": "tool_result", "tool_use_id": m.tool_call_id or "",
-                                     "content": m.content}]
+                                     "content": result}]
         elif m.role == "assistant":
             role = "assistant"
             blocks = [{"type": "text", "text": m.content}] if m.content else []
@@ -93,6 +97,8 @@ def to_messages(messages: list[Message]) -> list[dict[str, Any]]:
                        for c in m.tool_calls]
             if not blocks:
                 blocks = [{"type": "text", "text": "(no content)"}]
+        elif m.images:
+            role, blocks = "user", ([{"type": "text", "text": m.content}] if m.content else []) + _images(m.images)
         else:
             role, blocks = "user", [{"type": "text", "text": m.content or "(empty)"}]
         if out and out[-1]["role"] == role:
@@ -102,6 +108,11 @@ def to_messages(messages: list[Message]) -> list[dict[str, Any]]:
     if out and out[0]["role"] != "user":
         out.insert(0, {"role": "user", "content": [{"type": "text", "text": "(start)"}]})
     return out
+
+
+def _images(images: list[Image]) -> list[dict[str, Any]]:
+    return [{"type": "image", "source": {"type": "base64", "media_type": i.media_type, "data": i.data}}
+            for i in images]
 
 
 def parse_response(data: dict[str, Any], model: str) -> ModelResponse:

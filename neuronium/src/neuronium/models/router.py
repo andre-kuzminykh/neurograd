@@ -124,6 +124,11 @@ class Router:
         cfg = self.settings(role)
         return {k: cfg[k] for k in REQUEST_PARAMS if k in cfg}
 
+    def vision(self, role: str) -> bool:
+        """Whether the role's model sees pictures: ``vision: true`` in its config (or the model section's) says so
+        (NG-905). A model it is not set for is told a picture's name, never sent the picture."""
+        return bool(self.settings(role).get("vision"))
+
     def role_for(self, purpose: str) -> str:
         """The role a purpose is served in: a ``roles`` entry named after the purpose itself, else its role. The
         check before an action can then run on a stronger model while the rest of the critic's work does not."""
@@ -148,5 +153,5 @@ class Router:
         """What serves a role: provider, model name and the parameters its config sets (never a key)."""
         cfg = self.settings(role)
         line = {"provider": cfg.get("provider", "offline"), "name": cfg.get("name") or ""}
-        line.update({k: cfg[k] for k in (*REQUEST_PARAMS, "timeout", "retries", "cache") if k in cfg})
+        line.update({k: cfg[k] for k in (*REQUEST_PARAMS, "timeout", "retries", "cache", "vision") if k in cfg})
         return line

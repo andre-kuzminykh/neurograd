@@ -165,7 +165,7 @@ def test_a_store_of_the_first_shape_gains_what_a_run_needs_to_go_on(tmp_path) ->
     raw.commit()
     raw.close()
     s = Store(tmp_path / "v1.db")
-    assert s.migrated == [2] and s.schema_version() == 2
+    assert s.migrated == [2, 3] and s.schema_version() == SCHEMA_VERSION == 3
     cols = {r["name"] for r in s.query("PRAGMA table_info(runs)")}
     assert {"owner", "lease_until", "resumes", "settled", "carried"} <= cols
     assert s.one("SELECT task, resumes, settled FROM runs") == {"task": "kept", "resumes": 0, "settled": 0}

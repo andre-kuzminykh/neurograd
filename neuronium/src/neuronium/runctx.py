@@ -7,7 +7,7 @@ between a model and their stated heuristic.
 from __future__ import annotations
 
 import dataclasses
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from . import prompts
@@ -39,6 +39,9 @@ class Ctx:
     # what a run of the tool loop has read of each file (tools.builtin.FileLedger, NG-302): a change of a file that
     # exists needs a read first; None outside the loop (a plan's steps write as planned) or when it is off
     files: Any = None
+    # whether the model of this run's tool loop sees pictures (NG-905): ``fs_read`` then shows an image file to it;
+    # False outside the loop (a plan's steps read text)
+    vision: bool = False
     # the questions a run of the tool loop asked a person and still waits on (agent.questions.Questions, NG-803):
     # their late answers reach its next turn; None outside the loop
     questions: Any = None
@@ -59,7 +62,8 @@ class Ctx:
 
     def child(self, run_id: str, depth: int | None = None, harness: dict[str, Any] | None = None) -> "Ctx":
         return dataclasses.replace(self, run_id=run_id, depth=self.depth if depth is None else depth,
-                                   node=None, harness=harness if harness is not None else self.harness)
+                                   node=None, harness=harness if harness is not None else self.harness,
+                                   vision=False)  # a run's own loop says whether its model sees
 
     def h(self, key: str, default: Any = None) -> Any:
         """A harness setting for this run (the run's arm over the workspace defaults)."""
@@ -105,6 +109,8 @@ class Ctx:
             msgs.insert(0, Message("system", system))
         if user is not None:
             msgs.append(Message("user", user))
+        if any(m.images for m in msgs) and not router.vision(role):  # NG-905: its name, never the picture
+            msgs = [unseen(m) if m.images else m for m in msgs]
         self.budget.charge_llm(0)
         request = ModelRequest(messages=msgs, tools=list(tools or []), json=json,
                                temperature=temperature if temperature is not None else params.get("temperature"),
@@ -217,7 +223,17 @@ def _message_dict(m: Message, limit: int, *, hidden: bool = False) -> dict[str, 
         d["tool_call_id"] = m.tool_call_id
     if m.name:
         d["name"] = m.name
+    if m.images:  # the trace names the pictures and their size, never their bytes
+        d["images"] = [{"name": i.name, "media_type": i.media_type, "width": i.width, "height": i.height}
+                       for i in m.images]
     return d
+
+
+def unseen(m: Message) -> Message:
+    """A copy of ``m`` with each picture's name in its text in place of the picture, for a model that does not see
+    pictures (NG-905)."""
+    notes = "\n".join(prompts.picture_unseen(i.name) for i in m.images)
+    return replace(m, content=f"{m.content}\n{notes}" if m.content else notes, images=[])
 
 
 PREFIX_MESSAGES = 2  # the system message and the task: what a provider's prompt cache serves turn after turn

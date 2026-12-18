@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from .. import prompts
 from ..events import BudgetExceeded
-from ..models.base import ContextOverflow, Message, ModelError, ModelResponse, ToolCall, ToolSpec
+from ..models.base import ContextOverflow, Image, Message, ModelError, ModelResponse, ToolCall, ToolSpec
 from ..runctx import CONTEXT_TOKENS
 from ..skills.ir import Edge, Op, SkillGraph
 from ..skills.runtime import OpState, Outcome
@@ -93,6 +93,22 @@ COMPACT_TAIL = 0.2  # of the limit, the recent turns a compaction keeps word for
 SUMMARY = "Summary of the earlier work (for you):\n"
 
 
+class Pictured(str):
+    """A tool's answer as the loop's model reads it, with the pictures the tool showed (NG-905): the text is what
+    the run's records keep; the pictures go into its tool message."""
+
+    images: list[Image]
+
+    def __new__(cls, text: str, images: list[Image]) -> "Pictured":
+        made = super().__new__(cls, text)
+        made.images = list(images)
+        return made
+
+
+def pictures(text: str) -> list[Image]:
+    return list(getattr(text, "images", None) or [])
+
+
 def context_threshold(window: int, max_output: int) -> int:
     """The transcript size, in tokens, at which the loop compacts, for a model with a context window of ``window``
     tokens and an output limit of ``max_output``: ``min(0.8·W, W − max_output − margin)``, the margin
@@ -107,7 +123,7 @@ def context_threshold(window: int, max_output: int) -> int:
 def message_tokens(m: Message) -> int:
     """An estimate of one message's tokens: its words, the calls it makes and a little for its framing."""
     calls = canonical_json([[c.name, c.arguments] for c in m.tool_calls]) if m.tool_calls else ""
-    return estimate_tokens(m.content) + estimate_tokens(calls) + 4
+    return estimate_tokens(m.content) + estimate_tokens(calls) + sum(i.tokens for i in m.images) + 4
 
 
 class TokenMeter:
@@ -221,6 +237,7 @@ class ToolLoop:
         # NG-302: the files this loop has read, and so may change; what it knows is what its own transcript holds
         # (a continued run has read nothing yet: a change of a file needs a new read)
         ctx.files = FileLedger() if ctx.h("read_before_edit", True) else None
+        ctx.vision = e.router.vision(ctx.role_for("loop"))  # NG-905: fs_read shows a picture to a model that sees
         if resume is not None:  # NG-503: the conversation of a run that stopped, every call of it answered
             messages = self._close_tail(list(resume), ctx, skill_tools, task)
             prev, turns = self._replay(messages, graph, states, skill_tools, ctx)
@@ -263,7 +280,8 @@ class ToolLoop:
                                      lambda: self.agent.evidence(Outcome("running", None, graph, states), ctx))
             stuck = False
             for call, (text, ok) in zip(resp.tool_calls, results):
-                messages.append(Message("tool", text, tool_call_id=call.id, name=call.name))
+                messages.append(Message("tool", str(text), tool_call_id=call.id, name=call.name,
+                                        images=pictures(text)))
                 oid = f"t{len(graph.ops) + 1}"
                 graph.ops.append(_op(oid, call, skill_tools))
                 if prev:
@@ -458,10 +476,13 @@ class ToolLoop:
             journal.started(call, self._risk(call.name, skill_tools), args)
         text, ok = self._dispatch(call, args, ctx, skill_tools, task, steps, asked)
         if len(hooks):
-            seen = hooks.after_tool(Call(call.name, args, "loop", call.id), Result(text, ok), ctx)
-            text, ok = seen.text, seen.ok
+            shown = pictures(text)
+            seen = hooks.after_tool(Call(call.name, args, "loop", call.id), Result(str(text), ok), ctx)
+            # a subscription that changes the text takes the pictures out with it: the model reads its text alone
+            text, ok = (Pictured(seen.text, shown) if shown and ok and seen.ok and seen.text == text else seen.text,
+                        seen.ok)
         if journal is not None:
-            journal.finished(call, text, ok)
+            journal.finished(call, str(text), ok)
         return text, ok
 
     def _risk(self, name: str, skill_tools: dict[str, str]) -> str:
@@ -577,7 +598,7 @@ class ToolLoop:
                     return prompts.guard_blocked(call.name, held, instead), False
             # ``ask`` only when a subscription asked: code that wraps the registry's call keeps working
             res = e.tools.call(call.name, args, ctx=ctx, approver=e.approver, **({"ask": True} if asked else {}))
-            return res.text(), res.ok
+            return (Pictured(res.text(), res.images) if res.ok and res.images else res.text()), res.ok
         except BudgetExceeded:
             raise
         except Exception as exc:  # a failing tool is an answer the model can react to; recorded for a reader
@@ -730,11 +751,19 @@ class ToolLoop:
         tool_idx = [i for i, m in enumerate(messages) if m.role == "tool"]
         old = tool_idx if hard else tool_idx[:-KEEP_RECENT_TOOL_RESULTS]
         due = [i for i in old if len(messages[i].content) > ELIDE_ABOVE and not messages[i].content.endswith("[elided]")]
+        # NG-905: the pictures of old turns go the same way, each for a line that names it (the task's stay)
+        recent = len(messages) if hard else tool_idx[len(old)] if old else 0
+        shown = [i for i in range(2, recent) if messages[i].images]
         most = limit[0] if isinstance(limit, tuple) else int(limit)
-        if not due or (not hard and len(due) < ELIDE_BATCH and (meter or TokenMeter()).count(messages) <= most):
+        if not (due or shown) or (not hard and len(due) + len(shown) < ELIDE_BATCH
+                                  and (meter or TokenMeter()).count(messages) <= most):
             return False
         for i in due:
             messages[i].content = head_tail(messages[i].content, 600) + "\n[elided]"
+        for i in shown:
+            m = messages[i]
+            m.content = "\n".join([m.content, *(prompts.picture_left_out(p.name) for p in m.images)]).strip()
+            m.images = []
         return True
 
     def _compact(self, messages: list[Message], specs: list[ToolSpec], ctx: "Ctx", limit: tuple[int, str],
@@ -761,7 +790,8 @@ class ToolLoop:
             hidden = ctx.engine.tools.sensitive  # a summary is a record too: of the screen, the status only
             transcript = "\n".join(
                 f"{m.role}: {kept(m.content) if m.role == 'tool' and hidden(m.name) else clip(m.content, 2000)}"
-                + (f" [calls: {', '.join(c.name for c in m.tool_calls)}]" if m.tool_calls else "") for m in middle)
+                + (f" [calls: {', '.join(c.name for c in m.tool_calls)}]" if m.tool_calls else "")
+                + (f" [pictures: {', '.join(i.name for i in m.images)}]" if m.images else "") for m in middle)
             summary = ctx.text("compact", None, prompts.compact(transcript))
         messages[2:cut] = [Message("user", SUMMARY + summary.strip())]
         ctx.emit("loop.compacted", removed=len(middle), how=how, tokens_before=before,
@@ -771,7 +801,8 @@ class ToolLoop:
     @staticmethod
     def _summary(head: list[Message], specs: list[ToolSpec], ctx: "Ctx") -> str:
         role = ctx.role_for("loop")
-        ask = head + [Message("user", prompts.COMPACT_IN_PLACE)]
+        seen = any(m.images for m in head[2:])  # the model describes the pictures that go with the summary
+        ask = head + [Message("user", prompts.COMPACT_IN_PLACE + (prompts.COMPACT_PICTURES if seen else ""))]
         try:
             resp = ctx.call("compact", messages=ask, tools=specs or None, role=role)
         except ContextOverflow:

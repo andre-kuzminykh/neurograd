@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from ..changes import changes_of
-from ..models.base import ToolSpec
+from ..models.base import Image, ToolSpec
 from ..util import as_text, bm25, clip, head_tail, kept, stems
 from .policy import Policy
 
@@ -65,11 +65,21 @@ class Tool:
 
 
 @dataclass
+class Shown:
+    """A tool's answer with pictures for a model that sees them (NG-905): ``text`` is what every reader gets (the
+    run's records, a plan's step, a person); ``images`` reach the tool loop's model beside it."""
+
+    text: str
+    images: list[Image] = field(default_factory=list)
+
+
+@dataclass
 class ToolResult:
     ok: bool
     content: str = ""
     data: Any = None
     error: str | None = None
+    images: list[Image] = field(default_factory=list)  # pictures a tool showed (``Shown``), for the loop's model
 
     def text(self) -> str:
         return self.content if self.ok else f"ERROR: {self.error}"
@@ -205,6 +215,9 @@ class ToolRegistry:
             said = type(exc).__name__ if sensitive else f"{type(exc).__name__}: {exc}"
             emit("tool.result", tool=tool.name, ok=False, error=said)
             return ToolResult(False, error=f"{tool.name} failed: {said}")
+        images: list[Image] = []
+        if isinstance(out, Shown):
+            images, out = list(out.images), out.text
         text = as_text(out)
         if len(text) > SPILL_AT:  # a tool with no output limit of its own (an API, an MCP server, a skill)
             # what a screen shows is never written to a file: the model gets its head and tail
@@ -222,7 +235,7 @@ class ToolRegistry:
             if sensitive:  # the finding's kind is kept, not the screen's words
                 found = [{k: v for k, v in f.items() if k != "snippet"} for f in found]
             emit("integrity.suspect", source=f"tool:{tool.name}", findings=found[:3])
-        return ToolResult(True, text, data=out)
+        return ToolResult(True, text, data=out, images=images)
 
 
 def spill(text: str, t: ToolCtx, tool: str, limit: int) -> str:

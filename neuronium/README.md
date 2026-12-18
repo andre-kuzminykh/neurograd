@@ -420,7 +420,8 @@ bot remembers the chat's last three exchanges.
 * **Files:** send a document, a table or a photo, with a caption saying what to do, or alone and the task in the
   next message. They are kept in the agent's folder under `telegram-files/` for 30 days
   (`channels.telegram.keep_files_days`); the agent reads text, PDF, Word, Excel and PowerPoint files. A photo is
-  kept, but the model does not see images yet. Files the agent makes (a report, a table) it sends back to you.
+  kept; a model marked `vision: true` in the config sees it, any other is told it cannot. Files the agent makes (a
+  report, a table) it sends back to you.
 * **Long answers** come as several messages, or as a file when they are longer than three.
 
 | In the chat | |

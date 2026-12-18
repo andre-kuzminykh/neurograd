@@ -1054,11 +1054,13 @@ class TelegramBot:
         task = text
         if msg.get("forward_origin") or msg.get("forward_from") or msg.get("forward_sender_name"):
             task = f"{self.t('forwarded')}\n\n{text}"
+        router = self.engine.router  # NG-905: a model that sees pictures is shown a photo by fs_read, in the loop
+        seeing = any(f["kind"] == "photo" for f in files) and router.vision(router.role_for("loop"))
         if files:
+            photo = ("; a photo: read it with fs_read to see it)" if seeing else
+                     "; a photo: you cannot see images, so say so if the task needs what it shows)")
             task += "\n\nFiles the person sent, saved in the project folder (read them with fs_read):\n" + "\n".join(
-                f"- {f['path']} ({human(f['size'])}" + (
-                    "; a photo: you cannot see images, so say so if the task needs what it shows)"
-                    if f["kind"] == "photo" else ")") for f in files)
+                f"- {f['path']} ({human(f['size'])}" + (photo if f["kind"] == "photo" else ")") for f in files)
         turns = max(0, int(self.cfg.get("history", 3) or 0))
         past = self.store.q("SELECT question, answer FROM history WHERE chat_id=? ORDER BY id DESC LIMIT ?",
                             (chat, turns))[::-1] if turns else []
@@ -1082,8 +1084,9 @@ class TelegramBot:
             engine = str(self.cfg.get("engine") or "auto")
             # the run is told how its actions are allowed here: the chat's mode answers when the engine would ask
             policy = self.engine.tools.policy.mode
+            # a photo for a model that sees goes to the tool loop: a plan's steps read text only
             result = self.engine.run(task, context=context or None, run_id=run_id,
-                                     mode=engine if engine in ("plan", "loop") else None,
+                                     mode=engine if engine in ("plan", "loop") else "loop" if seeing else None,
                                      harness={"_permission_mode": self.mode_of(chat) if policy == "ask" else policy})
             if result.output is not None and result.ok:
                 answer = result.text().strip() or self.t("empty")

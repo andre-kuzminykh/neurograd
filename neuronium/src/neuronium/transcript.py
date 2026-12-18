@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Callable, Iterable
 
-from .models.base import Message, ToolCall
+from .models.base import Image, Message, ToolCall
 from .store import Store, loads
 from .util import canonical_json, kept, now, short_hash
 
@@ -121,27 +121,34 @@ def _days_before(stamp: str, days: int) -> str:
 
 
 def _row(m: Message, hide: "Callable[[str | None], bool] | None" = None
-         ) -> tuple[str, str, str | None, str | None, str | None]:
+         ) -> tuple[str, str, str | None, str | None, str | None, str | None]:
     calls = json.dumps([{"id": c.id, "name": c.name, "arguments": c.arguments} for c in m.tool_calls],
                        ensure_ascii=False, default=str) if m.tool_calls else None
     content = m.content or ""
     if hide is not None and m.role == "tool" and hide(m.name):
         content = kept(content)
-    return m.role, content, calls, m.tool_call_id, m.name
+    # NG-905: the pictures as the model saw them, so a continued run shows them again
+    images = json.dumps([{"media_type": i.media_type, "data": i.data, "name": i.name, "width": i.width,
+                          "height": i.height} for i in m.images]) if m.images else None
+    return m.role, content, calls, m.tool_call_id, m.name, images
 
 
 def message_of(row: dict[str, Any]) -> Message:
     calls = [ToolCall(str(c.get("id") or ""), str(c.get("name") or ""),
                       c.get("arguments") if isinstance(c.get("arguments"), dict) else {})
              for c in loads(row.get("tool_calls"), []) or [] if isinstance(c, dict)]
+    images = [Image(str(i.get("media_type") or ""), str(i.get("data") or ""), str(i.get("name") or ""),
+                    int(i.get("width") or 0), int(i.get("height") or 0))
+              for i in loads(row.get("images"), []) or [] if isinstance(i, dict)]
     return Message(str(row["role"]), row.get("content") or "", tool_calls=calls,
-                   tool_call_id=row.get("tool_call_id"), name=row.get("name"))
+                   tool_call_id=row.get("tool_call_id"), name=row.get("name"), images=images)
 
 
 def as_dicts(messages: Iterable[Message]) -> list[dict[str, Any]]:
     """Messages as plain data, for comparing what was sent with what was written."""
-    return [{"role": r, "content": c, "tool_calls": loads(t, None), "tool_call_id": i, "name": n}
-            for r, c, t, i, n in (_row(m) for m in messages)]
+    return [{"role": r, "content": c, "tool_calls": loads(t, None), "tool_call_id": i, "name": n,
+             **({"images": loads(p, None)} if p else {})}
+            for r, c, t, i, n, p in (_row(m) for m in messages)]
 
 
 def unanswered(messages: list[Message]) -> list[str]:
@@ -184,7 +191,7 @@ class Transcript:
         with self.store.transaction(durable=True):
             for i in changed:
                 self.store.execute("INSERT OR REPLACE INTO transcript (run_id, seq, role, content, tool_calls, "
-                                   "tool_call_id, name) VALUES (?,?,?,?,?,?,?)", [self.run_id, i, *rows[i]])
+                                   "tool_call_id, name, images) VALUES (?,?,?,?,?,?,?,?)", [self.run_id, i, *rows[i]])
             if extra > 0:
                 self.store.execute("DELETE FROM transcript WHERE run_id=? AND seq>=?", [self.run_id, len(rows)])
         self.rows = hashes
