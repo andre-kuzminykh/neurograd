@@ -17,6 +17,13 @@ words in the conversation.
   offline check; Syntropy 98, Pygmalion 168; CLI smoke in a fresh venv; all three packages build. Nothing of the
   branch was run against a paid model.
 * **Next in code:** NG-905 (pictures to the model), then NG-201…205 (the sandbox); the order is in section 9.
+* **What the owner was told about the product:** the open-source library is an alpha, fit for a pilot with
+  conditions, not for production without them. The pilot plan for the product team is a Claude Doc, «План пилота
+  Neuronium для продукта» (https://claude.ai/artifact/T99wi8bcnwbBrRY61C1xak); keep what you tell the owner in
+  line with it.
+* **The paper's review** (of the owner's article and its brief) was given to the owner in the chat of 2026-12-17
+  and is deliberately not in the repository (no disclosure before the owner's approval); ask the owner for it if
+  you need it.
 * **Waiting on the owner, do not act without them:** the measures (section 11), the live test on their VM
   (section 6), the paper's open questions (the 19-task retail totals or removing that measure, a paid re-run of
   about $4–8, releasing per-task rows, the venue, where the revised paper lives; the revision is not committed and
@@ -48,8 +55,8 @@ words in the conversation.
   run changed in the folder (NG-306), a step retried after a passing failure (NG-505), a schema version with
   migrations (NG-506), and a run that goes on after its process died (NG-501…504: the transcript written before
   each request, the calls that act written before they run, `neuronium resume` and `POST /v1/runs/{id}/resume`,
-  `resume.auto` with a guard against crash loops; the store is now schema version 2). One line changed outside `neuronium/`: `benchmarks/tau2_agent.py` turns the environment's lines off,
-  since τ²'s policy names its own date; the offline τ² check passes as before. All offline and tested; nothing of it
+  `resume.auto` with a guard against crash loops; the store is now schema version 2). One line changed outside
+  `neuronium/`: `benchmarks/tau2_agent.py` turns the environment's lines off, since τ²'s policy names its own date; the offline τ² check passes as before. All offline and tested; nothing of it
   was run against a paid model.
 * **Computer Use (M1)** came on `claude/computer-use-179746541812765` as PR #16, which the owner merged into
   `claude/zen-cori-yz95ff` on 2026-12-17, and so into `main` with #12 (push nothing more to it; its two later fixes
@@ -778,7 +785,8 @@ docker run -d --name series --network host --user "$(id -u):$(id -g)" -e HOME=/t
   none saw it. It opens the terminal twice now; `test_the_terminal_prompt_asks_the_person_and_reads_the_answer` and
   `tests/e2e/test_e2e_desktop.py` type the answers into a pseudo-terminal. COMPUTER-USE.md's status says VERIFIED
   for it now (in a pseudo-terminal; no person's terminal window, no real desktop).
-* **The open PRs, checked together on 2026-12-17:** #8, #12 (with #16 in it), #13, #14 and #15 each pass every
+* **The open PRs, checked together on 2026-12-17** (#12 has been merged since): #8, #12 (with #16 in it), #13, #14
+  and #15 each pass every
   suite, and merged into one copy (#12, then #8, #13, #14, #15) they pass too, with the τ² offline check
   (75 checks), the PostgreSQL tests and the three package builds. Only `HANDOFF.md` and `neuronium/CHANGELOG.md`
   conflict: the CHANGELOG is a union of both sides; each branch rewrote HANDOFF, and this branch's is the fullest.
