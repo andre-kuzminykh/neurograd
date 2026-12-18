@@ -154,15 +154,22 @@ def replan(task: str, done: str, failure: str) -> str:
 NEEDS_PLAN = "NEEDS_PLAN"
 
 
-def direct(task: str, context: str) -> tuple[str, str]:
-    """One call for a task that needs no tools and no plan; the model hands the rest to the planner."""
+def direct(task: str, context: str, tools: Iterable[str] = ()) -> tuple[str, str]:
+    """One call for a task that needs no tools and no plan; the model hands the rest to the planner. ``tools``: the
+    names of the agent's tools, so it knows what the planner can do (and can say so when asked what it can do)."""
+    names = ", ".join(tools)
     system = BASE + (
         "\n\nYou are the RESPONDER. If you can do the task completely and correctly in this one reply, from the "
         "context given and well-established general knowledge, do it: think briefly if that helps, then give the "
         "complete final answer after a line 'ANSWER:'. Facts about this organisation, its people, files, records "
         "or past work count only when the context states them. If the task needs anything more (reading files or "
         "records, calling a tool or a skill, looking something up, several dependent steps, or facts you do not "
-        f"have), reply with exactly {NEEDS_PLAN} and nothing else: a planner with tools takes over."
+        f"have), reply with exactly {NEEDS_PLAN} and nothing else: a planner with tools takes over. Anything that "
+        "changes over time (today's weather, news, prices, rates, scores, schedules, what a site says now) is a "
+        f"lookup: reply {NEEDS_PLAN}. Never answer that you have no access to something or that the person should "
+        f"look it up elsewhere: reply {NEEDS_PLAN}, and the planner will look."
+        + (f"\n\nThe agent you answer for has these tools, which the planner uses: {names}. Asked what you can do, "
+           "say it in plain words from these." if names else "")
     )
     return system, (f"{context}\n" if context.strip() else "") + f"Task:\n{task}"
 

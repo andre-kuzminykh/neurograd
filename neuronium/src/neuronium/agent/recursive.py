@@ -329,13 +329,16 @@ class Agent:
                 ctx.emit("fast.skipped", reason=why)
             return None
         context = self.context_text(used.get("blocks") or {}, ctx, without=("skills",))
-        text = ctx.text("direct", *prompts.direct(task, context))
+        text = ctx.text("direct", *prompts.direct(task, context, sorted(self.engine.tools.names())))
         if escalates(text):
             ctx.emit("fast.escalated", reason="needs_plan")
             return None
         answer = answer_of(text)
         if not answer:
             ctx.emit("fast.escalated", reason="empty")
+            return None
+        if NO_ACCESS.search(answer):  # "I have no access to today's weather": the planner has tools that look
+            ctx.emit("fast.escalated", reason="no_access")
             return None
         ctx.emit("fast.answered", chars=len(answer))
         graph = SkillGraph([Op("s1", "llm", name="direct answer", prompt="{{task}}")], [], "s1")
@@ -1228,6 +1231,16 @@ WORLD = re.compile(
     r"|(?<![\w/])(?:~|\.{1,2})?/[\w.-]+/[\w./-]*"
     r"|\b[\w-]+\.(?:py|ipynb|js|ts|tsx|md|txt|csv|tsv|json|jsonl|ya?ml|toml|html?|xml|pdf|docx?|xlsx?|pptx?|sql"
     r"|log|ini|cfg|sh|png|jpe?g)\b", re.I)
+
+
+# a responder's answer that it cannot look something up, in English or Russian: the planner can, with its tools
+NO_ACCESS = re.compile(
+    r"\b(?:do not|don't|cannot|can't|unable to)\s+(?:have\s+)?(?:access|browse|look up|check)"
+    r"|\breal[- ]time (?:data|information|access)|\bup-to-date information|\bas of my (?:knowledge|training)"
+    r"|\bknowledge cut-?off"
+    r"|нет\s+(?:прямого\s+)?доступа|не\s+имею\s+(?:прямого\s+)?доступа|не\s+могу\s+(?:получить\s+доступ|"
+    r"просматривать|проверить|посмотреть|искать)|в\s+реальном\s+времени|актуальн\w*\s+(?:информаци|данн)",
+    re.I)
 
 
 def escalates(text: str) -> bool:

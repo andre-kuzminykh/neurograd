@@ -303,6 +303,23 @@ def test_a_fast_answer_that_fails_its_check_is_planned_after_all(make_engine) ->
     assert e.runs.graph(r.run_id)["graph"]["ops"][0]["name"] == "split"  # the plan's graph is the one kept
 
 
+def test_a_fast_answer_that_it_has_no_access_is_planned_after_all(make_engine) -> None:
+    """Regression: asked for today's weather in Telegram, with web search set up, the responder answered "Sorry, I
+    have no access to current weather information" and the run ended there, the planner and its search never asked.
+    The responder is now told the agent's tools and that anything current is a lookup, and an answer that it has no
+    access goes to the planner whatever the model says."""
+    for said in ("ANSWER: Извините, у меня нет доступа к актуальной информации о погоде.",
+                 "ANSWER: I'm sorry, I don't have access to real-time weather data."):
+        e, model = make_engine({**LIST_SCRIPT, "direct": said}, FAST)
+        r = e.run("какая сегодня погода на кипре")
+        assert r.mode == "plan" and model.purposes()[:2] == ["direct", "plan"]
+        assert events(e, r.run_id, "fast.escalated") == [{"reason": "no_access"}]
+        system = model.calls[0].messages[0].content
+        assert "today's weather" in system and "fs_read" in system and "http_get" in system
+    e, _ = make_engine({**LIST_SCRIPT, "direct": "ANSWER: 42"}, FAST)
+    assert e.run("What is 6 times 7?").mode == "direct"  # an answer it can give stays fast
+
+
 def test_the_fast_path_steps_aside_where_a_plan_is_needed(make_engine, engine) -> None:
     e, _ = make_engine({}, FAST)
     with_records(e)

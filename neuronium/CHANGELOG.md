@@ -109,6 +109,12 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Changed
 
+* **A question about something current is looked up, not refused.** Asked for today's weather in Telegram, with
+  web search set up, the fast path's responder answered that it had no access to current information, and the
+  planner with its search was never asked. The responder is now told the names of the agent's tools and that
+  anything that changes over time is a lookup, so it hands such a task to the planner; an answer that says it has no
+  access, in English or Russian, goes to the planner whatever the model wrote (`fast.escalated`, `no_access`).
+  Asked what it can do, it answers from those tools.
 * **The store's schema is version 2** (`transcript`, `tool_calls`; `runs` gains `owner`, `lease_until`, `resumes`,
   `settled`, `carried`). A workspace's file is copied (`neuronium.db.v1.bak`) and migrated when it is first opened;
   an older Neuronium then refuses the file. A run's `status` may now also be `interrupted`. The CLI's run list
