@@ -257,6 +257,14 @@ def direct(task: str, context: str, tools: Iterable[str] = (), can: str = "") ->
     return system, (f"{context}\n" if context.strip() else "") + f"Task:\n{task}"
 
 
+def search_after_all(said: str) -> str:
+    """For the tool loop, after a plan answered that nothing was found without searching the web."""
+    head = " ".join(str(said).split())[:400]
+    return ("A first attempt at this task, which did not search the web, ended with: \u00ab" + head + "\u00bb. Do "
+            "not stop there: search the web (other queries if the first finds little), read the best pages, and "
+            "answer from what you find, naming the pages it rests on.")
+
+
 def can_line(can: str) -> str:
     """What the agent can do, for a step or the responder: a question about it is answered from this."""
     return (f"What you (this agent) can do, with your tools: {can}. Asked what you can do, say this in plain words, "

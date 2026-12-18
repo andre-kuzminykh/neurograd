@@ -184,7 +184,7 @@ class Agent:
                 if mode == "loop":
                     outcome = self.loop.run(task, context, ctx)
                 else:
-                    outcome = self.runtime.run(self.plan(task, context, ctx), ctx, inputs=inputs)
+                    mode, outcome = self.planned(task, context, ctx, inputs)
         e.runs.save_graph(ctx.run_id, outcome.realized(e.tools.sensitive))
 
         output, score, issues, verdict = outcome.output, None, [], None
@@ -194,9 +194,8 @@ class Agent:
             if mode == "direct" and score is not None and score < PASS_SCORE:
                 # the one call was not good enough, even refined: the planner does the task after all
                 ctx.emit("fast.escalated", reason="failed_check", score=score)
-                mode = "plan"
-                ctx.emit("solve.mode", mode=mode)
-                outcome = self.runtime.run(self.plan(task, context, ctx), ctx, inputs=inputs)
+                ctx.emit("solve.mode", mode="plan")
+                mode, outcome = self.planned(task, context, ctx, inputs)
                 e.runs.save_graph(ctx.run_id, outcome.realized(e.tools.sensitive))
                 output, score, issues, verdict = outcome.output, None, [], None
                 if outcome.status == "ok":
@@ -207,6 +206,32 @@ class Agent:
         if ctx.record:
             self.record(task, ctx, result, outcome, chosen, replaced=replaced)
         return result
+
+    def planned(self, task: str, context: str, ctx: "Ctx", inputs: dict[str, Any]) -> tuple[str, Outcome]:
+        """A plan for the task, run. One whose answer is that nothing was found, where the web could have been
+        searched and was not, goes on in the tool loop, which searches, reads what it found and searches again; the
+        loop is told what the plan ended with.
+        Regression: "find everything about" a company was planned as a look in memory, which held nothing, and the
+        answer was that there was no information: the web search the agent has was never tried."""
+        outcome = self.runtime.run(self.plan(task, context, ctx), ctx, inputs=inputs)
+        if not self.found_nothing(outcome, ctx):
+            return "plan", outcome
+        ctx.emit("solve.retried", reason="found_nothing", said=clip(as_text(outcome.output), 300))
+        ctx.emit("solve.mode", mode="loop")
+        note = prompts.search_after_all(as_text(outcome.output))
+        return "loop", self.loop.run(task, f"{context}\n\n{note}" if context.strip() else note, ctx)
+
+    def found_nothing(self, outcome: Outcome, ctx: "Ctx") -> bool:
+        """Whether a plan answered that nothing was found (or that it has no access) without searching the web,
+        where this run may: none of its steps called a web tool, and none was a sub-agent (which may have)."""
+        if outcome.status != "ok" or not ctx.h("search_after_all", True):
+            return False
+        said = as_text(outcome.output)
+        if not (NO_INFO.search(said) or NO_ACCESS.search(said)):
+            return False
+        web = WEB_TOOLS & set(self.tool_names(ctx))
+        return bool(web) and not any(op.kind == "agent" or (op.kind == "tool" and op.tool in web)
+                                     for op in outcome.graph.ops)
 
     def resume(self, task: str, ctx: "Ctx", transcript: Any, messages: list[Any]) -> Result:
         """A run of the tool loop that goes on from its transcript (``Engine.resume``): the loop continues the
@@ -1296,13 +1321,17 @@ LOOKUP = re.compile(
     r"|\b(?:найд\w*|найти|поищ\w*|поиск\w*|погугл\w*|загугл\w*|разузна\w*|выясн\w*)"
     r"|\bв\s+(?:интернете|инете|сети)\b", re.I)
 
-# a responder's answer that it has nothing on the matter, or that the person should look it up elsewhere
+# the tools that reach the web: a plan that used none of them has not searched it
+WEB_TOOLS = frozenset({"web_search", "http_get"})
+
+# an answer that there is nothing on the matter (memory's own "no answer was found" too), or that the person should
+# look it up elsewhere
 NO_INFO = re.compile(
-    r"\bno (?:information|data|details) (?:about|on|regarding)|\b(?:could not|couldn't|cannot|can't) find"
+    r"\bno answer (?:to this question )?was found|\bno (?:information|data|details) (?:about|on|regarding)|\b(?:could not|couldn't|cannot|can't) find"
     r"|\b(?:do not|don't) have (?:any )?(?:information|data|details)|\bnot (?:found|mentioned) in the"
     r"|\b(?:I )?(?:recommend|suggest) (?:searching|checking|looking)"
     r"|(?:отсутству\w*|нет|не\s+найден\w*)\s+(?:\w+\s+){0,2}(?:информаци|данны|сведени)"
-    r"|не\s+(?:располагаю|нашёл|нашел|удалось\s+найти)|рекоменду\w*\s+(?:\w+\s+){0,2}(?:поиск|найти|поискать|проверить)",
+    r"|не\s+найден\w*\s+(?:\w+\s+){0,2}ответ|не\s+(?:располагаю|нашёл|нашел|удалось\s+найти)|рекоменду\w*\s+(?:\w+\s+){0,2}(?:поиск|найти|поискать|проверить)",
     re.I)
 
 

@@ -337,6 +337,36 @@ def test_a_fast_answer_that_there_is_no_information_is_planned_after_all(make_en
         assert e.run("расскажи про компанию Acme Labs").mode == "direct", kept
 
 
+def test_a_plan_that_found_nothing_without_searching_the_web_goes_on_in_the_tool_loop(make_engine) -> None:
+    """Regression: "find everything about" a company was planned as a look in memory, which held nothing, and the
+    answer was that there was no information; the web search the agent has was never tried. A plan that answers
+    so, where a web tool may be used and none was, goes on in the tool loop, which searches."""
+    nothing = "В памяти не найдено ответа на этот вопрос."
+    answer = {"steps": [{"id": "s1", "kind": "llm", "name": "answer", "prompt": "{{task}}"}], "output": "s1"}
+    e, model = make_engine({"plan": answer, "thought.cot": nothing, "loop": "Acme Labs: registered in 2024 [1].",
+                            "verify": VERIFIED}, NO_EXPLORE)
+    r = e.run("найди всю информацию про Acme Labs")
+    assert r.ok and r.mode == "loop" and "registered in 2024" in r.text()
+    assert events(e, r.run_id, "solve.retried") == [{"reason": "found_nothing", "said": nothing}]
+    assert [d["mode"] for d in events(e, r.run_id, "solve.mode")] == ["plan", "loop"]
+    loop = next(c for c in model.calls if c.purpose == "loop")
+    assert prompts.search_after_all(nothing) in "\n".join(m.content for m in loop.messages)
+    # a plan that did search the web, or an answer that found something, or no web tool: the plan's answer stands
+    searched = {"steps": [{"id": "s1", "kind": "tool", "name": "open", "tool": "http_get",
+                           "args": {"url": "https://example.org"}},
+                          {"id": "s2", "kind": "llm", "name": "answer", "prompt": "{{s1}}", "after": ["s1"]}],
+                "output": "s2"}
+    e, _ = make_engine({"plan": searched, "thought.cot": nothing, "verify": VERIFIED},
+                       {**NO_EXPLORE, "permissions": {"mode": "auto"}})
+    e.tools.get("http_get").fn = lambda args, t: "nothing about it here"
+    r = e.run("найди всю информацию про Acme Labs")
+    assert r.ok and r.mode == "plan" and r.text() == nothing
+    e, _ = make_engine({"plan": answer, "thought.cot": "Acme Labs: 3 people.", "verify": VERIFIED}, NO_EXPLORE)
+    assert e.run("найди всю информацию про Acme Labs").mode == "plan"
+    e, _ = make_engine({"plan": answer, "thought.cot": nothing, "verify": VERIFIED}, NO_EXPLORE)
+    assert e.run("найди всю информацию про Acme Labs", harness={"_tools": ["calc"]}).mode == "plan"
+
+
 def test_the_responder_does_not_copy_an_earlier_answer(make_engine) -> None:
     """Regression: asked what it can do, the bot gave the same general answer each time ("I understand text,
     translate, suggest gift ideas"), copied from its first one: the responder saw that answer among similar past

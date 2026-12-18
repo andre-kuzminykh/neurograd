@@ -1287,7 +1287,7 @@ class TelegramBot:
         if not self.statuses:
             return
         said = phrase(event)
-        if said is None and event.get("type") not in ("op.start", "op.end", "plan.extended"):
+        if said is None and event.get("type") not in ("op.start", "op.end", "plan.extended", "solve.mode"):
             return
         rid = str(event.get("run_id") or "")
         with self.lock:
@@ -1302,6 +1302,8 @@ class TelegramBot:
             kind = event.get("type")
             if kind == "plan" and rid == root:  # the root's plan; a sub-agent's own plan is one of its steps
                 status.plan((event.get("data") or {}).get("graph") or {})
+            elif kind == "solve.mode" and rid == root and (event.get("data") or {}).get("mode") == "loop":
+                status.plan({})  # a plan that found nothing goes on in the tool loop: its actions are listed now
             elif kind == "plan.extended" and rid == root:  # the next part of a plan made in parts: research
                 status.extend((event.get("data") or {}).get("steps") or [])
             elif kind == "op.start" and rid == root:

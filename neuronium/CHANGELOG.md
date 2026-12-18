@@ -139,6 +139,11 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   now skips the fast path (`fast.skipped` reason `lookup`), and an answer that there is no information goes to the
   planner (`fast.escalated` reason `no_info`). Asked what it can do, the bot gave the same general answer each
   time, copied from its first one: the responder no longer sees similar past tasks or the agent's own episodes.
+* **A plan that found nothing searches the web after all.** "Find everything about" a company could be planned as a
+  look in memory, which held nothing, and the answer was that there was no information. A plan whose answer is
+  that nothing was found (or that it has no access), where `web_search` or `http_get` may be used and no step used
+  them, now goes on in the tool loop, which searches, reads and searches again (`solve.retried` reason
+  `found_nothing`; `harness.search_after_all` false: off). Telegram's status then lists the loop's actions.
 * **Asked what it can do, the agent says what its tools let it do.** The question could reach a plan's step, which
   knew nothing of the tools, and the answer was what a language model does in general ("texts, ideas,
   explanations"). The responder and each reasoning step of a plan are now told, in plain words, what the agent's

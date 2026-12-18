@@ -245,6 +245,10 @@ def test_the_status_lists_the_next_part_of_a_plan_and_keeps_the_running_step_in_
     status.step("x1", "now")
     text = status.text()
     assert "✅ 1–4\n✅ 5. Check 0\n▶️ 6. Check 1" in text and "Search the web" not in text
+    # a plan that found nothing goes on in the tool loop: its list goes, the loop's actions are listed
+    bot.on_event({"type": "solve.mode", "run_id": "run_r", "data": {"mode": "loop"}})
+    status.note("st_search", {"what": "Acme Labs"})
+    assert "Plan" not in status.text() and "🔎 <i>Searching the web: Acme Labs</i>" in status.text()
 
 
 def test_a_message_that_is_only_a_name_is_answered_in_the_language_of_the_chat(make_bot) -> None:
