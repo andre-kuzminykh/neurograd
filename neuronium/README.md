@@ -424,10 +424,18 @@ in `config.json`. A variable set in the environment wins over the file. Already 
 in `neuronium/`, then `neuronium setup` in the folder the agent should work in.
 
 **In the chat.** A message is a task. While it runs, one message shows what the agent is doing (searching, reading
-a file, running a command), with the time and the plan's steps; when the answer comes, that message goes. The
-bot remembers the chat's last three exchanges. Two buttons stay at the bottom of the chat: **🆕 New conversation**
-and **⚙️ Settings**, a menu of the chat's model, tools, skills, folder, actions and memory, each a screen with
-⬅️ Back ([the design](docs/TELEGRAM-UX.md)).
+a file, running a command), with the time, the plan's steps and **⏹ Stop**; when the answer comes, that message
+goes. The chat is one conversation until 🆕: a task sees the latest exchanges word for word and a summary of the
+older ones, made a few turns at a time (`channels.telegram.history`, 20, and `context_tokens`, 6,000), and an
+answer replied to. Two buttons stay at the bottom of the chat: **🆕 New conversation** and **⚙️ Settings**, a menu
+of the chat's model, tools, skills, folder, actions and memory, each a screen with ⬅️ Back
+([the design](docs/TELEGRAM-UX.md)).
+
+* **Under an answer:** 👍 and 👎 (the next message says what was wrong, kept with the run for learning, and
+  🔁 redoes the task with it in mind), 🔁 **Another model** when the config lists models, 🧩 **Make a skill** when
+  the method is worth repeating (for what the whole conversation asked), 🗑 when the agent learned a skill from it
+  and it is not needed, 🔁 **Try again** under a failure. A question the agent asks with choices comes with them as
+  buttons.
 
 * **Voice:** a voice message is heard, shown in the status, and run as a task.
 * **Files:** send a document, a table or a photo, with a caption saying what to do, or alone and the task in the

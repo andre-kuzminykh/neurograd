@@ -119,6 +119,8 @@ def make_bot(make_engine):
         fake = FakeTelegram()
         bot = TelegramBot(e, TelegramApi(TOKEN, fake, sleep=lambda s: None))
         made.append(bot)
+        for chat in (ME, OTHER):  # these chats have the keyboard at the bottom: no one-time message about it
+            bot.store.put(f"kb.{chat}", json.dumps(bot.keyboard(), ensure_ascii=False))
         if start:
             bot.start()
         return bot, fake, model
@@ -343,7 +345,9 @@ def test_a_file_alone_is_kept_and_the_next_task_reads_it(make_bot) -> None:
     rel = kept.relative_to(bot.engine.workspace.project_root).as_posix()
     assert "summarize it" in task and f"- {rel} (13 B)" in task
     feed(bot, message("and now?"))
-    assert rel not in model.calls[-1].messages[-1].content  # given once, not to every later task
+    later = model.calls[-1].messages[-1].content
+    assert rel not in later.split("Task:")[-1]  # given with its task once, not with every later task
+    assert f"(files given: {rel})" in later  # the conversation says which files that turn had
 
 
 def test_a_file_with_a_caption_is_a_task_at_once_and_a_name_taken_gets_a_number(make_bot) -> None:
@@ -425,7 +429,7 @@ def test_the_agent_sends_a_file_it_made_and_nothing_outside_its_folder(make_bot)
     assert b'filename="report.md"' in doc["_raw"] and b"# R" in doc["_raw"] and b"the report" in doc["_raw"]
     results = [e["data"] for e in bot.engine.events.of_run(bot.store.q("SELECT run_id FROM history")[0]["run_id"])
                if e["type"] == "tool.result" and e["data"].get("tool") == "send_file"]
-    assert fake.texts() == ["Sent."]
+    assert [t.split("\n\n")[0] for t in fake.texts()] == ["Sent."]
     assert bot.engine.tools.get("send_file").risk == "internal"  # to the person who asked: never asked
     assert len(fake.sent("sendDocument")) == 1  # the path outside the project was refused
     del results
@@ -546,12 +550,18 @@ LOOP = {"loop": [{"tool_calls": [{"name": "send_invoice", "arguments": {"to": "a
 
 
 def inline(params: dict[str, Any]) -> bool:
-    """Whether a message has buttons under it (a question, a menu), not the keyboard at the bottom."""
+    """Whether a message has buttons under it (a question, a menu, an answer's), not the keyboard at the bottom."""
     return "inline_keyboard" in (params.get("reply_markup") or {})
 
 
+def asks(params: dict[str, Any]) -> bool:
+    """Whether a message asks for a yes (Allow · Always · Deny under it)."""
+    rows = (params.get("reply_markup") or {}).get("inline_keyboard") or []
+    return any(str(b.get("callback_data") or "").startswith("a:") for row in rows for b in row)
+
+
 def _approval(fake: FakeTelegram) -> dict[str, Any]:
-    return fake.wait_for(inline)
+    return fake.wait_for(asks)
 
 
 @pytest.mark.parametrize("button,ran,verdict", [("y", True, "Allowed by pat."), ("n", False, "Denied by pat.")])
@@ -587,10 +597,10 @@ def test_always_is_kept_in_the_config_and_the_next_call_is_not_asked(make_bot) -
     assert bot.wait_idle()
     saved = json.loads((bot.engine.workspace.home / "config.json").read_text())
     assert saved["permissions"]["allow"] == ["send_invoice"]
-    asked = len([p for p in fake.sent() if inline(p)])
+    asked = len([p for p in fake.sent() if asks(p)])
     feed(bot, message("invoice zeta"))
     assert [d["to"] for d in done] == ["acme", "zeta"]
-    assert len([p for p in fake.sent() if inline(p)]) == asked  # not asked again
+    assert len([p for p in fake.sent() if asks(p)]) == asked  # not asked again
 
 
 def test_a_button_from_someone_the_bot_does_not_allow_changes_nothing(make_bot) -> None:
@@ -625,7 +635,7 @@ def test_a_chats_mode_allows_or_refuses_without_asking(make_bot, mode, ran) -> N
     _tool(bot, done)
     feed(bot, message(f"/mode {mode}"), message("invoice acme"))
     assert bool(done) is ran
-    assert not any(inline(p) for p in fake.sent())
+    assert not any(asks(p) for p in fake.sent())
 
 
 def test_a_question_the_run_asks_is_answered_by_the_chats_next_message(make_bot) -> None:
@@ -844,9 +854,7 @@ def test_markup_telegram_refuses_is_sent_as_plain_text(make_bot) -> None:
                                        "description": "Bad Request: can't parse entities"})]
     feed(bot, message("hi"))
     sent = fake.sent()[-1]
-    assert sent["text"] == "**fine**" and "parse_mode" not in sent
-    # a chat's first answer brings the keyboard at the bottom
-    assert sent["reply_markup"]["keyboard"] == [[{"text": "🆕 New conversation"}, {"text": "⚙️ Settings"}]]
+    assert sent["text"] == "**fine**" and "parse_mode" not in sent and inline(sent)  # its buttons stay
 
 
 def test_a_long_answer_is_split_between_paragraphs_or_sent_as_a_file(make_bot) -> None:
@@ -1076,7 +1084,7 @@ def test_the_keyboard_at_the_bottom_starts_a_new_conversation_and_opens_the_sett
     assert keyboard == {"keyboard": [[{"text": "🆕 New conversation"}, {"text": "⚙️ Settings"}]],
                         "resize_keyboard": True, "is_persistent": True}
     feed(bot, message("My name is Pat."))
-    assert "reply_markup" not in fake.sent()[-1]  # the chat has it already
+    assert "keyboard" not in fake.sent()[-1]["reply_markup"]  # the chat has it already
     bot.store.put(f"files.{ME}", json.dumps([{"path": "x.txt", "name": "x.txt", "size": 1, "kind": "document"}]))
     feed(bot, message("🆕 New conversation"))
     assert fake.texts()[-1] == "Forgot our conversation: the next message starts afresh."
@@ -1199,3 +1207,241 @@ def test_the_memory_menu_says_what_memory_holds_and_reads_the_chats_folder(make_
     assert fake.sent("editMessageText")[-1]["text"].startswith("Read notes into memory: 1 files new or changed")
     feed(bot, message("/settings"))
     assert _menu(fake)["buttons"][5][0] == "🧠 Memory: 1 documents"
+
+
+# -- under an answer, the status, the conversation (docs/TELEGRAM-UX.md, steps 2 to 4) -------------------------------
+def _under(params: dict[str, Any]) -> list[list[tuple[str, str]]]:
+    rows = (params.get("reply_markup") or {}).get("inline_keyboard") or []
+    return [[(b["text"], b["callback_data"]) for b in row] for row in rows]
+
+
+def _feedback(bot: TelegramBot, run_id: str) -> list[dict[str, Any]]:
+    return bot.engine.store.query("SELECT rating, comment, source FROM feedback WHERE run_id=?", [run_id])
+
+
+def test_an_answer_is_rated_with_buttons_and_a_thumbs_down_takes_what_was_wrong(make_bot) -> None:
+    bot, fake, model = make_bot({"*": "An answer."})
+    feed(bot, message("what is a pear?"))
+    answer = fake.sent()[-1]
+    [[(up, up_data), (down, _)]] = _under(answer)
+    assert (up, down) == ("👍", "👎")  # one call answered it: nothing to make a skill of
+    rid = up_data.split(":")[1]
+    feed(bot, press(up_data))
+    assert fake.sent("answerCallbackQuery")[-1]["text"] == "Noted 👍"
+    assert fake.sent("editMessageReplyMarkup")[-1]["reply_markup"] == {"inline_keyboard": []}
+    assert [(f["rating"] > 0, f["source"]) for f in _feedback(bot, rid)] == [(True, "telegram")]
+
+    feed(bot, message("and a plum?"))
+    rid = _under(fake.sent()[-1])[0][1][1].split(":")[1]
+    feed(bot, press(f"r:{rid}:d"))
+    assert fake.texts()[-1] == "What is wrong? Write what to change: I will learn from it."
+    calls = len(model.calls)
+    feed(bot, message("too long, one line please"))
+    assert "direct" not in [c.purpose for c in model.calls[calls:]]  # what was wrong is not a new task
+    assert not bot.store.q("SELECT 1 FROM updates WHERE payload LIKE '%too long%'")
+    thanks = fake.sent()[-1]
+    assert thanks["text"] == "Noted: I will learn from it." and _under(thanks)[0][0][0] == "🔁 Redo with this"
+    [said] = _feedback(bot, rid)
+    assert said["rating"] == 0 and said["comment"] == "too long, one line please"
+    feed(bot, press(_under(thanks)[0][0][1]))  # 🔁: the task again, with what was wrong
+    assert "and a plum?\n\nThe previous answer did not fit: too long, one line please." in \
+        model.calls[-1].messages[-1].content
+
+    feed(bot, message("and a fig?"))
+    rid = _under(fake.sent()[-1])[0][1][1].split(":")[1]
+    feed(bot, press(f"r:{rid}:d"), press(f"r:{rid}:k"))  # 👎, then Skip: no word needed
+    assert fake.sent("editMessageText")[-1]["text"] == "Noted 👎."
+    feed(bot, message("and a date?"))
+    assert fake.texts()[-1] == "An answer."  # a task again
+    assert [f["rating"] for f in _feedback(bot, rid)] == [0]
+
+
+def test_an_answer_worth_repeating_offers_to_become_a_skill_for_what_the_conversation_asked(make_bot) -> None:
+    from scripts import LIST_SCRIPT
+
+    script = {**LIST_SCRIPT, "*": "fine", "distill.task": "Describe each fruit of a list, one line each, combined."}
+    bot, fake, model = make_bot(script, telegram={"engine": "plan", "admins": [ME]},
+                                config={"harness": {"fast_path": False},
+                                        "learn": {"explore": False, "auto_skills": False}})
+    feed(bot, message("apples, pears"), message("apples, pears, plums"))
+    rows = _under(fake.sent()[-1])
+    assert [t for t, _ in rows[1]] == ["🧩 Make a skill"]
+    feed(bot, press(rows[1][0][1], user=OTHER))  # what the engine learns is the admins' to say
+    assert fake.sent("answerCallbackQuery")[-1]["text"] == bot.t("menu_admin")
+    feed(bot, press(rows[1][0][1]))
+    assert fake.texts()[-1] == ("🧩 Skill «describe-list» saved on trial: similar tasks will use it. /skills lists "
+                                "the skills.")
+    skill = bot.engine.skills.get("describe-list")
+    assert skill.status == "provisional"
+    assert skill.stats["examples"] == ["Describe each fruit of a list, one line each, combined."]
+    restate = next(c for c in model.calls if c.purpose == "distill.task").messages[-1].content
+    assert "Person: apples, pears\n" in restate and "The last request:\napples, pears, plums" in restate
+    rid = rows[1][0][1].split(":")[1]
+    feed(bot, press(f"r:{rid}:s"))
+    assert fake.texts()[-1] == "A skill for this is there already: «describe-list» (/skills)."
+
+
+def test_a_skill_the_engine_learned_from_an_answer_is_said_and_can_be_retired(make_bot) -> None:
+    from scripts import LIST_SCRIPT
+
+    bot, fake, _ = make_bot({**LIST_SCRIPT, "*": "fine"}, telegram={"engine": "plan"},
+                            config={"harness": {"fast_path": False}})
+    feed(bot, message("apples, pears, plums"))
+    answer = fake.sent()[-1]
+    assert answer["text"].endswith("🧩 Learned the skill «describe-list».")
+    [_, [(gone, data)]] = _under(answer)
+    assert gone == "🗑 Skill not needed"
+    feed(bot, press(data))
+    assert fake.sent("answerCallbackQuery")[-1]["text"] == "The skill «describe-list» is retired."
+    assert bot.engine.skills.get("describe-list").status == "retired"
+
+
+def test_a_failed_task_is_tried_again_with_a_button(make_bot) -> None:
+    bot, fake, _ = make_bot({"*": "Done now."})
+    run, failed = bot.engine.run, []
+
+    def flaky(task, **kw):
+        if not failed:
+            failed.append(task)
+            raise RuntimeError("the model is down")
+        return run(task, **kw)
+
+    bot.engine.run = flaky
+    feed(bot, message("make the report"))
+    [[(again, data)]] = _under(fake.sent()[-1])
+    assert fake.texts()[-1].startswith("The task failed: RuntimeError") and again == "🔁 Try again"
+    feed(bot, press(data))
+    assert fake.texts()[-1] == "Done now."
+
+
+def test_another_model_answers_the_same_question(make_bot) -> None:
+    bot, fake, _ = make_bot({"*": "ok"}, config={"models": {"fast": {"name": "small-model"}}})
+    seen: list[dict] = []
+    run = bot.engine.run
+    bot.engine.run = lambda task, **kw: seen.append({"task": task, **kw["harness"]}) or run(task, **kw)
+    feed(bot, message("what is a pear?"))
+    [row] = _under(fake.sent()[-1])
+    assert [t for t, _ in row] == ["👍", "👎", "🔁 Another model"]
+    feed(bot, press(row[2][1]))
+    picker = fake.sent()[-1]
+    assert picker["text"] == "Ask the same of another model:"
+    assert [t for r in _under(picker) for t, _ in r] == ["Default: scripted", "fast"]
+    feed(bot, press(_under(picker)[1][0][1]))
+    assert seen[-1]["task"] == "what is a pear?" and seen[-1]["_model"] == "fast"
+    assert fake.sent("editMessageText")[-1]["text"] == "Asking fast…"
+    bot.store.put(f"model.{ME}", "fast")  # a chat on another model asks the default
+    feed(bot, press(_under(picker)[0][0][1]))
+    assert "_model" not in seen[-1]
+
+
+def test_the_status_has_a_stop_button(make_bot) -> None:
+    started, release = threading.Event(), threading.Event()
+
+    def slow(_req):
+        started.set()
+        release.wait(5)
+        return "too late"
+
+    bot, fake, _ = make_bot({"direct": slow, "*": "fine"})
+    bot.receive(message("count to a billion"))
+    assert started.wait(5)
+    status = next(p for p in fake.sent(status=True) if is_status(p))
+    [[(stop, data)]] = _under(status)
+    assert stop == "⏹ Stop" and data.endswith(":c")
+    bot.receive(press(data))
+    release.set()
+    assert bot.wait_idle()
+    assert "Stopping the current task." in [p["text"] for p in fake.sent("answerCallbackQuery")]
+    assert fake.texts()[-1].startswith("The task failed:")
+    bot.receive(press(data))
+    assert fake.sent("answerCallbackQuery")[-1]["text"] == "Nothing is running."
+
+
+def test_the_conversation_keeps_the_latest_turns_and_a_summary_of_the_older_ones(make_bot) -> None:
+    bot, _, model = make_bot({"*": "ok", "compact": "SUMMARY OF THE START"}, telegram={"context_tokens": 30})
+    for text in ("first question", "second question", "third question", "fourth question"):
+        feed(bot, message(text))
+    compacts = [c for c in model.calls if c.purpose == "compact"]
+    assert len(compacts) == 2  # once for each turn that left the window, never once a message
+    assert "Person: first question" in compacts[0].messages[-1].content
+    second = compacts[1].messages[-1].content
+    assert "The summary so far:\nSUMMARY OF THE START" in second and "Person: second question" in second
+    last = [c for c in model.calls if c.purpose == "direct"][-1].messages[-1].content
+    assert "Earlier in this conversation (a summary):\nSUMMARY OF THE START" in last
+    assert "Person: third question" in last and "Person: first question" not in last
+    assert json.loads(bot.store.get(f"summary.{ME}"))["text"] == "SUMMARY OF THE START"
+    feed(bot, message("/new"))
+    assert not bot.store.get(f"summary.{ME}")
+    feed(bot, message("fifth", reply_to_message={"message_id": 5, "text": "Paris is the capital.",
+                                                  "from": {"id": 42, "is_bot": True}}))
+    last = [c for c in model.calls if c.purpose == "direct"][-1].messages[-1].content
+    assert "The person is replying to this earlier message of yours:\n«Paris is the capital.»" in last
+    assert "SUMMARY" not in last
+
+
+def test_the_turns_that_leave_the_window_are_summarized_a_few_at_a_time(make_bot) -> None:
+    bot, _, model = make_bot({"*": "ok", "compact": "SUMMARY"}, telegram={"context_tokens": 60})
+    room = 60 * 4 * 6 // 10
+    turn = len(bot.turn_text({"question": "q1", "answer": "ok", "files": None}))
+    assert room // turn == 6 and 2 * turn >= room // 4 > turn  # six turns fit; two over them are summarized
+    for n in range(1, 9):
+        feed(bot, message(f"q{n}"))
+    assert not [c for c in model.calls if c.purpose == "compact"]  # one turn over: kept word for word a while
+    assert "Person: q1" in [c for c in model.calls if c.purpose == "direct"][-1].messages[-1].content
+    feed(bot, message("q9"))
+    [compact] = [c for c in model.calls if c.purpose == "compact"]
+    assert "Person: q1\n" in compact.messages[-1].content and "Person: q2\n" in compact.messages[-1].content
+    assert "Person: q3\n" not in compact.messages[-1].content
+
+
+def test_a_summary_that_fails_keeps_the_conversation(make_engine) -> None:
+    def down(_req):
+        raise RuntimeError("down")
+
+    e, _ = make_engine({"compact": down})
+    said = e.summarize_chat("They want a report.", "Person: make it short\nAssistant: ok")
+    assert "They want a report." in said and "make it short" in said
+
+
+def test_a_question_with_choices_is_answered_with_a_button(make_bot) -> None:
+    bot, fake, _ = make_bot()
+    bot.chat_of_run["run_q"] = ME
+    got: list[Any] = []
+    t = threading.Thread(target=lambda: got.append(bot.approve({"kind": "question", "prompt": "Which customer?",
+                                                                  "options": ["acme", "zeta"], "run_id": "run_q"})))
+    t.start()
+    asked = fake.wait_for(lambda p: p["text"] == "Question: Which customer?")
+    assert [[t for t, _ in row] for row in _under(asked)] == [["acme"], ["zeta"]]
+    bot.receive(press(_under(asked)[1][0][1]))
+    t.join(5)
+    assert got == ["zeta"]
+    bot.receive(press("q:0"))
+    assert fake.sent("answerCallbackQuery")[-1]["text"] == "Already answered."
+
+
+def test_a_chat_without_the_keyboard_gets_it_once_with_a_line_about_it(make_bot) -> None:
+    bot, fake, _ = make_bot()
+    feed(bot, message("@testbot hi", chat=-7, chat_type="group"), message("@testbot again", chat=-7,
+                                                                           chat_type="group"))
+    hints = [p for p in fake.sent() if p["text"] == "At the bottom of the chat: 🆕 New conversation and ⚙️ Settings."]
+    assert len(hints) == 1 and hints[0]["chat_id"] == -7 and "keyboard" in hints[0]["reply_markup"]
+
+
+def test_a_store_from_before_gets_the_new_columns(tmp_path: Path) -> None:
+    import sqlite3
+
+    path = tmp_path / "telegram.db"
+    db = sqlite3.connect(path)
+    db.executescript("CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, "
+                     "question TEXT, answer TEXT, run_id TEXT, created REAL NOT NULL);"
+                     "CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, "
+                     "update_id INTEGER, text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', sent TEXT, "
+                     "created REAL NOT NULL);"
+                     "INSERT INTO history(chat_id, question, answer, run_id, created) VALUES(1, 'q', 'a', 'r', 0);")
+    db.commit()
+    db.close()
+    store = Store(path)
+    [row] = store.q("SELECT question, files FROM history")
+    assert (row["question"], row["files"]) == ("q", None)
+    assert "buttons" in {r[1] for r in store.q("PRAGMA table_info(outbox)")}
+    store.close()

@@ -761,6 +761,49 @@ class Engine:
     def agent_crystallize_run(self, run_id: str, ctx: Ctx | None = None) -> str | None:
         return self.agent.crystallize_run(run_id, ctx)
 
+    def skill_from_run(self, run_id: str, *, conversation: str = "") -> dict[str, Any]:
+        """A skill made of a past run a person chose to keep (Telegram's 🧩): the run's method, for the task the
+        conversation it ended asked for, restated in one call when there was a conversation. ``{"skill": name}``
+        when one was made, ``{"exists": name}`` when a skill for the same task is there already, ``{}`` when the
+        run has no method to keep (one answer, or nothing recorded)."""
+        run = self.runs.get(run_id)
+        if not run:
+            return {}
+        task = str(run.get("task") or "")
+        ctx = self.open_run(f"skill from {run_id}", kind="learn", record=False)
+        out: dict[str, Any] = {}
+        try:
+            if conversation.strip() and not ctx.offline("distill"):
+                try:
+                    restated = ctx.text("distill.task", *prompts.task_of_exchange(clip(conversation, 12000), task))
+                except Exception:  # noqa: BLE001 - the run's own task stands
+                    restated = ""
+                task = restated.strip() or task
+            near = [s for s, _, relevance in self.skills.match(task, k=3) if relevance >= 0.8]
+            if near:
+                out = {"exists": near[0].name}
+            else:
+                name = self.agent.crystallize_run(run_id, ctx, task=task)
+                out = {"skill": name} if name else {}
+        finally:
+            self.close_run(ctx, "ok", output=out.get("skill") or out.get("exists") or "nothing to keep")
+        return out
+
+    def summarize_chat(self, summary: str, turns: str) -> str:
+        """The older part of a conversation, in a few paragraphs (a Telegram chat's context): the summary so far
+        with the turns that leave the window, in one call of the summarizer. Offline, the end of the two, cut."""
+        fallback = clip(f"{summary}\n{turns}".strip()[-4000:], 4000)
+        ctx = self.open_run("summarize a conversation", kind="learn", record=False)
+        text = ""
+        try:
+            if not ctx.offline("compact"):
+                text = ctx.text("compact", None, prompts.chat_summary(summary, turns[-40000:])).strip()
+        except Exception:  # noqa: BLE001 - a summary that failed is the fallback, never a lost conversation
+            text = ""
+        finally:
+            self.close_run(ctx, "ok", output="summary" if text else "fallback")
+        return text or fallback
+
     # == people in the loop ============================================================================================
     def ask_person(self, question: str, ctx: Ctx, *, options: list[str] | None = None, wait: float | None = None,
                    keep: Questions | None = None) -> Asked:

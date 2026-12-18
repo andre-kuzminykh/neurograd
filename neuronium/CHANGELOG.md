@@ -7,6 +7,18 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **The Telegram bot's interface, steps two to four** (`docs/TELEGRAM-UX.md`). Under an answer: 👍 and 👎 (the
+  next message is a comment on the run, kept with the rating, and 🔁 redoes the task with it; *Skip* rates
+  alone), 🔁 *Another model* when the config lists `models`, 🧩 *Make a skill* under a run worth repeating (two
+  steps or more in a plan or the tool loop, passed), 🗑 under an answer whose run the engine learned a skill from,
+  🔁 *Try again* under a failure. The status has ⏹ *Stop*. A chat is one conversation until 🆕: the latest
+  exchanges word for word and a summary of the older ones, made a few turns at a time, within
+  `channels.telegram.context_tokens` (6,000); `history` is now 20 by default (was 3). A reply to an earlier
+  message gives the run that message; a question asked with choices shows them as buttons; a chat without the
+  bottom keyboard gets it once in a line of its own. `Engine.skill_from_run` makes a provisional skill of a past
+  run, for the task a conversation asked for (purpose `distill.task`); `Engine.summarize_chat` summarizes a
+  conversation (purpose `compact`); `Agent.crystallize_run` takes `task`. `telegram.db` gains
+  `history.files` and `outbox.buttons`, added to an old file when it opens.
 * **The Telegram bot's interface, first step** (`docs/TELEGRAM-UX.md`). Two buttons stay at the bottom of the chat,
   🆕 New conversation and ⚙️ Settings; the settings are one menu (model, tools, skills, folder, actions, memory),
   each screen with ⬅️ Back; `/settings`, `/model` and `/mode` with no word open them too. A chat's mode is kept

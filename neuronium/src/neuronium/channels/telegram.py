@@ -172,6 +172,21 @@ TEXT = {
         "b_run": "▶️ Run as it is", "b_cancel": "✖️ Cancel",
         "skill_running": "▶️ {name}: running.", "skill_cancelled": "Cancelled: the next message is a task again.",
         "skill_gone": "The skill {name} is no longer there.",
+        "kb_hint": "At the bottom of the chat: 🆕 New conversation and ⚙️ Settings.",
+        "b_skill": "🧩 Make a skill", "b_unskill": "🗑 Skill not needed", "b_retry": "🔁 Try again",
+        "b_other": "🔁 Another model", "b_stop": "⏹ Stop", "b_skip": "Skip", "b_redo": "🔁 Redo with this",
+        "rated_up": "Noted 👍",
+        "fix_ask": "What is wrong? Write what to change: I will learn from it.",
+        "fix_thanks": "Noted: I will learn from it.", "fix_skipped": "Noted 👎.",
+        "redo_task": "{question}\n\nThe previous answer did not fit: {comment}. Do it again with this in mind.",
+        "skill_making": "Making a skill of this answer…",
+        "skill_made": "🧩 Skill «{name}» saved on trial: similar tasks will use it. /skills lists the skills.",
+        "skill_exists": "A skill for this is there already: «{name}» (/skills).",
+        "skill_not_made": "No skill came of this answer: it has no steps worth repeating.",
+        "learned": "🧩 Learned the skill «{name}».", "skill_retired": "The skill «{name}» is retired.",
+        "other_head": "Ask the same of another model:", "asking_other": "Asking {name}…",
+        "old_gone": "This answer is no longer in the conversation.",
+        "st_compact": "Compressing the conversation",
     },
     "ru": {
         "help": "Напишите задачу, и я выполню её здесь, с инструментами этого компьютера. Действие, которое что-то "
@@ -274,6 +289,23 @@ TEXT = {
         "b_run": "▶️ Запустить как есть", "b_cancel": "✖️ Отмена",
         "skill_running": "▶️ {name}: запускаю.", "skill_cancelled": "Отменено: следующее сообщение — снова задача.",
         "skill_gone": "Навыка {name} больше нет.",
+        "kb_hint": "Внизу чата — кнопки «🆕 Новый диалог» и «⚙️ Настройки».",
+        "b_skill": "🧩 Сделать навыком", "b_unskill": "🗑 Навык не нужен", "b_retry": "🔁 Повторить",
+        "b_other": "🔁 Другой моделью", "b_stop": "⏹ Остановить", "b_skip": "Пропустить",
+        "b_redo": "🔁 Переделать с учётом этого",
+        "rated_up": "Учту 👍",
+        "fix_ask": "Что не так? Напишите, что исправить, — я учту.",
+        "fix_thanks": "Учёл.", "fix_skipped": "Учту 👎.",
+        "redo_task": "{question}\n\nПредыдущий ответ не подошёл: {comment}. Сделай заново с учётом этого.",
+        "skill_making": "Делаю навык из этого ответа…",
+        "skill_made": "🧩 Навык «{name}» сохранён на пробу: похожие задачи будут его использовать. /skills — список "
+                      "навыков.",
+        "skill_exists": "Навык для этого уже есть: «{name}» (/skills).",
+        "skill_not_made": "Навык из этого ответа не получился: в нём нет шагов, которые стоит повторять.",
+        "learned": "🧩 Выучил навык «{name}».", "skill_retired": "Навык «{name}» убран.",
+        "other_head": "Задать тот же вопрос другой модели:", "asking_other": "Спрашиваю {name}…",
+        "old_gone": "Этого ответа больше нет в разговоре.",
+        "st_compact": "Сжимаю разговор",
     },
 }
 
@@ -281,6 +313,7 @@ TEXT = {
 # the bottom keyboard's buttons, in every language: a press sends the text, which is the command
 KEYS = {TEXT[lang][key]: name for lang in TEXT for key, name in (("k_new", "new"), ("k_settings", "settings"))}
 MENUS = {"tools": "t", "skills": "s", "folder": "f", "settings": "h", "model": "o"}  # a command → its menu
+SUMMARY = "Earlier in this conversation (a summary):"
 
 
 class TelegramError(Exception):
@@ -433,9 +466,16 @@ class TelegramApi:
     def set_commands(self, commands: dict[str, str]) -> Any:
         return self.call("setMyCommands", {"commands": [{"command": k, "description": v} for k, v in commands.items()]})
 
-    def send_document(self, chat: int, name: str, data: bytes, caption: str = "") -> dict[str, Any]:
-        return self.call("sendDocument", {"chat_id": str(chat), "caption": caption[:1000] or None},
+    def send_document(self, chat: int, name: str, data: bytes, caption: str = "",
+                      buttons: list[list[dict[str, str]]] | None = None) -> dict[str, Any]:
+        return self.call("sendDocument", {"chat_id": str(chat), "caption": caption[:1000] or None,
+                                          "reply_markup": {"inline_keyboard": buttons} if buttons else None},
                          files={"document": (name, data)}, timeout=60)
+
+    def edit_buttons(self, chat: int, message_id: int, buttons: list[list[dict[str, str]]]) -> Any:
+        """The buttons under a message, alone (its text stays); an empty list takes them away."""
+        return self.call("editMessageReplyMarkup", {"chat_id": chat, "message_id": message_id,
+                                                    "reply_markup": {"inline_keyboard": buttons}})
 
 
 # == what an answer looks like in a chat ============================================================================
@@ -571,9 +611,9 @@ CREATE TABLE IF NOT EXISTS updates (update_id INTEGER PRIMARY KEY, chat_id INTEG
     status TEXT NOT NULL DEFAULT 'pending', created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, question TEXT,
-    answer TEXT, run_id TEXT, created REAL NOT NULL);
+    answer TEXT, run_id TEXT, created REAL NOT NULL, files TEXT);
 CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, update_id INTEGER,
-    text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', sent TEXT, created REAL NOT NULL);
+    text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', sent TEXT, created REAL NOT NULL, buttons TEXT);
 CREATE TABLE IF NOT EXISTS denied (user_id INTEGER PRIMARY KEY, last REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS started (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, at REAL NOT NULL);
 """
@@ -589,6 +629,10 @@ class Store:
         self.lock = threading.RLock()
         with self.lock:
             self.db.executescript(SCHEMA)
+            # a file from before: a turn's files (history), an answer's buttons (outbox)
+            for table, column in (("history", "files"), ("outbox", "buttons")):
+                if column not in {row[1] for row in self.db.execute(f"PRAGMA table_info({table})")}:
+                    self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
 
     def q(self, sql: str, args: tuple[Any, ...] = ()) -> list[sqlite3.Row]:
         with self.lock:
@@ -707,12 +751,12 @@ def human(size: float) -> str:
 # == what a task is doing, while it runs ============================================================================
 
 FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-GENERIC = ("st_thinking", "st_planning", "st_checking", "st_rules", "st_wait")  # never listed as done
+GENERIC = ("st_thinking", "st_planning", "st_checking", "st_rules", "st_wait", "st_compact")  # never listed as done
 # the mark before each kind of activity in the status
 ICONS = {"st_search": "🔎", "st_open": "🌐", "st_read": "📄", "st_write": "✍️", "st_files": "📁", "st_shell": "💻",
          "st_code": "🐍", "st_memory": "🧠", "st_calc": "🧮", "st_send": "📎", "st_agent": "🤖", "st_tool": "🔧",
          "st_thinking": "💭", "st_planning": "🗺", "st_checking": "🔍", "st_rules": "📋", "st_wait": "⏳",
-         "st_step": "▶️"}
+         "st_step": "▶️", "st_compact": "🗜"}
 # a plan step's mark by its state: done, running, failed; one not started yet is "▫️"
 STEP_MARKS = {"done": "✅", "now": "▶️", "failed": "⚠️"}
 MAX_STEPS = 12  # plan steps the status lists; the rest are counted
@@ -778,8 +822,10 @@ class Status:
     spinner, edited every ``every`` seconds while the task runs and deleted once the answer is sent. A plan's steps
     are listed by number, each marked done, running or to come; without a plan, the actions taken are numbered."""
 
-    def __init__(self, bot: "TelegramBot", chat: int, every: float) -> None:
+    def __init__(self, bot: "TelegramBot", chat: int, every: float, run_id: str = "") -> None:
         self.bot, self.chat, self.every = bot, chat, every
+        # ⏹ under the status stops the run (every redraw sends it again: an edit without it takes it away)
+        self.buttons = [[{"text": bot.t("b_stop"), "callback_data": f"r:{run_id}:c"}]] if run_id else None
         self.lock = threading.Lock()
         self.done: list[tuple[str, str]] = []  # (key, line) of each action taken, oldest first
         self.now = ("st_thinking", {})
@@ -881,10 +927,11 @@ class Status:
         text = self.text()
         try:
             if replace:
-                self.bot.api.edit_message(self.chat, replace, text, html=True)
+                self.bot.api.edit_message(self.chat, replace, text, html=True, buttons=self.buttons)
                 self.mid = replace
             else:
-                self.mid = int((self.bot.api.send_message(self.chat, text, html=True) or {}).get("message_id") or 0)
+                self.mid = int((self.bot.api.send_message(self.chat, text, html=True, buttons=self.buttons) or {})
+                               .get("message_id") or 0)
         except TelegramError:
             self.mid = 0
         self.last = text
@@ -900,7 +947,7 @@ class Status:
             text = self.text()
             if self.every > 0 and self.mid and text != self.last:
                 try:
-                    self.bot.api.edit_message(self.chat, self.mid, text, html=True)
+                    self.bot.api.edit_message(self.chat, self.mid, text, html=True, buttons=self.buttons)
                     self.last = text
                 except TelegramError:
                     pass
@@ -973,6 +1020,7 @@ class TelegramBot:
         self.run_root: dict[str, str | None] = {}  # any run under one started from a chat → that root
         self.notices: dict[int, int] = {}  # an update waiting its turn → the notice that said so
         self.reading: dict[int, threading.Thread] = {}  # chat → its folder being read into memory (/folder 📚)
+        self.jobs: set[threading.Thread] = set()  # what a press started in the background (learning, a skill)
         self.errors: list[str] = []
         self.speech_transport: Any = None  # the tests' stand-in for a speech model
         self.album_wait = ALBUM_WAIT
@@ -1115,7 +1163,7 @@ class TelegramBot:
         end = time.time() + timeout
         while time.time() < end:
             with self.lock:
-                if not any(self.busy.values()) and not self.reading:
+                if not any(self.busy.values()) and not self.reading and not self.jobs:
                     return True
             time.sleep(0.01)
         return False
@@ -1165,6 +1213,11 @@ class TelegramBot:
             self.store.put("offset", nxt)
             question[1]["answer"] = text
             question[0].set()
+            return
+        fix = self.store.get(f"fix.{chat}") if text.strip() and not media_of(msg) else ""
+        if fix:  # after 👎: what was wrong with that answer, not a new task
+            self.store.put("offset", nxt)
+            self.take_comment(chat, fix, text)
             return
         if self.store.q("SELECT 1 FROM updates WHERE update_id=?", (uid,)):
             self.store.put("offset", nxt)
@@ -1229,7 +1282,7 @@ class TelegramBot:
             self.send(chat, self.t("help"), keyboard=self.keyboard())
         elif name == "new":  # the conversation goes; the chat's settings stay
             self.store.x("DELETE FROM history WHERE chat_id=?", (chat,))
-            for key in ("files", "use"):
+            for key in ("files", "use", "fix", "summary"):
                 self.store.put(f"{key}.{chat}", "")
             said = self.t("new")
             if self.model_of(chat) or self.folder_of(chat):
@@ -1366,7 +1419,8 @@ class TelegramBot:
         if msg.get("forward_origin") or msg.get("forward_from") or msg.get("forward_sender_name"):
             task = f"{self.t('forwarded')}\n\n{text}"
         router = self.engine.router  # NG-905: a model that sees pictures is shown a photo by fs_read, in the loop
-        preset = self.model_of(chat)
+        forced = str(msg.get("_model") or "")  # 🔁 Another model: this message's own ("-": the default)
+        preset = None if forced == "-" else router.preset(forced) or self.model_of(chat)
         sees = router.vision(router.role_for("loop"), preset)
         seeing = any(f["kind"] == "photo" for f in files) and sees
         inputs: dict[str, Any] = {}
@@ -1380,10 +1434,8 @@ class TelegramBot:
                      "; a photo: you cannot see images, so say so if the task needs what it shows)")
             task += "\n\nFiles the person sent, saved in the project folder (read them with fs_read):\n" + "\n".join(
                 f"- {f['path']} ({human(f['size'])}" + (photo if f["kind"] == "photo" else ")") for f in files)
-        turns = max(0, int(self.cfg.get("history", 3) or 0))
-        past = self.store.q("SELECT question, answer FROM history WHERE chat_id=? ORDER BY id DESC LIMIT ?",
-                            (chat, turns))[::-1] if turns else []
-        earlier = [str(r["question"] or "") for r in past]
+        past, older = self.conversation(chat)
+        earlier = [str(r["question"] or "") for r in past][-3:]
         # what the person chose with /tools, /skills and /folder: the engine holds the run to it (``_tools_off``,
         # ``_skills_off``, ``_within``), and the run is told, so it says what is off rather than work around it
         tools_off, skills_off, folder = self.tools_off(chat), self.chat_list("skills_off", chat), self.folder_of(chat)
@@ -1397,12 +1449,18 @@ class TelegramBot:
             "(documents, PDF, tables" + (", photos, which you see)" if sees else
                                           "; photos too, but this model does not see pictures)")
             + (" and send the files you make back." if sends else "."), *chosen, prompts.CHAT_STYLE,
-            prompts.person_language(text, earlier),
-            *(f"Person: {r['question']}\nAssistant: {clip(r['answer'] or '', 1500)}" for r in past)])
+            prompts.person_language(text, earlier)])
+        reply = msg.get("reply_to_message") or {}
+        quoted = str(reply.get("text") or reply.get("caption") or "").strip()
+        replied = [("The person is replying to this earlier message of yours:" if (reply.get("from") or {}).get(
+            "is_bot") else "The person is replying to this earlier message:") + f"\n«{clip(quoted, 4000)}»"] \
+            if quoted else []
         run_id = new_id("run")
         self.store.x("INSERT INTO started(user_id, at) VALUES(?, ?)", (user, self.clock()))
+        if self.store.get(f"kb.{chat}") != json.dumps(self.keyboard(), ensure_ascii=False):
+            self.send(chat, self.t("kb_hint"), keyboard=self.keyboard())  # once: the buttons at the bottom
         every = self.cfg.get("status_every", 3)
-        status = Status(self, chat, float(3 if every is None else every))
+        status = Status(self, chat, float(3 if every is None else every), run_id)
         with self.lock:
             self.running[chat] = run_id
             self.chat_of_run[run_id] = chat
@@ -1411,7 +1469,11 @@ class TelegramBot:
         if heard:
             status.done.append(("st_heard", f"🎤 {self.mask(clip(heard, 200))}"))
         status.begin(replace=notice)
+        result: Any = None
         try:
+            summary = self.summarized(chat, older, status)  # the turns that left the window, in a few paragraphs
+            context = "\n\n".join([context, *([f"{SUMMARY}\n{summary}"] if summary else []),
+                                    *(self.turn_text(r) for r in past), *replied])
             engine = str(self.cfg.get("engine") or "auto")
             # the run is told how its actions are allowed here: the chat's mode answers when the engine would ask
             policy = self.engine.tools.policy.mode
@@ -1431,6 +1493,8 @@ class TelegramBot:
                 if not result.passed:  # said, never sent as if it were checked
                     why = "; ".join(result.issues[:2]) or f"score {result.score:.2f}"
                     answer += "\n\n" + self.t("not_passed", why=clip(why, 300))
+                if result.created_skill:  # the engine learned one from this run: said, and 🗑 under it
+                    answer += "\n\n" + self.t("learned", name=result.created_skill)
             else:
                 answer = self.t("failed", why=clip(result.error or result.status, 300))
         except Exception as exc:  # noqa: BLE001 - said in a short sentence; the run's events keep the rest
@@ -1444,7 +1508,12 @@ class TelegramBot:
                 for rid in [r for r, root in self.run_root.items() if root == run_id]:
                     del self.run_root[rid]
         try:
-            self.answer(chat, update_id, answer, question=text, run_id=run_id)
+            try:
+                buttons = self.answer_buttons(run_id, result)
+            except Exception:  # noqa: BLE001 - an answer without its buttons still goes
+                buttons = []
+            self.answer(chat, update_id, answer, question=text, run_id=run_id, buttons=buttons,
+                        files=[f["path"] for f in files])
         finally:
             status.remove()  # the answer is there: what led to it goes
 
@@ -1782,14 +1851,14 @@ class TelegramBot:
         self._edit(chat, mid, self.t("skill_running", name=name), buttons=[])
         self.enqueue(chat, user, (skill.description if skill is not None else "") or name, skill=name)
 
-    def enqueue(self, chat: int, user: int, text: str, *, skill: str = "") -> int:
+    def enqueue(self, chat: int, user: int, text: str, *, skill: str = "", model: str = "") -> int:
         """A task the bot sets itself for a chat (a skill run as it is), queued as a message would be, so it
         has the chat's status, answer and history; its id is below zero, where Telegram's never are."""
         uid = -int(self.clock() * 1000)
         while self.store.q("SELECT 1 FROM updates WHERE update_id=?", (uid,)):
             uid -= 1
         msg = {"message_id": 0, "chat": {"id": chat}, "from": {"id": user}, "text": text,
-               **({"_skill": skill} if skill else {})}
+               **({"_skill": skill} if skill else {}), **({"_model": model} if model else {})}
         self.store.x("INSERT INTO updates(update_id, chat_id, payload, created) VALUES(?, ?, ?, ?)",
                      (uid, chat, json.dumps(msg, ensure_ascii=False), self.clock()))
         with self.lock:
@@ -1901,35 +1970,38 @@ class TelegramBot:
 
     # -- answers ----------------------------------------------------------------------------------------------
     def answer(self, chat: int, update_id: int, text: str, *, question: str | None = None,
-               run_id: str | None = None) -> None:
+               run_id: str | None = None, buttons: list[list[dict[str, str]]] | None = None,
+               files: list[str] | None = None) -> None:
         """The answer kept with its update marked answered, as one write, then sent: a crash between the two
-        sends it after the restart, and never runs the task again."""
+        sends it after the restart, and never runs the task again. ``buttons`` go under its last part; ``files``
+        are the files the task was given, kept with the turn."""
         text = self.mask(text)
-        steps = [("INSERT INTO outbox(chat_id, update_id, text, created) VALUES(?, ?, ?, ?)",
-                  (chat, update_id, text, self.clock())),
+        steps = [("INSERT INTO outbox(chat_id, update_id, text, created, buttons) VALUES(?, ?, ?, ?, ?)",
+                  (chat, update_id, text, self.clock(), json.dumps(buttons, ensure_ascii=False) if buttons else None)),
                  ("UPDATE updates SET status='answered' WHERE update_id=?", (update_id,))]
         if question is not None:
-            steps.append(("INSERT INTO history(chat_id, question, answer, run_id, created) VALUES(?, ?, ?, ?, ?)",
-                          (chat, question, text, run_id, self.clock())))
+            steps.append((("INSERT INTO history(chat_id, question, answer, run_id, created, files) "
+                           "VALUES(?, ?, ?, ?, ?, ?)"),
+                          (chat, question, text, run_id, self.clock(),
+                           json.dumps(files, ensure_ascii=False) if files else None)))
         oid = self.store.tx(steps)[0]
         self.flush(oid)
 
     def flush(self, oid: int) -> None:
-        rows = self.store.q("SELECT chat_id, text, status FROM outbox WHERE id=?", (oid,))
+        rows = self.store.q("SELECT chat_id, text, status, buttons FROM outbox WHERE id=?", (oid,))
         if not rows or rows[0]["status"] != "pending":
             return
         chat, text = int(rows[0]["chat_id"]), rows[0]["text"]
+        buttons = json.loads(rows[0]["buttons"]) if rows[0]["buttons"] else None
         parts = split(text)
         sent: list[int] = []
         if len(parts) > MAX_PARTS:
             head = clip(text, 900)
-            sent.append(int((self.api.send_document(chat, "answer.md", text.encode(), head) or {}).get("message_id")
-                            or 0))
+            sent.append(int((self.api.send_document(chat, "answer.md", text.encode(), head, buttons) or {})
+                            .get("message_id") or 0))
         else:
-            given = self.store.get(f"kb.{chat}") == json.dumps(self.keyboard(), ensure_ascii=False)
             for n, part in enumerate(parts):
-                sent.append(self.send(chat, part, markdown=True,
-                                      keyboard=None if given or n else self.keyboard()))
+                sent.append(self.send(chat, part, markdown=True, buttons=buttons if n == len(parts) - 1 else None))
         self.store.x("UPDATE outbox SET status='sent', sent=? WHERE id=?", (json.dumps(sent), oid))
 
     def send(self, chat: int, text: str, *, markdown: bool = False,
@@ -1956,6 +2028,228 @@ class TelegramBot:
             self.store.put(f"kb.{chat}", json.dumps(keyboard, ensure_ascii=False))
         return mid
 
+    # -- the conversation: the latest turns word for word, the older ones as a summary ----------------------------
+    def conversation(self, chat: int) -> tuple[list[Any], list[Any]]:
+        """The chat's turns since 🆕 that its summary does not hold yet: (the latest, word for word, oldest first,
+        within ``history`` turns and about six tenths of ``context_tokens``; the older ones, oldest first, which
+        go into the summary: only once there are four of them or a quarter of that room, so that a long chat is not
+        summarized again at every message). ``history`` 0: no conversation at all."""
+        cap = max(0, int(self.cfg.get("history", 20) or 0))
+        if not cap:
+            return [], []
+        upto = int(self.summary_state(chat).get("upto") or 0)
+        rows = self.store.q("SELECT id, question, answer, files, run_id FROM history WHERE chat_id=? AND id > ? "
+                            "ORDER BY id DESC", (chat, upto))
+        room = int(self.cfg.get("context_tokens", 6000) or 6000) * 4 * 6 // 10  # characters, at about 4 a token
+        past: list[Any] = []
+        used = 0
+        for row in rows:
+            size = len(self.turn_text(row))
+            if len(past) >= cap or (past and used + size > room):
+                break
+            past.append(row)
+            used += size
+        older = rows[len(past):]
+        if len(older) < 4 and sum(len(self.turn_text(r)) for r in older) < room // 4:
+            return rows[::-1], []  # a little over the window: summarized later, with the turns after it, in one call
+        return past[::-1], older[::-1]
+
+    def summary_state(self, chat: int) -> dict[str, Any]:
+        try:
+            return dict(json.loads(self.store.get(f"summary.{chat}") or "{}"))
+        except (ValueError, TypeError):
+            return {}
+
+    @staticmethod
+    def turn_text(row: Any) -> str:
+        files = json.loads(row["files"]) if row["files"] else []
+        said = f"Person: {row['question']}" + (f"\n(files given: {', '.join(files)})" if files else "")
+        return f"{said}\nAssistant: {clip(row['answer'] or '', 4000)}"
+
+    def summarized(self, chat: int, older: list[Any], status: Status | None = None) -> str:
+        """The chat's summary, with the turns that left the window added to it in one call (once each)."""
+        held = self.summary_state(chat)
+        text = str(held.get("text") or "")
+        if older:
+            if status is not None:
+                status.note("st_compact", {})
+            text = self.engine.summarize_chat(text, "\n\n".join(self.turn_text(r) for r in older))
+            self.store.put(f"summary.{chat}", json.dumps({"text": text, "upto": int(older[-1]["id"])},
+                                                         ensure_ascii=False))
+        return text
+
+    # -- under an answer: 👍 👎 🧩 🗑 🔁 --------------------------------------------------------------------------------
+    def answer_buttons(self, run_id: str, result: Any) -> list[list[dict[str, str]]]:
+        """The buttons under an answer: 👍 👎 (and 🔁 Another model when the config lists models); 🧩 Make a skill
+        when its run is worth repeating, 🗑 when the engine learned a skill from it; 🔁 Try again under a failure."""
+        if result is None or not result.ok or result.output is None:
+            return [[{"text": self.t("b_retry"), "callback_data": f"r:{run_id}:r"}]]
+        rows = [[{"text": "👍", "callback_data": f"r:{run_id}:u"}, {"text": "👎", "callback_data": f"r:{run_id}:d"}]
+                + ([{"text": self.t("b_other"), "callback_data": f"r:{run_id}:m"}]
+                   if self.engine.router.presets() else [])]
+        if result.created_skill:
+            self.store.put(f"skill_of.{run_id}", result.created_skill)
+            rows.append([{"text": self.t("b_unskill"), "callback_data": f"r:{run_id}:x"}])
+        elif self.worth_a_skill(run_id, result):
+            rows.append([{"text": self.t("b_skill"), "callback_data": f"r:{run_id}:s"}])
+        return rows
+
+    def worth_a_skill(self, run_id: str, result: Any) -> bool:
+        """Whether a run's method is worth keeping as a skill: a plan or the tool loop, checked and passed, at least
+        two steps or calls, and not a skill run as it was."""
+        if not (result.passed and result.mode in ("plan", "loop") and not result.skill):
+            return False
+        realized = self.engine.runs.graph(run_id) or {}
+        return len((realized.get("graph") or {}).get("ops") or []) >= 2
+
+    def job(self, work: Callable[[], Any]) -> None:
+        """Work a press starts that may take a while (learning, a skill): in the background, so the bot reads on."""
+        def run() -> None:
+            try:
+                work()
+            except Exception as exc:  # noqa: BLE001 - the chat goes on
+                self.errors.append(self.api.scrub(f"{type(exc).__name__}: {exc}"))
+            finally:
+                with self.lock:
+                    self.jobs.discard(thread)
+
+        thread = threading.Thread(target=run, daemon=True, name="telegram-job")
+        with self.lock:
+            self.jobs.add(thread)
+        thread.start()
+
+    def turn_of(self, run_id: str) -> Any:
+        rows = self.store.q("SELECT id, chat_id, question, answer, files, run_id FROM history WHERE run_id=?",
+                            (run_id,))
+        return rows[0] if rows else None
+
+    def on_reply(self, cq: dict[str, Any], user: int, data: str) -> None:
+        """A press under an answer or a status: u 👍, d 👎 (the next message says why), k skips saying why, f redoes
+        the task with what was said, r tries a failed one again, s makes a skill of it, x retires the skill learned
+        from it, m asks another model, c stops the running task."""
+        msg = cq.get("message") or {}
+        chat, mid = int((msg.get("chat") or {}).get("id") or 0), int(msg.get("message_id") or 0)
+        m = re.fullmatch(r"r:([\w-]{1,40}):([a-z])", data)
+        if not m or not chat:
+            self._ack(cq, "")
+            return
+        if not self.allowed(user) or (m.group(2) in ("s", "x") and not self.admin(user)):
+            self._ack(cq, self.t("menu_admin" if self.allowed(user) else "not_yours"))
+            return
+        rid, act = m.groups()
+        markup = (msg.get("reply_markup") or {}).get("inline_keyboard") or []
+
+        def keep(*gone: str) -> None:  # the message's buttons without those pressed
+            rows = [[b for b in row if str(b.get("callback_data") or "").rsplit(":", 1)[-1] not in gone]
+                    for row in markup]
+            self._buttons(chat, mid, [r for r in rows if r])
+
+        if act == "c":
+            stopped = self.running.get(chat) == rid and self.engine.cancel(rid, "stopped from the chat")
+            if stopped:
+                with self.lock:
+                    q = self.questions.pop(chat, None)
+                if q:
+                    q[0].set()
+            self._ack(cq, self.t("stopping" if stopped else "nothing_running"))
+            return
+        turn = self.turn_of(rid)
+        if act in ("f", "r", "m") and turn is None:
+            self._ack(cq, self.t("old_gone"))
+            return
+        if act == "u":
+            self._ack(cq, self.t("rated_up"))
+            keep("u", "d")
+            self.job(lambda: self.engine.feedback(rid, 1, source="telegram"))
+        elif act == "d":
+            self._ack(cq, "")
+            keep("u", "d")
+            self.store.put(f"fix.{chat}", rid)
+            self.send(chat, self.t("fix_ask"), buttons=[[{"text": self.t("b_skip"), "callback_data": f"r:{rid}:k"}]])
+        elif act == "k":
+            self._ack(cq, "")
+            if self.store.get(f"fix.{chat}") == rid:
+                self.store.put(f"fix.{chat}", "")
+            self._edit(chat, mid, self.t("fix_skipped"), buttons=[])
+            self.job(lambda: self.engine.feedback(rid, -1, source="telegram"))
+        elif act == "f":
+            self._ack(cq, "")
+            self._buttons(chat, mid, [])
+            comment = self.store.get(f"fixed.{rid}")
+            self.enqueue(chat, user, self.t("redo_task", question=turn["question"], comment=comment)
+                         if comment else str(turn["question"]))
+        elif act == "r":
+            self._ack(cq, "")
+            keep("r")
+            self.enqueue(chat, user, str(turn["question"]))
+        elif act == "s":
+            self._ack(cq, self.t("skill_making"))
+            keep("s")
+            self.job(lambda: self.make_skill(chat, rid))
+        elif act == "x":
+            name = self.store.get(f"skill_of.{rid}")
+            if name:
+                self.engine.set_skill_status(name, "retired", reason="a person in the chat said it is not needed")
+            self._ack(cq, self.t("skill_retired", name=name) if name else "")
+            keep("x")
+        elif act == "m":
+            self._ack(cq, "")
+            names = [self.t("model_default", name=self.engine.model_name() or "offline"), *self.engine.router.presets()]
+            self.send(chat, self.t("other_head"), buttons=[[{"text": name, "callback_data": f"n:{rid}:{i}"}]
+                                                           for i, name in enumerate(names)])
+        else:
+            self._ack(cq, "")
+
+    def on_other_model(self, cq: dict[str, Any], user: int, data: str) -> None:
+        """A model chosen to ask the same question of (``n:<run>:<n>``, 0 the default): asked as a new message."""
+        msg = cq.get("message") or {}
+        chat, mid = int((msg.get("chat") or {}).get("id") or 0), int(msg.get("message_id") or 0)
+        m = re.fullmatch(r"n:([\w-]{1,40}):(\d{1,3})", data)
+        if not m or not chat or not self.allowed(user):
+            self._ack(cq, "" if m else self.t("not_yours"))
+            return
+        turn, n = self.turn_of(m.group(1)), int(m.group(2))
+        presets = list(self.engine.router.presets())
+        if turn is None or n > len(presets):
+            self._ack(cq, self.t("old_gone" if turn is None else "menu_old"))
+            return
+        self._ack(cq, "")
+        name = presets[n - 1] if n else ""
+        self._edit(chat, mid, self.t("asking_other", name=name or self.engine.model_name() or "offline"), buttons=[])
+        self.enqueue(chat, user, str(turn["question"]), model=name or "-")
+
+    def make_skill(self, chat: int, run_id: str) -> None:
+        """🧩: a skill of an answer's run, for the task the conversation up to it asked for."""
+        rows = self.store.q("SELECT id, question, answer, files, run_id FROM history WHERE chat_id=? AND id <= "
+                            "COALESCE((SELECT id FROM history WHERE run_id=?), 0) ORDER BY id", (chat, run_id))
+        summary = str(self.summary_state(chat).get("text") or "")
+        conversation = "\n\n".join(([f"{SUMMARY}\n{summary}"] if summary else [])
+                                   + [self.turn_text(r) for r in rows]) if len(rows) > 1 or summary else ""
+        out = self.engine.skill_from_run(run_id, conversation=conversation)
+        if out.get("skill"):
+            self.store.put(f"skill_of.{run_id}", str(out["skill"]))
+            self.send(chat, self.t("skill_made", name=out["skill"]))
+        elif out.get("exists"):
+            self.send(chat, self.t("skill_exists", name=out["exists"]))
+        else:
+            self.send(chat, self.t("skill_not_made"))
+
+    def take_comment(self, chat: int, run_id: str, text: str) -> None:
+        """What the person said was wrong with an answer, after 👎: kept with the run (``Engine.feedback``, for
+        learning), and 🔁 redoes the task with it in mind."""
+        self.store.put(f"fix.{chat}", "")
+        self.store.put(f"fixed.{run_id}", text[:4000])
+        self.job(lambda: self.engine.feedback(run_id, -1, comment=text, source="telegram"))
+        self.send(chat, self.t("fix_thanks"), buttons=[[{"text": self.t("b_redo"), "callback_data": f"r:{run_id}:f"}]])
+
+    def _buttons(self, chat: int, mid: int, buttons: list[list[dict[str, str]]]) -> None:
+        if not mid:
+            return
+        try:
+            self.api.edit_buttons(chat, mid, buttons)
+        except TelegramError:
+            pass
+
     # -- a person's yes ---------------------------------------------------------------------------------------
     def root_of(self, run_id: str | None) -> str | None:
         if not run_id:
@@ -1973,7 +2267,8 @@ class TelegramBot:
         if chat is None or self.stopping.is_set():
             return None if kind == "question" else False
         if kind == "question":
-            return self.ask(chat, str(req.get("prompt") or ""), str(req.get("question_id") or ""))
+            return self.ask(chat, str(req.get("prompt") or ""), str(req.get("question_id") or ""),
+                            [str(o) for o in req.get("options") or []])
         mode = self.mode_of(chat)
         if mode != "ask":
             return mode == "auto"
@@ -2010,10 +2305,11 @@ class TelegramBot:
         with self.lock:
             return next((s for s in self.statuses.values() if s.chat == chat), None)
 
-    def ask(self, chat: int, question: str, question_id: str = "") -> str | None:
-        """A question a run asks: sent to the chat; the chat's next message answers it, until ``approval_timeout``
-        or until the run withdraws it. A chat has one open question: a new one takes the place of the last."""
-        done, holder = threading.Event(), {}
+    def ask(self, chat: int, question: str, question_id: str = "", options: list[str] | None = None) -> str | None:
+        """A question a run asks: sent to the chat; the chat's next message answers it, or a press of one of the
+        choices it offers, until ``approval_timeout`` or until the run withdraws it. A chat has one open question:
+        a new one takes the place of the last."""
+        done, holder = threading.Event(), {"options": list(options or [])}
         status = self._status_of(chat)
         if status is not None:
             status.note("st_wait", {})
@@ -2021,7 +2317,9 @@ class TelegramBot:
             self.questions[chat] = (done, holder)
             if question_id:
                 self.asked[question_id] = (chat, done)
-        self.send(chat, self.t("question", question=question))
+        self.send(chat, self.t("question", question=question),
+                  buttons=[[{"text": clip(o, 60), "callback_data": f"q:{i}"}] for i, o in enumerate(options or [])]
+                  or None)
         done.wait(float(self.cfg.get("approval_timeout") or 300))
         with self.lock:
             if self.questions.get(chat, (None,))[0] is done:
@@ -2030,6 +2328,30 @@ class TelegramBot:
                 self.asked.pop(question_id, None)
         answer = holder.get("answer")
         return str(answer) if answer else None
+
+    def on_choice(self, cq: dict[str, Any], user: int, data: str) -> None:
+        """A press of one of the choices the chat's open question offers: its answer."""
+        msg = cq.get("message") or {}
+        chat, mid = int((msg.get("chat") or {}).get("id") or 0), int(msg.get("message_id") or 0)
+        m = re.fullmatch(r"q:(\d{1,2})", data)
+        if not m or not chat or not self.allowed(user):
+            self._ack(cq, "" if m else self.t("not_yours"))
+            return
+        n = int(m.group(1))
+        with self.lock:
+            open_ = self.questions.get(chat)
+            options = open_[1].get("options") or [] if open_ else []
+            if open_ is None or n >= len(options):
+                open_ = None
+            else:
+                self.questions.pop(chat, None)
+        if open_ is None:
+            self._ack(cq, self.t("answered"))
+            return
+        open_[1]["answer"] = options[n]
+        open_[0].set()
+        self._ack(cq, "")
+        self._edit(chat, mid, f"{msg.get('text') or ''}\n\n→ {options[n]}".strip(), buttons=[])
 
     def withdraw(self, question_id: str) -> None:
         """The run no longer waits for its question: the chat's next message is a new task again, not an answer."""
@@ -2044,8 +2366,17 @@ class TelegramBot:
     def on_button(self, cq: dict[str, Any]) -> None:
         user = int((cq.get("from") or {}).get("id") or 0)
         data = str(cq.get("data") or "")
-        if data.startswith("m:"):  # a press in /tools, /skills or /folder
+        if data.startswith("m:"):  # a press in the settings, /tools, /skills, /folder
             self.on_menu(cq, user, data)
+            return
+        if data.startswith("r:"):  # under an answer, or a status
+            self.on_reply(cq, user, data)
+            return
+        if data.startswith("n:"):  # another model chosen
+            self.on_other_model(cq, user, data)
+            return
+        if data.startswith("q:"):  # a choice the run's question offered
+            self.on_choice(cq, user, data)
             return
         m = re.fullmatch(r"a:([0-9a-f]{12}):([yan])", data)
         if not m:

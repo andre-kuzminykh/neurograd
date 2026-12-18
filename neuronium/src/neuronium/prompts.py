@@ -845,6 +845,24 @@ def project_instructions(files: list[tuple[str, str]], cut: Iterable[str] = (), 
     return "\n\n".join(parts)
 
 
+def task_of_exchange(conversation: str, last: str) -> tuple[str, str]:
+    """For a skill made of a run that ended a conversation (Telegram's 🧩): the whole task, as one request, since the
+    last message alone ("now shorter") is not what the skill is for."""
+    return (("You restate a task. Write, in the person's language, the one request that asks at once for what the "
+             "conversation below ended up getting: the goal, what it works on in general terms, and every "
+             "requirement the person added or corrected along the way. One paragraph; no preamble; not the answer."),
+            f"The conversation:\n{conversation}\n\nThe last request:\n{last}")
+
+
+def chat_summary(summary: str, turns: str) -> str:
+    """The older part of a chat's conversation, for the assistant that goes on with it (Telegram's context)."""
+    return ("Summarise the earlier part of this conversation between a person and their assistant, for the "
+            "assistant, which goes on with it: what the person wants and asked for, their decisions and "
+            "preferences, the facts and numbers established (with names, files and links), what was delivered and "
+            "what is still open. Write in the person's language. Dense; no preamble; at most 300 words.\n\n"
+            f"The summary so far:\n{summary or '(none)'}\n\nThe turns to add to it:\n{turns}")
+
+
 def compact(transcript: str) -> str:
     return ("Summarise this agent transcript for the agent itself: the goal, what was done, every fact found "
             "(with file names, numbers, ids), what failed and what remains. Be dense; no preamble.\n\n" + transcript)

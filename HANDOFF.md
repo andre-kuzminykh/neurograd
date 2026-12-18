@@ -34,8 +34,12 @@ words in the conversation.
   into memory) are built (65c8da0). **The whole bot interface is designed in `neuronium/docs/TELEGRAM-UX.md`**;
   its step 1 is built: a bottom keyboard (🆕 New conversation, ⚙️ Settings), a settings menu with ⬅️ Back, a model
   list from the config's `models` (the run's `_model`; no model names in code: the owner lists theirs), actions and
-  memory screens, ▶️ beside a skill to use it by hand. **Next, in its order:** 👍 👎 (with the correction) and
-  🧩 Make a skill under an answer, ⏹ Stop on the status; then the conversation with a summary and a token budget.
+  memory screens, ▶️ beside a skill to use it by hand (2d132d6). **Steps 2 to 4 are built too:** under an answer
+  👍 👎 (👎 takes a comment, kept with the rating, never a correction; 🔁 redoes the task with it), 🔁 Another
+  model, 🧩 Make a skill (`Engine.skill_from_run`, the task restated from the conversation), 🗑 for a skill the
+  engine learned, 🔁 Try again; ⏹ Stop on the status; a conversation of the latest turns and a summary of the
+  older ones (`Engine.summarize_chat`, a few turns at a time; `history` 20, `context_tokens` 6000); a reply's
+  quote; a question's choices as buttons. **Next:** the owner's live test of these buttons in Telegram.
 * **Suggested to the owner, not done:** `learn.cost_weight 0.3` (the verifier passes nearly everything, so the bandit
   cannot tell a costly strategy from a cheap one); Google Drive through an rclone copy of one folder, read-only,
   indexed into memory (fits the knowledge-bases plan), or the `workspace-mcp` server (stdio, `--read-only`, needs

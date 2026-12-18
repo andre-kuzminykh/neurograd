@@ -352,8 +352,9 @@ class Agent:
                 clipped[:3]) + (f"; and {len(clipped) - 3} more" if len(clipped) > 3 else ""))
         return out
 
-    def crystallize_run(self, run_id: str, ctx: "Ctx | None" = None) -> str | None:
-        """Turn a past run a person rated highly into a provisional skill."""
+    def crystallize_run(self, run_id: str, ctx: "Ctx | None" = None, *, task: str | None = None) -> str | None:
+        """Turn a past run a person rated highly into a provisional skill; ``task`` says what it is for when the
+        run's own task does not (the last message of a conversation)."""
         from ..learn.learner import outcome_from
 
         e = self.engine
@@ -366,7 +367,7 @@ class Agent:
         mode = modes[-1] if modes else "plan"
         result = Result(run_id, "ok", run.get("output"), run.get("score"), run.get("task_type") or "general", None, mode)
         cctx = ctx or e.open_run(f"crystallize {run_id}", kind="learn", record=False)
-        name = self.crystallize(run.get("task") or "", cctx, result, outcome)
+        name = self.crystallize(task or run.get("task") or "", cctx, result, outcome)
         if ctx is None:
             e.close_run(cctx, "ok", output=name or "nothing to crystallize")
         return name

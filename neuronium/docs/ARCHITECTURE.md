@@ -1481,10 +1481,28 @@ router.
   minutes, whose hash alone is kept: whoever sends `/start <code>` is added to the list in `config.json`. A
   stranger is told their id once a day (`deny_reply`), and nothing they send is kept or run. In a group the bot
   reads only what is said to it (a mention or a reply).
-* **A message is a task.** It runs as `engine.run` with the chat's last `history` exchanges as its context
-  (`/new` forgets them) and `engine` as its mode. One chat's messages run in order; different chats in parallel.
-  "Typing…" shows while it works. A forwarded message is given as someone else's content, not the person's
-  task. A person may start `max_runs_per_hour` runs an hour.
+* **A message is a task.** It runs as `engine.run` with `engine` as its mode. One chat's messages run in order;
+  different chats in parallel. "Typing…" shows while it works. A forwarded message is given as someone else's
+  content, not the person's task. A person may start `max_runs_per_hour` runs an hour.
+* **The conversation** is every exchange since `/new`. A run's context holds the latest exchanges word for word
+  (at most `history`, within about six tenths of `context_tokens`, at about four characters a token; each answer
+  cut at 4,000 characters, each turn naming the files given with it), the message replied to, and a summary of
+  the older ones: the summarizer (purpose `compact`, `Engine.summarize_chat`) extends `summary.<chat>` in
+  `telegram.db` with the turns that left the window, once each, and only when four have left or a quarter of the
+  room (until then they stay, word for word); offline or on a failure, the end of the two is kept instead. The
+  status says 🗜 while it summarizes. `/new` forgets the turns and the summary.
+* **Under an answer** (`r:<run>:<act>`, the buttons kept with the answer in `outbox`, so a restart sends them):
+  👍 rates the run 1 (`Engine.feedback`, source `telegram`) and 👎 0; after 👎 the chat's next message is a
+  comment on that run, not a task, kept with the rating (a comment, never a `correction`, so a complaint is no
+  training output), and 🔁 under the thanks asks the task again with it; *Skip* rates without one. 🔁 *Another
+  model* (when `models` lists any) asks the same question of the model chosen, `_model` for that run alone.
+  🧩 *Make a skill* (an admin's), under a run that passed in a plan or the tool loop with two steps or more and no
+  skill: `Engine.skill_from_run` restates what the conversation up to it asked for, in one request (purpose
+  `distill.task`), and crystallizes the run's realized graph as a provisional skill for it, unless a skill that
+  near is there already. 🗑 (an admin's) retires the skill the engine learned from the run, which the answer
+  names. 🔁 *Try again* under a failure asks the question again. A press that asks again is queued as a message.
+* **The status** has ⏹ *Stop* (`r:<run>:c`), which cancels the run as `/stop` does. A question the run asks
+  with choices shows them as buttons (`q:<n>`); the first answer wins.
 * **A person's yes.** The bot is the engine's approver. A tool call the permissions put to a person is asked in
   the chat whose run made it, with the buttons *Allow*, *Always* (for this process) and *Deny*; an allowed person
   answers (only an `admins` one, when the list names any), the first answer wins, and no answer in
@@ -1508,8 +1526,10 @@ router.
 * **Commands** never reach a model: `/start`, `/help`, `/new`, `/stop` (cancels the running task), `/status`,
   `/files` (`/files clear` deletes them), `/mode`, `/settings`, `/model`, `/tools`, `/skills`, `/folder`.
   `/new/project` is text, not a command. The keyboard at the bottom (🆕 New conversation, ⚙️ Settings, in either
-  language) is `/new` and `/settings`; it comes with `/start`, `/help`, `/new` and a chat's first answer. `/new`
-  also forgets the files waiting for a task and a skill chosen to use; the chat's settings stay.
+  language) is `/new` and `/settings`; it comes with `/start`, `/help` and `/new`, and once in a line of its own
+  before the first task of a chat that has not got it (`kb.<chat>`: a message has either an inline keyboard or
+  this one). `/new` also forgets the files waiting for a task, a skill chosen to use, the summary and a 👎 waiting
+  for its comment; the chat's settings stay.
 * **The settings** (`/settings`, an admin's): one line a menu (model, tools, skills, folder, actions, memory),
   each opened in the same message with ⬅️ Back. `/model` chooses one of the config's `models` (or the default) for
   the chat's runs (`_model`, see the router); `/mode` with no word is ask · auto · read-only as buttons, kept in
@@ -1532,7 +1552,8 @@ router.
   moves past it, and each answer is written, with its message marked answered, before it is sent. After a crash a
   message not yet answered runs, and an answer not yet sent is sent, once; a message Telegram sends again is not
   run again. One process reads a bot at a time (a lease in the file; Telegram's own 409 says the same). What it
-  keeps is forgotten after 30 days.
+  keeps is forgotten after 30 days. A `telegram.db` of an earlier version gets the columns it lacks
+  (`history.files`, `outbox.buttons`) when it opens.
 * **What leaves.** The bot's token is in the variable `token_env` names and is replaced by `<token>` in every
   error; the values of the environment's secrets and the token are replaced by `[hidden]` in all it sends.
   Answers are Telegram HTML made from Markdown, sent as plain text if Telegram refuses the markup, cut between
@@ -1558,7 +1579,7 @@ router.
 | `apis` | `{name: {method, url, headers, params, description, risk}}` |
 | `learn` | `gate` (`eval`), `no_eval` (`low-risk`), `promote_after` (2), `retire_after` (3), `promote_by` (`count`, or `bound`), `promote_target` (0.6), `holdout` (0), `noise_runs` (0), `window` (0), `cost_weight` (0), `auto_skills` (true), `crystallize_min_score` (0.7), `tolerance` (0), `on_feedback` (`auto`), `max_gradients` (8), `max_prompt_rules` (8), `explore` (true), `lesson_min_relevance` (0.15), `baseline_cache` (true), `baseline_cache_hours` (24); not set by default: `gate_cases` (20), `train_on_simulated` (false) |
 | `server` | `host` (127.0.0.1), `port` (8765), `token_env` (`NEURONIUM_API_TOKEN`), `approval_timeout` (300) |
-| `channels.telegram` | `token_env` (`TELEGRAM_BOT_TOKEN`), `allow_users` (none: nobody), `admins` (none: every allowed user), `mode` (`ask`, `auto`, `read-only`), `history` (3), `max_runs_per_hour` (30), `approval_timeout` (300), `deny_reply` (true), `engine` (`auto`, `plan`, `loop`), `language` (`en`, `ru`), `api_url` (`https://api.telegram.org`), `status_every` (3; 0: no status message), `keep_files_days` (30; 0: forever) |
+| `channels.telegram` | `token_env` (`TELEGRAM_BOT_TOKEN`), `allow_users` (none: nobody), `admins` (none: every allowed user), `mode` (`ask`, `auto`, `read-only`), `history` (20), `context_tokens` (6000), `max_runs_per_hour` (30), `approval_timeout` (300), `deny_reply` (true), `engine` (`auto`, `plan`, `loop`), `language` (`en`, `ru`), `api_url` (`https://api.telegram.org`), `status_every` (3; 0: no status message), `keep_files_days` (30; 0: forever) |
 | `agents` | none; `claude` (the tool `claude_code`), `codex` (the tool `codex`), each with `command` (the program's name), `model`, `level` (`edit`; `read`, `full`), `timeout` (1500), `args`, `env` (names passed to the program), `enabled` |
 | `search` | `provider` (none; `tavily`, `brave`, `searxng`), `api_key_env` (the provider's usual variable), `base_url` (SearXNG's address), `k` (5), `timeout` (20) |
 | `speech` | not set: no voice messages; `provider` (`openai`, `groq`, `local`), `name` (`whisper-1`; Groq: `whisper-large-v3`), `base_url`, `api_key_env` (`OPENAI_API_KEY`, `GROQ_API_KEY`), `language` (empty: detected), `timeout` (120) |

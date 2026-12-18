@@ -134,12 +134,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # the agent from a chat (`neuronium telegram`): the bot's token stays in the variable token_env names; only
     # the Telegram user ids in allow_users may use it (none: nobody; `neuronium telegram pair` adds one); admins
     # may change a chat's mode (none: every allowed user); mode "ask" asks before an action with buttons,
-    # "auto" allows it, "read-only" refuses it (asked only when permissions.mode is "ask"); history: the exchanges
-    # a run reads; engine: "auto", "plan" or "loop" (as `neuronium run --engine`); language: "en" or "ru";
+    # "auto" allows it, "read-only" refuses it (asked only when permissions.mode is "ask"); history: the latest
+    # exchanges a run reads word for word, within about six tenths of context_tokens (the older ones since 🆕 as a
+    # summary); engine: "auto", "plan" or "loop" (as `neuronium run --engine`); language: "en" or "ru";
     # api_url: Telegram's Bot API, or a Bot API server of your own; status_every: seconds between updates of the
     # message that says what a task is doing (0: none, "typing…" alone)
     "channels": {"telegram": {"token_env": "TELEGRAM_BOT_TOKEN", "allow_users": [], "admins": [], "mode": "ask",
-                              "history": 3, "max_runs_per_hour": 30, "approval_timeout": 300,
+                              "history": 20, "context_tokens": 6000, "max_runs_per_hour": 30,
+                              "approval_timeout": 300,
                               "deny_reply": True, "engine": "auto", "language": "en", "status_every": 3,
                               "api_url": "https://api.telegram.org"}},
     # who decides in this workspace: opaque ids only (never a name or an e-mail address)

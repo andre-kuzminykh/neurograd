@@ -1,7 +1,7 @@
 # The Telegram bot's interface
 
-**State:** step 1 of the order below is built (the keyboard at the bottom, the settings, the model list, a skill
-used by hand), with the tools, skills and folder screens; steps 2 to 4 are the plan. The owner's ask (18.12): a button at the bottom to reset the context, a button to make a
+**State:** built, all four steps of the order below (the last three on 18.12, after "check it and do it all"). The
+owner's ask (18.12): a button at the bottom to reset the context, a button to make a
 skill that appears once there is work worth keeping, a conversation that keeps and compresses its context the way
 a chat platform does, a choice of several models, and every function reachable with buttons: "the functions work,
 and we put the interface on top".
@@ -33,39 +33,45 @@ that answer, and the bottom keeps what is true of the whole chat.
   conversation starts with: "New conversation. Model: Fast. Folder: docs/clients."
 * **⚙️ Settings** (and `/settings`): the settings menu (section 4).
 
-The keyboard is sent with the answer to `/start` and to a new conversation; Telegram keeps it. A press sends the
-button's text, which the bot takes as the command when it is exactly that text.
+The keyboard is sent with the answer to `/start` and to a new conversation; Telegram keeps it. A chat that has not
+got it (one from before, a group) gets it once, in a line of its own before its next task: a message carries one
+kind of keyboard, and an answer's are the buttons under it. A press sends the button's text, which the bot takes as
+the command when it is exactly that text.
 
 ## 2. While a task runs
 
-* **The status message** (built): the timer and the plan's steps, ✅ done, ▶️ running. It gets one button,
+* **The status message** (built): the timer and the plan's steps, ✅ done, ▶️ running. It has one button,
   **⏹ Stop** (`/stop`); every redraw sends the button again, since an edit without it takes it away.
 * **A yes** (built): Allow · Always · Deny under the action's message.
 * **A question the run asks** (built): the chat's next message answers it. When the question offers choices, they
-  become buttons (later).
+  are buttons too; the first answer wins.
 
 ## 3. Under an answer
 
 ```
-[ 👍 ] [ 👎 ] [ 🧩 Make a skill ]
+[ 👍 ] [ 👎 ] [ 🔁 Another model ]
+[ 🧩 Make a skill ]
 ```
 
 On the answer's last part. They act on that answer's run, so an older answer's buttons still work.
 
 * **👍** rates the run +1 (`Engine.feedback`): the engine's own learning follows, as for a rating from the command
   line. The buttons become "👍 noted".
-* **👎** asks "What is wrong? Write how it should be: I will learn from it", with **Skip**. The next message is the
-  correction, not a new task: `Engine.feedback(run, -1, correction=text)`, kept in the decision journal like any
-  person's correction, for the engine's learning and Syntropy's.
+* **👎** asks "What is wrong? Write what to change: I will learn from it", with **Skip**. The next message is a
+  comment, not a new task: `Engine.feedback(run, -1, comment=text)`, kept in the decision journal with the rating.
+  It is a comment, not a `correction`: a correction is the right answer, which learning may train on, and a
+  complaint is not one. Under the thanks, **🔁 Redo with this** asks the task again with the comment.
 * **🧩 Make a skill** appears only under an answer worth repeating: its run was a plan or the tool loop, passed its
-  check, took at least two steps or tool calls, and did not just run a skill. It calls `crystallize_run`: "Skill
-  «name» saved on trial: similar tasks will use it. /skills lists the skills." When the answer came after the
-  person corrected the bot in the conversation, the skill's description is written from the whole exchange (one
-  call of the summarizer), so the skill does what the person asked for in the end. When the engine already learned a
+  check, took at least two steps or tool calls, and did not just run a skill. It calls `Engine.skill_from_run`:
+  "Skill «name» saved on trial: similar tasks will use it. /skills lists the skills." When the answer came after
+  turns of a conversation, the task the skill is for is restated from the whole exchange (one call, purpose
+  `distill.task`), so the skill does what the person asked for in the end; a skill that near is there already is
+  named instead. An admin's. When the engine already learned a
   skill from the run, the answer's last line says "🧩 Learned the skill «name»" and the button is **🗑 Not
   needed** (retires it).
 * A failed task's message gets **🔁 Try again**.
-* Later: **🔁 Another model** asks the same question of another model on the list.
+* **🔁 Another model** (when the config lists `models`): the list, the default first; the same question is asked
+  of the one chosen, for that answer alone.
 
 ## 4. Settings
 
@@ -116,7 +122,8 @@ command.
   the latest turns word for word**, within `channels.telegram.context_tokens` (6,000 by default).
 * When the older turns no longer fit, they are **compacted once** into the chat's summary by the summarizer role
   (purpose `compact`); the next compaction extends the summary with the turns that left since. The status says
-  "Compressing the conversation". One model call each time, never one a message.
+  "Compressing the conversation". One model call each time, never one a message: the turns wait, word for word,
+  until four have left the window or a quarter of its room. `history` (20) caps the turns kept word for word.
 * **A reply to an earlier message** gives that exchange whole, marked as what the person refers to.
 * **Files**: a turn keeps the paths of the files given with it, and the summary names them, so "that file" is found.
 * A turn keeps the question, the whole answer, the run and the files; what the model is given is cut to the
@@ -129,9 +136,9 @@ command.
 ## Order of work
 
 1. The keyboard at the bottom, the settings menu with ⬅️ Back, the model list and the engine's `_model`, ▶️ to
-   use a skill (built).
-2. Under an answer: 👍, 👎 with the correction, 🧩 Make a skill; ⏹ Stop on the status.
-3. The conversation: the summary, the budget, a reply to an earlier message.
-4. 🔁 Another model; a question's choices as buttons.
+   use a skill (built, 2d132d6).
+2. Under an answer: 👍, 👎 with a comment, 🧩 Make a skill, 🗑, 🔁 Try again; ⏹ Stop on the status (built).
+3. The conversation: the summary, the budget, a reply to an earlier message (built).
+4. 🔁 Another model; a question's choices as buttons (built).
 
 Each step: offline tests against the fake Bot API, every suite, then a push the owner installs by its commit.
