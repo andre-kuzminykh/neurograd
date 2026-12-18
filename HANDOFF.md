@@ -27,6 +27,14 @@ words in the conversation.
   mended (`plan.mended`); a plan unusable twice goes to the tool loop; a strategy the bandit tries no longer skips the
   fast path (`_bandit`); the responder and plan steps are told what the agent can do (`prompts.abilities`).
   Neuronium 785 passed, 6 skipped; integration and benchmarks 119. HEAD 159f98f.
+* **Then the links and the buttons (18.12):** an answer drawn from web pages links each fact to its page
+  (`answer.linked`, ddd02ea); a run honours the tools and skills the person switched off (`_tools_off`,
+  `_skills_off`, 293dbd1); Telegram's `/tools`, `/skills` (checkboxes, ◀️ ▶️ pages) and `/folder` (walk into
+  subfolders, choose one; files sent are saved there; memory's documents are its files only, `_within`; 📚 reads it
+  into memory) are built (65c8da0). **Next: the whole bot interface, designed in `neuronium/docs/TELEGRAM-UX.md`
+  and waiting for the owner's yes:** a bottom keyboard (🆕 New conversation, ⚙️ Settings), a settings menu with
+  ⬅️ Back, a model list from the config's `models` (the run's `_model`; no model names in code), 👍 👎 and
+  🧩 Make a skill under an answer, ⏹ Stop on the status, a conversation with a summary and a token budget.
 * **Suggested to the owner, not done:** `learn.cost_weight 0.3` (the verifier passes nearly everything, so the bandit
   cannot tell a costly strategy from a cheap one); Google Drive through an rclone copy of one folder, read-only,
   indexed into memory (fits the knowledge-bases plan), or the `workspace-mcp` server (stdio, `--read-only`, needs
