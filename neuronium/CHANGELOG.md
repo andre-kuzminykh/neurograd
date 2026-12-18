@@ -138,8 +138,13 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   with `web_search` among the tools: a task that asks to find, search or look something up (English or Russian)
   now skips the fast path (`fast.skipped` reason `lookup`), and an answer that there is no information goes to the
   planner (`fast.escalated` reason `no_info`). Asked what it can do, the bot gave the same general answer each
-  time, copied from its first one: the responder no longer sees similar past tasks or the agent's own episodes, and
-  says what its tools let it do.
+  time, copied from its first one: the responder no longer sees similar past tasks or the agent's own episodes.
+* **Asked what it can do, the agent says what its tools let it do.** The question could reach a plan's step, which
+  knew nothing of the tools, and the answer was what a language model does in general ("texts, ideas,
+  explanations"). The responder and each reasoning step of a plan are now told, in plain words, what the agent's
+  tools let it do (`prompts.abilities`: search the web, files, commands, memory, connected services, the screen),
+  and the Telegram bot adds what the chat lets it do (voice messages, files in and out, photos where the model sees
+  them).
 * **A plan's steps see the conversation; research is planned in parts.** "Search the web, then", after a question
   about a company, reached a step that saw those words alone and asked what to search for: a plan's reasoning step
   now reads the context given with the task (up to 12,000 characters). A message that is only a name is answered in

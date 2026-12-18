@@ -814,6 +814,9 @@ def test_a_chat_task_asks_for_an_answer_that_reads_well_on_a_phone(make_bot) -> 
     bot, _, model = make_bot({"*": "fine"})
     feed(bot, message("hello"))
     assert prompts.CHAT_STYLE in model.calls[0].messages[-1].content
+    # what the chat adds to what the agent can do: asked, it says it hears voice messages and takes files
+    assert "understand voice messages, take files of any kind" in model.calls[0].messages[-1].content
+    assert "this model does not see pictures" in model.calls[0].messages[-1].content  # no vision in this config
 
 
 def test_markdown_becomes_telegrams_html_and_unknown_markup_stays_text() -> None:

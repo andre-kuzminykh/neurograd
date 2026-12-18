@@ -338,7 +338,7 @@ class Agent:
         blocks = dict(used.get("blocks") or {}, memory=self.engine.memory_snippets(task, k=4, types=FACT_TYPES)
                       if ctx.h("use_memory", True) else "")
         context = self.context_text(blocks, ctx, without=("skills", "cases"))
-        text = ctx.text("direct", *prompts.direct(task, context, sorted(self.engine.tools.names())))
+        text = ctx.text("direct", *prompts.direct(task, context, self.tool_names(ctx), self.abilities(ctx)))
         if escalates(text):
             ctx.emit("fast.escalated", reason="needs_plan")
             return None
@@ -448,11 +448,20 @@ class Agent:
         request = str(ctx.harness.get("_request") or task)  # a channel gives the person's own words
         if request.strip():
             parts.append(prompts.person_language(request, ctx.harness.get("_earlier") or ()) + self.today(ctx))
-        context = str(ctx.harness.get("_context") or "").strip() if given else ""
-        if context:  # the same for every step of a run: a provider's cache serves it from the second step on
-            title = str(ctx.harness.get("_context_title") or "Context from the parent agent")
-            parts.append(f"## {title}\n" + head_tail(context, STEP_CONTEXT))
+        if given:  # the same for every step of a run: a provider's cache serves it from the second step on
+            can = self.abilities(ctx)
+            if can:  # a step calls no tools itself, but may be the one asked what the agent can do
+                parts.append(prompts.can_line(can))
+            context = str(ctx.harness.get("_context") or "").strip()
+            if context:
+                title = str(ctx.harness.get("_context_title") or "Context from the parent agent")
+                parts.append(f"## {title}\n" + head_tail(context, STEP_CONTEXT))
         return "\n\n".join(parts)
+
+    def abilities(self, ctx: "Ctx") -> str:
+        """What this run's agent can do with the tools it may use, in plain words (``prompts.abilities``)."""
+        tools = self.engine.tools
+        return prompts.abilities((n, str(getattr(tools.get(n), "source", "") or "")) for n in self.tool_names(ctx))
 
     def memory_tools(self) -> list[str]:
         """The tools that read the engine's own memory and records, shown with any set of tools."""

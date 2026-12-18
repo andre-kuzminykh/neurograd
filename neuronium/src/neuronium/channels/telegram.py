@@ -1174,7 +1174,10 @@ class TelegramBot:
         earlier = [str(r["question"] or "") for r in past]
         context = "\n\n".join([
             "You are answering in a Telegram chat. To give the person a file you made (a report, a table), call "
-            "send_file with its path.", prompts.CHAT_STYLE, prompts.person_language(text, earlier),
+            "send_file with its path. In this chat you also understand voice messages, take files of any kind "
+            "(documents, PDF, tables" + (", photos, which you see)" if router.vision(router.role_for("loop")) else
+                                          "; photos too, but this model does not see pictures)")
+            + " and send the files you make back.", prompts.CHAT_STYLE, prompts.person_language(text, earlier),
             *(f"Person: {r['question']}\nAssistant: {clip(r['answer'] or '', 1500)}" for r in past)])
         run_id = new_id("run")
         self.store.x("INSERT INTO started(user_id, at) VALUES(?, ?)", (user, self.clock()))

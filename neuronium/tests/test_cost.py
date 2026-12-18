@@ -352,6 +352,26 @@ def test_the_responder_does_not_copy_an_earlier_answer(make_engine) -> None:
     assert "not what an earlier answer said" in direct.messages[0].content and "fs_read" in direct.messages[0].content
 
 
+def test_what_the_agent_can_do_is_said_from_its_tools_by_the_responder_and_by_a_plans_steps(make_engine) -> None:
+    """Regression: asked what it can do, the bot answered "I help with texts, ideas and explanations", never naming
+    the web search, the files or the commands it has: the question went to a plan, and its step knew nothing of
+    the tools. The responder and every reasoning step of a plan are told what the agent can do, in plain words."""
+    said = prompts.abilities([("web_search", ""), ("fs_read", ""), ("fs_write", ""), ("shell", ""),
+                              ("mcp__notion__search", "mcp"), ("click", "desktop"), ("odd_tool", "")])
+    assert said.startswith("search the web; ") and "read, write, edit and search files" in said
+    assert "run commands" in said and "connected services (notion)" in said and "apps on this computer's screen" in \
+        said and said.endswith("and use these tools: odd_tool")
+    e, model = make_engine({"direct": "ANSWER: I can read files."}, FAST)
+    assert e.run("what are your abilities?").mode == "direct"
+    can = e.agent.abilities(e.open_run("x", record=False))
+    assert "read, write, edit and search files" in can
+    assert prompts.can_line(can) in model.calls[0].messages[0].content
+    e, model = make_engine({**LIST_SCRIPT, "verify": VERIFIED}, NO_EXPLORE)
+    assert e.run("apples, pears, plums", mode="plan").ok
+    steps = [c for c in model.calls if c.messages[-1].content.startswith(("Describe:", "Combine"))]
+    assert steps and all(prompts.can_line(can) in c.messages[0].content for c in steps)
+
+
 def test_a_plans_steps_see_the_conversation_and_research_is_planned_in_parts(make_engine) -> None:
     """Regression: after a question about a company, "search the web, then" went to a plan whose step was to write
     the search query; it saw those words alone, not the conversation, and asked the person what to search for. A

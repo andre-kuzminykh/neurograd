@@ -196,10 +196,50 @@ def person_language(task: str, earlier: Iterable[str] = ()) -> str:
 
 NEEDS_PLAN = "NEEDS_PLAN"
 
+# what a tool lets the agent do, in plain words, by its name's start: said when the person asks what it can do
+ABILITIES = (
+    (("web_search",), "search the web"),
+    (("http_get",), "open web pages and web APIs"),
+    (("fs_",), "read, write, edit and search files in its working folder (texts, documents, PDF, tables, pictures)"),
+    (("shell", "python"), "run commands and Python code on this computer"),
+    (("calc",), "calculate exactly"),
+    (("memory_", "remember"), "remember what it is told and search the documents it was given (its memory)"),
+    (("records_",), "read and update the business records"),
+    (("send_file",), "send the files it makes to this chat"),
+    (("skill_",), "find and propose skills: methods learned from tasks it has done"),
+)
 
-def direct(task: str, context: str, tools: Iterable[str] = ()) -> tuple[str, str]:
+
+def abilities(tools: Iterable[tuple[str, str]]) -> str:
+    """What the agent can do, in plain words, from its tools (``(name, source)`` pairs): the person who asks gets
+    this, not what a language model can do in general.
+    Regression: asked what it can do, the bot answered "I help with texts, ideas and explanations", never naming the
+    web search, the files or the commands it has: a plan's step was asked, and it knew nothing of the tools."""
+    tools = sorted(set(tools))
+    said, other, servers, desktop = [], [], [], False
+    for name, source in tools:
+        if source == "desktop":
+            desktop = True
+        elif name.startswith("mcp__"):
+            servers.append(name.split("__")[1])
+        elif not any(name.startswith(p) for heads, _ in ABILITIES for p in heads):
+            other.append(name)
+    for heads, what in ABILITIES:
+        if any(name.startswith(p) for name, _ in tools for p in heads):
+            said.append(what)
+    if desktop:
+        said.append("work in the apps on this computer's screen")
+    if servers:
+        said.append("use connected services (" + ", ".join(sorted(set(servers))) + ")")
+    if other:
+        said.append("and use these tools: " + ", ".join(other))
+    return "; ".join(said)
+
+
+def direct(task: str, context: str, tools: Iterable[str] = (), can: str = "") -> tuple[str, str]:
     """One call for a task that needs no tools and no plan; the model hands the rest to the planner. ``tools``: the
-    names of the agent's tools, so it knows what the planner can do (and can say so when asked what it can do)."""
+    names of the agent's tools, so it knows what the planner can do; ``can``: what they let it do, in plain words
+    (``abilities``), said when the person asks what it can do."""
     names = ", ".join(tools)
     system = BASE + (
         "\n\nYou are the RESPONDER. If you can do the task completely and correctly in this one reply, from the "
@@ -211,11 +251,17 @@ def direct(task: str, context: str, tools: Iterable[str] = ()) -> tuple[str, str
         "changes over time (today's weather, news, prices, rates, scores, schedules, what a site says now) is a "
         f"lookup: reply {NEEDS_PLAN}. Never answer that you have no access to something or that the person should "
         f"look it up elsewhere: reply {NEEDS_PLAN}, and the planner will look."
-        + (f"\n\nThe agent you answer for has these tools, which the planner uses: {names}. Asked what you can do, "
-           "say in plain words what these tools let you do (search the web, read and write files, and so on), not "
-           "what an earlier answer said." if names else "")
+        + (f"\n\nThe agent you answer for has these tools, which the planner uses: {names}." if names else "")
+        + (f"\n\n{can_line(can)}" if can else "")
     )
     return system, (f"{context}\n" if context.strip() else "") + f"Task:\n{task}"
+
+
+def can_line(can: str) -> str:
+    """What the agent can do, for a step or the responder: a question about it is answered from this."""
+    return (f"What you (this agent) can do, with your tools: {can}. Asked what you can do, say this in plain words, "
+            "with an example or two; not what a language model can do in general, and not what an earlier answer "
+            "said.")
 
 
 # --- verification and refinement -------------------------------------------------------------------------
