@@ -22,7 +22,15 @@ words in the conversation.
   person's words, `_request`/`_earlier`), knew no date (`today()`), and did not see the conversation (they read
   `_context` now); research is planned in parts (`prompts.RESEARCH`: search again when thin, check key facts in a
   second, official source); Telegram's status lists the plan's steps by number, the head is the time alone, tables
-  become cards. Neuronium 781 passed, 6 skipped; integration and benchmarks 119. Asked and not answered: what the
+  become cards. Then, from the owner's trace (`neuronium trace last --events`): a plan that answers "nothing found"
+  without a web tool goes on in the tool loop (`solve.retried found_nothing`); a step whose kind is a tool's name is
+  mended (`plan.mended`); a plan unusable twice goes to the tool loop; a strategy the bandit tries no longer skips the
+  fast path (`_bandit`); the responder and plan steps are told what the agent can do (`prompts.abilities`).
+  Neuronium 785 passed, 6 skipped; integration and benchmarks 119. HEAD 159f98f.
+* **Suggested to the owner, not done:** `learn.cost_weight 0.3` (the verifier passes nearly everything, so the bandit
+  cannot tell a costly strategy from a cheap one); Google Drive through an rclone copy of one folder, read-only,
+  indexed into memory (fits the knowledge-bases plan), or the `workspace-mcp` server (stdio, `--read-only`, needs
+  the owner's own Google OAuth client); a `/trace` command in the bot. Asked and not answered: what the
   voice message said (the bot answered about Shakespeare); whether to build knowledge bases from folders (the plan
   given: `neuronium kb add/list/sync`, `/kb` in Telegram, internal search before the web, [док]/[веб] citations).
 * **Branch before:** `claude/vibrant-hopper-clrjap`, HEAD after 513b0e8, pushed, clean. No PR yet: the owner was asked
