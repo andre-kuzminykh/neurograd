@@ -118,6 +118,13 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 * **A plan answers in the person's language.** A Russian question about the weather was planned, and the last step,
   whose instructions the planner wrote in English, answered in English. Each step of a plan is now given the
   person's request, for its language only, and writes in it.
+* **The Telegram status lists the plan's steps.** In place of "Planned 3 steps", the steps themselves by number,
+  each marked done (✅), running (▶️), failed (⚠️) or to come (▫️), and under them what is being done now, with
+  a mark for its kind (🔎 a search, 🌐 a page, 📄 a file…); without a plan, the actions taken are numbered. A
+  sub-agent's own plan stays one step of its parent's.
+* **An answer reads well in Telegram.** The task's context asks for the main point first in one bold line, short
+  paragraphs and lists, and no tables; a Markdown list's marks become "•", a table one line a row with its header
+  bold, and a rule line goes.
 * **The store's schema is version 2** (`transcript`, `tool_calls`; `runs` gains `owner`, `lease_until`, `resumes`,
   `settled`, `carried`). A workspace's file is copied (`neuronium.db.v1.bak`) and migrated when it is first opened;
   an older Neuronium then refuses the file. A run's `status` may now also be `interrupted`. The CLI's run list

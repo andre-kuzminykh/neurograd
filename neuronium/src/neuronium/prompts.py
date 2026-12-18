@@ -149,6 +149,13 @@ def replan(task: str, done: str, failure: str) -> str:
             f"prompts if needed.\n\nTask:\n{task}")
 
 
+# what a chat channel adds to a task's context: the answer is read on a phone, where Telegram shows no tables
+CHAT_STYLE = ("The answer is read in Telegram, often on a phone. Put the main point first, in one short bold line "
+              "(**…**); then short paragraphs, or a numbered list for steps and a bulleted list for items; bold only "
+              "the key figures and names. No tables and no headings: a bold line instead. Keep it as short as the "
+              "question allows.")
+
+
 def person_language(task: str) -> str:
     """For a plan's step, whose instructions the planner wrote (often in English): the language of what it writes
     is the person's. Regression: a Russian question about the weather was answered in English."""

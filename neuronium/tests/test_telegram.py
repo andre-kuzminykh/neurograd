@@ -191,14 +191,35 @@ def test_a_task_shows_what_it_does_and_the_status_goes_once_the_answer_is_there(
     bot, fake, _ = make_bot(script, telegram={"engine": "loop"})
     feed(bot, message("what is in the folder?"))
     [first] = fake.sent(status=True)[:1]
-    assert first["text"].startswith(tuple(FRAMES)) and "Working · 0:0" in first["text"]
+    assert first["text"].startswith(tuple(FRAMES)) and "<b>Working</b> · 0:0" in first["text"]
+    assert first["parse_mode"] == "HTML"
     edits = [p["text"] for p in fake.sent("editMessageText", status=True)]
-    assert any("✓ Looking through the files" in t and "→ Thinking" in t and "actions: 1" in t for t in edits)
+    assert any("✅ 1. Looking through the files" in t and "💭 <i>Thinking</i>" in t and "actions: 1" in t
+               for t in edits)
     order = [m for m, _ in fake.calls if m in ("sendMessage", "deleteMessage")]
     assert order[-2:] == ["sendMessage", "deleteMessage"]  # the answer first, then the status goes
     status_id = int(fake.sent("deleteMessage")[-1]["message_id"])
     assert fake.texts() == ["Three files."] and status_id
     assert bot.store.get(f"status.{ME}") == ""
+
+
+def test_the_status_lists_the_plans_steps_by_number_with_their_state(make_bot) -> None:
+    """The owner, 18.12: not "Planned 3 steps" but the steps themselves, 1. 2. 3., each marked done, running or to
+    come, and what is being done now under them."""
+    from neuronium.channels.telegram import Status
+
+    bot, _, _ = make_bot(start=False)
+    status = Status(bot, ME, 0)
+    status.note("st_planning", {})
+    status.plan({"ops": [{"id": "s1", "name": "Find the forecast"}, {"id": "s2", "name": "Read <the> page"},
+                         {"id": "s3", "name": "Write the answer"}]})
+    status.note("st_planned", {"n": 3})
+    status.step("s1", "done")
+    status.step("s2", "now")
+    status.note("st_search", {"what": "weather Cyprus"})
+    text = status.text()
+    assert "<b>Plan</b>\n✅ 1. Find the forecast\n▶️ 2. Read &lt;the&gt; page\n▫️ 3. Write the answer" in text
+    assert text.endswith("🔎 <i>Searching the web: weather Cyprus</i>") and "Planned" not in text
 
 
 def test_a_notice_to_wait_becomes_that_tasks_status(make_bot) -> None:
@@ -717,6 +738,22 @@ def test_the_service_messages_speak_russian_when_asked(make_bot) -> None:
 
 
 # -- how an answer looks ----------------------------------------------------------------------------------------
+def test_a_list_and_a_table_look_right_in_telegram() -> None:
+    """The owner, 18.12: every answer should look good. Telegram shows no tables and no list marks of Markdown: a
+    list gets "•", a table one line a row with its header bold, a rule line goes."""
+    md = "- one\n* two\n---\n| City | °C |\n|---|---:|\n| Paphos | 13 |\n\n1. first\n2. second"
+    assert to_html(md) == "• one\n• two\n<b>City · °C</b>\nPaphos · 13\n\n1. first\n2. second"
+    assert to_html("a | b and 2 - 1") == "a | b and 2 - 1"  # not a table, not a list
+
+
+def test_a_chat_task_asks_for_an_answer_that_reads_well_on_a_phone(make_bot) -> None:
+    from neuronium import prompts
+
+    bot, _, model = make_bot({"*": "fine"})
+    feed(bot, message("hello"))
+    assert prompts.CHAT_STYLE in model.calls[0].messages[-1].content
+
+
 def test_markdown_becomes_telegrams_html_and_unknown_markup_stays_text() -> None:
     assert to_html("**bold** and *it* and `a<b`") == "<b>bold</b> and <i>it</i> and <code>a&lt;b</code>"
     assert to_html("## Title\n2 * 3 * 4 < 5") == "<b>Title</b>\n2 * 3 * 4 &lt; 5"

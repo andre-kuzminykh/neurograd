@@ -32,6 +32,7 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
+from .. import prompts
 from ..models.speech import SpeechError, transcribe
 from ..tools.base import Tool, ToolCtx, ToolError, schema
 from ..tools.builtin import SECRET_NAME, confine
@@ -107,7 +108,8 @@ TEXT = {
         "st_code": "Running code", "st_memory": "Searching memory", "st_calc": "Calculating",
         "st_send": "Sending a file", "st_agent": "{what} is working on the code", "st_tool": "Using {what}",
         "st_step": "Step: {what}",
-        "st_wait": "Waiting for your answer below", "st_actions": "actions: {n}",
+        "st_wait": "Waiting for your answer below", "st_actions": "actions: {n}", "st_plan": "Plan",
+        "st_more": "… and {n} more",
     },
     "ru": {
         "help": "Напишите задачу, и я выполню её здесь, с инструментами этого компьютера. Действие, которое что-то "
@@ -151,7 +153,8 @@ TEXT = {
         "st_code": "Запускаю код", "st_memory": "Ищу в памяти", "st_calc": "Считаю",
         "st_send": "Отправляю файл", "st_agent": "{what} работает над кодом", "st_tool": "Использую {what}",
         "st_step": "Шаг: {what}",
-        "st_wait": "Жду вашего ответа ниже", "st_actions": "действий: {n}",
+        "st_wait": "Жду вашего ответа ниже", "st_actions": "действий: {n}", "st_plan": "План",
+        "st_more": "… и ещё {n}",
     },
 }
 
@@ -257,8 +260,9 @@ class TelegramApi:
                                          "reply_markup": {"inline_keyboard": buttons} if buttons else None,
                                          "link_preview_options": {"is_disabled": True}})
 
-    def edit_message(self, chat: int, message_id: int, text: str) -> Any:
-        return self.call("editMessageText", {"chat_id": chat, "message_id": message_id, "text": text})
+    def edit_message(self, chat: int, message_id: int, text: str, *, html: bool = False) -> Any:
+        return self.call("editMessageText", {"chat_id": chat, "message_id": message_id, "text": text,
+                                             "parse_mode": "HTML" if html else None})
 
     def get_file(self, file_id: str) -> dict[str, Any]:
         return self.call("getFile", {"file_id": file_id}) or {}
@@ -308,8 +312,9 @@ def escape(text: str) -> str:
 
 
 def to_html(md: str) -> str:
-    """Markdown as Telegram's HTML: code blocks, inline code, bold, italics, links and headings; everything else
-    escaped. What it does not know stays as text."""
+    """Markdown as Telegram's HTML: code blocks, inline code, bold, italics, links and headings; a list's marks as
+    "•", and a table, which Telegram cannot show, as one line a row (its header bold); everything else escaped.
+    What it does not know stays as text."""
     out: list[str] = []
     for i, part in enumerate(re.split(r"```", md)):
         if i % 2:  # a code block: its first line may name the language
@@ -324,6 +329,9 @@ def to_html(md: str) -> str:
             codes.append(m.group(1))
             return f"\x00{len(codes) - 1}\x00"
         text = re.sub(r"`([^`\n]+)`", keep, text)
+        text = _tables(text)
+        text = re.sub(r"^([ \t]*)[-*+•][ \t]+", r"\1• ", text, flags=re.M)
+        text = re.sub(r"^[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*$\n?", "", text, flags=re.M)  # a rule line: nothing
         text = re.sub(r"^#{1,6} +(.+)$", r"<b>\1</b>", text, flags=re.M)
         text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
         text = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"<i>\1</i>", text)
@@ -332,6 +340,27 @@ def to_html(md: str) -> str:
         text = re.sub(r"\x00(\d+)\x00", lambda m: f"<code>{codes[int(m.group(1))]}</code>", text)
         out.append(text)
     return "".join(out)
+
+
+_ROW = re.compile(r"^[ \t]*\|(.*)\|[ \t]*$")
+_RULE_ROW = re.compile(r"^[ \t]*\|?[ \t]*:?-{2,}:?[ \t]*(?:\|[ \t]*:?-{2,}:?[ \t]*)*\|?[ \t]*$")
+
+
+def _tables(text: str) -> str:
+    """Markdown tables as lines: each row's cells joined by " · ", the header row (the one above the rule) bold."""
+    lines = text.split("\n")
+    out: list[str] = []
+    for n, line in enumerate(lines):
+        row = _ROW.match(line)
+        if _RULE_ROW.match(line) and n and _ROW.match(lines[n - 1]):
+            out[-1] = f"<b>{out[-1]}</b>"
+            continue
+        if row:
+            cells = [c.strip() for c in row.group(1).split("|")]
+            out.append(" · ".join(c for c in cells if c))
+        else:
+            out.append(line)
+    return "\n".join(out)
 
 
 def split(text: str, size: int = PART) -> list[str]:
@@ -495,6 +524,15 @@ def human(size: float) -> str:
 
 FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 GENERIC = ("st_thinking", "st_planning", "st_checking", "st_rules", "st_wait")  # never listed as done
+# the mark before each kind of activity in the status
+ICONS = {"st_search": "🔎", "st_open": "🌐", "st_read": "📄", "st_write": "✍️", "st_files": "📁", "st_shell": "💻",
+         "st_code": "🐍", "st_memory": "🧠", "st_calc": "🧮", "st_send": "📎", "st_agent": "🤖", "st_tool": "🔧",
+         "st_thinking": "💭", "st_planning": "🗺", "st_checking": "🔍", "st_rules": "📋", "st_wait": "⏳",
+         "st_step": "▶️"}
+# a plan step's mark by its state: done, running, failed; one not started yet is "▫️"
+STEP_MARKS = {"done": "✅", "now": "▶️", "failed": "⚠️"}
+MAX_STEPS = 12  # plan steps the status lists; the rest are counted
+MAX_DONE = 6  # past actions it lists, the latest
 
 
 def phrase(event: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
@@ -553,12 +591,13 @@ def phrase(event: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
 
 class Status:
     """One message that says what the task is doing now and what it did, with the time it has taken and a
-    spinner, edited every ``every`` seconds while the task runs and deleted once the answer is sent."""
+    spinner, edited every ``every`` seconds while the task runs and deleted once the answer is sent. A plan's steps
+    are listed by number, each marked done, running or to come; without a plan, the actions taken are numbered."""
 
     def __init__(self, bot: "TelegramBot", chat: int, every: float) -> None:
         self.bot, self.chat, self.every = bot, chat, every
         self.lock = threading.Lock()
-        self.done: list[str] = []
+        self.done: list[tuple[str, str]] = []  # (key, line) of each action taken, oldest first
         self.now = ("st_thinking", {})
         self.actions = 0
         self.frame = 0
@@ -567,6 +606,9 @@ class Status:
         self.stopped = threading.Event()
         self.thread: threading.Thread | None = None
         self.last = ""
+        self.steps: list[str] = []  # the plan's steps, by their place
+        self.places: dict[str, int] = {}  # a step's id → its place
+        self.state: dict[int, str] = {}  # a place → "now", "done" or "failed"
 
     def line(self, key: str, values: dict[str, Any]) -> str:
         return self.bot.mask(self.bot.t(key, **values)).strip().rstrip(":")
@@ -575,23 +617,57 @@ class Status:
         with self.lock:
             if (key, values) == self.now:
                 return
+            if key == "st_step" and self.steps:  # the list marks the step running
+                return
             if self.now[0] not in GENERIC:
-                self.done.append(self.line(*self.now))
-            if key == "st_planned":  # a fact, not an activity
-                self.done.append(self.line(key, values))
+                self.done.append((self.now[0], self.line(*self.now)))
+            if key == "st_planned":  # a fact, not an activity; the list shows the steps themselves
+                if not self.steps:
+                    self.done.append((key, self.line(key, values)))
                 key, values = "st_thinking", {}
             if key.startswith("st_") and key not in GENERIC and key != "st_step":
                 self.actions += 1
             self.now = (key, values)
 
+    def plan(self, graph: dict[str, Any]) -> None:
+        """The run's plan (a ``plan`` event's graph): its steps are listed from now on; a new plan replaces it."""
+        ops = [o for o in (graph or {}).get("ops") or [] if isinstance(o, dict)]
+        with self.lock:
+            self.steps = [self.bot.mask(clip(" ".join(str(o.get("name") or o.get("id") or "").split()), 80))
+                          for o in ops]
+            self.places = {str(o.get("id")): i for i, o in enumerate(ops)}
+            self.state = {}
+
+    def step(self, node: Any, state: str) -> None:
+        """A step of the plan started (``now``) or ended (``done``, ``failed``)."""
+        with self.lock:
+            place = self.places.get(str(node))
+            if place is not None:
+                self.state[place] = state
+
     def text(self) -> str:
+        """The status as Telegram's HTML."""
         with self.lock:
             seconds = int(time.monotonic() - self.started)
-            head = f"{FRAMES[self.frame % len(FRAMES)]} {self.bot.t('st_working')} · {seconds // 60}:{seconds % 60:02d}"
+            head = (f"{FRAMES[self.frame % len(FRAMES)]} <b>{escape(self.bot.t('st_working'))}</b> · "
+                    f"{seconds // 60}:{seconds % 60:02d}")
             if self.actions:
-                head += f" · {self.bot.t('st_actions', n=self.actions)}"
-            lines = [f"✓ {d}" for d in self.done[-4:]] + [f"→ {self.line(*self.now)}"]
-        return clip("\n".join([head, *lines]), LIMIT)
+                head += f" · {escape(self.bot.t('st_actions', n=self.actions))}"
+            lines = [head, ""]
+            if self.steps:
+                lines.append(f"<b>{escape(self.bot.t('st_plan'))}</b>")
+                for i, name in enumerate(self.steps[:MAX_STEPS]):
+                    lines.append(f"{STEP_MARKS.get(self.state.get(i, ''), '▫️')} {i + 1}. {escape(name)}")
+                if len(self.steps) > MAX_STEPS:
+                    lines.append(escape(self.bot.t("st_more", n=len(self.steps) - MAX_STEPS)))
+                lines.append("")
+            else:
+                first = max(0, len(self.done) - MAX_DONE)
+                for n, (_key, said) in enumerate(self.done[first:], first + 1):
+                    lines.append(f"✅ {n}. {escape(said)}")
+            key = self.now[0]
+            lines.append(f"{ICONS.get(key, '▶️')} <i>{escape(self.line(*self.now))}</i>")
+        return "\n".join(lines)[:LIMIT]
 
     def begin(self, replace: int = 0) -> None:
         """The first status, in place of the "I will take this next" notice when there is one; with ``every``
@@ -609,10 +685,10 @@ class Status:
         text = self.text()
         try:
             if replace:
-                self.bot.api.edit_message(self.chat, replace, text)
+                self.bot.api.edit_message(self.chat, replace, text, html=True)
                 self.mid = replace
             else:
-                self.mid = self.bot.send(self.chat, text)
+                self.mid = int((self.bot.api.send_message(self.chat, text, html=True) or {}).get("message_id") or 0)
         except TelegramError:
             self.mid = 0
         self.last = text
@@ -628,7 +704,7 @@ class Status:
             text = self.text()
             if self.every > 0 and self.mid and text != self.last:
                 try:
-                    self.bot.api.edit_message(self.chat, self.mid, text)
+                    self.bot.api.edit_message(self.chat, self.mid, text, html=True)
                     self.last = text
                 except TelegramError:
                     pass
@@ -1066,7 +1142,7 @@ class TelegramBot:
                             (chat, turns))[::-1] if turns else []
         context = "\n\n".join([
             "You are answering in a Telegram chat. To give the person a file you made (a report, a table), call "
-            "send_file with its path.",
+            "send_file with its path.", prompts.CHAT_STYLE,
             *(f"Person: {r['question']}\nAssistant: {clip(r['answer'] or '', 1500)}" for r in past)])
         run_id = new_id("run")
         self.store.x("INSERT INTO started(user_id, at) VALUES(?, ?)", (user, self.clock()))
@@ -1078,7 +1154,7 @@ class TelegramBot:
             self.statuses[run_id] = status
             notice = self.notices.pop(update_id, 0)
         if heard:
-            status.done.append(f"🎤 {self.mask(clip(heard, 200))}")
+            status.done.append(("st_heard", f"🎤 {self.mask(clip(heard, 200))}"))
         status.begin(replace=notice)
         try:
             engine = str(self.cfg.get("engine") or "auto")
@@ -1172,8 +1248,10 @@ class TelegramBot:
 
     def on_event(self, event: dict[str, Any]) -> None:
         """An event of a run a chat started moves that chat's status message on."""
-        said = phrase(event) if self.statuses else None
-        if said is None:
+        if not self.statuses:
+            return
+        said = phrase(event)
+        if said is None and event.get("type") not in ("op.start", "op.end"):
             return
         rid = str(event.get("run_id") or "")
         with self.lock:
@@ -1185,7 +1263,16 @@ class TelegramBot:
                 self.run_root[rid] = root
         status = self.statuses.get(root or "")
         if status is not None:
-            status.note(*said)
+            kind = event.get("type")
+            if kind == "plan" and rid == root:  # the root's plan; a sub-agent's own plan is one of its steps
+                status.plan((event.get("data") or {}).get("graph") or {})
+            elif kind == "op.start" and rid == root:
+                status.step(event.get("node"), "now")
+            elif kind == "op.end" and rid == root:
+                status.step(event.get("node"), "failed" if (event.get("data") or {}).get("status") == "failed"
+                            else "done")
+            if said is not None:
+                status.note(*said)
 
     def drop(self, chat: int, mid: int) -> None:
         try:
