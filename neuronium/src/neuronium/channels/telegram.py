@@ -115,7 +115,7 @@ TEXT = {
         "st_write": "Writing {what}", "st_files": "Looking through the files", "st_shell": "Running a command: {what}",
         "st_code": "Running code", "st_memory": "Searching memory", "st_calc": "Calculating",
         "st_send": "Sending a file", "st_agent": "{what} is working on the code", "st_tool": "Using {what}",
-        "st_step": "Step: {what}",
+        "st_step": "Step: {what}", "st_skill": "Using the skill «{what}»",
         "st_wait": "Waiting for your answer below", "st_plan": "Plan",
         "st_more": "… and {n} more",
         "file_saved_in": "Saved {names} in {folder}. Write what to do with it.",
@@ -231,7 +231,7 @@ TEXT = {
         "st_write": "Пишу {what}", "st_files": "Просматриваю файлы", "st_shell": "Выполняю команду: {what}",
         "st_code": "Запускаю код", "st_memory": "Ищу в памяти", "st_calc": "Считаю",
         "st_send": "Отправляю файл", "st_agent": "{what} работает над кодом", "st_tool": "Использую {what}",
-        "st_step": "Шаг: {what}",
+        "st_step": "Шаг: {what}", "st_skill": "Применяю навык «{what}»",
         "st_wait": "Жду вашего ответа ниже", "st_plan": "План",
         "st_more": "… и ещё {n}",
         "file_saved_in": "Сохранил {names} в {folder}. Напишите, что с этим сделать.",
@@ -756,7 +756,7 @@ GENERIC = ("st_thinking", "st_planning", "st_checking", "st_rules", "st_wait", "
 ICONS = {"st_search": "🔎", "st_open": "🌐", "st_read": "📄", "st_write": "✍️", "st_files": "📁", "st_shell": "💻",
          "st_code": "🐍", "st_memory": "🧠", "st_calc": "🧮", "st_send": "📎", "st_agent": "🤖", "st_tool": "🔧",
          "st_thinking": "💭", "st_planning": "🗺", "st_checking": "🔍", "st_rules": "📋", "st_wait": "⏳",
-         "st_step": "▶️", "st_compact": "🗜"}
+         "st_step": "▶️", "st_compact": "🗜", "st_skill": "🧩"}
 # a plan step's mark by its state: done, running, failed; one not started yet is "▫️"
 STEP_MARKS = {"done": "✅", "now": "▶️", "failed": "⚠️"}
 MAX_STEPS = 12  # plan steps the status lists; the rest are counted
@@ -812,7 +812,11 @@ def phrase(event: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
         return "st_thinking", {}
     if kind == "plan":
         return "st_planned", {"n": data.get("ops") or 0}
-    if kind == "op.start" and data.get("kind") not in ("code",):
+    if kind == "skill.selected" and data.get("skill"):
+        return "st_skill", {"what": clip(str(data["skill"]), 70)}
+    # a skill learned from the tool loop is one step, "procedure", that runs the loop again: its actions say more
+    if kind == "op.start" and data.get("kind") not in ("code",) and not (data.get("kind") == "agent"
+                                                                        and data.get("name") == "procedure"):
         return "st_step", {"what": clip(str(data.get("name") or ""), 70)}
     return None
 
@@ -1016,6 +1020,8 @@ class TelegramBot:
         self.waiting: dict[str, tuple[threading.Event, dict[str, Any], int, int]] = {}  # approval → (…, chat, msg)
         self.questions: dict[int, tuple[threading.Event, dict[str, Any]]] = {}  # chat → its run's open question
         self.asked: dict[str, tuple[int, threading.Event]] = {}  # a run's question id → (chat, its wait), NG-803
+        # a running task's questions the person answered: kept with its turn, so 🔁 asks it again with the answers
+        self.answered: dict[str, list[tuple[str, str]]] = {}
         self.statuses: dict[str, Status] = {}  # a run started from a chat → its status message
         self.run_root: dict[str, str | None] = {}  # any run under one started from a chat → that root
         self.notices: dict[int, int] = {}  # an update waiting its turn → the notice that said so
@@ -1507,12 +1513,18 @@ class TelegramBot:
                 self.statuses.pop(run_id, None)
                 for rid in [r for r, root in self.run_root.items() if root == run_id]:
                     del self.run_root[rid]
+        with self.lock:
+            told = self.answered.pop(run_id, [])
+        # the turn keeps what the person answered while it ran ("which phone?" "iPhone 9"): 🔁 Redo, Try again and
+        # Another model ask the task with it, and the conversation and a skill made of it read it
+        asked = text + "".join(f"\n\n(Asked during the task: «{clip(q, 300)}» Answer: «{clip(a, 1000)}»)"
+                               for q, a in told)
         try:
             try:
                 buttons = self.answer_buttons(run_id, result)
             except Exception:  # noqa: BLE001 - an answer without its buttons still goes
                 buttons = []
-            self.answer(chat, update_id, answer, question=text, run_id=run_id, buttons=buttons,
+            self.answer(chat, update_id, answer, question=asked, run_id=run_id, buttons=buttons,
                         files=[f["path"] for f in files])
         finally:
             status.remove()  # the answer is there: what led to it goes
@@ -2327,6 +2339,11 @@ class TelegramBot:
             if question_id:
                 self.asked.pop(question_id, None)
         answer = holder.get("answer")
+        if answer:
+            with self.lock:
+                run = self.running.get(chat)
+                if run:
+                    self.answered.setdefault(run, []).append((question, str(answer)))
         return str(answer) if answer else None
 
     def on_choice(self, cq: dict[str, Any], user: int, data: str) -> None:

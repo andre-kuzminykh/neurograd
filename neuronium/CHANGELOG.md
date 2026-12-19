@@ -140,6 +140,12 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Changed
 
+* **From the owner's test of the buttons in Telegram (19.12).** Asked "which phone?" while it ran, the person said
+  "iPhone 9"; after 👎 and 🔁 Redo the task ran again without it and the bot chose another phone. A turn now keeps
+  the answers its run was given, so Redo, Try again, Another model, the conversation and a skill made of it read
+  them. The same answer, prices from three shops found by a skill learned from the tool loop, had no link at all:
+  the linker looked at the top run's own web calls only, and now reads the pages its sub-runs read too
+  (`Agent.web_reads`). The status said "Step: procedure" for such a skill; it now says which skill is used.
 * **A question about something current is looked up, not refused.** Asked for today's weather in Telegram, with
   web search set up, the fast path's responder answered that it had no access to current information, and the
   planner with its search was never asked. The responder is now told the names of the agent's tools and that

@@ -238,20 +238,40 @@ class Agent:
         the two only at the end; the owner expects each fact's link where the fact is."""
         if not isinstance(output, str) or not ctx.h("link_sources", True) or ctx.offline("refine"):
             return output
-        reads = [(op, as_text(outcome.states[op.id].output)) for op in outcome.graph.ops
-                 if op.kind == "tool" and op.tool in WEB_TOOLS and outcome.states.get(op.id) is not None
-                 and outcome.states[op.id].status == "done"]
+        reads = self.web_reads(outcome, ctx)
         if not reads or links_facts(output):
             return output
-        known = {_page(u) for op, said in reads for u in URL.findall(f"{canonical_json(op.args)}\n{said}")}
-        pages = "\n\n".join(f"- {op.tool} {clip(canonical_json(op.args), 300)} →\n{head_tail(said, 2000)}"
-                             for op, said in reads)
+        known = {_page(u) for tool, args, said in reads for u in URL.findall(f"{canonical_json(args)}\n{said}")}
+        pages = "\n\n".join(f"- {tool} {clip(canonical_json(args), 300)} →\n{head_tail(said, 2000)}"
+                             for tool, args, said in reads)
         text = ctx.text("refine", self.system(ctx), prompts.link_sources(output, pages)).strip()
         made = {_page(u) for u in URL.findall(text)}
         why = ("no links" if not made else "an address the run never saw" if made - known else
                "text lost" if len(text) < 0.8 * len(output) else "")
         ctx.emit("answer.linked", kept=not why, links=len(made), **({"why": why} if why else {}))
         return output if why else text
+
+    def web_reads(self, outcome: Outcome, ctx: Ctx, most: int = 40) -> list[tuple[str, Any, str]]:
+        """(tool, arguments, what it returned) of each web call the run made, and its sub-agents' and skills' (a
+        skill learned from the tool loop searches in a sub-run): the pages an answer may link to. Regression: an
+        answer of prices from three shops, found by such a skill, came with no link at all."""
+        reads = [(str(op.tool), op.args, as_text(outcome.states[op.id].output)) for op in outcome.graph.ops
+                 if op.kind == "tool" and op.tool in WEB_TOOLS and outcome.states.get(op.id) is not None
+                 and outcome.states[op.id].status == "done"]
+        runs, stack, seen = self.engine.runs, [ctx.run_id], {ctx.run_id}
+        while stack and len(reads) < most:
+            for child in runs.children(stack.pop()):
+                if child["id"] in seen:
+                    continue
+                seen.add(child["id"])
+                stack.append(child["id"])
+                realized = runs.graph(child["id"]) or {}
+                states = realized.get("states") or {}
+                for op in (realized.get("graph") or {}).get("ops") or []:
+                    state = states.get(op.get("id")) or {}
+                    if op.get("kind") == "tool" and op.get("tool") in WEB_TOOLS and state.get("status") == "done":
+                        reads.append((str(op["tool"]), op.get("args") or {}, as_text(state.get("output"))))
+        return reads[:most]
 
     def found_nothing(self, outcome: Outcome, ctx: "Ctx") -> bool:
         """Whether a plan answered that nothing was found (or that it has no access) without searching the web,

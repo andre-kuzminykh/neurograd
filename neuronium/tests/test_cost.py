@@ -428,6 +428,26 @@ def test_an_answer_from_the_web_links_each_fact_to_its_page(make_engine) -> None
     assert "gets a link to that page right after it" in prompts.CHAT_STYLE and "links each fact" in prompts.RESEARCH
 
 
+def test_an_answer_links_the_pages_a_sub_agent_read(make_engine) -> None:
+    """Regression: prices of a phone in three shops, found by a skill learned from the tool loop (a step that runs
+    the loop again, as a sub-run), came with no link at all: only the top run's own web calls were looked at."""
+    plan = {"steps": [{"id": "a", "kind": "agent", "task": "Find the shop prices of {{task}}", "mode": "loop"},
+                      {"id": "b", "kind": "llm", "prompt": "Report: {{a}}", "after": ["a"]}], "output": "b"}
+    plain = "Phone X:\n- Shop A: 100\n- Shop B: 120\n- Shop C: 110"
+    linked = plain.replace("100", "100 ([A](https://shop.example/x))").replace(
+        "120", "120 ([A](https://shop.example/x))").replace("110", "110 ([A](https://shop.example/x))")
+    read = {"tool_calls": [{"name": "http_get", "arguments": {"url": "https://shop.example/x"}}]}
+    e, model = make_engine({**LIST_SCRIPT, "plan": plan, "loop": [read, "A 100, B 120, C 110"],
+                            "thought.cot": plain, "refine": linked, "verify": VERIFIED},
+                           {**NO_EXPLORE, "permissions": {"mode": "auto"}, "learn": {"auto_skills": False}})
+    e.tools.get("http_get").fn = lambda args, t: "Phone X: Shop A 100, Shop B 120, Shop C 110."
+    r = e.run("phone X", mode="plan")
+    assert [c["kind"] for c in e.runs.children(r.run_id)] == ["agent"]
+    assert r.ok and r.text() == linked
+    assert events(e, r.run_id, "answer.linked") == [{"kept": True, "links": 1}]
+    assert "https://shop.example/x" in next(c for c in model.calls if c.purpose == "refine").messages[-1].content
+
+
 def test_the_responder_does_not_copy_an_earlier_answer(make_engine) -> None:
     """Regression: asked what it can do, the bot gave the same general answer each time ("I understand text,
     translate, suggest gift ideas"), copied from its first one: the responder saw that answer among similar past

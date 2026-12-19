@@ -1445,3 +1445,38 @@ def test_a_store_from_before_gets_the_new_columns(tmp_path: Path) -> None:
     assert (row["question"], row["files"]) == ("q", None)
     assert "buttons" in {r[1] for r in store.q("PRAGMA table_info(outbox)")}
     store.close()
+
+
+def test_what_the_person_answered_while_a_task_ran_goes_with_it_when_it_is_asked_again(make_bot) -> None:
+    """Regression: asked "which phone?", the person said "iPhone 9"; after 👎 and 🔁 Redo, the task ran again
+    without it and the bot chose a phone of its own. The turn keeps the answers its run was given."""
+    bot, fake, _ = make_bot({"*": "ok"})
+    tasks: list[str] = []
+    run = bot.engine.run
+
+    def asking(task, **kw):
+        tasks.append(task)
+        if len(tasks) == 1:
+            got = bot.approve({"kind": "question", "prompt": "Which phone?", "run_id": kw["run_id"]})
+            return run(f"{task} ({got})", **kw)
+        return run(task, **kw)
+
+    bot.engine.run = asking
+    bot.receive(message("prices of one phone in three shops"))
+    fake.wait_for(lambda p: p["text"] == "Question: Which phone?")
+    bot.receive(message("iPhone 9"))
+    assert bot.wait_idle()
+    rid = _under(fake.sent()[-1])[0][0][1].split(":")[1]
+    feed(bot, press(f"r:{rid}:d"), message("a shop with no price is no use"))
+    feed(bot, press(_under(fake.sent()[-1])[0][0][1]))
+    assert tasks[-1].startswith("prices of one phone in three shops\n\n(Asked during the task: «Which phone?» "
+                                "Answer: «iPhone 9»)")
+    assert "a shop with no price is no use" in tasks[-1] and not bot.answered
+
+
+def test_the_status_names_the_skill_a_task_uses_not_its_inner_step() -> None:
+    assert phrase({"type": "skill.selected", "data": {"skill": "phone-prices"}}) == ("st_skill",
+                                                                                      {"what": "phone-prices"})
+    assert phrase({"type": "op.start", "data": {"kind": "agent", "name": "procedure"}}) is None
+    assert phrase({"type": "op.start", "data": {"kind": "agent", "name": "Research the shops"}}) == (
+        "st_step", {"what": "Research the shops"})
