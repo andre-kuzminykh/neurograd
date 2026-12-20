@@ -1,6 +1,6 @@
 # Handoff: where the work stands and what comes next
 
-Last updated 2026-12-18. Written for the next agent (or person) who picks this work up. Read it whole before acting,
+Last updated 2026-12-20. Written for the next agent (or person) who picks this work up. Read it whole before acting,
 then [AGENTS.md](AGENTS.md) and [neuronium/AGENTS.md](neuronium/AGENTS.md). Nothing here overrides the owner's own
 words in the conversation.
 
@@ -40,6 +40,18 @@ words in the conversation.
   engine learned, 🔁 Try again; ⏹ Stop on the status; a conversation of the latest turns and a summary of the
   older ones (`Engine.summarize_chat`, a few turns at a time; `history` 20, `context_tokens` 6000); a reply's
   quote; a question's choices as buttons. **Next:** the owner's live test of these buttons in Telegram.
+* **Then (19–20.12), from the owner's live test and their question "what if I write more while it works":** a turn
+  keeps the answers its run was given (🔁 asks with them), an answer links the pages its sub-agents read, the status
+  names the skill a task uses (21a689c). **A message written while a task runs now goes into it**, after research
+  (products steer at the next boundary or queue; InterventionBench: an added requirement is the change agents lose
+  most; plan repair beats replanning; sources in `neuronium/docs/TELEGRAM-UX.md`, section 6): `Engine.steer`,
+  `unsay`, `heard`, `resumable`; the stream is `Budget.said`; the tool loop reads it before its next request (a
+  `human` node), the top plan is repaired between steps (`plan.revise`, `plan.revised`), the fast path hands the
+  task on, the check uses the task with what was read (`task.amended`). Telegram: ➕ with ⏭ Separately and
+  🔄 Start over; ⏹ says what was done, with ▶️ Continue (`Engine.resume`). Tests: `tests/test_steer.py` and the
+  last section of `tests/test_telegram.py`. Not done: a sub-agent's plan (depth > 0) is not repaired, only its
+  loop reads additions; ▶️ works for the tool loop only (a plan keeps no conversation). **Next:** the owner's live
+  test of it; their trace of the phone-prices run (27 file listings, prices possibly invented) is still awaited.
 * **Suggested to the owner, not done:** `learn.cost_weight 0.3` (the verifier passes nearly everything, so the bandit
   cannot tell a costly strategy from a cheap one); Google Drive through an rclone copy of one folder, read-only,
   indexed into memory (fits the knowledge-bases plan), or the `workspace-mcp` server (stdio, `--read-only`, needs

@@ -248,9 +248,13 @@ class ToolLoop:
                                                               confirm=confirm or None, compute=compute,
                                                               instructions=self._instructions(ctx))),
                         Message("user", prompts.loop_task(task, context, self._environment(ctx)))]
+        # where this loop reads on in what the person said while the task ran (Budget.said): the top loop from what
+        # its task does not have yet (a plan that found nothing hands it the task with what was added before)
+        base = heard = ctx.budget.planned if ctx.depth == 0 else 0
         while not (why := self._stop_reason(ctx, turns, cap)):
             turns += 1
             self._late(messages, ctx)  # a person's answer that came after its question's wait
+            heard, prev = self._heard(messages, graph, states, prev, ctx, task, heard, base)  # and what they added
             told = self._clock(messages, ctx, told)
             if self._elide(messages, limit, meter):
                 meter.reset()
@@ -264,6 +268,9 @@ class ToolLoop:
                 if ctx.questions.has_due() and not self._stop_reason(ctx, turns, cap):
                     messages.append(Message("assistant", answer))  # answered on an assumption the person has now
                     continue  # answered: the next turn brings their answer, once
+                if ctx.budget.news(heard)[0] and not self._stop_reason(ctx, turns, cap):
+                    messages.append(Message("assistant", answer))  # the person added something as it answered:
+                    continue  # the next turn brings it, and the answer covers it
                 again, by = hooks.on_stop(answer, ctx) if len(hooks) and continues < int(
                     ctx.h("hook_continues", HOOK_CONTINUES) or 0) else ("", "")
                 if again and not self._stop_reason(ctx, turns, cap):  # a subscription sends it on, once a time
@@ -651,6 +658,30 @@ class ToolLoop:
         messages.append(Message("user", prompts.time_now(facts)))
         ctx.emit("context.time", date=facts["date"], time=facts["time"], zone=facts["zone"])
         return monotonic()
+
+    @staticmethod
+    def _heard(messages: list[Message], graph: SkillGraph, states: dict[str, OpState], prev: str | None,
+               ctx: "Ctx", task: str, since: int, base: int = 0) -> tuple[int, str | None]:
+        """What the person said while the task ran, since this loop last read it (``Engine.steer``): one message
+        before the next request, with the whole task as it now stands for the top run, and a ``human`` node in the
+        run's graph after the last step, which the steps after it follow. Returns where to read on, and the node."""
+        news, nxt = ctx.budget.news(since)
+        if not news:
+            return nxt, prev
+        ctx.budget.hear(n for n, _ in news)
+        sub = ctx.depth > 0
+        whole = "" if sub else prompts.task_with(task, ctx.budget.additions(base))
+        if whole and ctx.record:  # the run's task as it now stands: a stopped run continued (▶️) goes on with it
+            ctx.engine.runs.set(ctx.run_id, task=whole)
+        messages.append(Message("user", prompts.person_added([e for _, e in news], whole, sub=sub)))
+        said = "\n".join(("(taken back) " if "takes" in e else "") + str(e.get("text") or "") for _, e in news)
+        oid = f"t{len(graph.ops) + 1}"
+        graph.ops.append(Op(oid, "human", name="the person added", prompt=clip(said, 2000)))
+        if prev:
+            graph.edges.append(Edge(prev, oid))
+        states[oid] = OpState("done", said, "", attempts=0)
+        ctx.emit("person.heard", n=[n for n, _ in news], text=clip(said, 300), depth=ctx.depth)
+        return nxt, oid
 
     @staticmethod
     def _late(messages: list[Message], ctx: "Ctx") -> bool:

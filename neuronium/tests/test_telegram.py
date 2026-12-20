@@ -276,7 +276,7 @@ def test_a_notice_to_wait_becomes_that_tasks_status(make_bot) -> None:
             started.set()
             release.wait(5)
         return "done"
-    bot, fake, _ = make_bot({"direct": answer, "*": "fine"})
+    bot, fake, _ = make_bot({"direct": answer, "*": "fine"}, telegram={"steer": False})
     bot.receive(message("first"))
     assert started.wait(5)
     bot.receive(message("second"))
@@ -515,7 +515,9 @@ def test_stop_cancels_the_running_task(make_bot) -> None:
     assert bot.wait_idle()
     texts = fake.texts()
     assert "Stopping the current task." in texts
-    assert texts[-1].startswith("The task failed:")
+    assert texts[-1] == "⏹ Stopped before anything was done."  # one call, cut short: nothing done to continue
+    last = fake.sent()[-1]
+    assert [[t for t, _ in row] for row in _under(last)] == [["🔁 Try again"]]
 
 
 def test_messages_in_one_chat_wait_their_turn(make_bot) -> None:
@@ -529,7 +531,8 @@ def test_messages_in_one_chat_wait_their_turn(make_bot) -> None:
             started.set()
             release.wait(5)
         return "done"
-    bot, fake, _ = make_bot({"direct": answer, "*": "fine"})
+    # with ``steer`` off; on, the person's second message goes into the first task (test_steer_chat)
+    bot, fake, _ = make_bot({"direct": answer, "*": "fine"}, telegram={"steer": False})
     bot.receive(message("first"))
     assert started.wait(5)
     bot.receive(message("second"))
@@ -1352,7 +1355,7 @@ def test_the_status_has_a_stop_button(make_bot) -> None:
     release.set()
     assert bot.wait_idle()
     assert "Stopping the current task." in [p["text"] for p in fake.sent("answerCallbackQuery")]
-    assert fake.texts()[-1].startswith("The task failed:")
+    assert fake.texts()[-1].startswith("⏹ Stopped")
     bot.receive(press(data))
     assert fake.sent("answerCallbackQuery")[-1]["text"] == "Nothing is running."
 
@@ -1480,3 +1483,191 @@ def test_the_status_names_the_skill_a_task_uses_not_its_inner_step() -> None:
     assert phrase({"type": "op.start", "data": {"kind": "agent", "name": "procedure"}}) is None
     assert phrase({"type": "op.start", "data": {"kind": "agent", "name": "Research the shops"}}) == (
         "st_step", {"what": "Research the shops"})
+
+
+# -- a message while a task runs (docs/TELEGRAM-UX.md, section 6) ----------------------------------------------------
+VERIFIED = {"pass": True, "score": 0.9, "issues": []}
+LOOP_ONLY = {"engine": "loop"}
+
+
+def _held(started: threading.Event, release: threading.Event, *later: Any):
+    """A loop's model: its first request waits until ``release``; the later ones answer ``later`` in turn (the last
+    again). ``.seen`` keeps the messages of each request."""
+    seen: list[list[Any]] = []
+
+    def loop(req):
+        seen.append(req.messages)
+        if len(seen) == 1:
+            started.set()
+            release.wait(5)
+            return later[0] if len(later) > 1 and isinstance(later[0], dict) else "first answer"
+        return later[min(len(seen) - 2, len(later) - 1)]
+    loop.seen = seen  # type: ignore[attr-defined]
+    return loop
+
+
+def _status_of(update: dict[str, Any], bot: TelegramBot) -> str:
+    return bot.store.q("SELECT status FROM updates WHERE update_id=?", (update["update_id"],))[0]["status"]
+
+
+def test_what_the_person_writes_while_their_task_runs_goes_into_it(make_bot) -> None:
+    started, release = threading.Event(), threading.Event()
+    loop = _held(started, release, "Prices in roubles and dollars")
+    bot, fake, _ = make_bot({"loop": loop, "verify": VERIFIED, "*": "fine"}, telegram=LOOP_ONLY)
+    bot.receive(message("prices of a phone"))
+    assert started.wait(5)
+    added = message("and in dollars too")
+    bot.receive(added)
+    notice = fake.wait_for(lambda p: p["text"].startswith("➕"))
+    assert notice["text"] == "➕ I will take this into account in the current task."
+    assert [[t for t, _ in row] for row in _under(notice)] == [["⏭ Separately", "🔄 Start over with this"]]
+    release.set()
+    assert bot.wait_idle()
+    # the loop's first answer came as the person wrote: it went on, and its next request had what was added
+    assert len(loop.seen) == 2 and "«and in dollars too»" in loop.seen[1][-1].content
+    assert fake.texts()[-1] == "Prices in roubles and dollars"
+    assert "Got it" not in " ".join(fake.texts())  # not queued as a task of its own
+    question = bot.store.q("SELECT question FROM history")[-1]["question"]
+    assert question == "prices of a phone\n\n(Added during the task: «and in dollars too»)"
+    assert _status_of(added, bot) == "done"
+    # the ➕ message's buttons go once the task is over: there is nothing left for them to act on
+    assert {"chat_id": ME, "message_id": notice_id(fake, notice), "reply_markup": {"inline_keyboard": []}} in \
+        fake.sent("editMessageReplyMarkup")
+
+
+def notice_id(fake: FakeTelegram, params: dict[str, Any]) -> int:
+    """The message id the fake gave a message it was sent: each call it answers takes the next id, from 101."""
+    with fake.lock:
+        return 101 + next(i for i, (_m, p) in enumerate(fake.calls) if p is params)
+
+
+def test_separately_makes_what_was_added_a_task_of_its_own(make_bot) -> None:
+    started, release = threading.Event(), threading.Event()
+    loop = _held(started, release, "It is sunny")
+    bot, fake, _ = make_bot({"loop": loop, "verify": VERIFIED, "*": "fine"}, telegram=LOOP_ONLY)
+    bot.receive(message("prices of a phone"))
+    assert started.wait(5)
+    bot.receive(message("what is the weather"))
+    notice = fake.wait_for(lambda p: p["text"].startswith("➕"))
+    [[(_, apart), _]] = _under(notice)
+    bot.receive(press(apart))
+    assert "⏭ I will do this as a task of its own, after the current one." in [
+        p["text"] for p in fake.sent("editMessageText")]
+    release.set()
+    assert bot.wait_idle()
+    # the first task never read it (taken back before its next request); then it ran as a task of its own
+    assert not any("The person added" in str(m.content) for m in loop.seen[0])
+    assert len(loop.seen) == 2 and "what is the weather" in loop.seen[1][1].content
+    assert fake.texts()[-2:] == ["first answer", "It is sunny"]
+
+
+def test_start_over_asks_the_task_again_with_what_was_added(make_bot) -> None:
+    started, release = threading.Event(), threading.Event()
+    loop = _held(started, release, "Prices in dollars")
+    bot, fake, _ = make_bot({"loop": loop, "verify": VERIFIED, "*": "fine"}, telegram=LOOP_ONLY)
+    bot.receive(message("prices of a phone"))
+    assert started.wait(5)
+    bot.receive(message("in dollars"))
+    notice = fake.wait_for(lambda p: p["text"].startswith("➕"))
+    [[_, (_, again)]] = _under(notice)
+    bot.receive(press(again))
+    release.set()
+    assert bot.wait_idle()
+    assert "🔄 Stopped, to start over with what you added: the new task is next." in fake.texts()
+    assert fake.texts()[-1] == "Prices in dollars"
+    assert "prices of a phone\n\nAdded by the person while the task ran:\n- in dollars" in loop.seen[-1][1].content
+    # the task stopped to start over leaves no turn of its own in the conversation
+    assert [r["question"] for r in bot.store.q("SELECT question FROM history")] == [
+        "prices of a phone\n\nAdded by the person while the task ran:\n- in dollars"]
+
+
+def test_what_a_task_could_not_take_any_more_is_a_task_of_its_own(make_bot) -> None:
+    started, release = threading.Event(), threading.Event()
+    loop = _held(started, release, "It is sunny")
+    bot, fake, _ = make_bot({"loop": loop, "verify": VERIFIED, "*": "fine"}, telegram=LOOP_ONLY)
+    bot.engine.steer = lambda *_a, **_k: None  # the run is stopping, or over, as the message comes
+    bot.receive(message("prices of a phone"))
+    assert started.wait(5)
+    bot.receive(message("what is the weather"))
+    fake.wait_for(lambda p: p["text"] == "The task ended before it read this: I take it as a task of its own.")
+    release.set()
+    assert bot.wait_idle()
+    assert fake.texts()[-2:] == ["first answer", "It is sunny"]
+
+
+def test_an_addition_the_task_had_no_turn_left_to_read_runs_after_it(make_bot) -> None:
+    checking, release = threading.Event(), threading.Event()
+
+    def verify(_req):  # the person writes while the answer is checked: the loop has finished
+        if not checking.is_set():
+            checking.set()
+            release.wait(5)
+        return VERIFIED
+    bot, fake, _ = make_bot({"loop": ["Prices in roubles", "It is sunny"], "verify": verify, "*": "fine"},
+                            telegram=LOOP_ONLY)
+    bot.receive(message("prices of a phone"))
+    assert checking.wait(5)
+    added = message("what is the weather")
+    bot.receive(added)
+    fake.wait_for(lambda p: p["text"].startswith("➕"))
+    release.set()
+    assert bot.wait_idle()
+    assert "The task ended before it read this: I take it as a task of its own." in [
+        p["text"] for p in fake.sent("editMessageText")]
+    assert fake.texts()[-2:] == ["Prices in roubles", "It is sunny"]
+    assert bot.store.q("SELECT question FROM history")[0]["question"] == "prices of a phone"  # not "added"
+    assert _status_of(added, bot) == "answered"
+
+
+def test_someone_else_in_a_group_does_not_change_a_persons_task(make_bot) -> None:
+    started, release = threading.Event(), threading.Event()
+    loop = _held(started, release, "Four")
+    bot, fake, _ = make_bot({"loop": loop, "verify": VERIFIED, "*": "fine"}, telegram=LOOP_ONLY)
+    bot.receive(message("@testbot prices of a phone", chat=-9, chat_type="group"))
+    assert started.wait(5)
+    bot.receive(message("@testbot what is 2+2?", user=OTHER, chat=-9, chat_type="group"))
+    assert "Got it: I will take this after the current task." in fake.texts()
+    release.set()
+    assert bot.wait_idle()
+    assert not any("The person added" in str(m.content) for m in loop.seen[0] + loop.seen[1])
+
+
+def test_stop_says_what_was_done_and_continue_goes_on_from_there(make_bot) -> None:
+    started, release = threading.Event(), threading.Event()
+    calc = {"tool_calls": [{"name": "calc", "arguments": {"expression": "6*7"}}]}
+    seen: list[list[Any]] = []
+
+    def loop(req):
+        seen.append(req.messages)
+        if len(seen) == 2:  # the second request: stopped while it waits
+            started.set()
+            release.wait(5)
+            return calc
+        return calc if len(seen) == 1 else "It is 42"
+    bot, fake, _ = make_bot({"loop": loop, "verify": VERIFIED, "*": "fine"}, telegram=LOOP_ONLY,
+                            config={"permissions": {"mode": "auto"}})
+    bot.receive(message("what is six times seven"))
+    assert started.wait(5)
+    stop = next(d for p in fake.sent(status=True) if is_status(p) for row in _under(p) for _, d in row)
+    rid = stop.split(":")[1]
+    bot.receive(message("and say it in words"))  # added, not read yet when the task is stopped: kept for ▶️
+    fake.wait_for(lambda p: p["text"].startswith("➕"))
+    bot.receive(press(stop))
+    bot.receive(message("never mind, what is 2+2"))  # after ⏹: a task of its own
+    release.set()
+    assert bot.wait_idle()
+    stopped = next(p for p in fake.sent() if p["text"].startswith("⏹"))
+    assert stopped["text"].startswith("⏹ Stopped. Done so far:\n✅ 1.")
+    assert _under(stopped) == [[("▶️ Continue", f"r:{rid}:p"), ("🔁 Try again", f"r:{rid}:r")]]
+    assert len(seen) == 3 and "never mind, what is 2+2" in seen[2][1].content
+    feed(bot, press(f"r:{rid}:p"))
+    assert fake.texts()[-1].startswith("It is 42")
+    assert fake.texts()[-1].endswith("«six-times-seven».")  # learned, named for the task, not what was added
+    # the same conversation, gone on with: what was added before the stop is read at its first turn
+    assert len(seen) == 4 and seen[3][1].content == seen[0][1].content
+    assert any("The person added this while you were working:\n«and say it in words»" in str(m.content)
+               for m in seen[3])
+    # the turn: one, the continued answer in place of the stopped one, with what was added
+    rows = bot.store.q("SELECT question, answer FROM history WHERE run_id=?", (rid,))
+    assert [(r["question"], r["answer"].split("\n")[0]) for r in rows] == [
+        ("what is six times seven\n\n(Added during the task: «and say it in words»)", "It is 42")]

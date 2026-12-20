@@ -99,7 +99,7 @@ class Result:
 class Agent:
     def __init__(self, engine: "Engine") -> None:
         self.engine = engine
-        self.runtime = Runtime(self.execute, self.repair, self.extend)
+        self.runtime = Runtime(self.execute, self.repair, self.extend, self.revise)
         self.loop = ToolLoop(self)
         self._checklists: dict[str, dict[str, Any] | None] = {}  # the rules' checklists read or made, by key
         self._checklist_lock = threading.Lock()
@@ -178,6 +178,11 @@ class Agent:
             # that just failed (a plan that succeeds becomes its next version; one answer is no method)
             fast = self.fast(task, inputs, used, ctx) if mode == "plan" and asked not in ("plan", "loop") \
                 and replaced is None else None
+            if fast is not None and ctx.depth == 0 and ctx.budget.news(ctx.budget.planned)[0]:
+                # the person added something while the one call answered: it never read it, so a plan or the
+                # loop does the task, with it
+                ctx.emit("fast.escalated", reason="person_added")
+                fast = None
             if fast is not None:
                 mode, outcome = "direct", fast
                 ctx.emit("solve.mode", mode=mode)
@@ -188,6 +193,7 @@ class Agent:
                 else:
                     mode, outcome = self.planned(task, context, ctx, inputs)
         e.runs.save_graph(ctx.run_id, outcome.realized(e.tools.sensitive))
+        asked, task = task, self.as_it_stands(task, ctx)
 
         output, score, issues, verdict = outcome.output, None, [], None
         if outcome.status == "ok":
@@ -197,8 +203,9 @@ class Agent:
                 # the one call was not good enough, even refined: the planner does the task after all
                 ctx.emit("fast.escalated", reason="failed_check", score=score)
                 ctx.emit("solve.mode", mode="plan")
-                mode, outcome = self.planned(task, context, ctx, inputs)
+                mode, outcome = self.planned(asked, context, ctx, inputs)
                 e.runs.save_graph(ctx.run_id, outcome.realized(e.tools.sensitive))
+                task = self.as_it_stands(asked, ctx)
                 output, score, issues, verdict = outcome.output, None, [], None
                 if outcome.status == "ok":
                     score, issues, output, verdict = self.accept(task, output, ctx, chosen,
@@ -217,6 +224,7 @@ class Agent:
         loop is told what the plan ended with.
         Regression: "find everything about" a company was planned as a look in memory, which held nothing, and the
         answer was that there was no information: the web search the agent has was never tried."""
+        task = self.take_news(task, ctx)  # what the person added so far is part of the task the plan is for
         graph = self.plan(task, context, ctx)
         if graph is None:  # no usable plan: the tool loop plans as it goes
             ctx.emit("solve.mode", mode="loop")
@@ -228,6 +236,34 @@ class Agent:
         ctx.emit("solve.mode", mode="loop")
         note = prompts.search_after_all(as_text(outcome.output))
         return "loop", self.loop.run(task, f"{context}\n\n{note}" if context.strip() else note, ctx)
+
+    def take_news(self, task: str, ctx: Ctx) -> str:
+        """Before the top plan is made: what the person has added so far (``Engine.steer``) is read, and the
+        plan is made for the task with it; the plan's steps then read only what comes after."""
+        if ctx.depth:
+            return task
+        news, ctx.budget.planned = ctx.budget.news(ctx.budget.planned)
+        if news:
+            ctx.budget.hear(n for n, _ in news)
+            ctx.emit("person.heard", n=[n for n, _ in news], depth=0, plan=True,
+                     text=clip(" / ".join(str(e.get("text") or "") for _, e in news), 300))
+        added = ctx.budget.additions(heard=True)
+        return prompts.task_with(task, added) if added else task
+
+    def as_it_stands(self, task: str, ctx: Ctx) -> str:
+        """The top run's task with what the person added while it ran (``Engine.steer``): the answer is checked
+        against it, the run recorded with it, and a skill made of the run is for it. InterventionBench: an added
+        requirement is the change agents lose most often; an answer that forgot it fails the check."""
+        if ctx.depth:
+            return task
+        added = ctx.budget.additions(heard=True)  # one that came after the last reading is a task of its own
+        if not added:
+            return task
+        whole = prompts.task_with(task, added)
+        if ctx.record:
+            self.engine.runs.set(ctx.run_id, task=whole)
+        ctx.emit("task.amended", additions=len(added))
+        return whole
 
     def linked(self, output: Any, outcome: Outcome, ctx: "Ctx") -> Any:
         """An answer drawn from the web, with its facts linked to their pages: one that links too few of them
@@ -294,6 +330,7 @@ class Agent:
         ctx.emit("solve.mode", mode="loop", resumed=True)
         outcome = self.loop.run(task, "", ctx, resume=(transcript, messages))
         e.runs.save_graph(ctx.run_id, outcome.realized(e.tools.sensitive))
+        task = self.as_it_stands(task, ctx)  # with what the person added since it went on
         output, score, issues, verdict = outcome.output, None, [], None
         if outcome.status == "ok":
             score, issues, output, verdict = self.accept(task, output, ctx, None, self.evidence(outcome, ctx),
@@ -733,6 +770,48 @@ class Agent:
             if not problems:
                 return nxt
         ctx.emit("plan.invalid", part=part, problems=problems[:6])
+        return None
+
+    def revise(self, graph: SkillGraph, states: dict[str, OpState], ctx: Ctx, said: list[str],
+               n: int) -> SkillGraph | None:
+        """The rest of a plan after what the person added while it ran (``Runtime._revised``): ``graph`` holds the
+        steps that ran, the ones not started already taken out. The planner gets its own system prompt again, the
+        task, what was added and every step so far with its result, and plans the rest (purpose ``plan.revise``)."""
+        if ctx.offline("plan"):
+            return None
+        e = self.engine
+        task = (e.runs.get(ctx.run_id) or {}).get("task") or ""
+        max_depth, max_ops = int(ctx.h("max_depth", 1)), int(ctx.h("max_ops", 12))
+        listed = "\n".join(t.line() for t in self.tools_for(task, ctx))
+        system, _ = prompts.plan(task, context="", tools=listed, code_ops=e.ops.lines(), depth=ctx.depth,
+                                 max_depth=max_depth, max_ops=max_ops)
+        user = prompts.plan_revise(task, tools=listed, context=str(ctx.harness.get("_plan_context") or ""),
+                                   said=said, done=self.progress(graph, states, ctx), next_id=next_step(graph),
+                                   max_ops=max_ops)
+        known = {"tools": self.tool_names(ctx), "skills": self.skill_names(ctx), "code": e.ops.names(),
+                 "can_delegate": ctx.depth < max_depth}
+        problems: list[str] = []
+        previous = ""
+        for attempt in range(2):
+            ask = user if attempt == 0 else user + "\n\n" + prompts.plan_fix(problems, previous)
+            try:
+                data = ctx.ask_json("plan.revise", system, ask)
+            except (Truncated, ValueError) as exc:
+                problems, previous = [f"the answer was not a whole JSON plan: {clip(str(exc), 200)}"], ""
+                continue
+            previous = clip(prompts.as_json(data), 3000)
+            nxt = SkillGraph.from_plan(data, known=graph.ids())
+            self.mend(nxt, ctx)
+            if not nxt.ops:
+                return nxt
+            problems = [prompts.plan_in_parts(f"{len(nxt.ops)} steps; the limit is {max_ops}", max_ops)] \
+                if len(nxt.ops) > max_ops else []
+            trial = graph.copy()
+            join_part(trial, nxt.copy(), {}, prefix=f"r{n}_")
+            problems += trial.validate(**known) + e.skill_rag.composition(nxt)
+            if not problems:
+                return nxt
+        ctx.emit("plan.invalid", revision=n, problems=problems[:6])
         return None
 
     def progress(self, graph: SkillGraph, states: dict[str, OpState], ctx: "Ctx") -> str:

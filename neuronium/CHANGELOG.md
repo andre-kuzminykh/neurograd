@@ -7,6 +7,19 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **A message written while a task runs goes into it** (`docs/TELEGRAM-UX.md`, section 6, after a look at how
+  agent products and papers handle it: steer at the next boundary, an addition said with the whole task, plan
+  repair rather than replanning). `Engine.steer` adds what the person says to a running run tree (`Budget.said`,
+  `person.said`): each tool loop reads it before its next request (a `human` node in its graph; a final answer
+  given as it came is not the end), the top plan at the boundary between its steps, where the steps not started
+  are dropped and the rest is planned with it (purpose `plan.revise`, `plan.revised`, the graph's `edits`); a plan
+  made after it is made for the task with it, and the one-call fast path hands the task on
+  (`fast.escalated`, `person_added`). The answer is checked, the run recorded and a skill made for the task with
+  every addition some part read (`task.amended`). `Engine.unsay` takes one back, `Engine.heard` says which were
+  read, `Engine.resumable` whether a stopped run can go on. In Telegram: "➕ I will take this into account" with
+  ⏭ *Separately* and 🔄 *Start over with this*; what the run did not read becomes a task of its own; ⏹ answers
+  with what was done and ▶️ *Continue* (`Engine.resume`), which takes what was added and not yet read with it.
+  `channels.telegram.steer` (true) turns it off; `telegram.db`'s updates gain the status `steered`.
 * **The Telegram bot's interface, steps two to four** (`docs/TELEGRAM-UX.md`). Under an answer: 👍 and 👎 (the
   next message is a comment on the run, kept with the rating, and 🔁 redoes the task with it; *Skip* rates
   alone), 🔁 *Another model* when the config lists `models`, 🧩 *Make a skill* under a run worth repeating (two
@@ -140,6 +153,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Changed
 
+* A learned skill's name comes from the task without what was added to it while it ran.
+* ⏹ and `/stop` in Telegram answer "⏹ Stopped. Done so far: …" (or "Stopped before anything was done") in place of
+  "The task failed: cancelled …".
 * **From the owner's test of the buttons in Telegram (19.12).** Asked "which phone?" while it ran, the person said
   "iPhone 9"; after 👎 and 🔁 Redo the task ran again without it and the bot chose another phone. A turn now keeps
   the answers its run was given, so Redo, Try again, Another model, the conversation and a skill made of it read

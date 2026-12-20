@@ -633,6 +633,22 @@ skills, sub-skills and replays.
   (no next part could be planned, a part failed, the cap was reached) **fails** with "the plan was not
   finished … still to do: …" (`plan.unfinished`): the first part of a long task is never reported as its answer.
   A re-plan may itself plan only the next part.
+* **What the person adds while it runs** (`Engine.steer`; a chat message written while the task works,
+  [docs/TELEGRAM-UX.md](TELEGRAM-UX.md), section 6). It joins a stream the run tree shares (`Budget.said`,
+  `person.said`); each part reads it at its next boundary, never cutting off a call in flight. A tool loop reads it
+  before its next request: one message with what was added and, for the top run, the whole task as it now stands
+  (InterventionBench: an added requirement is the change agents lose most often); a final answer given as it came
+  is not the end. The loop's graph gets a `human` node there. A plan is repaired at the boundary between its steps,
+  not planned again (plan repair over replanning; roll back to the earliest conflict): the steps done keep their
+  results, the steps not started are dropped, and the planner (purpose `plan.revise`) plans the rest with the
+  addition, reading the finished steps' results; the new steps' taken ids get `r<n>_`; the graph's `edits` record
+  who said what after which steps, what was dropped and what was added (`plan.revised`, `plan.revise_failed`). A
+  plan made after something was added is made for the task with it. The one-call fast path cannot read it: an
+  addition made while it answered sends the task to a plan or the loop (`fast.escalated`, `person_added`). The
+  answer is checked, the run recorded and a skill made for the task with every addition some part read
+  (`task.amended`); one that came after the last reading is the caller's to run as a task of its own
+  (`Engine.heard` says which were read). `Engine.unsay` takes one back: withdrawn when nothing read it yet, else
+  the run is told to set it aside.
 
 ### The library
 
@@ -863,8 +879,8 @@ A run of the tool loop keeps what it needs to go on after its process died (NG-5
   taken to be another program's. A run on another machine is judged by its lease, and so is every run on Windows
   (signal 0 would end the process it asks about). A run from before this version (no owner) is left as it is.
 
-`neuronium resume [run]` and `POST /v1/runs/{id}/resume` go on with such a run, or with one that failed or was
-cancelled (`Engine.resume`). The conversation is read back, and every call of the last turn without a result gets
+`neuronium resume [run]`, `POST /v1/runs/{id}/resume` and a chat's ▶️ *Continue* go on with such a run, or with
+one that failed or was cancelled (`Engine.resume`). The conversation is read back, and every call of the last turn without a result gets
 one, each in its place (`loop.resumed` counts them): the result written when it finished (`restored`); a call that
 only reads, made again (`again`); `TOOL_OUTCOME_UNKNOWN` for a call that acts and started but did not finish, since
 it may have changed something (`unknown`); `TOOL_NOT_STARTED` for one never begun (`not_started`). Every
@@ -1345,7 +1361,8 @@ stream.
 | Group | Types |
 |---|---|
 | runs | `run.start`, `run.end`, `run.crash`, `run.interrupted`, `run.resumed`, `run.resume_skipped`, `context`, `context.clipped`, `solve.mode`, `budget.exceeded`, `workspace.changes` |
-| the fast path | `fast.answered`, `fast.escalated` (`needs_plan`, `failed_check` or `empty`), `fast.skipped` (with the reason) |
+| the fast path | `fast.answered`, `fast.escalated` (`needs_plan`, `failed_check`, `empty` or `person_added`), `fast.skipped` (with the reason) |
+| the person, as it runs | `person.said`, `person.heard` (`plan`: read by the top plan), `person.withdrew`, `person.took_back`, `plan.revised`, `plan.revise_failed`, `task.amended` |
 | planning | `plan`, `plan.invalid` (with `fallback`: `loop` when the task then went to the tool loop, `one step` when the run may use no tools; `part` for a later part), `plan.mended` (steps whose kind was a tool's or a skill's name), `plan.extended`, `plan.extend_failed`, `plan.unfinished`, `skill.selected`, `skill.skipped`, `skill.judged`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
 | the graph | `graph.start`, `graph.end`, `op.start`, `op.end`, `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed` |
 | recursion | `child.start`, `agent.inline` |
@@ -1501,8 +1518,21 @@ router.
   `distill.task`), and crystallizes the run's realized graph as a provisional skill for it, unless a skill that
   near is there already. 🗑 (an admin's) retires the skill the engine learned from the run, which the answer
   names. 🔁 *Try again* under a failure asks the question again. A press that asks again is queued as a message.
-* **The status** has ⏹ *Stop* (`r:<run>:c`), which cancels the run as `/stop` does. A question the run asks
-  with choices shows them as buttons (`q:<n>`); the first answer wins.
+* **The status** has ⏹ *Stop* (`r:<run>:c`), which cancels the run as `/stop` does. Either answers with what the
+  task did ("⏹ Stopped. Done so far:" and the steps done, or the actions taken), with ▶️ *Continue* (`r:<run>:p`,
+  `Engine.resume`, for the tool loop; the continued answer takes the stopped one's place) and 🔁 *Try again*. A
+  question the run asks with choices shows them as buttons (`q:<n>`); the first answer wins.
+* **A message while a task runs** ([docs/TELEGRAM-UX.md](TELEGRAM-UX.md), section 6). From the person who asked the
+  running task, it goes into it (`Engine.steer`), after a voice message is heard and a file kept; the update is
+  `steered` in `telegram.db`. "➕ I will take this into account" comes at once, with ⏭ *Separately*
+  (`v:<update>:s`: `Engine.unsay`, and it waits its turn as a task of its own) and 🔄 *Start over with this*
+  (`v:<update>:r`: the run is cancelled, leaves no turn, and the task is asked again with every addition). The
+  status says "➕ Taking into account: …" when the run reads it (`person.heard`). When the run ends, what it read is
+  `done` and kept in the turn's question ("(Added during the task: …)"); what it did not read waits its turn as a
+  task of its own, and the ➕ says so; after ⏹, what it did not read goes on with ▶️ instead, and a message
+  written after ⏹ is a task of its own. Someone else's message in a group, an album, a message for a skill chosen
+  with ▶️, and every message with `steer` false wait their turn. A `steered` update a crash left runs as a task of
+  its own at the next start.
 * **A person's yes.** The bot is the engine's approver. A tool call the permissions put to a person is asked in
   the chat whose run made it, with the buttons *Allow*, *Always* (for this process) and *Deny*; an allowed person
   answers (only an `admins` one, when the list names any), the first answer wins, and no answer in
@@ -1579,7 +1609,7 @@ router.
 | `apis` | `{name: {method, url, headers, params, description, risk}}` |
 | `learn` | `gate` (`eval`), `no_eval` (`low-risk`), `promote_after` (2), `retire_after` (3), `promote_by` (`count`, or `bound`), `promote_target` (0.6), `holdout` (0), `noise_runs` (0), `window` (0), `cost_weight` (0), `auto_skills` (true), `crystallize_min_score` (0.7), `tolerance` (0), `on_feedback` (`auto`), `max_gradients` (8), `max_prompt_rules` (8), `explore` (true), `lesson_min_relevance` (0.15), `baseline_cache` (true), `baseline_cache_hours` (24); not set by default: `gate_cases` (20), `train_on_simulated` (false) |
 | `server` | `host` (127.0.0.1), `port` (8765), `token_env` (`NEURONIUM_API_TOKEN`), `approval_timeout` (300) |
-| `channels.telegram` | `token_env` (`TELEGRAM_BOT_TOKEN`), `allow_users` (none: nobody), `admins` (none: every allowed user), `mode` (`ask`, `auto`, `read-only`), `history` (20), `context_tokens` (6000), `max_runs_per_hour` (30), `approval_timeout` (300), `deny_reply` (true), `engine` (`auto`, `plan`, `loop`), `language` (`en`, `ru`), `api_url` (`https://api.telegram.org`), `status_every` (3; 0: no status message), `keep_files_days` (30; 0: forever) |
+| `channels.telegram` | `token_env` (`TELEGRAM_BOT_TOKEN`), `allow_users` (none: nobody), `admins` (none: every allowed user), `mode` (`ask`, `auto`, `read-only`), `history` (20), `context_tokens` (6000), `steer` (true: a message written while the person's task runs goes into it), `max_runs_per_hour` (30), `approval_timeout` (300), `deny_reply` (true), `engine` (`auto`, `plan`, `loop`), `language` (`en`, `ru`), `api_url` (`https://api.telegram.org`), `status_every` (3; 0: no status message), `keep_files_days` (30; 0: forever) |
 | `agents` | none; `claude` (the tool `claude_code`), `codex` (the tool `codex`), each with `command` (the program's name), `model`, `level` (`edit`; `read`, `full`), `timeout` (1500), `args`, `env` (names passed to the program), `enabled` |
 | `search` | `provider` (none; `tavily`, `brave`, `searxng`), `api_key_env` (the provider's usual variable), `base_url` (SearXNG's address), `k` (5), `timeout` (20) |
 | `speech` | not set: no voice messages; `provider` (`openai`, `groq`, `local`), `name` (`whisper-1`; Groq: `whisper-large-v3`), `base_url`, `api_key_env` (`OPENAI_API_KEY`, `GROQ_API_KEY`), `language` (empty: detected), `timeout` (120) |

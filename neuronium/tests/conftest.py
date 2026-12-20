@@ -64,9 +64,13 @@ class FakeCtx:
     """Just enough of a run context for the graph runtime."""
 
     def __init__(self, **harness: Any) -> None:
+        from neuronium.events import Budget
+
         self.harness = harness
         self.node: str | None = None
         self.events: list[tuple[str | None, str, dict[str, Any]]] = []
+        self.depth = 0  # a top run: it reads what the person adds as it runs (nothing, unless a test says it)
+        self.budget = Budget()
 
     def h(self, key: str, default: Any = None) -> Any:
         return self.harness.get(key, default)

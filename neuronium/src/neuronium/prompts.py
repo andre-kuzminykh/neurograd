@@ -130,6 +130,63 @@ def plan_extend(task: str, *, tools: str, context: str, done: str, remaining: st
     )
 
 
+ADDED = "\n\nAdded by the person while the task ran:\n"
+
+
+def task_with(task: str, additions: Iterable[str]) -> str:
+    """The task as it stands after what the person added while it ran: the check, the record and a skill read it."""
+    added = [a.strip() for a in additions if a and a.strip()]
+    if not added:
+        return task
+    return task + ADDED + "\n".join(f"- {a}" for a in added)
+
+
+def person_added(entries: Iterable[dict[str, Any]], whole: str = "", *, sub: bool = False) -> str:
+    """What the person said while the tool loop worked, before its next request (docs/TELEGRAM-UX.md, section 6).
+    Regression (InterventionBench): a requirement added mid-task is the change agents lose most often, so it is
+    said plainly, with the whole task as it now stands, and the final answer must cover it."""
+    lines = []
+    for e in entries:
+        text = str(e.get("text") or "").strip()
+        if "takes" in e:
+            lines.append(f"The person took back what they added before: «{text}». It is a separate task for later: "
+                         "set it aside and go on without it.")
+        else:
+            lines.append(f"«{text}»")
+    adds = [x for x in lines if x.startswith("«")]
+    head = ("The person added this to the overall task while you were working:" if sub else
+            "The person added this while you were working:")
+    out = "\n".join([head, *adds]) if adds else ""
+    takes = "\n".join(x for x in lines if not x.startswith("«"))
+    if adds:
+        out += ("\nTake it into account where it concerns your part." if sub else
+                "\nTake it into account from here: keep what you have done that still fits, redo only what this "
+                "changes, and make sure the final answer covers it." + (f"\n\nThe task as it stands now:\n{whole}"
+                                                                        if whole else ""))
+    return "\n\n".join(x for x in (out, takes) if x)
+
+
+def plan_revise(task: str, *, tools: str, context: str, said: Iterable[str], done: str, next_id: int,
+                max_ops: int) -> str:
+    """A plan repaired after what the person added while it ran: the steps done stay, the rest is planned again
+    (plan repair over replanning: Fox et al. 2006; the earliest conflict, not the start: Revisable by Design)."""
+    added = "\n".join(f"«{t.strip()}»" for t in said if t and t.strip())
+    return (
+        _block("Available tools", tools)
+        + (f"\n{context}" if context.strip() else "")
+        + f"\nTask:\n{task}\n\n"
+        + f"While this plan ran, the person added:\n{added}\n\n"
+        + "Steps done so far (a template reads any of them as {{id}} and gets its whole result; below, a long result "
+          "is shortened):\n" + done + "\n\n"
+        + f"The steps not started yet were dropped. Plan the REST of the task as it stands now, with what the person "
+          f"added: at most {max_ops} new steps, with ids from s{next_id} on; a step may read or wait for (\"after\") "
+          "any step done so far. Keep what the steps done found: do not run one again unless what the person added "
+          "changes what it must find, and then as a new step. Make \"output\" the step whose result is the final "
+          "answer to the whole task, the addition included. If it does not fit in these steps, set \"more\": true and "
+          "say in \"remaining\" what is left."
+    )
+
+
 def plan_in_parts(why: str, max_ops: int) -> str:
     """A planning problem whose fix is a shorter plan that continues later."""
     return (f"{why}: plan at most {max_ops} steps now with short prompts, set \"more\": true and say in "

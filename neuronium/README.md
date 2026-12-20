@@ -436,6 +436,11 @@ of the chat's model, tools, skills, folder, actions and memory, each a screen wi
   the method is worth repeating (for what the whole conversation asked), 🗑 when the agent learned a skill from it
   and it is not needed, 🔁 **Try again** under a failure. A question the agent asks with choices comes with them as
   buttons.
+* **Writing while it works:** what you write while your task runs goes into it ("➕ I will take this into account"):
+  the agent reads it at its next step, keeps what still fits, redoes only what it changes, and the answer is
+  checked against the task with it. Under the ➕: ⏭ **Separately** (a task of its own, after this one) and
+  🔄 **Start over with this**. ⏹ answers with what was done so far and ▶️ **Continue**, which goes on from there
+  (`channels.telegram.steer: false`: every message waits its turn instead).
 
 * **Voice:** a voice message is heard, shown in the status, and run as a task.
 * **Files:** send a document, a table or a photo, with a caption saying what to do, or alone and the task in the

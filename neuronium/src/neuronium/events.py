@@ -177,11 +177,53 @@ class Budget:
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     # set by ``cancel``: what a wait inside a model call (before a retry) wakes on
     stopped: threading.Event = field(default_factory=threading.Event, repr=False)
+    # what the person said while the tree ran (``Engine.steer``), in order: {"text"} an addition, {"text", "takes"}
+    # the taking back of one the tree had read already. Each tool loop of the tree and its top plan read it at their
+    # next boundary, each from where it last read; ``heard`` is what some part read, ``withdrawn`` what was taken
+    # back before anything read it (no part ever sees it)
+    said: list[dict[str, Any]] = field(default_factory=list)
+    heard: set[int] = field(default_factory=set)
+    withdrawn: set[int] = field(default_factory=set)
+    planned: int = 0  # what was said before the top plan was made: the task it was made for has it
 
     def cancel(self, reason: str = "cancelled by a person") -> None:
         """Stop the whole tree at its next model call or operation, and end a wait before a retry at once."""
         self.cancelled = reason or "cancelled"
         self.stopped.set()
+
+    def say(self, text: str, takes: int | None = None) -> int:
+        """Adds what the person said (``takes``: the number of an addition they take back); returns its number."""
+        with self._lock:
+            self.said.append({"text": text} if takes is None else {"text": text, "takes": takes})
+            return len(self.said) - 1
+
+    def news(self, since: int) -> tuple[list[tuple[int, dict[str, Any]]], int]:
+        """What was said from number ``since`` on, less what was withdrawn: (number, entry) pairs, and where the
+        next reading starts."""
+        with self._lock:
+            return ([(n, dict(e)) for n, e in enumerate(self.said[since:], since) if n not in self.withdrawn],
+                    len(self.said))
+
+    def hear(self, numbers: Any) -> None:
+        with self._lock:
+            self.heard.update(numbers)
+
+    def withdraw(self, n: int) -> bool:
+        """Takes back addition ``n`` before anything read it: True; False when some part of the tree read it
+        already (the caller then says it is taken back, ``say(..., takes=n)``) or there is no such addition."""
+        with self._lock:
+            if n < 0 or n >= len(self.said) or n in self.heard or "takes" in self.said[n]:
+                return False
+            self.withdrawn.add(n)
+            return True
+
+    def additions(self, since: int = 0, *, heard: bool = False) -> list[str]:
+        """The additions that stand, from number ``since`` on: neither withdrawn nor taken back; ``heard``: only
+        those some part of the tree read."""
+        with self._lock:
+            taken = {e["takes"] for e in self.said if "takes" in e}
+            return [e["text"] for n, e in enumerate(self.said) if n >= since and "takes" not in e
+                    and n not in self.withdrawn and n not in taken and (not heard or n in self.heard)]
 
     def charge_llm(self, tokens: int = 0) -> None:
         with self._lock:

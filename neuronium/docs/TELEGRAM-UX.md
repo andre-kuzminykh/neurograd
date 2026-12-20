@@ -129,7 +129,68 @@ command.
 * A turn keeps the question, the whole answer, the run and the files; what the model is given is cut to the
   budget, never what is kept.
 
-## 6. Commands in Telegram's menu
+## 6. A message while a task runs
+
+The owner's ask (19.12): what should happen to a message written while the agent works, an afterthought or a
+change of mind, and how the graph should change. Researched first; what the work found:
+
+* **Products deliver it in one of two ways.** *Steer*: into the running turn, at the next boundary between steps,
+  never cutting off a call in flight (the Codex CLI on Enter; GitHub Copilot SDK's `immediate`, "injected before the
+  next LLM call in the current turn"; Claude Code's CLI, at the next tool-call boundary; OpenClaw's default `steer`,
+  which batches the messages that arrive until the next model boundary). *Queue*: a turn of its own after the
+  current one (Copilot's and LangGraph's default `enqueue`; OpenClaw's `followup` and `collect`). A steer that
+  arrives too late, after the run stopped reading, becomes a queued message (Copilot moves it to the front of the
+  queue; OpenClaw falls back to `followup`). For a real change of course, LangGraph adds `interrupt` (stop, keep
+  the progress, go on from it with the new input) and `rollback` (forget the run, start over with both).
+* **Additions are the hard case.** InterruptBench (WebArena-Lite) sorts what a person says mid-task into
+  *addition*, *revision* and *retraction*, and finds that strong models handle them poorly and slowly.
+  InterventionBench (AppWorld, WebArena; EMNLP 2026 Findings): the best of 12 models keeps 71% and 56% of what it
+  solves without one; a swap or a drop keeps about 80%, an **add only 20%**: a requirement added mid-task is the
+  one most often lost. So an addition is said plainly, with the whole task as it now stands, and the answer is
+  checked against that whole task.
+* **Keep finished work; redo only what the change touches.** *Revisable by Design* (a theory of streaming agent
+  execution): an injection is an event of the run's stream; rolling back only to the earliest step the revision
+  conflicts with matches a full restart in quality while wasting an order of magnitude fewer finished steps, and an
+  action's reversibility caps what can be changed. REVISE (online revisions of agent workflows): stop invalid work,
+  keep the progress beyond the earliest conflict, recompute only the region the change affects. Classical
+  planning says the same: repairing a plan gives more stable plans, at less cost, than planning again (Fox,
+  Gerevini, Long, Serina, *Plan stability: replanning versus plan repair*, ICAPS 2006).
+* **The person stays in charge with little asking.** Magentic-UI: a person may interrupt the agent to steer it at
+  any time, and the agent interrupts the person as little as possible. CowPilot: pause, override, hand back.
+
+What the bot does with it:
+
+* **By default it is added to the running task** (steer), at the next boundary: a call in flight finishes first.
+  The bot answers at once: "➕ I will take this into account in the current task", with **⏭ Separately** (a task of
+  its own after this one; if the task already read it, it is told to set it aside: a retraction) and **🔄 Start
+  over with this** (stop, and run the task again with everything added: LangGraph's rollback). A voice message or
+  a file is heard or kept first, then added. The status shows "➕ Taking into account: …" when the task reads it.
+  A message that came too late (the task had ended, or had no reading left: its answer was being checked) runs as
+  a task of its own, and the bot says so in place of the ➕. Only the person who asked the task adds to it: in a
+  group, someone else's message waits its turn; so do an album and a message for a skill chosen with ▶️.
+  `channels.telegram.steer: false` turns it off: every message then waits its turn.
+* **The tool loop** reads it before its next request: "The person added, while you were working: … The task as
+  it stands now: …". The run's graph gets a `human` node at that point, after the last step done; the steps that
+  follow come after it. A final answer the model was giving when it arrived is not the end: the loop goes on
+  with the addition. A sub-agent's loop reads it too, for its own part.
+* **The one-call answer** (the fast path) cannot read it: when something was added while it answered, the task goes
+  to a plan or the tool loop, with the addition.
+* **A plan** (and a skill, which is a plan) is repaired, not planned again: at the boundary between its steps,
+  the steps done keep their results; the steps not started are dropped and the rest is planned with the addition
+  (the same planner call that plans a plan's next part, purpose `plan.revise`), reading the finished steps'
+  results rather than running them again. The graph's `edits` record it: what the person said, after which steps,
+  which steps were dropped and which were added. A plan whose steps are all done is not planned again. A plan made
+  after something was added (the planner was still thinking) is made for the task with it.
+* **The check and learning** take the task as it stands: the original with every addition the run read. The answer
+  is checked against it (an answer that forgot the addition fails the check), the run is recorded with it, and a
+  skill made of it is for it (named for the original task). The turn in the chat keeps the additions, as it keeps
+  the answers to a run's questions. 🔄 leaves no turn of its own: the task asked again carries everything.
+* **⏹ Stop keeps the progress**: "⏹ Stopped. Done so far: …" (the steps the status listed), with **▶️ Continue**,
+  which goes on with the same run from its conversation (`Engine.resume`), when it was the tool loop, and
+  🔁 Try again. What was added and not yet read when it stopped goes on with ▶️; a message written after ⏹ is a
+  task of its own. The continued answer takes the stopped one's place in the conversation.
+
+## 7. Commands in Telegram's menu
 
 `/new`, `/settings`, `/model`, `/tools`, `/skills`, `/folder`, `/mode`, `/files`, `/status`, `/stop`, `/help`.
 
@@ -140,5 +201,7 @@ command.
 2. Under an answer: 👍, 👎 with a comment, 🧩 Make a skill, 🗑, 🔁 Try again; ⏹ Stop on the status (built).
 3. The conversation: the summary, the budget, a reply to an earlier message (built).
 4. 🔁 Another model; a question's choices as buttons (built).
+5. A message while a task runs (section 6): added to the task by default, ⏭ and 🔄 under the notice, the loop's
+   `human` node, a plan repaired, the check against the whole task; ⏹ with what was done and ▶️ Continue (built).
 
 Each step: offline tests against the fake Bot API, every suite, then a push the owner installs by its commit.

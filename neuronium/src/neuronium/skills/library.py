@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
+from ..prompts import ADDED
 from ..stats import trust
 from ..store import Store, loads
 from ..util import clip, now, similarity, slugify, token_set, tokenize
@@ -203,9 +204,9 @@ class SkillLibrary:
     # -- writing ------------------------------------------------------------------------------------------
     def unique_name(self, base: str) -> str:
         """A free name for a new skill: ``base`` as given when it is already a name (``count-lines-and-sum``,
-        as a model proposes it), else a slug of it (a task's text)."""
+        as a model proposes it), else a slug of it (a task's text, without what was added to it as it ran)."""
         given = (base or "").strip().lower()
-        name = given if _NAME.fullmatch(given) else (slugify(base) or "skill")
+        name = given if _NAME.fullmatch(given) else (slugify((base or "").split(ADDED)[0]) or "skill")
         if not self.store.one("SELECT 1 AS x FROM skills WHERE name=?", [name]):
             return name
         i = 2

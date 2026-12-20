@@ -218,6 +218,51 @@ class Engine:
         budget.cancel(reason)
         return True
 
+    def steer(self, run_ref: str, text: str) -> int | None:
+        """What the person adds to a task while it runs (a chat message written while it works,
+        docs/TELEGRAM-UX.md, section 6): each tool loop of the run reads it before its next request and the top plan
+        at its next step, and the result is checked against the task with it. Its number in the run's stream; None
+        when the run is not running here or is stopping (the caller then makes it a task of its own)."""
+        run = self.runs.resolve(run_ref)
+        root = (run.get("root_id") or run["id"]) if run else ""
+        budget = self.live.get(root)
+        if budget is None or budget.cancelled or not text.strip():
+            return None
+        n = budget.say(text.strip())
+        self.events.emit(root, "person.said", n=n, text=clip(text.strip(), 300))
+        return n
+
+    def unsay(self, run_ref: str, n: int) -> str:
+        """Takes back addition ``n`` (the person wants it as a task of its own): "withdrawn" when nothing read it
+        yet, "taken back" when the run read it already and is now told to set it aside, "" when the run is over."""
+        run = self.runs.resolve(run_ref)
+        root = (run.get("root_id") or run["id"]) if run else ""
+        budget = self.live.get(root)
+        if budget is None or budget.cancelled or not 0 <= n < len(budget.said):
+            return ""
+        if budget.withdraw(n):
+            self.events.emit(root, "person.withdrew", n=n)
+            return "withdrawn"
+        if any(e.get("takes") == n for e in budget.said):
+            return "taken back"
+        budget.say(str(budget.said[n].get("text") or ""), takes=n)
+        self.events.emit(root, "person.took_back", n=n)
+        return "taken back"
+
+    def heard(self, run_ref: str) -> set[int]:
+        """The additions some part of a running task has read (``steer``); empty when it is not running here."""
+        run = self.runs.resolve(run_ref)
+        budget = self.live.get((run.get("root_id") or run["id"]) if run else "")
+        return set(budget.heard) if budget is not None else set()
+
+    def resumable(self, run_ref: str) -> bool:
+        """Whether ``resume`` can go on with a run: a top run of the tool loop that stopped and kept its
+        conversation."""
+        run = self.runs.resolve(run_ref)
+        if run is None or run.get("parent_id") or run["status"] in ("ok", "running"):
+            return False
+        return self.store.one("SELECT 1 AS x FROM transcript WHERE run_id=? LIMIT 1", [run["id"]]) is not None
+
     def run(self, task: str, *, skill: str | None = None, inputs: dict[str, Any] | None = None,
             graph: SkillGraph | None = None, harness: dict[str, Any] | None = None, mode: str | None = None,
             record: bool = True, kind: str = "agent", run_id: str | None = None,
