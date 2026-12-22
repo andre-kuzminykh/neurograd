@@ -365,10 +365,12 @@ def can_line(can: str) -> str:
 
 # --- verification and refinement -------------------------------------------------------------------------
 
-def verify(task: str, output: str, checks: str = "", evidence: str = "") -> tuple[str, str]:
+def verify(task: str, output: str, checks: str = "", evidence: str = "", *, refused: list[str] | None = None
+           ) -> tuple[str, str]:
     """The check of a result, given what it rests on (``evidence``: the context given with the task and the steps
     the run took, with what they returned). The evidence leads the request, so the part that stays the same from
-    one turn of a conversation to the next is a prefix a provider's prompt cache can serve.
+    one turn of a conversation to the next is a prefix a provider's prompt cache can serve. ``refused``: the calls a
+    person did not allow, in words (NG-1209).
     Regression: a refusal was judged only where the rules forbid; a reply that left a customer thinking a change
     was impossible, where the rules allowed all three changes asked for, ended a τ²-bench conversation (task 22)."""
     system = BASE + (
@@ -382,7 +384,10 @@ def verify(task: str, output: str, checks: str = "", evidence: str = "") -> tupl
         "ONLY JSON: {\"pass\": true|false, \"score\": 0.0-1.0, \"issues\": [\"concrete problem\", ...]}."
     )
     lead = f"{evidence.strip()}\n\n" if evidence.strip() else ""
-    user = lead + f"Task:\n{task}\n\nResult:\n{output}\n" + _block("Acceptance checks", checks)
+    user = lead + f"Task:\n{task}\n\nResult:\n{output}\n" + _block("Acceptance checks", checks) + _block(
+        "Calls a person did not allow (their word is final: what these calls would have done is not missing; the "
+        "result is right when it says plainly that it was not done, and wrong when it says or implies that it was)",
+        "\n".join(f"- {r}" for r in dict.fromkeys(refused or [])))
     return system, user
 
 

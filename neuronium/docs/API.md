@@ -132,7 +132,9 @@ Read the call, make it, and post the answer to the same address:
 | `POST /v1/runs/{id}/calls/{call}` | your answer (below) → `{id, answered: true}`. The first one counts; 409 after it, or when the wait has ended |
 
 * A tool's answer is `{"content": …}` (text, or data the engine writes as JSON) or `{"ok": false, "error": "why"}`:
-  the model reads the reason, a refusal included, and goes on.
+  the model reads the reason and goes on. When a person of yours said no, add `"refused": true`: their no is final.
+  The check of the answer is told what they did not allow, and the answer is not sent back to work over it, so nobody
+  is asked twice.
 * A model's answer is `{"text": "…", "tool_calls": [{id, name, arguments}], "usage": {input, output, cached,
   cache_write}, "finish": "stop", "model": "…"}`, or `{"error": "why", "transient": true, "overflow": false,
   "status": 429}`. The engine asks again after a `transient` error, shortens the conversation after an `overflow`,

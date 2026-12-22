@@ -311,8 +311,10 @@ sequenceDiagram
   into the same conversation as the next message (`prompts.sent_back`), and the loop goes on with its tools
   (`loop.sent_back`, `n` of `of`). The answer it ends with was checked in the loop, and that verdict is the run's
   (`Ctx.judged`): it is not asked again, and it is not rewritten as text. At a limit of the run (turns, calls,
-  time) it does not go back: the answer stands with what the check said of it. With 0 a failed answer is rewritten
-  once, as text, with no tool to call (`harness.refine`).
+  time) it does not go back: the answer stands with what the check said of it. Nor does it once a person has not
+  allowed a call of the run (`Budget.refused`, NG-1209): their no is final, the check is told which calls they did not
+  allow, and nobody is asked about the same call twice. With 0 a failed answer is rewritten once, as text, with no
+  tool to call (`harness.refine`).
 * **The fast path** (`harness.fast_path`, on). Where the planner would be asked, a responder first gets the task
   and the context without the skill listing, similar past tasks and the agent's own episodes (it can call nothing,
   and earlier answers are no facts), told in plain words what the agent's tools let it do (`prompts.abilities`). It

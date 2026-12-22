@@ -11,7 +11,8 @@ words in the conversation.
   `docs/API.md` "Your tools and your model"). Why: the owner's product runs its agents on this engine, and its data,
   rights, approvals, budgets and model keys must stay in the product. The engine asks for each tool call and each
   model call over the run's stream, and the product answers. No PR: the owner has not asked for one.
-* **Two things the loop does better since then** (NG-1207, NG-1208, `tests/test_back_to_work.py`): with
+* **Three things the loop does better since then** (NG-1207…1209, `tests/test_back_to_work.py`; the third: a
+  person's no is final, the check is told of it and nothing goes back to work over it): with
   `harness.check_rounds` an answer that fails its check goes back to work with its tools instead of being reworded
   (off by default: no benchmark has measured it yet; the owner's product sets 2), and `delegate` with
   `read_only: true` gives sub-agents that may only read, which work at the same time.

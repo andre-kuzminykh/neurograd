@@ -185,6 +185,9 @@ class Budget:
     heard: set[int] = field(default_factory=set)
     withdrawn: set[int] = field(default_factory=set)
     planned: int = 0  # what was said before the top plan was made: the task it was made for has it
+    # the calls a person did not allow anywhere in the tree, in words: the check is told, and nothing is sent back to
+    # work over them (a person's no is final, NG-1209)
+    refused: list[str] = field(default_factory=list)
 
     def cancel(self, reason: str = "cancelled by a person") -> None:
         """Stop the whole tree at its next model call or operation, and end a wait before a retry at once."""

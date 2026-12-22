@@ -191,6 +191,7 @@ class ToolRegistry:
             decision = "allow"  # NG-1201: the run's caller makes this call and asks its own people
         if ask and decision == "allow":
             decision = "ask"
+        asked = decision == "ask" and approver is not None
         if decision == "ask":
             answer = approver({"kind": "tool", "tool": tool.name, "risk": tool.risk, "args": args,
                                "run_id": ctx.run_id if ctx else None, "node": ctx.node if ctx else None}) \
@@ -201,6 +202,8 @@ class ToolRegistry:
                 self.policy.allow.append(tool.name)
         if decision == "deny":
             emit("tool.denied", tool=tool.name, risk=tool.risk, args=_preview_args(args))
+            if asked and ctx is not None:
+                ctx.budget.refused.append(f"{tool.name}: a person did not allow it")
             return ToolResult(False, error=f"{tool.name} was not allowed ({tool.risk}); "
                                            "change permissions or approve it")
         emit("tool.call", tool=tool.name, args=_preview_args(args))

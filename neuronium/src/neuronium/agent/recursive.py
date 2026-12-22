@@ -1088,7 +1088,10 @@ class Agent:
         checklist, or the verifier. [] when it stands, or when nothing checks it. The loop then goes on with its
         tools (``harness.check_rounds``, NG-1207), and the verdict on the answer it ends with is the run's own.
         Regression: an answer that failed its check was only rewritten as text, with no tool to call, so a figure
-        nobody had looked up, a file not written or a step not taken stayed missing, however well it was worded."""
+        nobody had looked up, a file not written or a step not taken stayed missing, however well it was worded.
+        Nothing is sent back once a person has not allowed a call of the run: their no is final (NG-1209).
+        Regression: an answer that said the person had refused the letter failed its check («the letter is not
+        sent»), went back to work, and the person was asked about the same letter again."""
         ctx.judged = None
         added = ctx.budget.additions(heard=True) if ctx.depth == 0 else []
         task = prompts.task_with(task, added) if added else task  # as ``as_it_stands``: with what the person added
@@ -1100,13 +1103,13 @@ class Agent:
         if cl is not None and cl.items:
             score, issues, _, verdict = self.accept_check(task, answer, cl, ctx, evidence, refine=False, iteration=n)
             ctx.judged = Judged(answer, score, issues, verdict)
-            return [] if meets(verdict, 1.0) else issues
+            return [] if meets(verdict, 1.0) or ctx.budget.refused else issues
         if not ctx.h("verify", True) or ctx.offline("verify"):
             return []
         passed, score, issues = self.grade(task, answer, ctx, checks=str(ctx.harness.get("_check") or ""),
                                            evidence=evidence)
         ctx.judged = Judged(answer, score, issues)
-        return issues if passed is False else []
+        return issues if passed is False and not ctx.budget.refused else []
 
     def evidence(self, outcome: Outcome, ctx: "Ctx") -> str:
         """What a run's answer rests on, for its check: the context given with the task, as the run read it, and
@@ -1176,7 +1179,8 @@ class Agent:
             improved = ctx.text("refine", self.system(ctx),
                                 prompts.refine(task, as_text(output), "\n".join(f"- {i}" for i in issues), evidence))
             try:
-                v2 = ctx.ask_json("verify", *prompts.verify(task, clip(improved, 12000), checks, evidence))
+                v2 = ctx.ask_json("verify", *prompts.verify(task, clip(improved, 12000), checks, evidence,
+                                                            refused=list(ctx.budget.refused)))
             except ValueError:
                 v2 = {}
             passed2, score2, issues2 = _verdict(v2)
@@ -1190,7 +1194,8 @@ class Agent:
         """The verifier's verdict on a result: whether it passes (None when it did not answer in JSON), its score,
         what is wrong with it."""
         try:
-            v = ctx.ask_json("verify", *prompts.verify(task, clip(as_text(output), 12000), checks, evidence))
+            v = ctx.ask_json("verify", *prompts.verify(task, clip(as_text(output), 12000), checks, evidence,
+                                                       refused=list(ctx.budget.refused)))
         except ValueError:
             ctx.emit("verify", passed=None, error="the verifier did not answer in JSON")
             return None, None, []

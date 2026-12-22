@@ -22,6 +22,10 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   with no tool to call: a figure nobody had looked up or a file not written stayed missing. With `check_rounds: 2`
   what the check found goes into the same conversation and the loop works on, twice at most (`loop.sent_back`); the
   verdict on the answer it ends with is the run's own, so no answer is checked twice.
+* **A person's no is final** (NG-1209). The check of an answer is told which calls a person did not allow, so an
+  answer that says plainly what was not done passes, and nothing goes back to work over it: with `check_rounds` the
+  person was asked about the same letter again. A caller says it with `"refused": true` in its tool's answer; the
+  engine's own approvals count the same.
 * **Sub-agents that only look things up work at the same time** (`delegate` with `read_only: true`, NG-1208). Such a
   sub-agent is granted only the tools that read, so several of them in one turn run side by side instead of one
   after another; `child.start` says `read_only`.

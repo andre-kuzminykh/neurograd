@@ -96,6 +96,40 @@ def test_a_verifier_that_does_not_answer_leaves_the_answer_as_it_is(make_engine)
     assert "refine" not in model.purposes() and "loop.sent_back" not in kinds(e, r.run_id)
 
 
+# == a person's no is final ================================================================================
+
+def letter(e: Any, asked: list[Any]) -> None:
+    e.tools.add(Tool("send", "Send a letter.", schema({"to": "string"}, ["to"]),
+                     lambda a, _c: asked.append("sent") or "sent", "write"))
+
+
+def test_a_persons_no_is_told_to_the_check_and_sends_nothing_back(make_engine) -> None:
+    """Regression: an answer that said the person had refused the letter failed its check («the letter is not sent»),
+    went back to work, and the person was asked about the same letter again."""
+    asked: list[Any] = []
+    e, model = make_engine({"loop": [turn(("send", {"to": "Ann"})), "I did not send it: you said no."],
+                            "verify": fail("the letter is not sent"), "refine": "never asked"}, NO_EXPLORE)
+    letter(e, asked)
+    e.approver = lambda request: asked.append(request["tool"]) or False
+    r = e.run("Send Ann the letter", mode="loop", harness={"_tools": ["send"], "check_rounds": 2})
+    assert r.ok and r.text() == "I did not send it: you said no." and asked == ["send"]
+    assert model.purposes() == ["loop", "loop", "verify"] and "loop.sent_back" not in kinds(e, r.run_id)
+    said = model.calls[2].messages[-1].content
+    assert "Calls a person did not allow" in said and "- send: a person did not allow it" in said
+    assert r.issues == ["the letter is not sent"]  # the verdict is kept as it was given
+
+
+def test_a_call_a_rule_denies_is_no_persons_no(make_engine) -> None:
+    """A ``deny`` rule nobody was asked about leaves the check as it was: the answer goes back to work."""
+    e, model = make_engine({"loop": [turn(("send", {"to": "Ann"})), "It cannot be sent.", "It cannot be sent from here."],
+                            "verify": [fail("no other way was tried"), PASS]}, NO_EXPLORE)
+    letter(e, [])
+    e.tools.policy.deny.append("send")
+    r = e.run("Send Ann the letter", mode="loop", harness={"_tools": ["send"], "check_rounds": 2})
+    assert r.ok and r.passed and r.text() == "It cannot be sent from here."
+    assert "Calls a person did not allow" not in model.calls[2].messages[-1].content
+
+
 # == sub-agents that only read ==============================================================================
 
 def test_sub_agents_that_only_read_work_at_the_same_time_and_can_change_nothing(make_engine) -> None:

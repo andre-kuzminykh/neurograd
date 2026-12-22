@@ -132,8 +132,9 @@ class Exchange:
 def _tool_answer(raw: Mapping[str, Any]) -> dict[str, Any]:
     if "content" not in raw and "error" not in raw:
         raise ValueError('an answer to a tool\'s call is {"content": …} or {"ok": false, "error": "…"}')
-    return {"ok": bool(raw.get("ok", "error" not in raw or raw.get("error") in (None, ""))),
-            "content": raw.get("content"), "error": as_text(raw.get("error") or ""), "waited": _number(raw, "waited")}
+    ok = bool(raw.get("ok", "error" not in raw or raw.get("error") in (None, "")))
+    return {"ok": ok, "content": raw.get("content"), "error": as_text(raw.get("error") or ""),
+            "refused": not ok and raw.get("refused") is True, "waited": _number(raw, "waited")}
 
 
 def _model_answer(raw: Mapping[str, Any]) -> dict[str, Any]:
@@ -206,6 +207,9 @@ class CallerTools:
                 "" if risk == "read" else " It may still have happened: look at what it changes before calling it "
                                           "again."))
         ctx.budget.give_back(min(answer["waited"], time.monotonic() - started))  # a person the caller waited for
+        if answer["refused"]:  # a person said no: final for the whole run tree (NG-1209)
+            ctx.emit("tool.denied", tool=name, reason=clip(answer["error"] or "a person did not allow it", 300))
+            ctx.budget.refused.append(f"{name}: {clip(answer['error'] or 'a person did not allow it', 300)}")
         if not answer["ok"]:
             raise ToolError(clip(answer["error"] or f"{name} did not work, and its caller did not say why", 8000))
         return answer["content"]

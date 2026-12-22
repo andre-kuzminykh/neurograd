@@ -607,6 +607,7 @@ class ToolLoop:
             if asked and (call.name == "delegate" or call.name in skill_tools) and not self._yes(call.name, args,
                                                                                                  ctx):
                 ctx.emit("tool.denied", tool=call.name, reason="a person did not allow it")
+                ctx.budget.refused.append(f"{call.name}: a person did not allow it")
                 return f"ERROR: {call.name} was not allowed: a person was asked and did not say yes", False
             if call.name == "ask_person":
                 return self._ask_person(args, ctx)

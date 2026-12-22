@@ -164,6 +164,7 @@ class Product:
     def __init__(self, api: Api, tools: dict[str, Callable[[dict], Any]] | None = None, model: Any = None) -> None:
         self.api, self.tools, self.model = api, tools or {}, model
         self.events: list[dict[str, Any]] = []
+        self.refused: type[Exception] | tuple = ()  # what a tool raises when a person of the product said no
 
     def post(self, path: str, body: Any = None) -> tuple[int, Any]:
         r = self.api.dispatch("POST", path, json.dumps(body or {}).encode())
@@ -198,7 +199,7 @@ class Product:
             try:
                 answer: Any = {"content": self.tools[call["tool"]](call["args"])}
             except Exception as exc:
-                answer = {"ok": False, "error": str(exc)}
+                answer = {"ok": False, "error": str(exc), **({"refused": True} if isinstance(exc, self.refused) else {})}
         else:
             answer = self.model(call)
         assert self.post(f"/v1/runs/{rid}/calls/{cid}", answer)[0] == 200
@@ -281,6 +282,31 @@ def test_a_refusal_is_words_the_model_reads(engine) -> None:
     product = Product(Api(engine), {"file_write": write}, model)
     run = product.follow(product.start(task="Save", tools=[WRITE], model={"by": "caller"}, harness={"verify": False}))
     assert run["status"] == "ok" and "the owner did not allow it" in said[0]
+
+
+def test_a_no_of_the_callers_person_is_final(engine) -> None:
+    """Regression: an answer that said the person had refused the letter failed its check, went back to work, and the
+    person was asked about the same letter again (NG-1209)."""
+    asked: list[str] = []
+    checks: list[str] = []
+
+    def send(args: dict[str, Any]) -> str:
+        asked.append(args["path"])
+        raise PermissionError("Anna said no: not this week")
+
+    def model(call: dict[str, Any]) -> dict[str, Any]:
+        if call["purpose"] == "verify":
+            checks.append(call["messages"][-1]["content"])
+            return {"text": json.dumps({"pass": False, "score": 0.2, "issues": ["the letter is not sent"]})}
+        done = any(m["role"] == "tool" for m in call["messages"])
+        return {"text": "Anna said no, so I did not send it."} if done else turn(("file_write", {"path": "a", "content": "b"}))
+    product = Product(Api(engine), {"file_write": send}, model)
+    product.refused = PermissionError
+    run = product.follow(product.start(task="Send the letter", tools=[WRITE], model={"by": "caller"},
+                                       harness={"check_rounds": 2, "refine": False}))
+    assert run["status"] == "ok" and run["output"] == "Anna said no, so I did not send it." and asked == ["a"]
+    assert len(checks) == 1 and "- file_write: Anna said no: not this week" in checks[0]
+    assert product.types().count("tool.denied") == 1 and "loop.sent_back" not in product.types()
 
 
 def test_a_stopped_run_stops_waiting_for_its_caller(engine) -> None:
