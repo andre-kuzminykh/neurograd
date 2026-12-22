@@ -58,7 +58,7 @@ neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS i
 | `inputs` | object | named inputs (`{{name}}` in templates) |
 | `context` | string | background the agent should use |
 | `mode` | `plan` \| `loop` | force a mode (either one also skips the fast path) |
-| `harness` | object | knob overrides for this run, e.g. `{"strategy": "got", "max_depth": 2}` |
+| `harness` | object | knob overrides for this run, e.g. `{"strategy": "got", "max_depth": 2}`; `{"check_rounds": 2}` sends an answer that fails its check back to work with the tools, twice at most |
 | `graph` | object | a static workflow to run as written, either `{"steps": …}` or the IR form; it is validated first (400 if invalid) |
 | `checklist` | array | what "done" means for this result: items such as `"must: cites the price"` or `{text, must, check}` (see [checklists](#checklists-and-improving-a-result)) |
 | `wait` | bool, default `true` | `false` returns `202` at once and you follow the stream |

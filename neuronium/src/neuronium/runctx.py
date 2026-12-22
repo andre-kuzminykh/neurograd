@@ -54,6 +54,9 @@ class Ctx:
     # the tools this run tree sees when its caller brought its own (caller.RunTools, NG-1201), shared by every
     # run in the tree; None: the workspace's
     registry: Any = None
+    # what the tool loop's own check said of its last answer (agent.recursive.Judged, NG-1207): the run is judged by
+    # it, and the answer is not checked twice; None when the loop checked nothing (``harness.check_rounds`` 0)
+    judged: Any = None
 
     @property
     def tools(self) -> Any:

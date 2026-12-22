@@ -17,6 +17,14 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   the time its people take is not the run's. `record: false` learns nothing from a run. New routes: `…/say` (what the
   person adds while it runs, `Engine.steer`) and `…/forget` (`Engine.forget`: a run deleted with everything kept of
   it). A continued run's stream no longer ends at the end of its first attempt.
+* **An answer that fails its check goes back to work with the tools** (`harness.check_rounds`, NG-1207; 0 by default,
+  so nothing changes unless it is set). In the tool loop the check used to be followed by one rewrite of the text,
+  with no tool to call: a figure nobody had looked up or a file not written stayed missing. With `check_rounds: 2`
+  what the check found goes into the same conversation and the loop works on, twice at most (`loop.sent_back`); the
+  verdict on the answer it ends with is the run's own, so no answer is checked twice.
+* **Sub-agents that only look things up work at the same time** (`delegate` with `read_only: true`, NG-1208). Such a
+  sub-agent is granted only the tools that read, so several of them in one turn run side by side instead of one
+  after another; `child.start` says `read_only`.
 * **A message written while a task runs goes into it** (`docs/TELEGRAM-UX.md`, section 6, after a look at how
   agent products and papers handle it: steer at the next boundary, an addition said with the whole task, plan
   repair rather than replanning). `Engine.steer` adds what the person says to a running run tree (`Budget.said`,

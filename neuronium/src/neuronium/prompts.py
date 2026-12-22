@@ -619,6 +619,15 @@ def refine(task: str, output: str, issues: str, evidence: str = "") -> str:
             "Return only the improved result.")
 
 
+def sent_back(issues: list[str]) -> str:
+    """The tool loop's next turn when its answer failed its check (``harness.check_rounds``, NG-1207)."""
+    return ("Your answer was checked against the task and it is not done yet:\n"
+            + "\n".join(f"- {i}" for i in issues)
+            + "\n\nGo on with the task. Where a fact, a file or an action is missing, get it or do it with the tools, "
+              "do not only reword the answer. Then give the whole answer again, not just what changed. If an issue "
+              "is wrong, or something cannot be done, keep what is right and say plainly why.")
+
+
 # --- the reasoning graph (thoughts inside one llm operation) ---------------------------------------------
 
 def thought_generate(problem: str, i: int, k: int) -> str:

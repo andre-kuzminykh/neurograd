@@ -96,6 +96,16 @@ class Result:
         return d
 
 
+@dataclass
+class Judged:
+    """What the tool loop's own check said of one answer (``Agent.sent_back``)."""
+
+    output: Any
+    score: float | None = None
+    issues: list[str] = field(default_factory=list)
+    checklist: dict[str, Any] | None = None
+
+
 class Agent:
     def __init__(self, engine: "Engine") -> None:
         self.engine = engine
@@ -955,11 +965,15 @@ class Agent:
         return result.output
 
     def run_child(self, task: str, ctx: "Ctx", *, context: str = "", tools: Any = None, role: str | None = None,
-                  check: str = "", mode: str | None = None, skill_doc: str = "") -> Result:
-        """Spawn a sub-agent one level deeper: its own run, context, tool grant and postcondition."""
+                  check: str = "", mode: str | None = None, skill_doc: str = "", read_only: bool = False) -> Result:
+        """Spawn a sub-agent one level deeper: its own run, context, tool grant and postcondition. ``read_only``
+        (NG-1208): it is granted the tools of its parent that only read, and nothing else."""
         e = self.engine
         harness = inherited(ctx.harness)  # the parent's grant of tools, if it has one
         harness.update({"_context": context, "_check": check, "_skill_doc": skill_doc})
+        if read_only:
+            tools = [n for n in self.tool_names(ctx) if (t := ctx.tools.get(n)) is not None and t.risk == "read"]
+            harness.update({"_tools": tools, "_read_only": True})
         if isinstance(tools, list) and tools:  # a step may narrow its parent's grant, never widen it
             parent = harness.get("_tools")
             harness["_tools"] = [str(t) for t in tools if parent is None or str(t) in {str(p) for p in parent}]
@@ -1057,6 +1071,9 @@ class Agent:
         if skip:
             ctx.emit("verify.skipped", reason=skip)
             return None, [], output, None
+        said = ctx.judged
+        if said is not None and said.output == output:  # the loop's own check judged this very answer (NG-1207)
+            return said.score, said.issues, output, said.checklist
         cl = self.engine.checker.gather(task, ctx, skill=chosen) if given or ctx.h("verify", True) else None
         if cl is not None and cl.items:  # a checklist decides, item by item, instead of one holistic grade
             return self.accept_check(task, output, cl, ctx, evidence)
@@ -1065,6 +1082,31 @@ class Agent:
                                                 evidence=evidence)
             return score, issues, output, None
         return None, [], output, None
+
+    def sent_back(self, task: str, answer: str, outcome: Outcome, ctx: "Ctx", n: int) -> list[str]:
+        """What the tool loop's answer number ``n`` (0 the first) still lacks, by the check the run is judged by: its
+        checklist, or the verifier. [] when it stands, or when nothing checks it. The loop then goes on with its
+        tools (``harness.check_rounds``, NG-1207), and the verdict on the answer it ends with is the run's own.
+        Regression: an answer that failed its check was only rewritten as text, with no tool to call, so a figure
+        nobody had looked up, a file not written or a step not taken stayed missing, however well it was worded."""
+        ctx.judged = None
+        added = ctx.budget.additions(heard=True) if ctx.depth == 0 else []
+        task = prompts.task_with(task, added) if added else task  # as ``as_it_stands``: with what the person added
+        given = bool(ctx.harness.get("_checklist"))
+        if not given and self.unchecked(outcome, ctx):
+            return []
+        evidence = self.evidence(outcome, ctx)
+        cl = self.engine.checker.gather(task, ctx) if given or ctx.h("verify", True) else None
+        if cl is not None and cl.items:
+            score, issues, _, verdict = self.accept_check(task, answer, cl, ctx, evidence, refine=False, iteration=n)
+            ctx.judged = Judged(answer, score, issues, verdict)
+            return [] if meets(verdict, 1.0) else issues
+        if not ctx.h("verify", True) or ctx.offline("verify"):
+            return []
+        passed, score, issues = self.grade(task, answer, ctx, checks=str(ctx.harness.get("_check") or ""),
+                                           evidence=evidence)
+        ctx.judged = Judged(answer, score, issues)
+        return issues if passed is False else []
 
     def evidence(self, outcome: Outcome, ctx: "Ctx") -> str:
         """What a run's answer rests on, for its check: the context given with the task, as the run read it, and
@@ -1127,13 +1169,9 @@ class Agent:
 
     def verify(self, task: str, output: Any, ctx: "Ctx", *, checks: str = "", evidence: str = ""
                ) -> tuple[float | None, list[str], Any]:
-        try:
-            v = ctx.ask_json("verify", *prompts.verify(task, clip(as_text(output), 12000), checks, evidence))
-        except ValueError:
-            ctx.emit("verify", passed=None, error="the verifier did not answer in JSON")
+        passed, score, issues = self.grade(task, output, ctx, checks=checks, evidence=evidence)
+        if passed is None or score is None:
             return None, [], output
-        passed, score, issues = _verdict(v)
-        ctx.emit("verify", passed=passed, score=score, issues=issues[:4])
         if not passed and issues and ctx.h("refine", True):
             improved = ctx.text("refine", self.system(ctx),
                                 prompts.refine(task, as_text(output), "\n".join(f"- {i}" for i in issues), evidence))
@@ -1146,6 +1184,19 @@ class Agent:
             if score2 >= score:
                 output, score, issues = improved, score2, issues2
         return score, issues, output
+
+    def grade(self, task: str, output: Any, ctx: "Ctx", *, checks: str = "", evidence: str = ""
+              ) -> tuple[bool | None, float | None, list[str]]:
+        """The verifier's verdict on a result: whether it passes (None when it did not answer in JSON), its score,
+        what is wrong with it."""
+        try:
+            v = ctx.ask_json("verify", *prompts.verify(task, clip(as_text(output), 12000), checks, evidence))
+        except ValueError:
+            ctx.emit("verify", passed=None, error="the verifier did not answer in JSON")
+            return None, None, []
+        passed, score, issues = _verdict(v)
+        ctx.emit("verify", passed=passed, score=score, issues=issues[:4])
+        return passed, score, issues
 
     # == the check before an action ==============================================================================
     def guarded(self, tool: str, ctx: "Ctx") -> bool:
@@ -1402,14 +1453,14 @@ class Agent:
             parts.append("## What the plan has so far (inputs and earlier steps' results)\n" + "\n".join(held))
         return "\n\n".join(parts)
 
-    def accept_check(self, task: str, output: Any, cl: Checklist, ctx: "Ctx", evidence: str = ""
-                     ) -> tuple[float | None, list[str], Any, dict[str, Any]]:
+    def accept_check(self, task: str, output: Any, cl: Checklist, ctx: "Ctx", evidence: str = "", *,
+                     refine: bool = True, iteration: int = 0) -> tuple[float | None, list[str], Any, dict[str, Any]]:
         """Judge a result by its checklist; when items fail, refine it once against exactly those items and keep
-        the refined result only if it is better and loses no must that passed (score, issues, output, verdict)."""
+        the refined result only if it is better and loses no must that passed (score, issues, output, verdict).
+        ``refine`` False: only judge it (the tool loop works on it itself: ``sent_back``)."""
         checker = self.engine.checker
         summary = checker.evaluate(cl, task, output, ctx)
-        iteration = 0
-        if not meets(summary, 1.0) and ctx.h("refine", True) and not ctx.offline("refine"):
+        if refine and not meets(summary, 1.0) and ctx.h("refine", True) and not ctx.offline("refine"):
             issues = issues_of(summary)
             if issues:
                 improved = ctx.text("refine", self.system(ctx),

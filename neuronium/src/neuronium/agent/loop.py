@@ -52,7 +52,10 @@ DELEGATE = ToolSpec(
     "complex independent parts, never for the whole task unchanged.",
     {"type": "object", "properties": {
         "task": {"type": "string", "description": "the sub-task, self-contained"},
-        "context": {"type": "string", "description": "only what the sub-agent needs to know"}},
+        "context": {"type": "string", "description": "only what the sub-agent needs to know"},
+        "read_only": {"type": "boolean", "description": "true when it only has to look things up and report: it gets "
+                                                        "only the tools that read, and several such calls in one "
+                                                        "turn run at the same time"}},
      "required": ["task"]})
 ASK_PERSON = ToolSpec(
     "ask_person",
@@ -149,6 +152,11 @@ class TokenMeter:
         return sum(message_tokens(m) for m in messages)
 
 
+def looks_only(call: ToolCall) -> bool:
+    """Whether a ``delegate`` call asks for a sub-agent that may only read (NG-1208)."""
+    return isinstance(call.arguments, dict) and call.arguments.get("read_only") is True
+
+
 class ToolLoop:
     def __init__(self, agent: "Agent") -> None:
         self.agent = agent
@@ -233,6 +241,7 @@ class ToolLoop:
         prev: str | None = None
         turns, cap, repeats = 0, int(ctx.h("max_turns", 0) or 0), 0
         hooks, continues = e.loop_hooks, 0
+        checks, rounds = int(ctx.h("check_rounds", 0) or 0), 0  # NG-1207: times a failed check sends it back to work
         limit, meter = self._context_limit(ctx), TokenMeter()
         told = monotonic()  # when the run was last told the time: its first turn states the date
         # NG-302: the files this loop has read, and so may change; what it knows is what its own transcript holds
@@ -277,6 +286,13 @@ class ToolLoop:
                     continues += 1
                     ctx.emit("hook.continued", hook=by, n=continues, message=clip(again, 300))
                     messages += [Message("assistant", answer), Message("user", again)]
+                    continue
+                lacks = self.agent.sent_back(task, answer, Outcome("running", None, graph, states), ctx,
+                                             rounds) if checks > 0 else []
+                if lacks and rounds < checks and not self._stop_reason(ctx, turns, cap):
+                    rounds += 1
+                    ctx.emit("loop.sent_back", n=rounds, of=checks, issues=lacks[:4])
+                    messages += [Message("assistant", answer), Message("user", prompts.sent_back(lacks))]
                     continue
                 self._settle(ctx)
                 return self._finish(graph, states, prev, answer, "final answer")
@@ -449,7 +465,10 @@ class ToolLoop:
 
     def _call_all(self, calls: list[ToolCall], ctx: "Ctx", skill_tools: dict[str, str], task: str = "",
                   steps: "Callable[[], str] | None" = None) -> list[tuple[str, bool]]:
-        reads = all((t := ctx.tools.get(c.name)) is not None and t.risk == "read" for c in calls)
+        """The calls of one turn, in order; at the same time when none of them can change anything: tools that
+        read, and sub-agents that may only read (NG-1208)."""
+        reads = all(looks_only(c) if c.name == "delegate" else
+                    (t := ctx.tools.get(c.name)) is not None and t.risk == "read" for c in calls)
         if reads and len(calls) > 1:
             with ThreadPoolExecutor(max_workers=min(8, len(calls))) as pool:
                 return [f.result() for f in [pool.submit(self._call, c, ctx, skill_tools, task, steps)
@@ -479,10 +498,10 @@ class ToolLoop:
             args = verdict.args if verdict.args is not None else args
             asked = verdict.action == "ask"
         # NG-502: a call that may act is written as started, on the disk, before it runs, and what it returned after
-        journal = ctx.transcript if ctx.transcript is not None and self._risk(call.name, skill_tools, ctx) != "read" \
+        journal = ctx.transcript if ctx.transcript is not None and self._risk(call, skill_tools, ctx) != "read" \
             else None
         if journal is not None:
-            journal.started(call, self._risk(call.name, skill_tools, ctx), args)
+            journal.started(call, self._risk(call, skill_tools, ctx), args)
         text, ok = self._dispatch(call, args, ctx, skill_tools, task, steps, asked)
         if len(hooks):
             shown = pictures(text)
@@ -494,11 +513,13 @@ class ToolLoop:
             journal.finished(call, str(text), ok)
         return text, ok
 
-    def _risk(self, name: str, skill_tools: dict[str, str], ctx: "Ctx") -> str:
+    def _risk(self, call: ToolCall, skill_tools: dict[str, str], ctx: "Ctx") -> str:
         """A call's risk for the journal: a registered tool's own; a sub-agent's or a skill's ``exec`` (they may
-        act, and so does a skill this run no longer finds); a question to the person ``read`` (asking again changes
-        nothing); a name no tool has ``read`` (it only fails)."""
-        if name == "ask_person":
+        act, and so does a skill this run no longer finds), but ``read`` for a sub-agent that may only read; a
+        question to the person ``read`` (asking again changes nothing); a name no tool has ``read`` (it only
+        fails)."""
+        name = call.name
+        if name == "ask_person" or (name == "delegate" and looks_only(call)):
             return "read"
         if name == "delegate" or name in skill_tools or name.startswith("skill__"):
             return "exec"
@@ -530,7 +551,7 @@ class ToolLoop:
                 row = written.get(n)
                 if row and row.get("status") == "finished":
                     text, kind = str(row.get("result") or ""), "restored"
-                elif self._risk(call.name, skill_tools, ctx) == "read":
+                elif self._risk(call, skill_tools, ctx) == "read":
                     text, kind = self._call(call, ctx, skill_tools, task)[0], "again"
                 elif row:
                     text, kind = prompts.tool_outcome_unknown(call.name), "unknown"
@@ -592,7 +613,8 @@ class ToolLoop:
             if call.name == "delegate":
                 if ctx.depth >= int(ctx.h("max_depth", 1)):
                     return "ERROR: delegation is not available at this depth; do the work yourself", False
-                result = self.agent.run_child(str(args.get("task") or ""), ctx, context=str(args.get("context") or ""))
+                result = self.agent.run_child(str(args.get("task") or ""), ctx, context=str(args.get("context") or ""),
+                                              read_only=args.get("read_only") is True)
                 return (result.text(), True) if result.ok else (f"ERROR: sub-agent failed: {result.error}", False)
             if call.name in skill_tools:
                 out = self.agent.call_skill(skill_tools[call.name], {"task": str(args.get("task") or "")}, ctx)

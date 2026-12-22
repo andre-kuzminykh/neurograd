@@ -212,7 +212,8 @@ class Engine:
         if parent is not None:
             ctx.changes = parent.changes  # one summary of the folder's changes for the whole tree
             ctx.registry = parent.registry  # and one view of the tools (NG-1201)
-            parent.emit("child.start", child=rid, kind=kind, task=clip(task, 200))
+            parent.emit("child.start", child=rid, kind=kind, task=clip(task, 200),
+                        **({"read_only": True} if ctx.harness.get("_read_only") else {}))
         else:
             self.live[rid] = budget
         return ctx
