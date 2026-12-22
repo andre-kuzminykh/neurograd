@@ -62,6 +62,11 @@ neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS i
 | `graph` | object | a static workflow to run as written, either `{"steps": …}` or the IR form; it is validated first (400 if invalid) |
 | `checklist` | array | what "done" means for this result: items such as `"must: cites the price"` or `{text, must, check}` (see [checklists](#checklists-and-improving-a-result)) |
 | `wait` | bool, default `true` | `false` returns `202` at once and you follow the stream |
+| `tools` | array | your own tools for this run, called by you while it runs (see [your tools and your model](#your-tools-and-your-model)); needs `wait: false` |
+| `toolset` | `all` \| `caller` | `all` (default): your tools beside the engine's; `caller`: yours only, and nothing of the engine's own: no files, commands, skills, memory or project instructions |
+| `instructions` | string | your product's instructions: who the agent is to the person, its rules and limits (60,000 characters at most). They go into the system message of every kind of call, and its sub-agents work by them too |
+| `model` | string or object | the name of a model in the config's `models`, or `{"by": "caller", …}` for one whose calls you answer (below) |
+| `record` | bool, default `true` | `false`: nothing is learned from the run (no case, skill, statistics or episode in memory) and it keeps no conversation to continue it with |
 
 `wait: true` returns 200 with the result:
 
@@ -93,6 +98,48 @@ neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS i
 `wait: false` returns 202 with `{"run_id": "run_…", "status": "running", "stream": "/v1/runs/run_…/stream"}`.
 The run row exists before the id is returned, so the stream can be opened immediately.
 
+### Your tools and your model
+
+A product that embeds the engine has its own tools (files, records, connected systems), with its own permissions and
+its own people's approvals, and its own models, with its keys, limits and accounts. It lends them to one run, and
+answers their calls itself: the engine then holds none of the product's keys or data, needs no way out to the
+network, and never sees another customer's tools.
+
+```json
+{"task": "Write the offer from our prices", "mode": "loop", "wait": false, "toolset": "caller", "record": false,
+ "instructions": "You are Nr, the company's assistant. …",
+ "tools": [{"name": "file_read", "description": "Read one of the company's files.", "risk": "read",
+            "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}],
+ "model": {"by": "caller", "name": "our-large-model", "context_window": 200000, "max_tokens": 8000}}
+```
+
+* A tool is `{name, description, parameters, risk, timeout}`. `parameters` is the JSON schema of an object. `risk` is
+  `read`, `write` (the default), `network` or `exec`: calls that only read run at the same time, one that acts is
+  written down before it runs, and `permissions.mode: read-only` refuses it. `timeout` is how long you may take, in
+  seconds (900 by default, a day at most). At most 128 tools; a name is 1 to 64 letters, digits, `_` or `-`.
+* The engine asks no person about your tools: you do, before you answer. A `deny` rule of the workspace still holds.
+* `model` is `{by: "caller", name, context_window, max_tokens, vision, timeout}`. Every call of the run, in every
+  role and in its sub-agents, goes to it.
+
+What the run needs comes on its [stream](#streaming-server-sent-events) as `tool.request` (`id`, `tool`, `args`, `risk`,
+`timeout`) or `model.request` (`id`, `purpose`, `role`, and how many `messages` and `tools`). Several may wait at once.
+Read the call, make it, and post the answer to the same address:
+
+| Route | |
+|---|---|
+| `GET /v1/runs/{id}/calls` | `{calls: [{id, kind, run_id, seconds, …}]}`: the calls waiting now, oldest first (after a lost connection, start here). `kind` is `tool` or `model` |
+| `GET /v1/runs/{id}/calls/{call}` | the call, whole. A tool's: `{tool, args, risk, timeout}`. A model's: `{purpose, role, messages: [{role, content, tool_calls?, tool_call_id?, name?, images?}], tools: [{name, description, parameters}], json, max_tokens?, temperature?, …}`. 404 when this run waits for no such call, 409 when it is over |
+| `POST /v1/runs/{id}/calls/{call}` | your answer (below) → `{id, answered: true}`. The first one counts; 409 after it, or when the wait has ended |
+
+* A tool's answer is `{"content": …}` (text, or data the engine writes as JSON) or `{"ok": false, "error": "why"}`:
+  the model reads the reason, a refusal included, and goes on.
+* A model's answer is `{"text": "…", "tool_calls": [{id, name, arguments}], "usage": {input, output, cached,
+  cache_write}, "finish": "stop", "model": "…"}`, or `{"error": "why", "transient": true, "overflow": false,
+  "status": 429}`. The engine asks again after a `transient` error, shortens the conversation after an `overflow`,
+  and ends the run on any other. `finish: "length"` says the answer was cut off, and the engine asks it to go on.
+* `"waited": seconds` in either answer says how long you waited for a person: the run's time budget does not count it.
+* A cancelled run stops waiting at once.
+
 ### Reading runs
 
 | Route | Returns |
@@ -104,8 +151,10 @@ The run row exists before the id is returned, so the stream can be opened immedi
 | `GET /v1/runs/{id}/graph` | `{graph, states, mermaid}` — the realized graph: ops, edges, per-op status, output, error and attempts |
 | `GET /v1/runs/{id}/thoughts` | `{thoughts: [{run_id, node, graph}]}` — the reasoning graphs of the `llm` ops in the tree |
 | `GET /v1/runs/{id}/changes` | `{run_id, running, changes}` — what the run's tree changed in the working folder: `changes` is `{files: [{path, change, size_before, size_after, added?, removed?}], added, modified, deleted, lines: {added, removed}, complete}`, with `change` one of `added`, `modified`, `deleted`, and `added`/`removed` the lines `fs_write` and `fs_edit` changed in that file; `null` while the run goes on, or when it made no call that could change a file |
+| `POST /v1/runs/{id}/say` | what the person adds while the run goes on: `{"text": "…"}` → `{run_id, n}`. Each part of the run reads it before its next step, and the result is checked against the task with it. 409 when the run is not running |
+| `POST /v1/runs/{id}/forget` | deletes a run that is over, with everything kept of its tree (events, conversation, graphs, verdicts, feedback, its case and its episode in memory) → `{run_id, runs, forgotten: true}`. A skill or a lesson learned from it stays. 409 while it runs |
 | `POST /v1/runs/{id}/cancel` | `{run_id, cancelling: true}`. Stops the whole tree at its next model call or operation, and the run ends `cancelled`. Returns 409 if the run is not running. Optional body: `{"reason": "…"}` |
-| `POST /v1/runs/{id}/resume` | The result of the run, as `POST /v1/runs` gives it. Goes on with a run of the tool loop that stopped: one `interrupted` (its process died), still `running` under a process that is gone, `failed` or `cancelled`. Its conversation is read back from the run's transcript; each call of its last turn without a result gets one (the result written when it finished; a call that only reads, made again; `TOOL_OUTCOME_UNKNOWN` for a call that acts and started but did not finish; `TOOL_NOT_STARTED` for one never begun), and the loop goes on under the same run id with the settings it ran with and a new budget. Returns 409 for a run that is still running, finished `ok`, a sub-run, or kept no conversation (a plan, a skill, a shadow run, a run from before the transcript). Body: `{"wait": false}` returns 202 with `{run_id, status: "running", stream}`, as `POST /v1/runs` does |
+| `POST /v1/runs/{id}/resume` | The result of the run, as `POST /v1/runs` gives it. Goes on with a run of the tool loop that stopped: one `interrupted` (its process died), still `running` under a process that is gone, `failed` or `cancelled`. Its conversation is read back from the run's transcript; each call of its last turn without a result gets one (the result written when it finished; a call that only reads, made again; `TOOL_OUTCOME_UNKNOWN` for a call that acts and started but did not finish; `TOOL_NOT_STARTED` for one never begun), and the loop goes on under the same run id with the settings it ran with and a new budget. Returns 409 for a run that is still running, finished `ok`, a sub-run, or kept no conversation (a plan, a skill, a shadow run, a run from before the transcript). Body: `{"wait": false}` returns 202 with `{run_id, status: "running", stream}`, as `POST /v1/runs` does. A run that worked with its caller's `tools` or `model` needs them again in the body, and the server never continues it by itself |
 
 An event looks like this:
 
@@ -117,7 +166,7 @@ An event looks like this:
 `node` is the operation id for op-level events. The event types are listed in
 [ARCHITECTURE.md](ARCHITECTURE.md#events). For a UI, the most useful are `run.start` and `run.end` (with
 `data.parent` for sub-agents), `plan`, `op.start`, `op.end`, `tool.call`, `tool.result`, `guard`, `verify`,
-`approval.request` and `learn.proposal`.
+`approval.request` and `learn.proposal`; for a run with your tools or your model, `tool.request` and `model.request`.
 
 ### Checklists and improving a result
 
@@ -215,7 +264,7 @@ data: {}
 ```
 
 * A `: keep-alive` comment arrives every 15 s of silence.
-* `event: end` closes the stream.
+* `event: end` closes the stream. A run that was continued streams on past the end of its first attempt.
 * To resume after a disconnect, reconnect with `?after=<last id>`.
 * A browser's `EventSource` cannot send an `Authorization` header. With a token, read the stream with
   `fetch()` and a reader, or proxy it through your backend.

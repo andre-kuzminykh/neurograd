@@ -24,6 +24,7 @@ from . import prompts
 from ._version import __version__
 from .agent.recursive import Agent, Result
 from .bench import Bench
+from .caller import MAX_INSTRUCTIONS, Call, CallerModel, CallerTools, Exchange, check_model
 from .changes import Changes
 from .checklist import Checker, Checklist, better, issues_of, journal_form, meets, regressed, render
 from .data import DataGraph, GraphRAG, Ingestor, Search
@@ -66,6 +67,19 @@ from .util import as_text, clip, head_tail
 from .workspace import DIRNAME, Workspace
 
 Approver = Callable[[dict[str, Any]], Any]
+
+# NG-1201: a run that sees its caller's tools only has nothing of the engine's own around it: no folder, no project
+# files, no memory, no skills (its caller gives what it should know, with the task)
+CALLER_ONLY: dict[str, Any] = {"environment": False, "instructions": [], "changes": False, "use_memory": False}
+# what the store keeps of a run, by its id: ``Engine.forget`` deletes it
+RUN_TABLES = ("events", "transcript", "tool_calls", "graphs", "thoughts", "feedback", "cases", "approvals", "run_checks",
+              "arm_pulls")
+MEMORY_TOOLS = ["memory_search", "memory_ask", "records_ask", "records_find", "records_get"]
+
+
+def caller_model(run_id: str) -> str:
+    """The name a run's own model goes by in the router while the run lasts."""
+    return f"caller:{run_id}"
 
 
 class Engine:
@@ -165,6 +179,7 @@ class Engine:
         self.plugins.static_checks["yardstick"] = self.security.yardstick_check
         self.plugins.checks["security"] = self.security.plugin_check
         self.live: dict[str, Budget] = {}  # root run id → its budget, while it runs (for cancel)
+        self.exchanges: dict[str, Exchange] = {}  # root run id → the calls its caller answers (NG-1201), while it runs
         self._memory_version = -1
         self._memory_size = 0
 
@@ -196,6 +211,7 @@ class Engine:
         ctx = Ctx(self, rid, depth, budget, harness or {}, record=bool(record))
         if parent is not None:
             ctx.changes = parent.changes  # one summary of the folder's changes for the whole tree
+            ctx.registry = parent.registry  # and one view of the tools (NG-1201)
             parent.emit("child.start", child=rid, kind=kind, task=clip(task, 200))
         else:
             self.live[rid] = budget
@@ -204,6 +220,8 @@ class Engine:
     def close_run(self, ctx: Ctx, status: str, *, output: Any = None, error: str | None = None,
                   score: float | None = None) -> None:
         self.live.pop(ctx.run_id, None)
+        self.exchanges.pop(ctx.run_id, None)
+        self.router.callers.pop(caller_model(ctx.run_id), None)
         self.runs.end(ctx.run_id, status, output=output, error=error, score=score)
         run = self.runs.get(ctx.run_id)
         if run is not None and run.get("root_id") in (None, run["id"]):  # the tree is done: its spilled outputs go
@@ -266,15 +284,36 @@ class Engine:
     def run(self, task: str, *, skill: str | None = None, inputs: dict[str, Any] | None = None,
             graph: SkillGraph | None = None, harness: dict[str, Any] | None = None, mode: str | None = None,
             record: bool = True, kind: str = "agent", run_id: str | None = None,
-            context: str | None = None, checklist: Any = None) -> Result:
+            context: str | None = None, checklist: Any = None, tools: Any = None, call: Call | None = None,
+            toolset: str | None = None, instructions: str | None = None, model: Any = None) -> Result:
         """Solve a task: select a skill or plan a graph, run it, verify it, remember and learn.
 
         ``context`` is text the caller gives with the task (a conversation so far, a ticket); ``harness``
         overrides knobs for this run, which then explores no harness variant. ``checklist`` is what "done"
-        means for this result: items as text ("must: …", "want: …") or objects ({text, must, check})."""
+        means for this result: items as text ("must: …", "want: …") or objects ({text, must, check}).
+
+        ``tools``: tools the caller brings (``caller.CallerTools``), each ``{name, description, parameters, risk,
+        timeout}``, run by ``call(name, arguments)``, or, without one, over the run's stream. ``toolset``: ``all``
+        (the default: the caller's and the workspace's) or ``caller`` (its tools and nothing of the engine's own).
+        ``instructions``: the product's own, for the run's system message. ``model``: a name in the config's
+        ``models``, a ``models.base.Model``, or ``{"by": "caller", …}`` for one whose calls the caller answers."""
         task = (task or "").strip()
         if not task:
             raise ValueError("an empty task")
+        exchange = Exchange()
+        own = CallerTools(tools, call, exchange) if tools else None
+        self.check_brought(toolset, instructions, model)
+        if toolset == "caller":
+            harness = {**CALLER_ONLY, **(harness or {})}
+            alone = own.names if own else []
+            harness.update({"_tools": alone + (["delegate"] if int(harness.get("max_depth", self.workspace.config[
+                "harness"].get("max_depth", 1)) or 0) > 0 and alone else []),
+                "_tools_off": sorted({*(harness.get("_tools_off") or []), *MEMORY_TOOLS} - set(alone)),
+                "_skills_off": self.skills.names()})
+        if instructions:
+            harness = {**(harness or {}), "_instructions": clip(str(instructions), MAX_INSTRUCTIONS)}
+        if isinstance(model, str) and model:
+            harness = {**(harness or {}), "_model": model}
         task_type = self.harness.classify(task)
         arm, arm_config, trial = None, {}, None
         overrides = {k: v for k, v in (harness or {}).items() if not k.startswith("_")}
@@ -295,6 +334,7 @@ class Engine:
         if checklist:
             merged["_checklist"] = Checklist.coerce(checklist, source="person").to_dict()["items"]
         ctx = self.open_run(task, kind=kind, task_type=task_type, harness=merged, arm=arm, record=record, run_id=run_id)
+        self._bring(ctx, own, model, exchange)
         if trial is not None:
             self.experiments.record(trial[0], ctx.run_id, trial[1])
             ctx.emit("experiment.assigned", experiment=trial[0], arm=trial[1])
@@ -311,6 +351,63 @@ class Engine:
         return self._conclude(ctx, task_type, lambda: self.agent.solve(task, ctx, inputs=inputs, skill=skill,
                                                                        mode=mode))
 
+    def forget(self, run_ref: str) -> dict[str, Any]:
+        """Deletes a run that is over, with everything kept of its tree (NG-1206): events, conversation, calls, graphs,
+        thoughts, verdicts, approvals, feedback, the case it left and its episode in memory. What was learned from it
+        (a skill, a lesson of the playbook, statistics) stays: it holds the method, not the run. ``RuntimeError``
+        while it runs, ``LookupError`` for no such run."""
+        run = self.runs.resolve(run_ref)
+        if run is None:
+            raise LookupError(f"no run {run_ref!r}")
+        root = run.get("root_id") or run["id"]
+        if root in self.live or (self.runs.get(root) or {}).get("status") == "running":
+            raise RuntimeError(f"run {root} is still running: cancel it first")
+        ids = [r["id"] for r in self.store.query("SELECT id FROM runs WHERE root_id=? OR id=?", [root, root])]
+        with self.store.transaction():
+            for rid in ids:
+                for table in RUN_TABLES:
+                    self.store.execute(f"DELETE FROM {table} WHERE run_id=?", [rid])
+                self.store.execute("DELETE FROM runs WHERE id=?", [rid])
+        for rid in ids:
+            self.graph.delete_notes(f"run:{rid}")
+            remove_spill(self.tools.root, rid)
+        return {"run_id": root, "runs": len(ids), "forgotten": True}
+
+    # -- what a run's caller brings (NG-1201…1206) --------------------------------------------------------------
+    def check_brought(self, toolset: str | None, instructions: str | None, model: Any) -> None:
+        """What is wrong with what a caller brings, before its run starts (``ValueError``)."""
+        if toolset not in (None, "", "all", "caller"):
+            raise ValueError(f'toolset must be "all" or "caller": {toolset!r}')
+        if instructions is not None and not isinstance(instructions, str):
+            raise ValueError("instructions must be text")
+        if model in (None, "") or isinstance(model, Model):
+            return
+        if isinstance(model, str):
+            if self.router.preset(model) is None:
+                named = ", ".join(sorted(self.router.presets())) or "none"
+                raise ValueError(f'no model named {model!r} in the config\'s "models" ({named})')
+            return
+        check_model(model)
+        if model.get("by") != "caller":
+            raise ValueError('model must be a name in the config\'s "models" or {"by": "caller", …}')
+
+    def _bring(self, ctx: Ctx, own: CallerTools | None, model: Any, exchange: Exchange) -> None:
+        """Gives a root run the tools and the model its caller brought: they are its own, and gone when it ends."""
+        brought: dict[str, Any] = {}
+        if own is not None:
+            ctx.registry = own.registry(self.tools)
+            brought["tools"] = own.names
+        if model not in (None, "") and not isinstance(model, str):
+            name = caller_model(ctx.run_id)
+            self.router.callers[name] = model if isinstance(model, Model) else CallerModel(
+                model, exchange, run_id=ctx.run_id, emit=ctx.emit, budget=ctx.budget)
+            ctx.harness["_model"] = name
+            brought["model"] = self.router.callers[name].name
+        if brought:
+            ctx.harness["_caller"] = brought  # a continuation needs them again: only the caller has them
+            self.exchanges[ctx.run_id] = exchange
+            ctx.emit("caller", **brought)
+
     def _conclude(self, ctx: Ctx, task_type: str, work: Callable[[], Result]) -> Result:
         """Runs a root run's work and closes the run, however the work ends."""
         try:
@@ -326,17 +423,20 @@ class Engine:
         self.close_run(ctx, result.status, output=result.output, error=result.error or None, score=result.score)
         return result
 
-    def resume(self, run_ref: str, *, auto: bool = False) -> Result:
+    def resume(self, run_ref: str, *, auto: bool = False, tools: Any = None, call: Call | None = None,
+               model: Any = None) -> Result:
         """Goes on with a run of the tool loop that stopped before it finished (NG-504): one whose process died
         (``interrupted``, or still ``running`` with its owner gone), or one that failed or was cancelled. Its
         conversation is read back from the transcript, the calls of its last turn get their answers
         (``ToolLoop._close_tail``), and the loop goes on under the same run id, with the settings it ran with
         and a new budget of the workspace's size; the result is checked and recorded as a run's is. Raises
         ``LookupError`` for no such run and ``ResumeRefused`` for one that is running, finished, a sub-run, or
-        kept no conversation (a plan, a skill, a shadow run, a run from before the transcript)."""
-        return self.continuation(run_ref, auto=auto)()
+        kept no conversation (a plan, a skill, a shadow run, a run from before the transcript). A run whose caller
+        brought its tools or its model needs them again (``tools``, ``call``, ``model``)."""
+        return self.continuation(run_ref, auto=auto, tools=tools, call=call, model=model)()
 
-    def continuation(self, run_ref: str, *, auto: bool = False) -> Callable[[], Result]:
+    def continuation(self, run_ref: str, *, auto: bool = False, tools: Any = None, call: Call | None = None,
+                     model: Any = None) -> Callable[[], Result]:
         """``resume`` in two parts: the checks, and the run taken (it is "running" again under this process), now;
         the work, when the returned function is called (a server calls it in a thread of its own)."""
         run = self.runs.resolve(run_ref)
@@ -363,6 +463,13 @@ class Engine:
         carried = loads(run.get("carried"), {}) or {}
         harness = {**self.workspace.config["harness"], **(run.get("harness") or {}),
                    **(carried if isinstance(carried, dict) else {})}
+        exchange = Exchange()
+        own = CallerTools(tools, call, exchange) if tools else None
+        self.check_brought(None, None, model)
+        had = harness.pop("_caller", None) or {}
+        if (had.get("tools") and own is None) or (had.get("model") and model in (None, "")):
+            raise ResumeRefused(f"run {rid} worked with its caller's " + " and ".join(k for k in ("tools", "model") if had.get(
+                k)) + ": give them again to continue it")
         budget = Budget(max_llm_calls=int(harness.get("max_llm_calls", 80)),
                         max_ops=int(harness.get("max_total_ops", 60)), max_seconds=float(harness.get("max_seconds", 900)))
         resumes = int(run.get("resumes") or 0) + 1
@@ -373,6 +480,7 @@ class Engine:
             raise ResumeRefused(f"run {rid} is being continued already")
         ctx = Ctx(self, rid, 0, budget, harness, record=True)
         self.live[rid] = budget
+        self._bring(ctx, own, model, exchange)
         ctx.emit("run.resumed", resumes=resumes, auto=auto, was=run["status"], messages=len(messages))
         if harness.get("changes", True):
             ctx.changes = Changes(self.tools.root)
@@ -402,6 +510,8 @@ class Engine:
                 why = f"it was continued {resumes} times (resume.max_auto)"
             elif not self.store.one("SELECT 1 AS x FROM transcript WHERE run_id=? LIMIT 1", [rid]):
                 why = "it kept no conversation to go on from"
+            elif (loads(run.get("carried"), {}) or {}).get("_caller"):
+                why = "its caller brought its tools or its model: only the caller can continue it"
             if why:
                 self.events.emit(rid, "run.resume_skipped", reason=why, resumes=resumes)
                 skipped.append({"run_id": rid, "reason": why})

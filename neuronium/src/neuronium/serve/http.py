@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .._version import __version__
+from ..caller import check_tools
 from ..skills.ir import MissingInputs
 from ..store import loads
 from ..transcript import ResumeRefused
@@ -174,7 +175,8 @@ class Api:
         r("GET", "/v1", self.index, "this list of routes")
         r("GET", "/v1/health", self.health, "liveness (no token needed)")
         r("GET", "/v1/info", self.info, "workspace, model, memory and counts")
-        r("POST", "/v1/runs", self.run_start, "solve a task: {task, skill?, inputs?, context?, mode?, harness?, wait?}")
+        r("POST", "/v1/runs", self.run_start, "solve a task: {task, skill?, inputs?, context?, mode?, harness?, wait?, "
+          "tools?, toolset?, instructions?, model?, record?}")
         r("GET", "/v1/runs", self.run_list, "recent runs: ?limit=&all=&kind=")
         r("GET", "/v1/runs/(?P<rid>[^/]+)", self.run_get, "a run with its realized graph, sub-runs and feedback")
         r("GET", "/v1/runs/(?P<rid>[^/]+)/events", self.run_events, "events of the run tree: ?after=<event id>")
@@ -185,9 +187,18 @@ class Api:
           "what the run changed in the working folder: files added, modified, deleted, with lines")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/feedback", self.run_feedback,
           "rate a run: {rating, comment?, correction?, node?, learn?}")
+        r("GET", "/v1/runs/(?P<rid>[^/]+)/calls", self.run_calls,
+          "the calls a running tree waits on its caller for: its tools', its model's")
+        r("GET", "/v1/runs/(?P<rid>[^/]+)/calls/(?P<cid>[^/]+)", self.run_call, "one of them, whole")
+        r("POST", "/v1/runs/(?P<rid>[^/]+)/calls/(?P<cid>[^/]+)", self.run_call_answer,
+          "its answer: {content} or {error} for a tool; {text, tool_calls?, usage?} or {error, transient?} for a model")
+        r("POST", "/v1/runs/(?P<rid>[^/]+)/say", self.run_say, "what the person adds while it runs: {text}")
+        r("POST", "/v1/runs/(?P<rid>[^/]+)/forget", self.run_forget,
+          "delete a finished run with everything kept of it: its events, conversation, graphs and what it left in memory")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/cancel", self.run_cancel, "stop a running tree")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/resume", self.run_resume,
-          "go on with a run of the tool loop that stopped (its process died, it failed or was cancelled): {wait?}")
+          "go on with a run of the tool loop that stopped (its process died, it failed or was cancelled): {wait?, tools?, "
+          "model?}")
         r("GET", "/v1/runs/(?P<rid>[^/]+)/checklist", self.run_checklist, "the run's checklist and item verdicts")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/checklist", self.run_check,
           "judge the result by items: {items?, verdicts?: {item: yes|no}, generate?}")
@@ -412,7 +423,10 @@ class Api:
         task = str(self._need(body, "task"))
         kwargs = {"skill": body.get("skill"), "inputs": body.get("inputs") or None, "mode": body.get("mode"),
                   "harness": body.get("harness") or None, "context": body.get("context"),
-                  "checklist": body.get("checklist") or None}
+                  "checklist": body.get("checklist") or None, "toolset": body.get("toolset") or None,
+                  "instructions": body.get("instructions") or None, "record": body.get("record", True) is not False,
+                  **self._brought(body)}
+        e.check_brought(kwargs["toolset"], kwargs["instructions"], kwargs["model"])
         if body.get("graph"):
             from ..skills.ir import SkillGraph
 
@@ -439,6 +453,62 @@ class Api:
             time.sleep(0.005)
         return Response(202, {"run_id": rid, "status": "running", "stream": f"/v1/runs/{rid}/stream"})
 
+    @staticmethod
+    def _brought(body: dict[str, Any]) -> dict[str, Any]:
+        """The tools and the model a caller brings (NG-1201, NG-1204), checked before the run starts. Their calls are
+        answered while the run goes on, so its caller must not be waiting for the run's end."""
+        tools, model = body.get("tools") or None, body.get("model") or None
+        if tools is not None:
+            check_tools(tools)
+        if (tools or isinstance(model, dict)) and body.get("wait", True):
+            raise HttpError(400, 'a run with its caller\'s tools or model needs "wait": false: the caller answers its '
+                                 "calls while it runs")
+        return {"tools": tools, "model": model}
+
+    def _exchange(self, rid: str) -> tuple[dict[str, Any], Any]:
+        run = self._run(rid)
+        return run, self.engine.exchanges.get(run.get("root_id") or run["id"])
+
+    def run_calls(self, rid: str, **_: Any) -> Any:
+        _, exchange = self._exchange(rid)
+        return {"calls": exchange.pending() if exchange is not None else []}
+
+    def _open_call(self, rid: str, cid: str) -> tuple[Any, Any]:
+        run, exchange = self._exchange(rid)
+        try:
+            if exchange is None:
+                raise LookupError(f"run {run['id']} waits for nothing from its caller")
+            return exchange, exchange.get(cid)
+        except LookupError as exc:
+            raise HttpError(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HttpError(409, str(exc)) from exc
+
+    def run_call(self, rid: str, cid: str, **_: Any) -> Any:
+        return self._open_call(rid, cid)[1].to_dict(whole=True)
+
+    def run_call_answer(self, rid: str, cid: str, body: dict[str, Any], **_: Any) -> Any:
+        exchange, wait = self._open_call(rid, cid)
+        try:
+            exchange.answer(cid, body)
+        except ValueError as exc:
+            raise HttpError(409 if wait.done.is_set() or " is over" in str(exc) else 400, str(exc)) from exc
+        return {"id": cid, "answered": True}
+
+    def run_say(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
+        run = self._run(rid)
+        n = self.engine.steer(run["id"], str(self._need(body, "text")))
+        if n is None:
+            raise HttpError(409, f"run {run['id']} is not running")
+        return {"run_id": run["id"], "n": n}
+
+    def run_forget(self, rid: str, **_: Any) -> Any:
+        run = self._run(rid)
+        try:
+            return self.engine.forget(run["id"])
+        except RuntimeError as exc:
+            raise HttpError(409, str(exc)) from exc
+
     def run_list(self, query: dict[str, str], **_: Any) -> Any:
         runs = self.engine.runs.list(self._int(query, "limit", 20, 500), roots_only=not self._flag(query, "all"),
                                      kind=query.get("kind") or None)
@@ -463,7 +533,8 @@ class Api:
         return {"events": events, "last": events[-1]["id"] if events else self._int(query, "after", 0, 1 << 62)}
 
     def run_stream(self, rid: str, query: dict[str, str], **_: Any) -> Any:
-        """SSE: replays the tree's events, then streams new ones until the root run ends."""
+        """SSE: replays the tree's events, then streams new ones until the root run ends.
+        Regression: the stream of a run that was continued ended at once, at the end its first attempt had."""
         e = self.engine
         run = self._run(rid)
         root = run.get("root_id") or run["id"]
@@ -487,7 +558,8 @@ class Api:
                 for ev in e.events.of_tree(root, after=after):
                     last = ev["id"]
                     yield _sse(ev)
-                    done = done or (ev["type"] == "run.end" and ev["run_id"] == root)
+                    if ev["run_id"] == root and ev["type"] in ("run.end", "run.resumed"):
+                        done = ev["type"] == "run.end"  # one continued since is running again
                 if done or (e.runs.get(root) or {}).get("status") not in ("running", None):
                     yield b"event: end\ndata: {}\n\n"
                     return
@@ -590,7 +662,7 @@ class Api:
     def run_resume(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
         run = self._run(rid)
         try:
-            work = self.engine.continuation(run["id"])
+            work = self.engine.continuation(run["id"], **self._brought(body))
         except ResumeRefused as exc:
             raise HttpError(409, str(exc)) from exc
         if body.get("wait", True):

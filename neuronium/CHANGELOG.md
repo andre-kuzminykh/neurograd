@@ -7,6 +7,16 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **A run may work with its caller's tools, instructions and model** (`docs/API.md`, "Your tools and your model";
+  NG-1201…1206). A product that embeds the engine gives `POST /v1/runs` (or `engine.run`) the descriptions of its own
+  `tools`, and answers their calls while the run goes on: `tool.request` and `model.request` on the stream, `GET` and
+  `POST /v1/runs/{id}/calls/{call}`. `toolset: "caller"` leaves nothing of the engine's own in the run (no files,
+  commands, skills, memory or project files); `instructions` go into the system message of every kind of call and to
+  its sub-agents; `model` names one of the config's `models` or is the caller's own (`{"by": "caller"}`), so the engine
+  needs no model key and no way out to the network. The engine asks nobody about a caller's tool: its caller does, and
+  the time its people take is not the run's. `record: false` learns nothing from a run. New routes: `…/say` (what the
+  person adds while it runs, `Engine.steer`) and `…/forget` (`Engine.forget`: a run deleted with everything kept of
+  it). A continued run's stream no longer ends at the end of its first attempt.
 * **A message written while a task runs goes into it** (`docs/TELEGRAM-UX.md`, section 6, after a look at how
   agent products and papers handle it: steer at the next boundary, an addition said with the whole task, plan
   repair rather than replanning). `Engine.steer` adds what the person says to a running run tree (`Budget.said`,

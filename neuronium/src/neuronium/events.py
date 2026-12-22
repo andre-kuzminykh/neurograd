@@ -255,6 +255,13 @@ class Budget:
             self.ops += 1
             return True
 
+    def give_back(self, seconds: float) -> None:
+        """Time that was not the run's: its caller waited for a person before it could answer a call (NG-1202). The
+        time budget goes on from there; calls that waited side by side never give back more than has passed."""
+        if seconds > 0:
+            with self._lock:
+                self.started = min(time.monotonic(), self.started + float(seconds))
+
     def left(self) -> dict[str, float]:
         """What the tree may still spend: model calls, operations and seconds."""
         return {"llm_calls": self.max_llm_calls - self.llm_calls, "ops": self.max_ops - self.ops,

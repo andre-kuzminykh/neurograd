@@ -192,7 +192,7 @@ class Agent:
                     outcome = self.loop.run(task, context, ctx)
                 else:
                     mode, outcome = self.planned(task, context, ctx, inputs)
-        e.runs.save_graph(ctx.run_id, outcome.realized(e.tools.sensitive))
+        e.runs.save_graph(ctx.run_id, outcome.realized(ctx.tools.sensitive))
         asked, task = task, self.as_it_stands(task, ctx)
 
         output, score, issues, verdict = outcome.output, None, [], None
@@ -204,7 +204,7 @@ class Agent:
                 ctx.emit("fast.escalated", reason="failed_check", score=score)
                 ctx.emit("solve.mode", mode="plan")
                 mode, outcome = self.planned(asked, context, ctx, inputs)
-                e.runs.save_graph(ctx.run_id, outcome.realized(e.tools.sensitive))
+                e.runs.save_graph(ctx.run_id, outcome.realized(ctx.tools.sensitive))
                 task = self.as_it_stands(asked, ctx)
                 output, score, issues, verdict = outcome.output, None, [], None
                 if outcome.status == "ok":
@@ -225,7 +225,7 @@ class Agent:
         Regression: "find everything about" a company was planned as a look in memory, which held nothing, and the
         answer was that there was no information: the web search the agent has was never tried."""
         task = self.take_news(task, ctx)  # what the person added so far is part of the task the plan is for
-        graph = self.plan(task, context, ctx)
+        graph = self.plan(task, self.told(context, ctx), ctx)
         if graph is None:  # no usable plan: the tool loop plans as it goes
             ctx.emit("solve.mode", mode="loop")
             return "loop", self.loop.run(task, context, ctx)
@@ -329,7 +329,7 @@ class Agent:
         task_type = run.get("task_type") or "general"
         ctx.emit("solve.mode", mode="loop", resumed=True)
         outcome = self.loop.run(task, "", ctx, resume=(transcript, messages))
-        e.runs.save_graph(ctx.run_id, outcome.realized(e.tools.sensitive))
+        e.runs.save_graph(ctx.run_id, outcome.realized(ctx.tools.sensitive))
         task = self.as_it_stands(task, ctx)  # with what the person added since it went on
         output, score, issues, verdict = outcome.output, None, [], None
         if outcome.status == "ok":
@@ -350,7 +350,7 @@ class Agent:
             return Result(ctx.run_id, "failed", None, None, run.get("task_type") or "general", None, "graph",
                           needs_inputs("the graph", missing))
         outcome = self.runtime.run(graph, ctx, inputs=given)
-        self.engine.runs.save_graph(ctx.run_id, outcome.realized(self.engine.tools.sensitive))
+        self.engine.runs.save_graph(ctx.run_id, outcome.realized(ctx.tools.sensitive))
         run = self.engine.runs.get(ctx.run_id) or {}
         return Result(ctx.run_id, outcome.status, outcome.output, None, run.get("task_type") or "general", None,
                       "graph", outcome.error, notes=self.notes(ctx))
@@ -453,7 +453,7 @@ class Agent:
         # copied from its first one in memory, and never named the tools it has.
         blocks = dict(used.get("blocks") or {}, memory=self.engine.memory_snippets(
             task, k=4, types=FACT_TYPES, within=self.within(ctx)) if self.recalls(ctx) else "")
-        context = self.context_text(blocks, ctx, without=("skills", "cases"))
+        context = self.told(self.context_text(blocks, ctx, without=("skills", "cases")), ctx)
         text = ctx.text("direct", *prompts.direct(task, context, self.tool_names(ctx), self.abilities(ctx)))
         if escalates(text):
             ctx.emit("fast.escalated", reason="needs_plan")
@@ -531,6 +531,13 @@ class Agent:
         return clip(text, ctx.context_tokens() * 3) + self.today(ctx)
 
     @staticmethod
+    def told(context: str, ctx: "Ctx") -> str:
+        """The context with what the run's caller instructs (NG-1203) before it, for a call whose system message is
+        the engine's own: the responder's, the planner's and the check's. The loop has them in its system message."""
+        text = prompts.caller_instructions(str(ctx.harness.get("_instructions") or ""))
+        return f"{text}\n\n{context}" if text else context
+
+    @staticmethod
     def today(ctx: "Ctx") -> str:
         """Today's date for the planner, the responder and a plan's steps, as the tool loop has it (NG-408): a
         question about today's weather found summer's in the search results. "" with ``harness.environment``
@@ -557,6 +564,9 @@ class Agent:
         Regression: "search the web, then" after a question about a company: the plan's step that was to write the
         search query saw only those words, not the conversation, and asked the person what to search for."""
         parts = [prompts.BASE]
+        instructions = prompts.caller_instructions(str(ctx.harness.get("_instructions") or ""))
+        if instructions:
+            parts.append(instructions)
         if ctx.harness.get("_skill_doc"):
             parts.append(f"## {prompts.SKILL_DOC}\n" + str(ctx.harness["_skill_doc"]))
         if ctx.harness.get("_playbook"):
@@ -576,7 +586,7 @@ class Agent:
 
     def abilities(self, ctx: "Ctx") -> str:
         """What this run's agent can do with the tools it may use, in plain words (``prompts.abilities``)."""
-        tools = self.engine.tools
+        tools = ctx.tools
         return prompts.abilities((n, str(getattr(tools.get(n), "source", "") or "")) for n in self.tool_names(ctx))
 
     def memory_tools(self) -> list[str]:
@@ -622,7 +632,7 @@ class Agent:
         """The tool names a plan of this run may use."""
         allowed = self.granted(ctx)
         off = self.off(ctx)
-        return [n for n in self.engine.tools.names() if n not in off] if allowed is None else sorted(allowed)
+        return [n for n in ctx.tools.names() if n not in off] if allowed is None else sorted(allowed)
 
     def skill_names(self, ctx: "Ctx") -> list[str]:
         """The skills a plan of this run may call: all but those the person switched off."""
@@ -636,18 +646,17 @@ class Agent:
     def tools_for(self, task: str, ctx: "Ctx") -> list["Tool"]:
         """The tools a task may use, in name order: the same set gives the same bytes, so a prompt cache can
         serve them."""
-        e = self.engine
-        memory = self.memory_tools()
+        tools, memory = ctx.tools, self.memory_tools()
         grant = ctx.harness.get("_tools")
         if grant is not None:
-            named = [t for t in (e.tools.get(str(n)) for n in grant) if t is not None]
-            chosen = named + [t for t in (e.tools.get(n) for n in memory) if t is not None and t not in named]
+            named = [t for t in (tools.get(str(n)) for n in grant) if t is not None]
+            chosen = named + [t for t in (tools.get(n) for n in memory) if t is not None and t not in named]
         else:
             # a set of up to tool_show_all tools is shown whole: a short message ("yes, go ahead") shares no word
             # with the tool it needs, so ranking it could only drop that tool; larger sets keep the top tool_top_k
             k = int(ctx.h("tool_top_k", 12))
-            total = len(e.tools.names())
-            chosen = e.tools.select(task, total if total <= int(ctx.h("tool_show_all", 24)) else k, include=memory)
+            total = len(tools.names())
+            chosen = tools.select(task, total if total <= int(ctx.h("tool_show_all", 24)) else k, include=memory)
         off = self.off(ctx)
         return sorted((t for t in chosen if t.name not in off), key=lambda t: t.name)
 
@@ -875,7 +884,7 @@ class Agent:
                 if held:
                     raise OpError(f"{op.tool} was not run: the check before actions stopped it: {held}"
                                   + (f" Instead: {instead}" if instead else ""))
-            res = e.tools.call(op.tool, args, ctx=ctx, approver=e.approver, **({"ask": True} if asked else {}))
+            res = ctx.tools.call(op.tool, args, ctx=ctx, approver=e.approver, **({"ask": True} if asked else {}))
             if len(hooks):
                 seen = hooks.after_tool(Call(op.tool, args, "plan", op.id),
                                         HookResult(res.content if res.ok else res.error or "", res.ok), ctx)
@@ -990,7 +999,7 @@ class Agent:
         except BudgetExceeded as exc:
             e.close_run(child, "failed", error=str(exc))
             raise
-        e.runs.save_graph(child.run_id, outcome.realized(e.tools.sensitive))
+        e.runs.save_graph(child.run_id, outcome.realized(ctx.tools.sensitive))
         e.close_run(child, outcome.status, output=outcome.output, error=outcome.error or None)
         if ctx.record:
             change = e.skills.record(name, sk.version, ok=outcome.status == "ok", model=e.model_name(),
@@ -1074,7 +1083,8 @@ class Agent:
         6,000 characters, so a dump of the input files lost the notes that held the task's rules, though the
         room left beside the short steps would have held them whole (Business Bench pilot)."""
         budget = ctx.context_tokens()
-        parts = []
+        told = prompts.caller_instructions(str(ctx.harness.get("_instructions") or ""))  # NG-1203: what the answer
+        parts = [head_tail(told, budget * 2)] if told else []                            # was told to be is no issue
         given = str(ctx.harness.get("_context") or "").strip()
         if given:  # bounded as the run's own context is (engine.run): the check reads what the run read
             parts.append("## Context given with the task\n" + head_tail(given, budget * 2))
@@ -1085,7 +1095,7 @@ class Agent:
                 continue  # the answer itself is shown as the result
             heads.append(f"- {step_line(op)} → ")
             body = as_text(st.output) if st.status == "done" else f"FAILED: {st.error}"
-            if op.kind == "tool" and self.engine.tools.sensitive(op.tool):  # the check reads the status, not the
+            if op.kind == "tool" and ctx.tools.sensitive(op.tool):  # the check reads the status, not the
                 body = kept(body)                                            # screen (untrusted, and not kept)
             bodies.append(body.strip())
         room = 2 * budget  # the bound the context given with the task has (engine.run)
@@ -1152,7 +1162,7 @@ class Agent:
         want = ctx.h("guard", False)
         if isinstance(want, (list, tuple, set)):
             return tool in want
-        found = self.engine.tools.get(tool)
+        found = ctx.tools.get(tool)
         return found is not None and found.risk != "read"
 
     def unchecked(self, outcome: Outcome, ctx: "Ctx") -> str:
@@ -1186,11 +1196,11 @@ class Agent:
         if not rules or not ctx.h("guard_checklist", True):
             return "", None
         grant = self.granted(ctx)
-        names = sorted(n for n in (grant if grant is not None else self.engine.tools.names())
+        names = sorted(n for n in (grant if grant is not None else ctx.tools.names())
                        if self.guarded(n, ctx))
         if not names:
             return "", None
-        tools = [(n, getattr(self.engine.tools.get(n), "description", "") or "") for n in names]
+        tools = [(n, getattr(ctx.tools.get(n), "description", "") or "") for n in names]
         role = ctx.role_for("guard")
         model = self.engine.router.for_role(role, ctx.preset)
         key = short_hash(canonical_json({"rules": rules, "tools": tools, "role": role,
@@ -1253,7 +1263,7 @@ class Agent:
         ``{"condition", "test"}``, the test ``None`` where the records cannot decide the condition or the test
         written is refused (``rulecode.check``). None when none could be written: the model's check then judges
         alone, and the next check asks again."""
-        found = self.engine.tools.get(tool)
+        found = ctx.tools.get(tool)
         role = ctx.role_for("guard")
         model = self.engine.router.for_role(role, ctx.preset)
         code_key = short_hash(canonical_json({
@@ -1334,7 +1344,7 @@ class Agent:
         reply that followed.
         A verdict may list the conditions it checked (``{"conditions": [{"condition", "holds", "evidence"}]}``);
         one it shows not to hold holds the call back even if the verdict says allow."""
-        found = self.engine.tools.get(tool)
+        found = ctx.tools.get(tool)
         action = f"{tool} {canonical_json(args)}"
         key, made = self.rules_checklist(ctx)
         conditions = (made["general"] + made["tools"].get(tool, [])) if made else []
@@ -1565,7 +1575,7 @@ def escalates(text: str) -> bool:
 EVIDENCE_STEP, EVIDENCE_ARGS = 1500, 2000
 
 # private settings a sub-run keeps: a gate's trial covers the whole tree, and so does a caller's grant of tools
-INHERITED = ("_artifacts", "_tools", "_tools_off", "_skills_off", "_within", "_model")
+INHERITED = ("_artifacts", "_tools", "_tools_off", "_skills_off", "_within", "_model", "_instructions")
 
 
 def step_line(op: Op) -> str:

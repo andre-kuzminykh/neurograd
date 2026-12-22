@@ -85,10 +85,14 @@ class Router:
         self._cache: dict[str, Model] = {}
         self._lock = threading.Lock()
         self.wrap: Callable[[Model], Model] | None = None  # e.g. a benchmark's response cache around every model
+        self.callers: dict[str, Model] = {}  # a run's own model, brought by its caller (NG-1204), while the run lasts
         self._wrapped: dict[int, Model] = {}
 
     def preset(self, name: Any) -> str | None:
-        """A name in the config's ``models``, or None (the default ``model``) for any other."""
+        """A name in the config's ``models``, or of a model a run's caller brought; None (the default ``model``) for
+        any other."""
+        if str(name or "") in self.callers:
+            return str(name)
         models = self.config.get("models") or {}
         return str(name) if name and isinstance(models, Mapping) and isinstance(models.get(str(name)), Mapping) \
             else None
@@ -114,6 +118,8 @@ class Router:
             self._wrapped.clear()
 
     def _resolve(self, role: str, preset: str | None = None) -> Model:
+        if preset in self.callers:  # it serves every role of its run, before the config's and a test's
+            return self.callers[preset]
         if role in self.fixed:
             return self.fixed[role]
         if self.override is not None:
@@ -127,7 +133,11 @@ class Router:
     def settings(self, role: str, preset: str | None = None) -> dict[str, Any]:
         """The model section (or the ``models`` entry a run chose) with the role's own section over it. A role or
         an entry on another provider inherits nothing: one provider's endpoint, key variable or parameters would be
-        wrong for the other."""
+        wrong for the other. A model its run's caller brought says its own limits, and no role's section applies."""
+        brought = self.callers.get(str(preset or ""))
+        if brought is not None:
+            describe = getattr(brought, "settings", None)
+            return dict(describe()) if callable(describe) else {"provider": "caller", "name": brought.name}
         base = dict(self.config.get("model") or {})
         chosen = self.presets().get(self.preset(preset) or "")
         if chosen is not None:

@@ -93,6 +93,7 @@ flowchart TB
 | `store.py` | The SQLite store: WAL, one write lock, JSON columns. The tables are listed under [Storage](#storage). |
 | `events.py` | The append-only event log with live listeners (the CLI printer, SSE); the runs table and its queries; `Budget` and `BudgetExceeded`. |
 | `transcript.py` | What a run of the tool loop needs to go on after its process died: its transcript, its calls that act, its owner and lease, and the sweep that finds runs whose process is gone (see [Going on after a crash](#going-on-after-a-crash)). |
+| `caller.py` | The tools and the model a run's caller brings, and the calls that wait for the caller's answer (see [A run with its caller's tools and model](#a-run-with-its-callers-tools-and-model)). |
 | `runctx.py` | `Ctx`, a run's context: run id, depth, harness settings, budget, the model call helpers (`ask`, `ask_json`), tool calls through the policy, and `emit`. |
 | `prompts.py` | Every prompt in one registry. Each call names its *purpose* (`plan`, `verify`, `gradient` …). The purpose routes the call to a model role and lets tests script a model per purpose. |
 | `models/` | Provider-neutral types; `EchoModel` (offline) and `ScriptedModel` (tests); OpenAI-compatible and Anthropic adapters over `urllib`; the role router; embedders; the bench's response cache. |
@@ -899,6 +900,32 @@ second time (`run.resume_skipped`): a run that kills its process at the same ste
 not forever. A run is continued by itself at most `resume.max_auto` times (3), and each continuation has a budget
 of its own.
 
+### A run with its caller's tools and model
+
+A product that embeds the engine keeps its data, its keys and its people's approvals, and lends the engine what a run
+needs (NG-1201…1206, `caller.py`; the API is in [API.md](API.md#your-tools-and-your-model)):
+
+* **Tools.** A run's context answers `Ctx.tools`: the workspace's registry, or, where the caller brought its own, those
+  over it (`RunTools`), one view for the whole run tree. The policy, the folder and every rule of a call stay the
+  workspace's, with one difference: what the policy would ask a person about is allowed, because the caller asks its
+  own people before it answers. The tools exist for that run alone, so runs side by side never see each other's.
+* **`toolset: "caller"`** grants exactly the caller's tools (and `delegate`, while `max_depth` allows it) and leaves
+  out what the engine has of its own: `harness.environment`, `instructions`, `changes` and `use_memory` are off, the
+  memory's and the records' tools and every skill are switched off.
+* **The model.** `{"by": "caller"}` registers a `CallerModel` in the router under the run's id while it runs; the run's
+  `_model` names it, so every purpose, role and sub-agent reaches it the way a chat's chosen model is reached.
+  It carries its own limits and none of the config's role parameters.
+* **The exchange.** A call waits in the run's `Exchange`; its event names it (`tool.request`, `model.request`) and the
+  caller reads it whole by its address, so the trace holds no second copy of a conversation. One lock decides each
+  call: answered, timed out, or stopped with the run. The time a person was waited for (`waited`) is given back to the
+  run's time budget (`Budget.give_back`).
+* **Instructions.** The caller's text is the last part of the loop's system message, comes before the context for the
+  planner, the responder and the check, and is inherited by sub-agents.
+* **Continuing.** A run keeps that it worked with its caller's tools or model (`_caller`): `resume` needs them again,
+  and `resume.auto` leaves it to its caller.
+* **Forgetting.** `Engine.forget` deletes a run that is over with everything kept of its tree. A skill or a lesson
+  learned from it stays: it holds the method, not the run.
+
 ### Subscriptions to the agent's events
 
 A workspace puts code between the model and the tools with subscriptions (NG-101, `agent/hooks.py`): the
@@ -1366,6 +1393,7 @@ stream.
 | planning | `plan`, `plan.invalid` (with `fallback`: `loop` when the task then went to the tool loop, `one step` when the run may use no tools; `part` for a later part), `plan.mended` (steps whose kind was a tool's or a skill's name), `plan.extended`, `plan.extend_failed`, `plan.unfinished`, `skill.selected`, `skill.skipped`, `skill.judged`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
 | the graph | `graph.start`, `graph.end`, `op.start`, `op.end`, `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed` |
 | recursion | `child.start`, `agent.inline` |
+| the run's caller | `caller` (the tools and the model it brought), `tool.request`, `model.request` |
 | models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.truncated`, `input.clipped`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `tool.refused`, `tool.error`, `tool.timeout`, `tool.dry_run`, `mcp.error` |
 | loop mode | `context.instructions`, `context.time`, `loop.compacted`, `loop.stuck`, `loop.turn_limit`, `loop.resumed`, `step.retry` |
 | questions to a person | `question.asked`, `question.answered` (`late`), `question.unanswered`, `question.waiting`, `question.delivered`, `question.withdrawn`, `question.error`, `human.dry_run` |

@@ -1,10 +1,22 @@
 # Handoff: where the work stands and what comes next
 
-Last updated 2026-12-20. Written for the next agent (or person) who picks this work up. Read it whole before acting,
+Last updated 2026-12-22. Written for the next agent (or person) who picks this work up. Read it whole before acting,
 then [AGENTS.md](AGENTS.md) and [neuronium/AGENTS.md](neuronium/AGENTS.md). Nothing here overrides the owner's own
 words in the conversation.
 
-## Start here (2026-12-18, the last session's note)
+## Start here (2026-12-22, the last session's note)
+
+* **Branch now:** `claude/nifty-cori-e43hhk`: all of `claude/gallant-fermi-h2wag7` plus **a run with its caller's tools,
+  instructions and model** (NG-1201…1206, `neuronium/src/neuronium/caller.py`, `tests/test_caller.py`,
+  `docs/API.md` "Your tools and your model"). Why: the owner's product runs its agents on this engine, and its data,
+  rights, approvals, budgets and model keys must stay in the product. The engine asks for each tool call and each
+  model call over the run's stream, and the product answers. No PR: the owner has not asked for one.
+* **Not done:** pictures from a caller's tool (an answer's `content` is text or data); `redo`/`auto` of a run that
+  worked with its caller's model asks the workspace's own model, and stops as `offline` where there is none; a skill
+  learned from such a run names the caller's tools, and another run without them fails its steps (use
+  `record: false`).
+
+## Before that (2026-12-18, the previous session's note)
 
 * **Branch now:** `claude/gallant-fermi-h2wag7`: all of `claude/vibrant-hopper-clrjap` (below) plus **NG-905, pictures
   to the model** (section 9). Neuronium 768 passed, 6 skipped, on Python 3.13 and 3.10; integration 23. No PR: the

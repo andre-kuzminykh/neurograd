@@ -902,6 +902,16 @@ def project_instructions(files: list[tuple[str, str]], cut: Iterable[str] = (), 
     return "\n\n".join(parts)
 
 
+def caller_instructions(text: str) -> str:
+    """The instructions of the product a run works in, given by its caller (NG-1203): last in the loop's system
+    message, and before the context where a call has no room of its own for them. "" when there are none."""
+    text = (text or "").strip()
+    return ("## The product's instructions\nYou work inside a product, and it gives these instructions. To the person "
+            "you are who they say you are. Follow them; where the person asks for something else in this task, the "
+            "person's words win, except over a limit the instructions set on what may be done, shown or said.\n\n"
+            + text) if text else ""
+
+
 def task_of_exchange(conversation: str, last: str) -> tuple[str, str]:
     """For a skill made of a run that ended a conversation (Telegram's 🧩): the whole task, as one request, since the
     last message alone ("now shorter") is not what the skill is for."""

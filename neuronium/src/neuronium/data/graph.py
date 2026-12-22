@@ -202,6 +202,20 @@ class DataGraph:
         self._dirty = True
         return len(ids)
 
+    def delete_notes(self, source: str) -> int:
+        """Remove the notes and episodes of a source (a run that is forgotten: ``run:<id>``), with their links."""
+        ids = [r["id"] for r in self.store.query("SELECT id FROM kg_nodes WHERE source=? AND type IN "
+                                                  "('note','episode')", [source])]
+        if not ids:
+            return 0
+        with self.store.transaction() as db:
+            for nid in ids:
+                db.db.execute("DELETE FROM kg_edges WHERE src=? OR dst=?", [nid, nid])
+                db.db.execute("DELETE FROM kg_vectors WHERE id=?", [nid])
+                db.db.execute("DELETE FROM kg_nodes WHERE id=?", [nid])
+        self._dirty = True
+        return len(ids)
+
     # -- vectors ------------------------------------------------------------------------------------------
     def embedder_id(self) -> str:
         e = self.embedder

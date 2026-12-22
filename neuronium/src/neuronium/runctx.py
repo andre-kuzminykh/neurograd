@@ -51,6 +51,14 @@ class Ctx:
     # the transcript a run of the tool loop writes before each request, and its calls that act
     # (transcript.Transcript, NG-501…504); None outside the loop or when it is not kept
     transcript: Any = None
+    # the tools this run tree sees when its caller brought its own (caller.RunTools, NG-1201), shared by every
+    # run in the tree; None: the workspace's
+    registry: Any = None
+
+    @property
+    def tools(self) -> Any:
+        """The tools of this run: the workspace's, or, where its caller brought its own, those over them."""
+        return self.registry if self.registry is not None else self.engine.tools
 
     # -- tracing ---------------------------------------------------------------------------------
     def emit(self, type: str, **data: Any) -> dict[str, Any]:
@@ -139,7 +147,7 @@ class Ctx:
                 if getattr(request, k) is not None}
         if sent:  # the parameters this call carries (the role's, or what the code gave): none means the provider's
             call_data["params"] = sent
-        tools_reg = getattr(self.engine, "tools", None)
+        tools_reg = self.registry if self.registry is not None else getattr(self.engine, "tools", None)
         hide = (lambda m: m.role == "tool" and tools_reg.sensitive(m.name)) if tools_reg is not None else \
             (lambda m: False)
         if msgs and hide(msgs[-1]):

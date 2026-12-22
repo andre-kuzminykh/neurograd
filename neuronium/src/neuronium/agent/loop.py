@@ -179,7 +179,7 @@ class ToolLoop:
         with store.transaction():  # a loop that runs again under the same run id starts its transcript afresh
             store.execute("DELETE FROM transcript WHERE run_id=?", [ctx.run_id])
             store.execute("DELETE FROM tool_calls WHERE run_id=?", [ctx.run_id])
-        t = Transcript(store, ctx.run_id, hide=ctx.engine.tools.sensitive)
+        t = Transcript(store, ctx.run_id, hide=ctx.tools.sensitive)
         if ctx.depth == 0:
             t.carry(ctx.harness)
         return t
@@ -294,7 +294,7 @@ class ToolLoop:
                 graph.ops.append(_op(oid, call, skill_tools))
                 if prev:
                     graph.edges.append(Edge(prev, oid))
-                if e.tools.sensitive(call.name):  # the model read the screen; the run's records keep the status
+                if ctx.tools.sensitive(call.name):  # the model read the screen; the run's records keep the status
                     text = kept(text)
                 states[oid] = OpState("done" if ok else "failed", text if ok else None, "" if ok else text,
                                       attempts=1)
@@ -329,18 +329,20 @@ class ToolLoop:
     def _instructions(ctx: "Ctx") -> str:
         """The project's instruction files for the system message (NG-407), read once a run: the names
         ``harness.instructions`` lists (``AGENTS.md``, ``NEURONIUM.md``; none: off) from the repository's root down
-        to the project's folder, within ``harness.instructions_chars``. ``context.instructions`` names the files."""
+        to the project's folder, within ``harness.instructions_chars``. ``context.instructions`` names the files.
+        What the run's caller instructs (NG-1203) comes last."""
+        told = prompts.caller_instructions(str(ctx.harness.get("_instructions") or ""))
         names = ctx.h("instructions", list(project.INSTRUCTIONS))
         names = [names] if isinstance(names, str) else [str(n) for n in names or []]
         if not names:
-            return ""
+            return told
         found = project.read_instructions(ctx.engine.tools.root, names,
                                           int(ctx.h("instructions_chars", project.INSTRUCTIONS_CHARS) or 0))
         if found.files or found.left_out:
             ctx.emit("context.instructions", files=found.names(), chars=sum(len(t) for _, t in found.files),
                      **({"cut": found.cut} if found.cut else {}),
                      **({"left_out": found.left_out} if found.left_out else {}))
-        return prompts.project_instructions(found.files, found.cut, found.left_out)
+        return "\n\n".join(p for p in (prompts.project_instructions(found.files, found.cut, found.left_out), told) if p)
 
     @staticmethod
     def _environment(ctx: "Ctx") -> str:
@@ -349,7 +351,7 @@ class ToolLoop:
         ``_permission_mode``). ``harness.environment`` false: none."""
         if not ctx.h("environment", True):
             return ""
-        tools = ctx.engine.tools
+        tools = ctx.tools
         mode = str(ctx.harness.get("_permission_mode") or tools.policy.mode)
         return prompts.environment(project.environment(tools.root, mode))
 
@@ -447,8 +449,7 @@ class ToolLoop:
 
     def _call_all(self, calls: list[ToolCall], ctx: "Ctx", skill_tools: dict[str, str], task: str = "",
                   steps: "Callable[[], str] | None" = None) -> list[tuple[str, bool]]:
-        e = self.agent.engine
-        reads = all((e.tools.get(c.name) is not None and e.tools.get(c.name).risk == "read") for c in calls)  # type: ignore[union-attr]
+        reads = all((t := ctx.tools.get(c.name)) is not None and t.risk == "read" for c in calls)
         if reads and len(calls) > 1:
             with ThreadPoolExecutor(max_workers=min(8, len(calls))) as pool:
                 return [f.result() for f in [pool.submit(self._call, c, ctx, skill_tools, task, steps)
@@ -478,10 +479,10 @@ class ToolLoop:
             args = verdict.args if verdict.args is not None else args
             asked = verdict.action == "ask"
         # NG-502: a call that may act is written as started, on the disk, before it runs, and what it returned after
-        journal = ctx.transcript if ctx.transcript is not None and self._risk(call.name, skill_tools) != "read" \
+        journal = ctx.transcript if ctx.transcript is not None and self._risk(call.name, skill_tools, ctx) != "read" \
             else None
         if journal is not None:
-            journal.started(call, self._risk(call.name, skill_tools), args)
+            journal.started(call, self._risk(call.name, skill_tools, ctx), args)
         text, ok = self._dispatch(call, args, ctx, skill_tools, task, steps, asked)
         if len(hooks):
             shown = pictures(text)
@@ -493,7 +494,7 @@ class ToolLoop:
             journal.finished(call, str(text), ok)
         return text, ok
 
-    def _risk(self, name: str, skill_tools: dict[str, str]) -> str:
+    def _risk(self, name: str, skill_tools: dict[str, str], ctx: "Ctx") -> str:
         """A call's risk for the journal: a registered tool's own; a sub-agent's or a skill's ``exec`` (they may
         act, and so does a skill this run no longer finds); a question to the person ``read`` (asking again changes
         nothing); a name no tool has ``read`` (it only fails)."""
@@ -501,7 +502,7 @@ class ToolLoop:
             return "read"
         if name == "delegate" or name in skill_tools or name.startswith("skill__"):
             return "exec"
-        tool = self.agent.engine.tools.get(name)
+        tool = ctx.tools.get(name)
         return str(tool.risk) if tool is not None else "read"
 
     @staticmethod
@@ -529,7 +530,7 @@ class ToolLoop:
                 row = written.get(n)
                 if row and row.get("status") == "finished":
                     text, kind = str(row.get("result") or ""), "restored"
-                elif self._risk(call.name, skill_tools) == "read":
+                elif self._risk(call.name, skill_tools, ctx) == "read":
                     text, kind = self._call(call, ctx, skill_tools, task)[0], "again"
                 elif row:
                     text, kind = prompts.tool_outcome_unknown(call.name), "unknown"
@@ -552,7 +553,7 @@ class ToolLoop:
         begins with ``ERROR`` or one of the markers of ``_close_tail`` counts as failed); returns the last step and
         the turns made."""
         prev, turns = None, 0
-        sensitive = self.agent.engine.tools.sensitive
+        sensitive = ctx.tools.sensitive
         for i, m in enumerate(messages):
             if m.role != "assistant":
                 continue
@@ -597,7 +598,7 @@ class ToolLoop:
                 out = self.agent.call_skill(skill_tools[call.name], {"task": str(args.get("task") or "")}, ctx)
                 return as_text(out), True
             if self.agent.guarded(call.name, ctx):
-                refused = "" if ctx.harness.get("_shadow") else e.tools.precheck(call.name, args, ctx)
+                refused = "" if ctx.harness.get("_shadow") else ctx.tools.precheck(call.name, args, ctx)
                 if refused:  # a call that cannot go ahead is not worth the check's model call
                     ctx.emit("tool.refused", tool=call.name, error=refused)
                     return f"ERROR: {refused}", False
@@ -605,7 +606,7 @@ class ToolLoop:
                 if held:
                     return prompts.guard_blocked(call.name, held, instead), False
             # ``ask`` only when a subscription asked: code that wraps the registry's call keeps working
-            res = e.tools.call(call.name, args, ctx=ctx, approver=e.approver, **({"ask": True} if asked else {}))
+            res = ctx.tools.call(call.name, args, ctx=ctx, approver=e.approver, **({"ask": True} if asked else {}))
             return (Pictured(res.text(), res.images) if res.ok and res.images else res.text()), res.ok
         except BudgetExceeded:
             raise
@@ -819,7 +820,7 @@ class ToolLoop:
         summary, how = ("", "transcript") if hard else (self._summary(messages[:cut], specs, ctx), "cache")
         if not summary:
             how = "transcript"
-            hidden = ctx.engine.tools.sensitive  # a summary is a record too: of the screen, the status only
+            hidden = ctx.tools.sensitive  # a summary is a record too: of the screen, the status only
             transcript = "\n".join(
                 f"{m.role}: {kept(m.content) if m.role == 'tool' and hidden(m.name) else clip(m.content, 2000)}"
                 + (f" [calls: {', '.join(c.name for c in m.tool_calls)}]" if m.tool_calls else "")
