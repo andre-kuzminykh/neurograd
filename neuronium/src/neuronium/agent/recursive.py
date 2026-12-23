@@ -1179,8 +1179,7 @@ class Agent:
             improved = ctx.text("refine", self.system(ctx),
                                 prompts.refine(task, as_text(output), "\n".join(f"- {i}" for i in issues), evidence))
             try:
-                v2 = ctx.ask_json("verify", *prompts.verify(task, clip(improved, 12000), checks, evidence,
-                                                            refused=list(ctx.budget.refused)))
+                v2 = self._judge(task, improved, ctx, checks, evidence)
             except ValueError:
                 v2 = {}
             passed2, score2, issues2 = _verdict(v2)
@@ -1194,14 +1193,23 @@ class Agent:
         """The verifier's verdict on a result: whether it passes (None when it did not answer in JSON), its score,
         what is wrong with it."""
         try:
-            v = ctx.ask_json("verify", *prompts.verify(task, clip(as_text(output), 12000), checks, evidence,
-                                                       refused=list(ctx.budget.refused)))
+            v = self._judge(task, output, ctx, checks, evidence)
         except ValueError:
             ctx.emit("verify", passed=None, error="the verifier did not answer in JSON")
             return None, None, []
         passed, score, issues = _verdict(v)
         ctx.emit("verify", passed=passed, score=score, issues=issues[:4])
         return passed, score, issues
+
+    @staticmethod
+    def _judge(task: str, output: Any, ctx: "Ctx", checks: str, evidence: str) -> Any:
+        """The verifier's answer about a result, shown whole where its model has room for it (``Ctx.result_chars``);
+        a longer one loses its middle at a mark, and the verifier is told what it does not see (NG-1210)."""
+        text = as_text(output)
+        limit = ctx.result_chars("verify")
+        return ctx.ask_json("verify", *prompts.verify(task, head_tail(text, limit), checks, evidence,
+                                                      refused=list(ctx.budget.refused),
+                                                      unseen=max(0, len(text) - limit)))
 
     # == the check before an action ==============================================================================
     def guarded(self, tool: str, ctx: "Ctx") -> bool:

@@ -1,6 +1,6 @@
 # Handoff: where the work stands and what comes next
 
-Last updated 2026-12-22. Written for the next agent (or person) who picks this work up. Read it whole before acting,
+Last updated 2026-12-23. Written for the next agent (or person) who picks this work up. Read it whole before acting,
 then [AGENTS.md](AGENTS.md) and [neuronium/AGENTS.md](neuronium/AGENTS.md). Nothing here overrides the owner's own
 words in the conversation.
 
@@ -16,6 +16,18 @@ words in the conversation.
   `harness.check_rounds` an answer that fails its check goes back to work with its tools instead of being reworded
   (off by default: no benchmark has measured it yet; the owner's product sets 2), and `delegate` with
   `read_only: true` gives sub-agents that may only read, which work at the same time.
+* **Long documents, 23.12** (NG-1210…1214, `tests/test_long_answers.py`), found when the owner's product gave its AI
+  employees documents to write: the check reads the whole answer (it saw the first 12,000 characters and sent a
+  finished document back as cut off); an old tool result stays whole until the conversation nears its limit (0.6 of
+  it, or 60,000 tokens) and then keeps up to 5,000 characters, not 600; a call cut by the model's output limit is not
+  made and not repeated: the model is asked for a smaller one, and after three in a row the run answers with what it
+  has (`loop.cut`, reason `cut`); neighbouring reads of one turn run at the same time, writes keep their order;
+  a sub-agent is told that only its last message is read, so it says there what it found. Whole suite: 890 tests, 6
+  skipped, one failure (old pictures, which now stay while there is room), its test amended and green. Not measured
+  on a benchmark with a live model yet.
+* **Ideas read in another harness (`deepseek-ai/deepseek-harness`, MIT; ideas, no code), not done:** take up a running
+  run again after the caller restarts (`/calls`, `/events?after=`); a tool that edits a long draft in place instead of
+  writing it again; a plan the person sees with its steps ticked; a recorded run replayed without a model as a test.
 * **Not done:** pictures from a caller's tool (an answer's `content` is text or data); `redo`/`auto` of a run that
   worked with its caller's model asks the workspace's own model, and stops as `offline` where there is none; a skill
   learned from such a run names the caller's tools, and another run without them fails its steps (use

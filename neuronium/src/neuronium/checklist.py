@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, Iterable
 
 from . import prompts
 from .store import loads
-from .util import as_text, canonical_json, clip, now, short_hash, similarity
+from .util import as_text, canonical_json, clip, head_tail, now, short_hash, similarity
 
 if TYPE_CHECKING:  # pragma: no cover
     from .engine import Engine
@@ -339,6 +339,7 @@ class Checker:
                 ok, note = self.engine.evals._one(it.check, text, {"task": task})
                 verdicts[it.id] = self._verdict(it, ok, "code", note)
         offline = ctx.offline("checklist.judge")
+        limit = ctx.result_chars("checklist.judge")  # NG-1210: whole where the judge has room for it
         for it in checklist.items:
             if it.id in verdicts:
                 continue
@@ -347,7 +348,8 @@ class Checker:
                 verdicts[it.id] = self._verdict(it, None, "judge", "no model to judge with")
                 continue
             try:
-                data = ctx.ask_json("checklist.judge", *prompts.checklist_judge(task, clip(text, 12000), criterion))
+                data = ctx.ask_json("checklist.judge", *prompts.checklist_judge(
+                    task, head_tail(text, limit), criterion, unseen=max(0, len(text) - limit)))
                 verdict = str((data or {}).get("verdict", "")).strip().lower() if isinstance(data, dict) else ""
                 ok = {"yes": True, "no": False}.get(verdict)
                 verdicts[it.id] = self._verdict(it, ok, "judge", clip(str((data or {}).get("reason") or ""), 300))

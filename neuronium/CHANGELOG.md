@@ -26,6 +26,23 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   answer that says plainly what was not done passes, and nothing goes back to work over it: with `check_rounds` the
   person was asked about the same letter again. A caller says it with `"refused": true` in its tool's answer; the
   engine's own approvals count the same.
+* **The check reads the whole answer** (NG-1210). The verifier and a checklist's judge were shown the first 12,000
+  characters of a result with an ellipsis after them and not told of the cut, so a longer document that did all the
+  task asked was judged unfinished. They now read it whole where their model has room (a third of its
+  `context_window`; 48,000 characters when it is not said); a longer one loses its middle, not its end, and the judge
+  is told.
+* **A call cut at the output limit is asked for again smaller** (`loop.cut`, NG-1211). A turn that reached the limit
+  in the middle of a call was run as it came, half a file written, or asked again five times unchanged. Now none of
+  its calls is made, the model is told the limit and to send less at once, and after three such turns the loop answers
+  from what it has. A caller's model says it with `"cut": true`.
+* **What a tool returned stays whole while there is room** (NG-1212). Old results were cut to 600 characters four at
+  a time however much of the window was free, so an agent could not see a document it had read six calls before.
+  They are shortened only past 0.6 of the transcript's limit (60,000 tokens at most), and keep up to 5,000
+  characters. A provider's count that covers only the uncached part of a prompt no longer hides its size.
+* **Neighbouring reads run together beside a call that acts** (NG-1213): one write in a turn made every read of it
+  wait its turn.
+* **A sub-agent reports to the agent above it** (NG-1214): each fact with where it is from, what was not found, what
+  is uncertain, and no account of its steps.
 * **Sub-agents that only look things up work at the same time** (`delegate` with `read_only: true`, NG-1208). Such a
   sub-agent is granted only the tools that read, so several of them in one turn run side by side instead of one
   after another; `child.start` says `read_only`.

@@ -365,12 +365,22 @@ def can_line(can: str) -> str:
 
 # --- verification and refinement -------------------------------------------------------------------------
 
-def verify(task: str, output: str, checks: str = "", evidence: str = "", *, refused: list[str] | None = None
-           ) -> tuple[str, str]:
+def _unseen(cut: int) -> str:
+    """Said to a judge beside a result too long to be shown whole (NG-1210)."""
+    return (f" (longer than can be shown here: {cut} characters from its middle are left out at the mark. They were "
+            "written: do not count what may be there as missing, and do not call the result unfinished because of the "
+            "mark)") if cut else ""
+
+
+def verify(task: str, output: str, checks: str = "", evidence: str = "", *, refused: list[str] | None = None,
+           unseen: int = 0) -> tuple[str, str]:
     """The check of a result, given what it rests on (``evidence``: the context given with the task and the steps
     the run took, with what they returned). The evidence leads the request, so the part that stays the same from
     one turn of a conversation to the next is a prefix a provider's prompt cache can serve. ``refused``: the calls a
-    person did not allow, in words (NG-1209).
+    person did not allow, in words (NG-1209). ``unseen``: the characters of a long result left out of its middle
+    (NG-1210).
+    Regression: a result was shown up to its 12,000th character with an ellipsis after it, and the verifier was not
+    told: a longer document that did all the task asked was judged unfinished, and sent back to work.
     Regression: a refusal was judged only where the rules forbid; a reply that left a customer thinking a change
     was impossible, where the rules allowed all three changes asked for, ended a τ²-bench conversation (task 22)."""
     system = BASE + (
@@ -384,7 +394,7 @@ def verify(task: str, output: str, checks: str = "", evidence: str = "", *, refu
         "ONLY JSON: {\"pass\": true|false, \"score\": 0.0-1.0, \"issues\": [\"concrete problem\", ...]}."
     )
     lead = f"{evidence.strip()}\n\n" if evidence.strip() else ""
-    user = lead + f"Task:\n{task}\n\nResult:\n{output}\n" + _block("Acceptance checks", checks) + _block(
+    user = lead + f"Task:\n{task}\n\nResult{_unseen(unseen)}:\n{output}\n" + _block("Acceptance checks", checks) + _block(
         "Calls a person did not allow (their word is final: what these calls would have done is not missing; the "
         "result is right when it says plainly that it was not done, and wrong when it says or implies that it was)",
         "\n".join(f"- {r}" for r in dict.fromkeys(refused or [])))
@@ -592,14 +602,16 @@ def checklist_make(task: str, context: str = "") -> tuple[str, str]:
     return system, f"Task:\n{task}\n" + _block("Context", context)
 
 
-def checklist_judge(task: str, output: str, criterion: str) -> tuple[str, str]:
-    """One criterion per call: a separate judgement per item, not one holistic grade (CheckEval, arXiv:2403.18771)."""
+def checklist_judge(task: str, output: str, criterion: str, *, unseen: int = 0) -> tuple[str, str]:
+    """One criterion per call: a separate judgement per item, not one holistic grade (CheckEval, arXiv:2403.18771).
+    ``unseen``: the characters of a long result left out of its middle (NG-1210)."""
     system = BASE + (
         "\n\nYou are the CHECKER. Decide ONE criterion about the result and nothing else. Answer \"yes\" if the "
         "result meets it, \"no\" if it does not, \"unknown\" only if the result does not contain enough to decide. "
         "Return ONLY JSON: {\"verdict\": \"yes\"|\"no\"|\"unknown\", \"reason\": \"one sentence quoting the result\"}."
     )
-    return system, f"Task:\n{task}\n\nResult:\n{output}\n\nCriterion:\n{criterion}"
+    last = " (\"unknown\" when only what was left out could decide it)" if unseen else ""
+    return system, f"Task:\n{task}\n\nResult{_unseen(unseen)}:\n{output}\n\nCriterion{last}:\n{criterion}"
 
 
 def skill_fit(task: str, name: str, description: str, doc: str, examples: str) -> tuple[str, str]:
@@ -622,6 +634,14 @@ def refine(task: str, output: str, issues: str, evidence: str = "") -> str:
                  f"steps below do not show.\n\n{evidence.strip()}")
     return (f"{head}\n\nTask:\n{task}\n\nCurrent result:\n{output}\n\nIssues:\n{issues}\n\n"
             "Return only the improved result.")
+
+
+def call_cut(tool: str, limit: int) -> str:
+    """The loop's message after a turn that reached the output limit in the middle of a call (NG-1211)."""
+    return (f"Your last turn reached its output limit ({limit} tokens) in the middle of a call"
+            f"{f' of {tool}' if tool else ''}, so none of its calls was made and nothing has changed. The same call would be "
+            "cut again: make it shorter. Send long content in parts, the first with this call and the rest with calls "
+            "that add to it, one call a turn; or leave out what the task does not need.")
 
 
 def sent_back(issues: list[str]) -> str:
@@ -808,6 +828,9 @@ def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confir
     ``compute``: the name of a tool that computes, offered to the run (``calc``): every figure is worked out with it.
     ``instructions``: the project's own instructions (``project_instructions``), last: the same for every task of a
     project, so the prefix stays the same from one run to the next.
+    A sub-agent (``depth`` over 0) is told who reads its answer and what a report holds (NG-1214).
+    Regression: a sub-agent answered as if the person read it, with an account of its steps and no word on where a
+    fact came from or what it had not found, and the agent above it looked the same things up again.
     Regression: asked for the cheapest option of each item to bring a total to $1131 at most, the agent picked a
     $46.85 variant where one at $46.66 was in what it had read; the total came to $1131.04 and the change was
     rightly held back (τ²-bench retail, task 36).
@@ -856,7 +879,11 @@ def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confir
                 f"Work out every figure you give the person or put in a call (a total, a difference, an amount to "
                 f"charge or refund, the lowest or the highest of several) with {compute}, not in your head, and use "
                 "the figure it returns. " if compute else "") +
-            "When the task is complete, reply with the final answer and no tool calls." +
+            "When the task is complete, reply with the final answer and no tool calls." + (
+                " You are a sub-agent: the agent that gave you this task reads your answer, not the person, and it "
+                "sees nothing of your work but that answer. Report what you found or did, each fact with where it is "
+                "from (the file, the record, the page), then what you looked for and did not find, and what is "
+                "uncertain. No account of your steps." if depth > 0 else "") +
             (f"\n\n{instructions}" if instructions else ""))
 
 

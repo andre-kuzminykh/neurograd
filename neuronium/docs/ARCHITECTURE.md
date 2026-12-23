@@ -306,6 +306,11 @@ sequenceDiagram
   states about themselves or their records is a claim to check where a tool can read the records, and that
   something is declined only where a rule or a fact says so for that case. `loosens()` reports a change to a later
   value of `verify_after` as checking fewer results.
+* **The check reads the whole answer** (NG-1210). The verifier and a checklist's judge are shown a result whole
+  where their model has room for it: a third of its `context_window` at 2.5 characters a token (200,000 tokens
+  give 166,666 characters); with the window not said, or `harness.context_tokens` set, twice `context_tokens`
+  characters (48,000); never less than 12,000 (`Ctx.result_chars`). A longer result loses its middle at a mark,
+  and the judge is told how much it does not see and not to count it as missing.
 * **A failed check sends the loop back to work** (`harness.check_rounds`, 0; NG-1207). In the tool loop an answer
   that fails its check, the verifier's or a checklist's, is not the end while rounds are left: what is missing goes
   into the same conversation as the next message (`prompts.sent_back`), and the loop goes on with its tools
@@ -744,6 +749,11 @@ An `agent` op is a sub-agent, and so is the `delegate` tool in loop mode. It get
   nothing else: no delegation, no skill. It can change nothing, so several of them in one turn work at the same
   time, as other calls that read do. `child.start` says so.
 
+In the tool loop a sub-agent is told that the agent above it reads its answer, not the person, and what a report
+holds: each fact with where it is from, what was looked for and not found, what is uncertain, and no account of its
+steps (NG-1214). The calls of one turn run in order; neighbours that only read run at the same time, and one that
+may act runs alone after those before it (NG-1213).
+
 The child runs `solve` with all of the above. It can select a skill, plan, or recurse again while
 `depth < harness.max_depth`. At the depth limit, an `agent` op becomes a single reasoning step
 (`agent.inline`).
@@ -789,8 +799,11 @@ benefits from depth 2 can learn it.
   are sent the same, byte for byte, on every call: what changes during a run (a reminder, a stop, a summary) goes in
   new messages at the end. Every `llm.call` carries `prefix_hash`, a short hash of that prefix, beside
   `cache_ratio` in `llm.result`, so a prefix that changes shows in the trace.
-* The transcript is kept small. Old tool outputs are elided by rule first, four at a time, or all at once when the
-  transcript is over its limit: each rewrite of earlier text costs the provider's prompt cache from that point on.
+* **What a tool returned stays whole while there is room** (NG-1212). Up to 0.6 of the transcript's limit, and at
+  most 60,000 tokens, nothing is shortened: what was read first is there to answer from. Past that, old tool outputs
+  (all but the last six) are elided by rule, four at a time, or at once when the transcript is over its limit: each
+  rewrite of earlier text costs the provider's prompt cache from that point on. One keeps its head and tail, a
+  sixth of the limit in characters, between 600 and 5,000.
   Only if the transcript is still over the limit is the middle summarized (`loop.compacted`: `how`,
   `tokens_before`, `tokens_after`, `limit`, `limit_from`):
   * **The limit** is `harness.context_tokens` when set; else, with `context_window` (tokens) in the loop's model or
@@ -798,7 +811,8 @@ benefits from depth 2 can learn it.
     8,192 give 102,400; 32k and 4,096 give 24,704); else 24,000. Set `context_window` for a model you serve: a
     16k llama.cpp server and the old fixed 24,000 meant the server refused the request before the loop compacted.
   * **The size** is the provider's own count of the last prompt (`usage`) plus an estimate of what came after it;
-    with no usage, or after the transcript was changed, the estimate of the whole (4 characters a token).
+    with no usage, one under half of the estimate (a server that counts only what its cache did not hold), or after
+    the transcript was changed, the estimate of the whole (4 characters a token).
   * **The summary** is asked of the loop's own model with the transcript up to the cut, the same tools, and a
     request to summarize (`how: cache`): the provider's prompt cache serves all of it, so it costs little and sees
     every detail. An answer with no text, or a refusal as too long, falls back to a summary of a short transcript
@@ -825,6 +839,10 @@ benefits from depth 2 can learn it.
   tool call the budget has no room for is refused in words. The loop then asks for the best answer from what it
   has and what is unfinished (`loop.turn_limit` with the reason; the result's `notes` say it).
   `harness.max_turns` caps it when set.
+* **A turn cut at the output limit in the middle of a call** makes none of its calls (`loop.cut`, NG-1211): half a
+  file is not written, and the same request, which would be cut again, is not repeated. The model is told the limit
+  and to send less at once; after three such turns in a row the loop stops with the reason `cut` and asks for the
+  answer. A caller's model says it with `"cut": true` (`CallCut`).
 * The tools offered are the whole registry when it has at most `harness.tool_show_all` tools (24), else the
   `harness.tool_top_k` best matches for the task.
 * **A grant of tools is exact.** A caller's grant (`harness={"_tools": [...]}`) or a sub-agent's (an `agent` op's
@@ -1333,7 +1351,8 @@ A run pays for model calls and for the prompts they send. The engine keeps both 
   `cache_write` (written to it; Anthropic bills the write at a premium) and `cache_ratio` (`cached` over `input`:
   a prefix that changes between turns shows as a low share).
 * **Only the context a task needs.** The records schema only for the types the task names; the responder gets
-  no skill listing; old tool outputs are elided in batches, so the cached prefix survives between them.
+  no skill listing; old tool outputs are elided only near the limit and in batches, so the cached prefix survives
+  between them.
 * **Measured once.** Gate baselines and the plug-in gate's probe pass of the active set are reused while nothing
   they depend on changes (see [Learning](#learning)); probes run only for an edit the eval cases accept.
 * **The right model for each role**, with its own parameters (see [Models and roles](#models-and-roles)).
@@ -1408,7 +1427,7 @@ stream.
 | recursion | `child.start` (`read_only`), `agent.inline` |
 | the run's caller | `caller` (the tools and the model it brought), `tool.request`, `model.request` |
 | models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.truncated`, `input.clipped`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `tool.refused`, `tool.error`, `tool.timeout`, `tool.dry_run`, `mcp.error` |
-| loop mode | `context.instructions`, `context.time`, `loop.compacted`, `loop.stuck`, `loop.sent_back` (the check's issues), `loop.turn_limit`, `loop.resumed`, `step.retry` |
+| loop mode | `context.instructions`, `context.time`, `loop.compacted`, `loop.stuck`, `loop.cut` (a turn cut in a call), `loop.sent_back` (the check's issues), `loop.turn_limit`, `loop.resumed`, `step.retry` |
 | questions to a person | `question.asked`, `question.answered` (`late`), `question.unanswered`, `question.waiting`, `question.delivered`, `question.withdrawn`, `question.error`, `human.dry_run` |
 | subscriptions | `hook.denied`, `hook.asked`, `hook.rewrote`, `hook.changed`, `hook.reminded`, `hook.continued`, `hook.error` |
 | verification and recording | `verify`, `verify.skipped`, `guard`, `guard.checklist`, `checklist`, `checklist.invalid`, `checklist.refined`, `checklist.undecided`, `counted` |

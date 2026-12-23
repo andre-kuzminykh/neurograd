@@ -210,6 +210,12 @@ _OVERFLOW = re.compile(r"context[_ ]length|maximum context|context window|contex
                        r"prompt is too long|input is too long|exceeds? the (?:available )?context", re.I)
 
 
+class CallCut(ModelError):
+    """The answer reached the model's output limit in the middle of a call of a tool: no whole call is there to
+    make, and the same request would be cut at the same place. The tool loop says so to the model and asks for a
+    smaller call (NG-1211). A provider that returns what was written of the call says it with ``cut_off``."""
+
+
 class Truncated(ValueError):
     """A JSON answer was cut off at the output limit, even after one retry with a larger one.
 

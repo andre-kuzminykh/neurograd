@@ -21,6 +21,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 
 CONTEXT_TOKENS = 24000  # tokens a context is kept to when harness.context_tokens is not set
+RESULT_CHARS = 12_000  # characters of a result its judge is shown at the least, however small its window
 
 
 @dataclass
@@ -87,6 +88,23 @@ class Ctx:
         a check and the context given with a task are kept to. The tool loop's transcript reads the model's window
         when this is not set (``ToolLoop._context_limit``)."""
         return int(self.h("context_tokens", 0) or CONTEXT_TOKENS)
+
+    def window(self, purpose: str) -> int:
+        """The context window, in tokens, of the model that serves ``purpose`` (``context_window`` in its model or
+        role section); 0 when it is not said."""
+        try:
+            return max(0, int(self.engine.router.settings(self.role_for(purpose), self.preset).get("context_window")
+                              or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def result_chars(self, purpose: str) -> int:
+        """How many characters of a result its judge (``purpose``) is shown at once (NG-1210): a third of its
+        model's window at 2.5 characters a token, the task and the evidence fill the rest; with the window not
+        said, or ``harness.context_tokens`` set, what the context given with a task may fill (twice
+        ``context_tokens``). Never less than ``RESULT_CHARS``."""
+        window = 0 if self.h("context_tokens", 0) else self.window(purpose)
+        return max(RESULT_CHARS, window * 5 // 6 if window else 2 * self.context_tokens())
 
     # -- models ------------------------------------------------------------------------------------
     def offline(self, purpose: str = "answer") -> bool:

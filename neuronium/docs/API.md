@@ -137,8 +137,11 @@ Read the call, make it, and post the answer to the same address:
   is asked twice.
 * A model's answer is `{"text": "…", "tool_calls": [{id, name, arguments}], "usage": {input, output, cached,
   cache_write}, "finish": "stop", "model": "…"}`, or `{"error": "why", "transient": true, "overflow": false,
-  "status": 429}`. The engine asks again after a `transient` error, shortens the conversation after an `overflow`,
-  and ends the run on any other. `finish: "length"` says the answer was cut off, and the engine asks it to go on.
+  "cut": false, "status": 429}`. The engine asks again after a `transient` error, shortens the conversation after
+  an `overflow`, and ends the run on any other. `finish: "length"` says the answer was cut off, and the engine asks
+  it to go on. An answer that reached its output limit in the middle of a tool's call is `"cut": true` (or the call
+  as far as it was written, with `finish: "length"`): the call is not made, and the model is asked for a smaller one.
+  Count the whole prompt in `usage.input`, what your cache served included: the engine sizes the conversation by it.
 * `"waited": seconds` in either answer says how long you waited for a person: the run's time budget does not count it.
 * A cancelled run stops waiting at once.
 

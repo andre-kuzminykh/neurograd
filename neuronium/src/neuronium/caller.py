@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
 from .events import BudgetExceeded
-from .models.base import ContextOverflow, Model, ModelError, ModelRequest, ModelResponse, ToolCall, Usage
+from .models.base import CallCut, ContextOverflow, Model, ModelError, ModelRequest, ModelResponse, ToolCall, Usage
 from .tools.base import Tool, ToolCtx, ToolError, ToolRegistry
 from .tools.policy import RISKS
 from .util import as_text, canonical_json, clip, new_id
@@ -141,7 +141,8 @@ def _model_answer(raw: Mapping[str, Any]) -> dict[str, Any]:
     if raw.get("error"):
         status = raw.get("status")
         return {"error": as_text(raw["error"]), "transient": bool(raw.get("transient")),
-                "overflow": bool(raw.get("overflow")), "status": int(status) if isinstance(status, int) else None}
+                "overflow": bool(raw.get("overflow")), "cut": bool(raw.get("cut")),
+                "status": int(status) if isinstance(status, int) else None}
     if "text" not in raw and "tool_calls" not in raw:
         raise ValueError('an answer to a model\'s call is {"text": "…", "tool_calls": […]} or {"error": "…"}')
     calls = []
@@ -244,6 +245,8 @@ class CallerModel(Model):
             text = clip(answer["error"], 2000)
             if answer["overflow"]:
                 raise ContextOverflow(text, status=answer["status"])
+            if answer["cut"]:
+                raise CallCut(text, status=answer["status"])
             raise ModelError(text, status=answer["status"], transient=answer["transient"])
         self.budget.give_back(min(answer["waited"], time.monotonic() - started))
         u = answer["usage"]

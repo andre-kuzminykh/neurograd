@@ -8,7 +8,8 @@ import re
 from pathlib import Path
 
 from neuronium import prompts
-from neuronium.agent.loop import ELIDE_ABOVE, ELIDE_BATCH, KEEP_RECENT_TOOL_RESULTS, ToolLoop
+from neuronium.agent.loop import (ELIDE_BATCH, ELIDE_FROM_TOKENS, ELIDE_KEEP, ELIDE_LEAST, KEEP_RECENT_TOOL_RESULTS,
+                                  TokenMeter, ToolLoop)
 from neuronium.agent.recursive import escalates
 from neuronium.models.anthropic import AnthropicModel
 from neuronium.models.anthropic import parse_response as anthropic_response
@@ -230,27 +231,32 @@ def test_both_providers_report_what_the_prompt_cache_served() -> None:
             claude.usage.output_tokens) == (2050, 1800, 200, 12)
 
 
-def test_the_loop_shortens_old_tool_outputs_in_batches() -> None:
-    def transcript(n: int) -> list[Message]:
+def test_the_loop_shortens_old_tool_outputs_in_batches_once_the_transcript_nears_its_limit() -> None:
+    def transcript(n: int, chars: int = 8000) -> list[Message]:
         msgs = [Message("system", "rules"), Message("user", "task")]
         for i in range(n):
             msgs += [Message("assistant", "", [ToolCall(f"c{i}", "fs_read", {})]),
-                     Message("tool", "x" * (ELIDE_ABOVE + 100) + str(i), tool_call_id=f"c{i}")]
+                     Message("tool", "x" * chars + str(i), tool_call_id=f"c{i}")]
         return msgs
 
     def elided(msgs: list[Message]) -> int:
         return sum(m.content.endswith("[elided]") for m in msgs)
 
-    loop = ToolLoop(None)
+    loop, size = ToolLoop(None), lambda msgs: TokenMeter().count(msgs)
+    many = transcript(KEEP_RECENT_TOOL_RESULTS + ELIDE_BATCH)
+    assert not loop._elide(many, size(many) * 2) and elided(many) == 0  # half full: what was read stays whole (NG-1212)
+    near = int(size(many) / 0.8)
     waiting = transcript(KEEP_RECENT_TOOL_RESULTS + ELIDE_BATCH - 1)
-    loop._elide(waiting, 10**9)
-    assert elided(waiting) == 0  # three old outputs wait: rewriting earlier text costs the cached prefix
-    due = transcript(KEEP_RECENT_TOOL_RESULTS + ELIDE_BATCH)
-    loop._elide(due, 10**9)
-    assert elided(due) == ELIDE_BATCH
+    assert not loop._elide(waiting, near) and elided(waiting) == 0  # three wait: a rewrite costs the cached prefix
+    assert loop._elide(many, near) and elided(many) == ELIDE_BATCH
+    kept = many[3].content  # its head and its tail, a sixth of the limit
+    assert near // 6 <= len(kept) <= near // 6 + 60 and kept.startswith("xxx") and "0\n[elided]" in kept
     over = transcript(KEEP_RECENT_TOOL_RESULTS + 1)
-    loop._elide(over, 100)
-    assert elided(over) == 1  # over the context budget: at once
+    assert loop._elide(over, 100) and elided(over) == 1  # over the limit: at once, and to the least
+    assert ELIDE_LEAST <= len(over[3].content) <= ELIDE_LEAST + 60
+    # a window of a million tokens is no reason to send it all at every turn, and a result keeps 5,000 at the most
+    long = transcript(KEEP_RECENT_TOOL_RESULTS + ELIDE_BATCH, chars=4 * ELIDE_FROM_TOKENS // KEEP_RECENT_TOOL_RESULTS)
+    assert loop._elide(long, 1_000_000) and ELIDE_KEEP <= len(long[3].content) <= ELIDE_KEEP + 60
 
 
 # -- context carries what the task names --------------------------------------------------------------------------

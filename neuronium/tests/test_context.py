@@ -256,6 +256,17 @@ def test_a_response_with_no_usage_leaves_the_estimate() -> None:
     assert meter.count(messages) == message_tokens(messages[0])
 
 
+def test_a_count_of_only_the_uncached_part_is_no_count_of_the_prompt() -> None:
+    """Regression: a server that reports only what its cache did not hold made a long transcript look short, and
+    nothing shortened it before the provider refused it."""
+    meter, messages = TokenMeter(), [Message("user", "hello " * 4000), Message("assistant", "hi")]
+    whole = sum(message_tokens(m) for m in messages)
+    meter.anchor(messages, 40)
+    assert meter.count(messages) == whole
+    meter.anchor(messages, whole * 3 // 4)  # a tokenizer kinder than the estimate is believed
+    assert meter.count(messages) == whole * 3 // 4
+
+
 # -- NG-407: the project's instructions, from the repository's root down -------------------------------------------
 def test_the_projects_instruction_files_reach_the_system_message_the_roots_first(make_engine) -> None:
     e, model = make_engine({"loop": ["Done.", "Done."], "verify": PASS}, NO_EXPLORE)
