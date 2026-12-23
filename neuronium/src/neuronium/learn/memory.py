@@ -218,12 +218,12 @@ class Cases:
         if values:
             self.store.update("cases", {"run_id": run_id}, values)
 
-    def similar(self, task: str, k: int = 3, *, exclude: str | None = None, limit: int = 5000
+    def similar(self, task: str, k: int = 3, *, exclude: str | Iterable[str] | None = None, limit: int = 5000
                 ) -> list[dict[str, Any]]:
         rows = self.store.query("SELECT * FROM cases ORDER BY created DESC LIMIT ?", [limit])
-        scored = []
+        scored, out_of = [], {exclude} if isinstance(exclude, str) else set(exclude or ())
         for r in rows:
-            if exclude and r["run_id"] == exclude:
+            if r["run_id"] in out_of:
                 continue
             s = similarity(task, r["task"])
             if s >= 0.3:

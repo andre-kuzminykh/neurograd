@@ -26,6 +26,8 @@ READS_KEPT = 500  # results kept for them, the latest
 TOOL_TIMEOUT = 300.0  # seconds a tool without a time limit of its own may take (harness.tool_timeouts)
 SPILL_AT = 50_000  # characters: a longer result of any tool goes to a file of the run, the model gets head and tail
 SPILL_DIR = ".neuronium/spill"  # the one part of Neuronium's own folder tools may read
+LOOK = "look"  # ``_shadow`` of a try of another way (learn/ways.py): it reads, the network too, and never acts
+LOOKS = ("read", "network")  # the risks of the tools such a run may call
 _spilled = itertools.count(1)
 
 
@@ -177,8 +179,10 @@ class ToolRegistry:
         missing = [k for k in (tool.parameters or {}).get("required") or [] if k not in args]
         if missing:
             return ToolResult(False, error=f"{name}: missing argument(s) {', '.join(missing)}")
-        if ctx is not None and ctx.harness.get("_shadow") and tool.risk != "read":
-            # a shadow run (and an injection probe) never acts and never asks a person: it says what it would do
+        shadow = ctx.harness.get("_shadow") if ctx is not None else None
+        if shadow and tool.risk != "read" and not (shadow == LOOK and tool.risk == "network"):
+            # a shadow run (and an injection probe) never acts and never asks a person: it says what it would do; a
+            # try of another way (``LOOK``) reads the network too, as the permissions allow
             emit("tool.dry_run", tool=tool.name, risk=tool.risk, args=_preview_args(args, 2000))
             return ToolResult(True, f"(shadow run: {tool.name} was not called; it would have been called with "
                                     f"{clip(str(_preview_args(args)), 300)})")

@@ -42,7 +42,8 @@ KIND = "fewshot-pack"
 PAYLOAD = "syntropy.fewshot/1"
 # The critic's and the learner's purposes — the yardstick and the learning signal — are never adapted. The host
 # filters them as well; this is the adapter's own guard, so a host that misses one does not leak examples into it.
-PROTECTED = frozenset({"verify", "judge", "score", "gradient", "update", "reflect", "distill", "diagnose"})
+PROTECTED = frozenset({"verify", "judge", "score", "gradient", "update", "reflect", "distill", "diagnose",
+                       "ways"})
 PROTECTED_PREFIXES = ("checklist", "eval", "security")
 # Not the worker's calls either: planning, extraction and summarizing return formats of their own, and worked
 # examples of a final answer would pull the model away from them.

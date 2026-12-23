@@ -1,6 +1,6 @@
 # Handoff: where the work stands and what comes next
 
-Last updated 2026-12-20. Written for the next agent (or person) who picks this work up. Read it whole before acting,
+Last updated 2026-12-23. Written for the next agent (or person) who picks this work up. Read it whole before acting,
 then [AGENTS.md](AGENTS.md) and [neuronium/AGENTS.md](neuronium/AGENTS.md). Nothing here overrides the owner's own
 words in the conversation.
 
@@ -52,6 +52,17 @@ words in the conversation.
   last section of `tests/test_telegram.py`. Not done: a sub-agent's plan (depth > 0) is not repaired, only its
   loop reads additions; ▶️ works for the tool loop only (a plan keeps no conversation). **Next:** the owner's live
   test of it; their trace of the phone-prices run (27 file listings, prices possibly invented) is still awaited.
+* **Harness² (23.12), the owner's question "is there something important to take?":** read (Apache 2.0, nothing
+  copied, nothing run), compared code to code, two things taken. (1) **Other ways** (`learn/ways.py`, `engine.ways`,
+  ARCHITECTURE "Other ways"): a finished run's task done again with one change of the method and one of the knowledge,
+  each citing a step of its record; each tried alone by a run that only reads (`_shadow: "look"`); compared; what
+  helped adopted or merged; the answer chosen blind. Asked for by a person only: `neuronium ways`, `/ways`,
+  `POST /v1/runs/{id}/ways`, 🔀 in Telegram after 👎 and under a failure. Learned from only after 👍. (2) **Evidence
+  discipline**: a lesson without `evidence` is dropped, an edit may be "keep it". A bug found on the way and fixed:
+  `_shadow` was not inherited, so a shadow run's sub-agent acted. Tests: `tests/test_ways.py`, the `ways` tests in
+  `tests/test_telegram.py`. Neuronium 866 passed, 6 skipped; integration and benchmarks 119. **Not measured:** nothing of it was run with a real model, so whether the second answer is
+  better, and how often the blind choice errs, is unknown (a digest of the paper says that it sometimes takes the weaker
+  one). Next: the owner's live test; then the eval suites with and without it, on paid calls only with their yes.
 * **Suggested to the owner, not done:** `learn.cost_weight 0.3` (the verifier passes nearly everything, so the bandit
   cannot tell a costly strategy from a cheap one); Google Drive through an rclone copy of one folder, read-only,
   indexed into memory (fits the knowledge-bases plan), or the `workspace-mcp` server (stdio, `--read-only`, needs

@@ -313,7 +313,8 @@ class Brain:
         if p == "judge":
             return json.dumps({"pass": True, "score": 1.0, "reason": "meets the criteria"}), []
         if p == "reflect":
-            return json.dumps({"lessons": [{"section": "format", "text": "Keep summaries to a single line."}]}), []
+            return json.dumps({"lessons": [{"section": "format", "text": "Keep summaries to a single line.",
+                                             "evidence": "the feedback asks for one line"}]}), []
         if p == "compact":
             return "Goal, steps and facts so far (compacted).", []
         if p == "loop":

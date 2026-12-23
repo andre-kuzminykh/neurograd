@@ -61,6 +61,12 @@ On the answer's last part. They act on that answer's run, so an older answer's b
   comment, not a new task: `Engine.feedback(run, -1, comment=text)`, kept in the decision journal with the rating.
   It is a comment, not a `correction`: a correction is the right answer, which learning may train on, and a
   complaint is not one. Under the thanks, **🔁 Redo with this** asks the task again with the comment.
+* **🔀 Try other ways** comes after 👎 (beside 🔁, and after *Skip*) and under a failure: the task is done again up to
+  three times, each time with one change drawn from what the run did, and the best answer is kept
+  ([Other ways](ARCHITECTURE.md#other-ways)). Pressing it says so, and that it costs more. The status names each way
+  as it is tried ("🔀 Another way: it asks a second shop too"); the answer ends with what helped, or says that nothing
+  was better. It is not under every answer, because it costs several runs, and not under a task that acted: doing
+  that again could send the letter twice.
 * **🧩 Make a skill** appears only under an answer worth repeating: its run was a plan or the tool loop, passed its
   check, took at least two steps or tool calls, and did not just run a skill. It calls `Engine.skill_from_run`:
   "Skill «name» saved on trial: similar tasks will use it. /skills lists the skills." When the answer came after
@@ -203,5 +209,6 @@ What the bot does with it:
 4. 🔁 Another model; a question's choices as buttons (built).
 5. A message while a task runs (section 6): added to the task by default, ⏭ and 🔄 under the notice, the loop's
    `human` node, a plan repaired, the check against the whole task; ⏹ with what was done and ▶️ Continue (built).
+6. 🔀 Try other ways after 👎 and under a failure (built).
 
 Each step: offline tests against the fake Bot API, every suite, then a push the owner installs by its commit.

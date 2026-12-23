@@ -37,6 +37,8 @@ the skill-retrieval papers have not been read yet.
 | One gated-edit primitive for everything learnable | SkillOpt, WikiSkill, DarwinX, RRSI, Self-Evolving Agent Harness | Proposals: `eval_add`, `playbook_add`, `skill_edit`, `skill_new`. A `skill_edit` is one bounded edit, admitted only if no eval case regresses; cases derived from the same feedback are excluded (leakage). Rejected edits are shown to the optimizer next time. Every commit is a version, so rollback is a pointer move. | `learn/learner.py`, `learn/evals.py` |
 | The yardstick stays outside what is optimized | Self-Evolving Agent Harness (theory), the levels survey | The learner never edits eval cases; it only adds cases from a person's corrections. Gate code is not learnable. | `learn/evals.py` |
 | Self-harness: the way the engine runs is learned | Darwin Gödel Machine, RRSI, AutoSaddler, Harness Effect | Each task type has a population of harness configurations (arms), chosen by UCB1. A child changes **one** setting. Parents are drawn ∝ mean reward and inversely to their number of children (DGM). Clearly worse children are pruned. | `learn/harness.py` |
+| The same task done in other ways, on a person's word | Harness² (its code, Apache 2.0, read; nothing copied) | From a run's record: one change of the method, one of the knowledge, each citing a step; each tried alone; verdicts helped, hurt, no effect, confounded; adopt, merge or keep; the answer chosen blind. Tries only read. Learned from only when a person accepts the result. | `learn/ways.py` |
+| Lessons and edits cite the moment that motivated them; no edit is an answer | Harness² | A lesson without evidence is dropped; the optimizer may keep an instruction and say why. | `learn/learner.py` |
 | A model per role | Avengers-Pro, AOrchestra, strong-to-weak harness tuning | Roles `planner`, `critic`, `learner`, `worker`, `extractor`, `summarizer` can each use a different model. | `models/router.py` |
 | Context hygiene in the tool loop | Coding-harness study, Harness Effect | Old tool outputs are elided by rule first. A model summarizes only when the transcript is still too long. Repeating the same failing call is detected and stopped. | `agent/loop.py` |
 | Trajectories for training | — | Verified or well-rated runs, with every model call, can be exported as JSONL. They stay local, and nothing is sent anywhere. | `engine.py` (`export trajectories`) |
@@ -64,6 +66,9 @@ the skill-retrieval papers have not been read yet.
 
 ## What we did not take (yet), and why
 
+* **The rest of Harness²'s recursion.** Several rollouts of each candidate (it triples the cost of what a person waits
+  for), its editable harness files (ours are typed settings and a text), and its library of task-level reflections
+  written without a person: our playbook takes a lesson from another way only when the answer was accepted.
 * **Rewriting the harness as code** (Meta-Harness, Darwin Gödel Machine, AutoSaddler). The self-harness searches
   a fixed, typed space of settings. Code self-modification needs a sandbox and costly evaluation: one DGM
   SWE-bench run cost about US$22k. That is the wrong default for a CLI that runs inside closed perimeters.

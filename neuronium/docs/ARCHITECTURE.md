@@ -1029,7 +1029,56 @@ A check that could not run counts against the score, and the share of checks tha
 runs, but only a person's correction (`eval_add`) is learned from it; every other proposal is held
 (`integrity.held`), so content cannot write itself into the agent's method.
 
+**Every lesson and every edit names what showed it.** Reflection gives each lesson with the situation it is for
+(`when`, which leads its text in the playbook, so that a later task is matched to it) and its `evidence`: a step, a
+part of the outcome or the words of the feedback. A lesson without evidence is dropped (`learn.lesson_dropped`),
+and none at all is a good answer. The optimizer may keep an instruction as it is and say why (`learn.kept`): a
+source that was down is no fault of the prompt.
+
 **On feedback**, `learn.on_feedback = auto` learns immediately; `manual` waits for `neuronium learn`.
+
+### Other ways
+
+`redo` and `auto` rewrite an answer's words. When the answer is weak because of how the agent worked (one source
+where two were needed, a term it did not know), `learn/ways.py` does the task again in other ways and keeps the best
+answer. It is Propose–Probe–Compose on the task at hand, after Harness²
+([arXiv 2610.14224](https://arxiv.org/abs/2610.14224)), with no right answer known:
+
+```mermaid
+flowchart LR
+    first[the run<br/>its steps numbered B1, B2 …] --> propose[propose<br/>one change of the method,<br/>one of the knowledge]
+    propose --> m[a try with the first] & k[a try with the second]
+    m & k --> compose{compose<br/>what each change did}
+    compose -->|one helped| choose[choose, blind]
+    compose -->|several helped| t[a try with what helped] --> choose
+    compose -->|nothing helped| keep[the first answer stands]
+```
+
+1. **Propose** (`ways.propose`, the learner). From the record of the run, and what the person said about its answer:
+   at most one change of the *method* (steps, sources, checks, and settings among the self-harness's knobs, never
+   `verify`) and one of the *knowledge* somebody experienced brings. Each must cite a step of the record by its id;
+   a proposal that does not, sets what it may not, or reads like an injection goes back once with the reasons, and
+   what is still wrong is dropped. No change is an answer too.
+2. **Probe.** The task is run once with each change alone, as a sub-run (`kind: try`), the two at the same time. A
+   try is not told how the earlier runs ended: their cases and episodes are left out of what it reads.
+3. **Compose** (`ways.compose`). The records side by side: each change `helped`, `hurt`, had `no effect`, or is
+   `confounded` (a single run proves little), the first two with the steps that show it. The try that helped is
+   adopted; what helped in several is merged and run once more; otherwise the first answer stands. Code holds the
+   decision to the verdicts: what did not help is not adopted, whatever was decided.
+4. **Choose** (`ways.choose`, the critic). The answers left, under letters in an order drawn from the runs' ids, each
+   with what its sources returned and nothing on how it was made. Out before that: failed runs, an answer a person
+   rejected, a result that lost a must of the first run's checklist.
+
+* **A try looks and never acts** (`_shadow: "look"`): it is offered only tools whose risk is `read` or `network`, the
+  permissions hold, and one that wanted to act all the same is out. A run that called anything else is not tried again
+  (`Ways.refusal`): doing it twice could send its letter twice.
+* **The result is a run of its own**; the first run is not changed. Its budget is three runs'. A stop ends it; a
+  budget used up, or a model that does not answer, leaves the best of what there is.
+* **It costs up to three more runs**, so it starts only when a person asks: `neuronium ways [RUN]`, `/ways` in
+  `neuronium chat`, 🔀 in Telegram under an answer that did not fit, `POST /v1/runs/{id}/ways`.
+* **Nothing is learned from the model's comparison of its own answers.** It stays in the trace (`ways.done`). When a
+  person rates the new answer good, its lesson goes to the playbook as a proposal with its evidence and, with
+  `learn.explore`, the settings that won become an arm of the self-harness, which competes on its rewards.
 
 ## The self-harness
 
@@ -1373,7 +1422,8 @@ stream.
 | verification and recording | `verify`, `verify.skipped`, `guard`, `guard.checklist`, `checklist`, `checklist.invalid`, `checklist.refined`, `checklist.undecided`, `counted` |
 | improving | `improve.start`, `improve.attempt`, `improve.done` |
 | memory | `rag.round`, `rag.answer`, `records.answer`, `ingest.file`, `ingest.extract_failed` |
-| learning | `learn.diagnosis`, `learn.gradients`, `learn.backward_skipped`, `learn.proposal`, `learn.done` |
+| other ways | `ways.start`, `ways.proposed`, `ways.try`, `ways.tried`, `ways.composed`, `ways.chosen`, `ways.unanswered`, `ways.done` |
+| learning | `learn.diagnosis`, `learn.gradients`, `learn.backward_skipped`, `learn.lesson_dropped`, `learn.kept`, `learn.proposal`, `learn.done` |
 | integrity | `integrity.suspect`, `integrity.held` |
 | plug-ins and experiments | `plugin.applied`, `plugin.error`, `plugin.admit`, `plugin.simulated`, `experiment.assigned` |
 | approvals | `approval.request`, `approval.expired`, `approval.withdrawn` |

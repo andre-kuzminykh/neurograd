@@ -151,6 +151,7 @@ Checklists come from `POST /v1/runs` (its `checklist` field), from the skill tha
 | `POST /v1/runs/{id}/checklist` | judges the run's current result again → `{run_id, checklist, summary, line}` (body below) |
 | `POST /v1/runs/{id}/redo` | one more attempt at what failed: `{note?, items?, max_iter?: 1}` |
 | `POST /v1/runs/{id}/auto` | attempts until the checklist reaches a target: `{target?, max_iter?, items?, note?}` |
+| `POST /v1/runs/{id}/ways` | the run's task done again in [other ways](#other-ways): `{context?, harness?, wait?: true}` → the result of a new run with `ways` |
 | `POST /v1/runs/{id}/accept` | a person accepts the current result: `{reason?, scope?}` → `{feedback, journal, learn}` |
 
 The body of `POST /v1/runs/{id}/checklist`:
@@ -193,6 +194,23 @@ Both return `{run_id, mode, stop, changed, output, summary, start, line, attempt
 the verdict before, `changed` says whether the result changed, `attempts` lists every attempt
 (`{id, output, score, line, chosen}`), and `journal` is the id of the decision-journal entry: a `redo` is the
 person's request, an `auto` is recorded as the agent's own choice.
+
+<a id="other-ways"></a>**Other ways.** The task is done again up to three times, each time with one change drawn
+from the run's record, and the best answer is kept ([how](ARCHITECTURE.md#other-ways)). The result is a new run; the
+first stays as it was. `context` is the conversation or material the task needs, as for `POST /v1/runs`; `harness`
+overrides the first run's settings; `wait: false` returns 202 at once, as there. The body is the new run's result
+with `ways`:
+
+```json
+{"base": "run_…", "decision": "adopt", "changed": true, "chosen": "method", "run": "run_…",
+ "change": "It asks a second shop too", "why": "it names the price its source returned",
+ "tries": [{"id": "method", "run": "run_…", "change": "…", "verdict": "helped", "why": "…", "out": "", "score": 0.9}, …],
+ "settings": {}, "lesson": {"when": "a price is asked for", "text": "…", "seen": ["M1"]}}
+```
+
+`changed: false` with `chosen: "before"` means that nothing gave a better answer. A try with `out` gave none that
+could be taken. 409, with the reason, when the run is still running, is a sub-run, called a tool that may change
+something, or no model is configured. Rate the new run (`accept`, `feedback`) for its lesson to be learned.
 
 **Accept** is the strongest verdict. It counts as a rating of 1.0 by a person, is learned from like
 `POST /v1/runs/{id}/feedback`, and is journaled with the checklist verdict the result was accepted under. `scope`

@@ -102,7 +102,8 @@ class FakeOpenAI(BaseHTTPRequestHandler):
             judge = "expectedOutcomes" in json.dumps(messages)  # τ²'s judge of a conversation's assertions
             message["content"] = json.dumps(HOLD if guard else CHECKLIST if "RULES READER" in system
                                             else CODE if "RULES CODER" in system else MET if judge
-                                            else {"lessons": [{"section": "pitfall", "text": LESSON}]} if reflector
+                                            else {"lessons": [{"section": "pitfall", "text": LESSON,
+                                                              "evidence": "it changed the booking at once"}]} if reflector
                                             else PASS)
         elif body.get("model") == SERVED and not body.get("tools"):  # the customer, as scripted_completion's
             message["content"] = "Hi, please look up my profile. My user id is noah_brown_6181." \

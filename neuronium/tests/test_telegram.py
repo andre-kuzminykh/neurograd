@@ -1317,6 +1317,70 @@ def test_a_failed_task_is_tried_again_with_a_button(make_bot) -> None:
     assert fake.texts()[-1] == "Done now."
 
 
+def _priced(way: str = "Ask a second shop") -> dict[str, Any]:
+    """A model whose first answer lacks the price, and whose try told to ask a second shop has it."""
+    def answer(req) -> str:
+        return "The lamp costs 100." if any(way in m.content for m in req.messages) else "I found no price."
+    return {"*": answer, "verify": {"pass": True, "score": 0.9, "issues": []},
+            "ways.propose": {"method": {"seen": ["B1"], "why": "one shop", "change": "It asks a second shop too",
+                                        "instructions": way + ".", "settings": {}}, "knowledge": None},
+            "ways.compose": {"tries": [{"id": "method", "verdict": "helped", "seen": ["M1"], "why": "a price"}],
+                             "decision": "adopt", "adopt": "method", "way": None, "lesson": None},
+            "ways.choose": lambda r: {"why": "it has the price", "choice":
+                                      "A" if "# Answer A\nThe lamp" in r.messages[-1].content else "B"}}
+
+
+def test_an_answer_that_did_not_fit_can_be_done_in_other_ways(make_bot) -> None:
+    bot, fake, model = make_bot(_priced())
+    feed(bot, message("what does the lamp cost?"))
+    answer = fake.sent()[-1]
+    assert "🔀" not in json.dumps(answer, ensure_ascii=False)  # it costs several runs: not under every answer
+    rid = _under(answer)[0][0][1].split(":")[1]
+    feed(bot, press(f"r:{rid}:d"), message("I need the price"))
+    [[(redo, _)], [(ways, data)]] = _under(fake.sent()[-1])
+    assert (redo, ways, data) == ("🔁 Redo with this", "🔀 Try other ways", f"r:{rid}:w")
+    feed(bot, press(data))
+    assert "up to three times" in fake.sent("answerCallbackQuery")[-1]["text"]
+    last = fake.sent()[-1]
+    assert last["text"] == "The lamp costs 100.\n\n🔀 What helped: It asks a second shop too"
+    new = _under(last)[0][0][1].split(":")[1]
+    assert new != rid and bot.engine.ways.report(new)["base"] == rid
+    proposed = next(c for c in model.calls if c.purpose == "ways.propose").messages[-1].content
+    assert "I need the price" in proposed  # what the person said of it leads the search
+    feed(bot, message("and is it in stock?"))  # the conversation goes on from the better answer
+    assert "The lamp costs 100." in "\n".join(m.content for m in model.calls[-1].messages)
+
+
+def test_other_ways_after_a_thumbs_down_with_no_word_and_when_nothing_is_better(make_bot) -> None:
+    script = _priced()
+    script["ways.propose"] = {"method": None, "knowledge": None}
+    bot, fake, _ = make_bot(script)
+    feed(bot, message("what does the lamp cost?"))
+    rid = _under(fake.sent()[-1])[0][0][1].split(":")[1]
+    feed(bot, press(f"r:{rid}:d"), press(f"r:{rid}:k"))
+    said = fake.sent("editMessageText")[-1]
+    assert said["text"] == "Noted 👎." and _under(said) == [[("🔀 Try other ways", f"r:{rid}:w")]]
+    feed(bot, press(f"r:{rid}:w"))
+    assert fake.texts()[-1].startswith("🔀 I see nothing to do differently here.")
+
+
+def test_a_task_that_acted_is_not_offered_other_ways(make_bot) -> None:
+    from neuronium.tools.base import Tool, schema
+
+    bot, fake, _ = make_bot({"direct": "NEEDS_PLAN", "verify": {"pass": True, "score": 0.9, "issues": []},
+                             "plan": {"steps": [{"id": "s1", "kind": "tool", "name": "send", "tool": "letter",
+                                                 "args": {}}], "output": "s1"}},
+                            config={"permissions": {"mode": "auto"}}, telegram={"engine": "plan", "mode": "auto"})
+    bot.engine.tools.add(Tool("letter", "Send the letter", schema({}), lambda a, t: "sent", "write"))
+    feed(bot, message("send the letter to the shop"))
+    rid = _under(fake.sent()[-1])[0][0][1].split(":")[1]
+    assert bot.engine.ways.acted(rid) == ["letter"]
+    feed(bot, press(f"r:{rid}:d"), message("the wrong shop"))
+    assert [[t for t, _ in row] for row in _under(fake.sent()[-1])] == [["🔁 Redo with this"]]
+    feed(bot, press(f"r:{rid}:w"))  # an old button
+    assert "This task changed something (letter)" in fake.sent("answerCallbackQuery")[-1]["text"]
+
+
 def test_another_model_answers_the_same_question(make_bot) -> None:
     bot, fake, _ = make_bot({"*": "ok"}, config={"models": {"fast": {"name": "small-model"}}})
     seen: list[dict] = []

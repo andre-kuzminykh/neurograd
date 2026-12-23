@@ -4,7 +4,9 @@ Every learnable artifact changes through the same primitive — a *proposal* —
 with its evidence and its fate:
 
 * ``eval_add``     a correction becomes a regression case (the yardstick grows with every lesson);
-* ``playbook_add`` a lesson becomes a playbook bullet (deterministic merge, counters decide its life);
+* ``playbook_add`` a lesson becomes a playbook bullet (deterministic merge, counters decide its life): from
+  reflection, or from another way of doing the task that a person rated good (``ways.py``). A lesson says when it
+  applies and what showed it; one with no evidence is dropped (``learn.lesson_dropped``);
 * ``skill_edit``   one bounded edit to one instruction of a skill → a NEW version, admitted only if the
   skill's eval cases do not regress (cases derived from this very feedback are excluded from admission:
   they trained the edit). Without cases, ``learn.no_eval`` decides: ``low-risk`` commits it as a provisional
@@ -92,6 +94,7 @@ class Learner:
         proposals = []
         for p in self.propose(run, signal, back, grads, ctx):
             proposals.append(self.submit(p, ctx))
+        updates.extend(self._way_settings(run, signal))
         ctx.emit("learn.done", run=run["id"], proposals=len(proposals))
         return {"updates": updates, "proposals": proposals, "diagnosis": back.get("diagnosis")}
 
@@ -158,6 +161,12 @@ class Learner:
                 "skill": run.get("skill"), "task_type": run.get("task_type"), "source": run["id"]}})
         for lesson in self.reflect(run, signal, back, ctx):
             out.append({"kind": "playbook_add", "target": lesson["section"], "run_id": run["id"], "payload": lesson})
+        won = self._way_won(run, signal)
+        if won and won.get("lesson"):  # the way that gave this answer, and a person said the answer is good
+            text, said = won["lesson"]["text"], next((t for t in won["tries"] if t["id"] == won["chosen"]), {})
+            out.append({"kind": "playbook_add", "target": "strategy", "run_id": run["id"], "payload": {
+                "section": "strategy", "text": lesson_text(won["lesson"]["when"], text), "when": won["lesson"]["when"],
+                "evidence": clip(f"{won.get('change') or ''}: {said.get('why') or won.get('why') or ''}", 400)}})
         out.extend(self._skill_edits(grads, signal, ctx))
         if (signal["reward"] >= PRAISE and not run.get("skill") and run.get("kind") == "agent"
                 and not e.store.one("SELECT name FROM skills WHERE source=?", [run["id"]])):
@@ -170,6 +179,31 @@ class Learner:
                 ctx.emit("integrity.held", run=run["id"], held=held,
                          sources=sorted({str(x["data"].get("source")) for x in suspect}))
         return out
+
+    def _way_won(self, run: dict[str, Any], signal: dict[str, Any]) -> dict[str, Any] | None:
+        """What another way of doing the task taught, once a person has said that its answer is good. Until then it is
+        a model's comparison of its own answers, and nothing is learned from that."""
+        if signal["reward"] < PRAISE or signal["correction"]:
+            return None
+        done = self.engine.ways.report(run["id"])
+        return done if done and done.get("changed") else None
+
+    def _way_settings(self, run: dict[str, Any], signal: dict[str, Any]) -> list[str]:
+        """The settings of a way a person rated good become a harness arm the bandit tries next: a search led by what
+        happened, beside its random single changes. It competes on its rewards like any other."""
+        e = self.engine
+        won = self._way_won(run, signal)
+        if not won or not won.get("settings") or not e.harness.explore or \
+                e.events.of_run(run["id"], ("integrity.suspect",)):
+            return []
+        base = e.runs.get(str(won.get("base"))) or {}
+        parent = e.harness.get(str(base.get("arm") or "")) or {}
+        kind = run.get("task_type") or "general"
+        known = {a["id"] for a in e.harness.arms(kind, status=None)}
+        arm = e.harness.set(kind, {**(parent.get("config") or {}), **won["settings"]})
+        if arm in known:
+            return []
+        return [f"harness arm {arm} added: {', '.join(f'{k}={v}' for k, v in won['settings'].items())}"]
 
     def reflect(self, run: dict[str, Any], signal: dict[str, Any], back: dict[str, Any], ctx: "Ctx"
                 ) -> list[dict[str, Any]]:
@@ -189,9 +223,16 @@ class Learner:
         except ValueError:
             return []
         lessons = []
-        for item in (data.get("lessons") or [])[:3]:
-            if isinstance(item, dict) and str(item.get("text", "")).strip():
-                lessons.append({"section": str(item.get("section") or "strategy"), "text": str(item["text"]).strip()})
+        for item in ((data.get("lessons") if isinstance(data, dict) else None) or [])[:3]:
+            if not isinstance(item, dict) or not str(item.get("text") or "").strip():
+                continue
+            text, evidence = str(item["text"]).strip(), str(item.get("evidence") or "").strip()
+            when = " ".join(str(item.get("when") or "").split())
+            if not evidence:  # nothing in the run shows it: it would steer every later task on a guess
+                ctx.emit("learn.lesson_dropped", text=clip(text, 200), reason="no evidence given")
+                continue
+            lessons.append({"section": str(item.get("section") or "strategy"), "text": lesson_text(when, text),
+                            **({"when": clip(when, 200)} if when else {}), "evidence": clip(evidence, 400)})
         return lessons
 
     def _skill_edits(self, grads: list[dict[str, Any]], signal: dict[str, Any], ctx: "Ctx") -> list[dict[str, Any]]:
@@ -241,6 +282,10 @@ class Learner:
                                                           rejected))
         except ValueError:
             return "", ""
+        if not isinstance(data, dict):
+            return "", ""
+        if not str(data.get("text") or "").strip():
+            ctx.emit("learn.kept", target=f"{skill}#{op_id}", reason=clip(str(data.get("keep") or "no edit"), 300))
         return str(data.get("text") or ""), str(data.get("change") or "")
 
     # == the gate =================================================================================================
@@ -417,6 +462,12 @@ class Learner:
         parts = [f"{report.get('feedback', 0)} feedback item(s)", f"{len(report.get('updates') or [])} statistic update(s)"]
         parts += [f"{n} {s}" for s, n in sorted(counts.items())]
         return "; ".join(parts)
+
+
+def lesson_text(when: str, text: str) -> str:
+    """A lesson as the playbook keeps it: the situation it is for leads, so a later task is matched to it by it."""
+    when, text = " ".join(when.split()).rstrip(" .:;,"), " ".join(text.split())
+    return f"[{clip(when, 200)}] {text}" if when else text
 
 
 def outcome_from(realized: dict[str, Any]) -> Outcome:

@@ -5,6 +5,11 @@ until 1.0, minor versions may change the pack's payload and the export files, an
 
 ## Unreleased
 
+### Changed
+
+* The host's new purposes for doing a task in other ways are in the copy of its purpose → role table
+  (`ways` → learner, `ways.choose` → critic); no few-shot pack is compiled for them, as for the rest of the yardstick.
+
 ## 0.2.0 — Work Models
 
 Syntropy now trains the two models Neuronium's Work Graphs run on — **cortex** (thinks: plans, re-plans, repairs)

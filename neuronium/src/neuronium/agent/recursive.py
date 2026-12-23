@@ -39,6 +39,7 @@ from ..skills.expr import REF, refs, render
 from ..skills.ir import OP_KINDS, Op, SkillGraph, needs_inputs
 from ..skills.library import Skill
 from ..skills.runtime import OpError, OpState, Outcome, Runtime, join_part
+from ..tools.base import LOOK, LOOKS
 from ..util import as_text, canonical_json, clip, head_tail, kept, share, short_hash, tokenize
 from . import project, rulecode
 from .hooks import Call
@@ -501,14 +502,16 @@ class Agent:
         e = self.engine
         pb = e.playbook.select(task, k=6, min_relevance=float(e.workspace.config["learn"].get(
             "lesson_min_relevance", 0.15))) if ctx.h("use_playbook", True) else []
-        cases = e.cases.similar(task, k=3, exclude=ctx.run_id) if ctx.h("use_cases", True) else []
+        again = [str(r) for r in ctx.harness.get("_again") or ()]  # doing their task afresh: not told how they ended
+        cases = e.cases.similar(task, k=3, exclude=(ctx.run_id, *again)) if ctx.h("use_cases", True) else []
         matches = e.skills.match(task, k=5, exclude=self.skipped_skills(ctx), model=e.model_name())
         # the planner sees a bundle from the skill graph: fused seeds, what they need, what goes with them
         listed, listing = e.skill_rag.bundle(task, budget=int(ctx.h("skill_tokens", 1200)), exclude=self.skipped_skills(ctx),
                                              model=e.model_name())
-        memory = e.memory_snippets(task, k=4, within=self.within(ctx)) if self.recalls(ctx) else ""
+        memory = e.memory_snippets(task, k=4, within=self.within(ctx), without=again) if self.recalls(ctx) else ""
         records = self.records_note(task) if e.has_records() else ""
-        playbook_text = e.playbook.render(pb)
+        # a try of another way (``learn/ways.py``) reads what it does differently where a lesson is read
+        playbook_text = "\n".join(t for t in (e.playbook.render(pb), str(ctx.harness.get("_way") or "")) if t)
         ctx.harness["_playbook"] = playbook_text
         # the person's own criteria go to the planner with the task: it can aim at them, not learn of them after
         criteria = "\n".join(f"- {'must' if i.get('must', True) else 'want'}: {i.get('text')}"
@@ -593,12 +596,14 @@ class Agent:
         grant = ctx.harness.get("_tools")
         return None if grant is None else ({str(n) for n in grant} | set(self.memory_tools())) - self.off(ctx)
 
-    @staticmethod
-    def off(ctx: "Ctx", what: str = "tools") -> set[str]:
+    def off(self, ctx: "Ctx", what: str = "tools") -> set[str]:
         """What the person switched off for this run (``_tools_off``, ``_skills_off``: a chat's choice): no plan,
         loop or sub-agent of it offers or calls them. Unlike a grant (``_tools``) it only takes away: the fast path
-        and the skills stay."""
-        return {str(n) for n in ctx.harness.get(f"_{what}_off") or ()}
+        and the skills stay. A run that only looks (``LOOK``) has every tool that acts off as well."""
+        chosen = {str(n) for n in ctx.harness.get(f"_{what}_off") or ()}
+        if what == "tools" and ctx.harness.get("_shadow") == LOOK:
+            chosen |= {t.name for t in self.engine.tools.list() if t.risk not in LOOKS}
+        return chosen
 
     def recalls(self, ctx: "Ctx") -> bool:
         """Whether this run reads memory unasked (the snippets the responder and the planner see): not when the
@@ -612,9 +617,10 @@ class Agent:
         return str(ctx.harness.get("_within") or "") or None
 
     def blocked(self, name: str, ctx: "Ctx") -> str:
-        """Why this run may not call a tool ("" when it may): not granted, or switched off by the person."""
+        """Why this run may not call a tool ("" when it may): not granted, switched off by the person, or a tool
+        that acts in a run that only looks."""
         if name in self.off(ctx):
-            return "switched off"
+            return "switched off" if name in (ctx.harness.get("_tools_off") or ()) else "only looks"
         allowed = self.granted(ctx)
         return "not granted" if allowed is not None and name not in allowed else ""
 
@@ -1564,8 +1570,10 @@ def escalates(text: str) -> bool:
 # the least a step's result and the most a step's arguments get in the evidence of a check, in characters
 EVIDENCE_STEP, EVIDENCE_ARGS = 1500, 2000
 
-# private settings a sub-run keeps: a gate's trial covers the whole tree, and so does a caller's grant of tools
-INHERITED = ("_artifacts", "_tools", "_tools_off", "_skills_off", "_within", "_model")
+# private settings a sub-run keeps: a gate's trial covers the whole tree, and so does a caller's grant of tools, a
+# shadow run's promise not to act (Regression: a shadow run's sub-agent wrote a file), and what a try does differently
+# from the runs it is to do better than (``learn/ways.py``)
+INHERITED = ("_artifacts", "_tools", "_tools_off", "_skills_off", "_within", "_model", "_shadow", "_way", "_again")
 
 
 def step_line(op: Op) -> str:

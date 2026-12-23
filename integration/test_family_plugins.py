@@ -18,11 +18,12 @@ PLAN = {"steps": [{"id": "s1", "kind": "llm", "prompt": "Reply to: {{task}}"}], 
 CORRECTION = "Dear Acme team, thank you for choosing us. Your account manager will call you on Monday."
 SUMMARY = "Customer feedback, March: twelve complaints about late deliveries, three about billing."
 YARDSTICK = ("verify", "diagnose", "gradient", "update", "reflect", "distill", "eval.judge", "thought.score",
-             "rag.judge")
+             "rag.judge", "ways.propose", "ways.compose", "ways.choose")
 LEARNER = {"diagnose": {"step": "s1", "evidence": "the greeting is too casual", "argument": "s1 wrote it",
                         "edit": {"target": "prompt", "text": "greet formally"}},
            "gradient": {"blame": 0.8, "gradient": "Greet a new client formally."},
-           "reflect": {"lessons": [{"section": "tone", "text": "Greet new clients formally."}]},
+           "reflect": {"lessons": [{"section": "tone", "text": "Greet new clients formally.",
+                                    "evidence": "the greeting of step s1 was casual"}]},
            "update": {"text": "Reply formally to: {{task}}", "change": "greet formally"},
            "distill": {"name": "greet-client", "description": "Write a greeting for a client", "doc": "One step."}}
 

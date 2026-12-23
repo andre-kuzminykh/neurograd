@@ -192,6 +192,16 @@ TEXT = {
         "fix_ask": "What is wrong? Write what to change: I will learn from it.",
         "fix_thanks": "Noted: I will learn from it.", "fix_skipped": "Noted 👎.",
         "redo_task": "{question}\n\nThe previous answer did not fit: {comment}. Do it again with this in mind.",
+        "b_ways": "🔀 Try other ways",
+        "ways_start": "I will do it again in different ways, up to three times, and keep the best answer. That costs "
+                      "more than an ordinary answer.",
+        "ways_acted": "This task changed something ({why}): doing it again could do that twice. "
+                      "🔁 repeats it as it is.",
+        "ways_cannot": "This task cannot be tried in other ways.",
+        "ways_changed": "🔀 What helped: {change}",
+        "ways_same": "🔀 I tried it in other ways: none gave a better answer.",
+        "ways_none": "🔀 I see nothing to do differently here. Write what exactly is missing, and I will do it again.",
+        "st_way": "Another way: {what}",
         "skill_making": "Making a skill of this answer…",
         "skill_made": "🧩 Skill «{name}» saved on trial: similar tasks will use it. /skills lists the skills.",
         "skill_exists": "A skill for this is there already: «{name}» (/skills).",
@@ -321,6 +331,15 @@ TEXT = {
         "fix_ask": "Что не так? Напишите, что исправить, — я учту.",
         "fix_thanks": "Учёл.", "fix_skipped": "Учту 👎.",
         "redo_task": "{question}\n\nПредыдущий ответ не подошёл: {comment}. Сделай заново с учётом этого.",
+        "b_ways": "🔀 Другими способами",
+        "ways_start": "Решу задачу заново разными способами, до трёх раз, и оставлю лучший ответ. Это дороже обычного "
+                      "ответа.",
+        "ways_acted": "Эта задача что-то изменила ({why}): повтор сделал бы это ещё раз. 🔁 повторит её как есть.",
+        "ways_cannot": "Эту задачу нельзя попробовать другими способами.",
+        "ways_changed": "🔀 Помогло: {change}",
+        "ways_same": "🔀 Попробовал другими способами: лучше ответа не нашлось.",
+        "ways_none": "🔀 Не вижу, что здесь сделать иначе. Напишите, чего именно не хватает, и я сделаю заново.",
+        "st_way": "Другой способ: {what}",
         "skill_making": "Делаю навык из этого ответа…",
         "skill_made": "🧩 Навык «{name}» сохранён на пробу: похожие задачи будут его использовать. /skills — список "
                       "навыков.",
@@ -783,7 +802,7 @@ GENERIC = ("st_thinking", "st_planning", "st_checking", "st_rules", "st_wait", "
 ICONS = {"st_search": "🔎", "st_open": "🌐", "st_read": "📄", "st_write": "✍️", "st_files": "📁", "st_shell": "💻",
          "st_code": "🐍", "st_memory": "🧠", "st_calc": "🧮", "st_send": "📎", "st_agent": "🤖", "st_tool": "🔧",
          "st_thinking": "💭", "st_planning": "🗺", "st_checking": "🔍", "st_rules": "📋", "st_wait": "⏳",
-         "st_step": "▶️", "st_compact": "🗜", "st_skill": "🧩", "st_added": "➕"}
+         "st_step": "▶️", "st_compact": "🗜", "st_skill": "🧩", "st_added": "➕", "st_way": "🔀"}
 # a plan step's mark by its state: done, running, failed; one not started yet is "▫️"
 STEP_MARKS = {"done": "✅", "now": "▶️", "failed": "⚠️"}
 MAX_STEPS = 12  # plan steps the status lists; the rest are counted
@@ -833,7 +852,7 @@ def phrase(event: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
         purpose = str(data.get("purpose") or "")
         if purpose.startswith("plan"):
             return "st_planning", {}
-        if purpose.startswith(("verify", "check", "critic")):
+        if purpose.startswith(("verify", "check", "critic", "ways.compose", "ways.choose")):
             return "st_checking", {}
         if purpose.startswith("guard"):
             return "st_rules", {}
@@ -842,6 +861,8 @@ def phrase(event: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
         return "st_planned", {"n": data.get("ops") or 0}
     if kind == "person.heard" and data.get("text"):  # what the person added while it ran (Engine.steer)
         return "st_added", {"what": clip(str(data["text"]), 70)}
+    if kind == "ways.try" and data.get("change"):
+        return "st_way", {"what": clip(str(data["change"]), 100)}
     if kind == "skill.selected" and data.get("skill"):
         return "st_skill", {"what": clip(str(data["skill"]), 70)}
     # a skill learned from the tool loop is one step, "procedure", that runs the loop again: its actions say more
@@ -1446,6 +1467,7 @@ class TelegramBot:
         user = int((msg.get("from") or {}).get("id") or 0)
         skill = str(msg.get("_skill") or "")  # the skill the person chose to use for this message
         resume = str(msg.get("_resume") or "")  # ▶️ Continue: the stopped run this goes on with
+        ways = str(msg.get("_ways") or "")  # 🔀 Other ways: the run whose task this does again
         text = self.unmention(str(msg.get("text") or msg.get("caption") or ""))
         messages = [msg]
         if msg.get("media_group_id"):  # an album comes as several messages: one task for all of them
@@ -1534,8 +1556,11 @@ class TelegramBot:
         result: Any = None
         try:
             summary = self.summarized(chat, older, status)  # the turns that left the window, in a few paragraphs
+            # 🔀: the answer it is to do better is not in the conversation it reads, only the files given with it
             context = "\n\n".join([context, *([f"{SUMMARY}\n{summary}"] if summary else []),
-                                    *(self.turn_text(r) for r in past), *replied])
+                                    *(self.turn_text(r) for r in past if not ways or r["run_id"] != ways),
+                                    *(self.turn_text(r).split("\nAssistant: ")[0] for r in past
+                                      if ways and r["run_id"] == ways and json.loads(r["files"] or "[]")), *replied])
             engine = str(self.cfg.get("engine") or "auto")
             # the run is told how its actions are allowed here: the chat's mode answers when the engine would ask
             policy = self.engine.tools.policy.mode
@@ -1551,6 +1576,9 @@ class TelegramBot:
                 for said in msg.get("_added") or []:
                     self.engine.steer(resume, str(said))
                 result = work()
+            elif ways:
+                result = self.engine.ways.run(ways, task=task, context=context or None, run_id=run_id, harness=harness,
+                                              mode=engine if engine in ("plan", "loop") else None)
             else:
                 result = self.engine.run(task, context=context or None, run_id=run_id, skill=skill or None,
                                          inputs=inputs or None,
@@ -1561,8 +1589,14 @@ class TelegramBot:
                 if not result.passed:  # said, never sent as if it were checked
                     why = "; ".join(result.issues[:2]) or f"score {result.score:.2f}"
                     answer += "\n\n" + self.t("not_passed", why=clip(why, 300))
+                if ways:  # which change made the answer, or that none did
+                    done = self.engine.ways.report(run_id) or {}
+                    answer += "\n\n" + (self.t("ways_changed", change=done.get("change")) if done.get("changed")
+                                        else self.t("ways_same"))
                 if result.created_skill:  # the engine learned one from this run: said, and 🗑 under it
                     answer += "\n\n" + self.t("learned", name=result.created_skill)
+            elif ways and result.status == "failed" and not (self.engine.ways.report(run_id) or {"tries": 1})["tries"]:
+                answer = self.t("ways_none")
             else:
                 answer = self.t("failed", why=clip(result.error or result.status, 300))
         except Exception as exc:  # noqa: BLE001 - said in a short sentence; the run's events keep the rest
@@ -2093,16 +2127,18 @@ class TelegramBot:
         self.enqueue(chat, user, (skill.description if skill is not None else "") or name, skill=name)
 
     def enqueue(self, chat: int, user: int, text: str, *, skill: str = "", model: str = "", resume: str = "",
-                added: list[str] | None = None, notice: bool = True) -> int:
+                added: list[str] | None = None, ways: str = "", notice: bool = True) -> int:
         """A task the bot sets itself for a chat (a skill run as it is, a stopped run continued with ``resume``
-        and what was ``added`` to it), queued as a message would be, so it has the chat's status, answer and
-        history; its id is below zero, where Telegram's never are. ``notice``: say so when it waits its turn."""
+        and what was ``added`` to it, a run's task done again in other ``ways``), queued as a message would be, so it
+        has the chat's status, answer and history; its id is below zero, where Telegram's never are. ``notice``: say
+        so when it waits its turn."""
         uid = -int(self.clock() * 1000)
         while self.store.q("SELECT 1 FROM updates WHERE update_id=?", (uid,)):
             uid -= 1
         msg = {"message_id": 0, "chat": {"id": chat}, "from": {"id": user}, "text": text,
                **({"_skill": skill} if skill else {}), **({"_model": model} if model else {}),
-               **({"_resume": resume} if resume else {}), **({"_added": added} if added else {})}
+               **({"_resume": resume} if resume else {}), **({"_added": added} if added else {}),
+               **({"_ways": ways} if ways else {})}
         self.store.x("INSERT INTO updates(update_id, chat_id, payload, created) VALUES(?, ?, ?, ?)",
                      (uid, chat, json.dumps(msg, ensure_ascii=False), self.clock()))
         with self.lock:
@@ -2334,7 +2370,7 @@ class TelegramBot:
         """The buttons under an answer: 👍 👎 (and 🔁 Another model when the config lists models); 🧩 Make a skill
         when its run is worth repeating, 🗑 when the engine learned a skill from it; 🔁 Try again under a failure."""
         if result is None or not result.ok or result.output is None:
-            return [[{"text": self.t("b_retry"), "callback_data": f"r:{run_id}:r"}]]
+            return [[{"text": self.t("b_retry"), "callback_data": f"r:{run_id}:r"}], *self.ways_row(run_id)]
         rows = [[{"text": "👍", "callback_data": f"r:{run_id}:u"}, {"text": "👎", "callback_data": f"r:{run_id}:d"}]
                 + ([{"text": self.t("b_other"), "callback_data": f"r:{run_id}:m"}]
                    if self.engine.router.presets() else [])]
@@ -2344,6 +2380,13 @@ class TelegramBot:
         elif self.worth_a_skill(run_id, result):
             rows.append([{"text": self.t("b_skill"), "callback_data": f"r:{run_id}:s"}])
         return rows
+
+    def ways_row(self, run_id: str) -> list[list[dict[str, str]]]:
+        """🔀 Other ways, for an answer that failed or did not fit, when its task can be done again (``Ways.refusal``:
+        a run that acted cannot); no row otherwise. It is not offered under every answer: it costs several runs."""
+        if self.engine.ways.refusal(run_id) is not None:
+            return []
+        return [[{"text": self.t("b_ways"), "callback_data": f"r:{run_id}:w"}]]
 
     def worth_a_skill(self, run_id: str, result: Any) -> bool:
         """Whether a run's method is worth keeping as a skill: a plan or the tool loop, checked and passed, at least
@@ -2377,7 +2420,8 @@ class TelegramBot:
     def on_reply(self, cq: dict[str, Any], user: int, data: str) -> None:
         """A press under an answer or a status: u 👍, d 👎 (the next message says why), k skips saying why, f redoes
         the task with what was said, r tries a failed one again, s makes a skill of it, x retires the skill learned
-        from it, m asks another model, c stops the running task, p continues a stopped one."""
+        from it, m asks another model, w does the task again in other ways, c stops the running task, p continues a
+        stopped one."""
         msg = cq.get("message") or {}
         chat, mid = int((msg.get("chat") or {}).get("id") or 0), int(msg.get("message_id") or 0)
         m = re.fullmatch(r"r:([\w-]{1,40}):([a-z])", data)
@@ -2406,7 +2450,7 @@ class TelegramBot:
             self._ack(cq, self.t("stopping" if stopped else "nothing_running"))
             return
         turn = self.turn_of(rid)
-        if act in ("f", "r", "m", "p") and turn is None:
+        if act in ("f", "r", "m", "p", "w") and turn is None:
             self._ack(cq, self.t("old_gone"))
             return
         if act == "u":
@@ -2422,7 +2466,7 @@ class TelegramBot:
             self._ack(cq, "")
             if self.store.get(f"fix.{chat}") == rid:
                 self.store.put(f"fix.{chat}", "")
-            self._edit(chat, mid, self.t("fix_skipped"), buttons=[])
+            self._edit(chat, mid, self.t("fix_skipped"), buttons=self.ways_row(rid))
             self.job(lambda: self.engine.feedback(rid, -1, source="telegram"))
         elif act == "f":
             self._ack(cq, "")
@@ -2434,6 +2478,16 @@ class TelegramBot:
             self._ack(cq, "")
             keep("r", "p")
             self.enqueue(chat, user, str(turn["question"]))
+        elif act == "w":  # 🔀 the same task in other ways, the best answer kept (learn/ways.py)
+            refused = self.engine.ways.refusal(rid)
+            if refused is not None:
+                acted = ", ".join(self.engine.ways.acted(rid)) if refused.why == "acted" else ""
+                self._ack(cq, clip(self.t("ways_acted", why=acted) if acted else self.t("ways_cannot"), 190))
+                keep("w")
+                return
+            self._ack(cq, self.t("ways_start"))
+            keep("w", "f", "r")
+            self.enqueue(chat, user, str(turn["question"]), ways=rid)
         elif act == "p":  # ▶️ Continue a stopped task from where it was, with what was added and not yet read
             if not self.engine.resumable(rid):
                 self._ack(cq, self.t("cant_continue"))
@@ -2505,7 +2559,8 @@ class TelegramBot:
         self.store.put(f"fix.{chat}", "")
         self.store.put(f"fixed.{run_id}", text[:4000])
         self.job(lambda: self.engine.feedback(run_id, -1, comment=text, source="telegram"))
-        self.send(chat, self.t("fix_thanks"), buttons=[[{"text": self.t("b_redo"), "callback_data": f"r:{run_id}:f"}]])
+        self.send(chat, self.t("fix_thanks"), buttons=[[{"text": self.t("b_redo"), "callback_data": f"r:{run_id}:f"}],
+                                                       *self.ways_row(run_id)])
 
     def _buttons(self, chat: int, mid: int, buttons: list[list[dict[str, str]]]) -> None:
         if not mid:

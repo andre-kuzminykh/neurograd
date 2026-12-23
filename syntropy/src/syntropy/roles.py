@@ -70,6 +70,7 @@ HOST_PURPOSE_ROLES = {
     "verify": "critic", "guard": "critic", "thought.score": "critic", "rag.judge": "critic", "eval": "critic",
     "checklist": "critic", "security": "critic", "skill.judge": "critic",
     "gradient": "learner", "update": "learner", "reflect": "learner", "distill": "learner", "diagnose": "learner",
+    "ways": "learner", "ways.choose": "critic",
     "extract": "extractor", "compact": "summarizer", "direct": "worker",
 }
 

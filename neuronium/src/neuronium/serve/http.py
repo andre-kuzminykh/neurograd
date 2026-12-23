@@ -195,6 +195,8 @@ class Api:
           "one more attempt at what failed: {note?, items?, max_iter?}")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/auto", self.run_auto,
           "improve until the checklist reaches the target: {target?, max_iter?, items?}")
+        r("POST", "/v1/runs/(?P<rid>[^/]+)/ways", self.run_ways,
+          "do the task again in other ways, a run of its own that keeps the best answer: {context?, harness?, wait?}")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/accept", self.run_accept, "a person accepts the result: {reason?, scope?}")
         r("POST", "/v1/ask", self.ask, "answer from memory with agentic GraphRAG: {question, k?, rounds?}")
         r("POST", "/v1/think", self.think, "one reasoning graph: {problem, strategy?, k?}")
@@ -425,18 +427,7 @@ class Api:
             result = e.run(task, **kwargs)
             return result.to_dict()
         rid = new_id("run")
-
-        def work() -> None:
-            try:
-                e.run(task, run_id=rid, **kwargs)
-            finally:
-                self.jobs.pop(rid, None)
-        thread = threading.Thread(target=work, name=f"run-{rid}", daemon=True)
-        self.jobs[rid] = thread
-        thread.start()
-        deadline = time.monotonic() + 5  # the run row exists before the id is handed out (no 404 on /stream)
-        while e.runs.get(rid) is None and thread.is_alive() and time.monotonic() < deadline:
-            time.sleep(0.005)
+        self._background(rid, lambda: e.run(task, run_id=rid, **kwargs))
         return Response(202, {"run_id": rid, "status": "running", "stream": f"/v1/runs/{rid}/stream"})
 
     def run_list(self, query: dict[str, str], **_: Any) -> Any:
@@ -580,6 +571,24 @@ class Api:
         except (ValueError, TypeError) as exc:
             raise HttpError(400, str(exc)) from exc
 
+    def run_ways(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
+        run = self._run(rid)
+        refused = self.engine.ways.refusal(run["id"])
+        if refused is not None:
+            raise HttpError(409, str(refused))
+        harness = body.get("harness") or None
+        if harness is not None and not isinstance(harness, dict):
+            raise HttpError(400, "harness must be an object")
+        new = new_id("run")
+
+        def work() -> Any:
+            return self.engine.ways.run(run["id"], run_id=new, context=str(body.get("context") or "") or None,
+                                        harness={k: v for k, v in (harness or {}).items() if not k.startswith("_")})
+        if body.get("wait", True):
+            return {**work().to_dict(), "ways": self.engine.ways.report(new)}
+        self._background(new, work)
+        return Response(202, {"run_id": new, "status": "running", "stream": f"/v1/runs/{new}/stream"})
+
     def run_accept(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
         run = self._run(rid)
         try:
@@ -607,6 +616,9 @@ class Api:
         thread = threading.Thread(target=go, name=f"run-{rid}", daemon=True)
         self.jobs[rid] = thread
         thread.start()
+        deadline = time.monotonic() + 5  # the run row exists before the id is handed out (no 404 on /stream)
+        while self.engine.runs.get(rid) is None and thread.is_alive() and time.monotonic() < deadline:
+            time.sleep(0.005)
 
     def recover(self) -> dict[str, list[Any]]:
         """At the server's start (NG-504): the runs whose process died are marked interrupted, and those

@@ -18,7 +18,7 @@ import sys
 import time
 import traceback
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from . import prompts
 from ._version import __version__
@@ -37,6 +37,7 @@ from .learn.evals import Evals
 from .learn.harness import Harness
 from .learn.learner import Learner
 from .learn.memory import Cases, Feedback, Playbook
+from .learn.ways import Ways
 from .models.base import Model
 from .models.embed import build_embedder
 from .models.router import Router
@@ -129,6 +130,7 @@ class Engine:
         self.evals = Evals(self)
         self.checker = Checker(self)
         self.learner = Learner(self)
+        self.ways = Ways(self)  # a finished run's task done again in other ways, the best answer kept
         # the decision journal (every person's verdict, approval and rollback) and the family's plug-ins
         ident = cfg.get("identity") or {}
         self.journal = Journal(self.store, actor={"kind": "person", "id": str(ident.get("person") or "local")},
@@ -287,29 +289,41 @@ class Engine:
         merged = {**self.workspace.config["harness"], **arm_config, **(harness or {})}
         if arm is not None:  # the knobs the bandit tries in this run: no one chose them (``Agent.fast_skip``)
             merged["_bandit"] = sorted(arm_config)
-        # the context given with the task (a conversation so far, a policy, a ticket) may fill two thirds of the
-        # context budget; a longer one loses its middle, never its start or its most recent end
-        limit = int(merged.get("context_tokens") or CONTEXT_TOKENS) * 2
-        if context:
-            merged.update({"_context": head_tail(context, limit), "_context_title": "Context given with the task"})
+        limit = self.give(merged, context)
         if checklist:
             merged["_checklist"] = Checklist.coerce(checklist, source="person").to_dict()["items"]
         ctx = self.open_run(task, kind=kind, task_type=task_type, harness=merged, arm=arm, record=record, run_id=run_id)
         if trial is not None:
             self.experiments.record(trial[0], ctx.run_id, trial[1])
             ctx.emit("experiment.assigned", experiment=trial[0], arm=trial[1])
-        if context and len(context) > limit:
-            ctx.emit("context.clipped", chars=len(context), limit=limit)
-        if context:
-            found = scan(context)
-            if found:  # content that addresses the agent: the run goes on, nothing is learned from it by itself
-                ctx.emit("integrity.suspect", source="context", findings=found[:3])
+        self.note_context(ctx, context, limit)
         if merged.get("changes", True) and not merged.get("_shadow"):
             ctx.changes = Changes(self.tools.root)  # what the run changes in the folder (NG-306)
         if graph is not None:
             return self._conclude(ctx, task_type, lambda: self.agent.run_graph(task, graph, ctx, inputs=inputs))
         return self._conclude(ctx, task_type, lambda: self.agent.solve(task, ctx, inputs=inputs, skill=skill,
                                                                        mode=mode))
+
+    @staticmethod
+    def give(harness: dict[str, Any], context: str | None) -> int:
+        """Puts the context given with a task (a conversation so far, a policy, a ticket) into a run's settings, and
+        says how long it may be: two thirds of the context budget; a longer one loses its middle, never its start or
+        its most recent end."""
+        limit = int(harness.get("context_tokens") or CONTEXT_TOKENS) * 2
+        if context:
+            harness.update({"_context": head_tail(context, limit), "_context_title": "Context given with the task"})
+        return limit
+
+    @staticmethod
+    def note_context(ctx: Ctx, context: str | None, limit: int) -> None:
+        """What a run's trace says of the context it was given: that it was cut, that it addresses the agent."""
+        if not context:
+            return
+        if len(context) > limit:
+            ctx.emit("context.clipped", chars=len(context), limit=limit)
+        found = scan(context)
+        if found:  # content that addresses the agent: the run goes on, nothing is learned from it by itself
+            ctx.emit("integrity.suspect", source="context", findings=found[:3])
 
     def _conclude(self, ctx: Ctx, task_type: str, work: Callable[[], Result]) -> Result:
         """Runs a root run's work and closes the run, however the work ends."""
@@ -481,11 +495,14 @@ class Engine:
         return self._memory_size > 0
 
     def memory_snippets(self, task: str, k: int = 4, types: tuple[str, ...] = TEXT_TYPES, *,
-                        within: str | None = None) -> str:
-        """What memory says about a task, a line a hit; ``within`` keeps documents to one folder's files."""
+                        within: str | None = None, without: Iterable[str] = ()) -> str:
+        """What memory says about a task, a line a hit; ``within`` keeps documents to one folder's files, ``without``
+        leaves out what is remembered of these runs."""
         if not self.has_memory():
             return ""
-        hits = self.search.hybrid(task, k=k, types=types, within=within)
+        left = {f"run:{r}" for r in without}
+        hits = self.search.hybrid(task, k=k + len(left), types=types, within=within)
+        hits = [h for h in hits if h.get("source") not in left][:k] if left else hits
         if getattr(self.embedder, "offline", False):
             hits = [h for h in hits if "bm25" in h["via"]]
         return "\n".join(f"- [{h.get('source') or h['type']}] {clip(' '.join(h['text'].split()), 300)}" for h in hits)

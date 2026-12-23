@@ -267,6 +267,23 @@ class Printer:
             mark = g("same") if d.get("unchanged") else g("add")
             self.write(s.dim(f"{mark} {d.get('source')}" + ("" if d.get("unchanged") else f": {d.get('chunks')} chunk(s)")),
                        level)
+        elif t == "ways.proposed":
+            if not d.get("ways"):
+                self.write(s.dim(f"{g('dot')} nothing in the run's record calls for another way"), level)
+        elif t == "ways.try":
+            sets = ", ".join(f"{k}={v}" for k, v in (d.get("settings") or {}).items())
+            self.write(s.cyan(f"{g('dot')} another way ({d.get('id')}): {_one_line(d.get('change'), 110)}")
+                       + s.dim(f" {sets}" if sets else ""), level)
+        elif t == "ways.composed":
+            said = "; ".join(f"{k}: {v}" for k, v in (d.get("verdicts") or {}).items())
+            self.write(s.dim(f"{g('dot')} compared: {said or 'nobody could'} → {d.get('decision')}"), level)
+        elif t == "ways.chosen":
+            how = f"chosen blind among {d.get('of')}" if d.get("blind") else "the answers could not be compared"
+            self.write(s.dim(f"{g('dot')} answer: {d.get('id')} ({how})"), level)
+        elif t == "learn.lesson_dropped":
+            self.write(s.dim(f"{g('dot')} lesson dropped ({d.get('reason')}): {_one_line(d.get('text'), 90)}"), level)
+        elif t == "learn.kept":
+            self.write(s.dim(f"{g('dot')} {d.get('target')} stays as it is: {_one_line(d.get('reason'), 100)}"), level)
         elif t == "learn.diagnosis":
             why = _one_line(d.get("argument"), 100)
             self.write(s.dim(f"{g('dot')} diagnosis: step {d.get('step')}" + (f" — {why}" if why else "")), level)
@@ -640,6 +657,7 @@ def cmd_chat(app: App) -> int:
             if cmd == "help":
                 _err("/good [comment]  /bad [what was wrong]  /fix <the right answer>  /learn  /skills  /runs\n"
                      "/redo [what to change]  /auto [target]  /accept  /check (the last answer's checklist)\n"
+                     "/ways (the task done again in other ways, the best answer kept: up to three more runs)\n"
                      "/ask <question> (answer from memory)  /think <problem>  /remember <fact>  /clear  /exit")
             elif cmd in ("good", "bad", "fix"):
                 if not last:
@@ -676,6 +694,24 @@ def cmd_chat(app: App) -> int:
                             history[-1] = (history[-1][0], report["output"])
                 except (KeyError, ValueError) as exc:
                     _err(s.red(str(exc).strip("'\"")))
+            elif cmd == "ways":
+                from .learn.ways import WaysRefused
+
+                if not last:
+                    _err("no answer yet")
+                    continue
+                earlier = "\n\n".join(f"User: {q}\nAssistant: {clip(ans, 1500)}" for q, ans in history[:-1][-3:])
+                try:
+                    result = e.ways.run(last, context=earlier or None)
+                except WaysRefused as exc:
+                    _err(s.red(str(exc)))
+                    continue
+                _out(result.text() if result.ok else f"failed: {result.error}")
+                _print_ways(app, e.ways.report(result.run_id))
+                if result.ok:
+                    last = result.run_id
+                    if history:
+                        history[-1] = (history[-1][0], result.text())
             elif cmd == "learn":
                 _print_learn(app, e.learn())
             elif cmd == "skills":
@@ -1126,6 +1162,43 @@ def _improve(app: App, mode: str) -> int:
         _err(f"  after:  {report['line']}")
     _err(s.dim(f"  journal {report['journal']} · `neuronium accept {report['run_id']}` when it is right"))
     return 0
+
+
+def cmd_ways(app: App) -> int:
+    """`neuronium ways [RUN]`: the task of a finished run done again in other ways, and the best answer kept."""
+    from .learn.ways import WaysRefused
+
+    a = app.args
+    e = app.open()
+    app.offline_hint()
+    started = time.time()
+    try:
+        result = e.ways.run(a.run)
+    except WaysRefused as exc:
+        _err(app.style.red(str(exc)))
+        return 1
+    if a.json:
+        _json({**result.to_dict(), "ways": e.ways.report(result.run_id)})
+        return 0 if result.ok else 1
+    _out(result.text() if result.ok else f"failed: {result.error}")
+    _print_ways(app, e.ways.report(result.run_id))
+    _err(_summary_line(app, result, started))
+    if result.ok:
+        _err(app.style.dim(f"  `neuronium good {result.run_id}` when it is right: only then is anything learned from it"))
+    return 0 if result.ok else 1
+
+
+def _print_ways(app: App, done: dict[str, Any] | None) -> None:
+    """What each way changed and did, and which answer was kept."""
+    s = app.style
+    for t in (done or {}).get("tries") or []:
+        mark = s.green(s.g("ok")) if t["id"] == done["chosen"] else s.dim(s.g("dot"))  # type: ignore[index]
+        why = t.get("out") or t.get("why") or ""
+        _err(f"  {mark} {t['id']}: {t.get('change') or ''} — {t.get('verdict') or 'not compared'}"
+             + s.dim(f" ({clip(why, 160)})" if why else "") + s.dim(f"  [{t['run']}]"))
+    if done and not done.get("changed"):
+        _err(s.yellow(f"  the first answer is kept: {done.get('why')}") if done.get("chosen") else
+             s.red(f"  {done.get('why')}"))
 
 
 def cmd_accept(app: App) -> int:
@@ -2412,6 +2485,9 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--target", type=float, help="the share of wants to reach once every must passes (0…1)")
         sp.add_argument("--max-iter", type=int, dest="max_iter", help="attempts at most")
         check_flags(sp)
+    sp = add("ways", cmd_ways, "do the task of the last (or a given) run again in other ways and keep the best "
+             "answer (costs up to three more runs)")
+    sp.add_argument("run", nargs="?", default="last")
     sp = add("accept", cmd_accept, "accept the last (or a given) result as right")
     sp.add_argument("run", nargs="?", default="last")
     sp.add_argument("-m", "--message", help="why")

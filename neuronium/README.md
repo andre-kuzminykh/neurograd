@@ -251,12 +251,19 @@ its successes, not a bare ratio. `neuronium skills calibrate` recommends the sel
 neuronium run "Draft a two-line reply to the supplier" --must "confirms the May pilot" --want "under 300 characters"
 neuronium redo -m "warmer, and name the budget"     # one more attempt at what failed
 neuronium auto --target 1.0 --max-iter 3            # attempts until every must and the wants' target pass
+neuronium ways                                      # the task again in other ways, the best answer kept
 neuronium accept -m "sent as is"                    # your verdict: counted, learned from, journaled
 ```
 
 `auto` stops on a plateau, at the attempt limit or when the budget ends, and discards an attempt that loses a
 must that passed; the best attempt becomes the result. Without a checklist it refuses: it would not know when to
-stop. In `neuronium chat` the same verbs are `/redo`, `/auto`, `/accept` and `/check`.
+stop. In `neuronium chat` the same verbs are `/redo`, `/auto`, `/ways`, `/accept` and `/check`.
+
+`redo` and `auto` rewrite the answer; `ways` changes how the work is done. From the record of the run it proposes one
+change of the method and one of the knowledge used, tries each on its own, compares what they did, and chooses between
+the answers without knowing which is which ([how](docs/ARCHITECTURE.md#other-ways)). It costs up to three more runs,
+only reads while it tries, and refuses a run that changed something. The lesson is learned only when you say that the
+new answer is good.
 
 ## Typed records, as of a date
 
@@ -301,7 +308,8 @@ the skill's record. Every change of a process is a journal entry.
 3. **Backward pass.** A diagnosis names the operation that *caused* the problem. Feedback then flows back
    through the graph as textual gradients, and into the child runs of sub-agents and sub-skills.
 4. **Proposals.** These are `eval_add` (your correction becomes a regression case), `playbook_add` (a lesson),
-   `skill_edit` (one bounded edit, which makes a new version) and `skill_new`.
+   `skill_edit` (one bounded edit, which makes a new version) and `skill_new`. A lesson must name what in the run
+   showed it, or it is dropped; keeping an instruction as it is is an answer too.
 5. **The gate.** Low-risk, additive changes are applied. A skill edit must first resist every injection probe its
    current version resisted; then the old and the new version run on the same eval cases: no case that passed may
    fail, the mean may not drop, coverage may not fall, and the cases an accepted version passed join the next
@@ -432,7 +440,7 @@ of the chat's model, tools, skills, folder, actions and memory, each a screen wi
 ([the design](docs/TELEGRAM-UX.md)).
 
 * **Under an answer:** 👍 and 👎 (the next message says what was wrong, kept with the run for learning, and
-  🔁 redoes the task with it in mind), 🔁 **Another model** when the config lists models, 🧩 **Make a skill** when
+  🔁 redoes the task with it in mind, 🔀 does it in other ways and keeps the best answer), 🔁 **Another model** when the config lists models, 🧩 **Make a skill** when
   the method is worth repeating (for what the whole conversation asked), 🗑 when the agent learned a skill from it
   and it is not needed, 🔁 **Try again** under a failure. A question the agent asks with choices comes with them as
   buttons.
@@ -517,7 +525,7 @@ learning review. Nothing in the engine depends on it, and you are welcome to bui
 |---|---|
 | `setup` · `init` · `info` · `doctor` · `config` | set up by questions · workspace, model and setup |
 | `run` · `chat` · `think` | solve a task (`--must`/`--want` give its checklist) · an interactive session · one reasoning graph |
-| `checklist` · `redo` · `auto` · `accept` | a result's checklist · one more attempt · improve to a target · accept it |
+| `checklist` · `redo` · `auto` · `ways` · `accept` | a result's checklist · one more attempt · improve to a target · do the task in other ways · accept it |
 | `ingest` · `ask` · `remember` · `graph` | the data graph: add, ask with citations, store a fact, inspect |
 | `records` | typed records: schema, put, update, end, retract, confirm, link, get, find, history, ask, audit, alarms |
 | `skills` · `flow` | the skill graph: list, search, map, io, accept, calibrate, run, add, import/export (SKILL.md), promote, retire, rollback |

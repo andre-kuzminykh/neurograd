@@ -7,6 +7,16 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **Other ways: the same task done again, each time differently, and the best answer kept** (`learn/ways.py`,
+  `Engine.ways`; after Harness², [arXiv 2610.14224](https://arxiv.org/abs/2610.14224)). From the record of a finished
+  run: one change of the method and one of the knowledge, each citing a step of the record (`ways.propose`); each
+  tried alone as a sub-run (`kind: try`); what each did, `helped`, `hurt`, `no effect` or `confounded`, and adopt,
+  merge (one more try) or keep (`ways.compose`); the answers left compared blind, by the critic (`ways.choose`). The
+  result is a run of its own; the first is not changed. A try only reads (the new shadow mode `_shadow: "look"`, which
+  reads the network within the permissions); a run that acted, runs still, is a sub-run or had no model is refused.
+  It costs up to three more runs and starts only when asked: `neuronium ways [RUN]`, `/ways` in `neuronium chat`,
+  `POST /v1/runs/{id}/ways`, 🔀 *Try other ways* in Telegram after 👎 and under a failure. Its lesson, and the
+  settings that won as a harness arm (with `learn.explore`), are learned only when a person rates the answer good.
 * **A message written while a task runs goes into it** (`docs/TELEGRAM-UX.md`, section 6, after a look at how
   agent products and papers handle it: steer at the next boundary, an addition said with the whole task, plan
   repair rather than replanning). `Engine.steer` adds what the person says to a running run tree (`Budget.said`,
@@ -153,6 +163,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Changed
 
+* **A lesson and an edit name what showed them.** Reflection returns `when`, `text` and `evidence`; a lesson without
+  evidence is dropped (`learn.lesson_dropped`), `when` leads its text in the playbook, and no lesson at all is a good
+  answer. The optimizer may keep an instruction as it is and say why (`learn.kept`).
 * A learned skill's name comes from the task without what was added to it while it ran.
 * ⏹ and `/stop` in Telegram answer "⏹ Stopped. Done so far: …" (or "Stopped before anything was done") in place of
   "The task failed: cancelled …".
@@ -527,6 +540,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **A shadow run's sub-agents and skills do not act either.** A process's shadow version and an injection probe
+  promise not to act, but `_shadow` was not passed on to sub-runs: a shadow run's sub-agent wrote the file it was
+  asked for. It is now among the settings a sub-run inherits.
 * **A cancel ends the pause before a model's retry.** A provider's `Retry-After` (up to a minute, three times in
   a row) or the backoff after a failed call was slept through: a cancelled run went on waiting, and then sent the
   request again. The pause now waits on the run's cancel event (`Budget.stopped`, carried by every request as
