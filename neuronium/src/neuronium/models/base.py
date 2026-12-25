@@ -211,6 +211,16 @@ _OVERFLOW = re.compile(r"context[_ ]length|maximum context|context window|contex
                        r"prompt is too long|input is too long|exceeds? the (?:available )?context", re.I)
 
 
+class Declined(ModelError):
+    """The provider's own safeguard would not answer this request. The same request gets the same answer, so it is not
+    sent again: what it asks for has to change. A prompt that has a model write out its reasoning is one that some
+    providers decline (Anthropic calls it ``reasoning_extraction``)."""
+
+
+# what a safeguard says, whatever the status it comes with (Anthropic itself answers 200 with a ``stop_reason``)
+_DECLINED = re.compile(r"safeguards? flagged|content[_ ]filter|content[_ ]policy|usage polic|reasoning_extraction", re.I)
+
+
 class CallCut(ModelError):
     """The answer reached the model's output limit in the middle of a call of a tool: no whole call is there to
     make, and the same request would be cut at the same place. The tool loop says so to the model and asks for a
@@ -277,7 +287,9 @@ def post_json(url: str, headers: dict[str, str], payload: dict[str, Any], *, tim
                 raise ModelError(f"{host} answered with something that is not JSON", status=status,
                                  transient=True) from exc
         text = raw.decode("utf-8", errors="replace")[:600]
-        last = f"{host} answered {status}: {text}"
+        last = f"{host} answered {status}: {_in_words(raw) or text}"
+        if _DECLINED.search(text):
+            raise Declined(last, status=status)
         if status in _RETRY_STATUS and attempt < retries:
             _pause(_backoff(attempt, _retry_after(resp_headers)), sleep, cancel)
             continue
@@ -285,6 +297,23 @@ def post_json(url: str, headers: dict[str, str], payload: dict[str, Any], *, tim
             raise ContextOverflow(last, status=status)
         raise ModelError(last, status=status, transient=status in _RETRY_STATUS)
     raise ModelError(last, transient=True)
+
+
+def _in_words(raw: bytes) -> str:
+    """What a provider says went wrong, out of the JSON it says it in, with its own word for the kind; "" when there is
+    no such message."""
+    try:
+        said = json.loads(raw.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+        return ""
+    if isinstance(said, dict) and isinstance(said.get("error"), (dict, str)):
+        said = said["error"]
+    if isinstance(said, str):
+        return " ".join(said.split())[:600]
+    if not isinstance(said, dict) or not isinstance(said.get("message"), str) or not said["message"].strip():
+        return ""
+    kind = next((str(said[k]) for k in ("type", "code") if isinstance(said.get(k), str) and said[k]), "")
+    return " ".join(said["message"].split())[:600] + (f" ({kind[:60]})" if kind else "")
 
 
 def _pause(seconds: float, sleep: Callable[[float], None], cancel: threading.Event | None) -> None:

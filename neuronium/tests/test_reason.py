@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from neuronium.models.base import Declined
 from neuronium.reason.thoughts import answer_of
 
 
@@ -23,6 +24,25 @@ def test_cot(make_engine) -> None:
     assert res["answer"] == "4"
     assert [n["kind"] for n in res["graph"]["nodes"]] == ["chain", "answer"]
     assert e.runs.thoughts(res["run_id"])[0]["graph"]["strategy"] == "cot"
+
+
+def test_a_model_that_may_not_be_asked_for_its_reasoning_is_asked_for_the_answer(make_engine) -> None:
+    """Regression: the step failed four times over, and the task with it."""
+    def no(request) -> str:
+        raise Declined("the provider's safeguard declined this request (reasoning_extraction)")
+
+    e, model = make_engine({"thought.cot": no, "thought.generate": no, "thought.direct": "4"})
+    res = e.think("What is 2+2?", strategy="cot")
+    assert res["answer"] == "4" and res["strategy"] == "direct"
+    assert model.purposes() == ["thought.cot", "thought.direct"] and "step by step" not in str(model.calls[1].messages)
+    said = e.events.of_run(res["run_id"], ("thought.declined",))[0]["data"]
+    assert said["strategy"] == "cot" and "reasoning_extraction" in said["error"]
+    assert e.think("What is 2+3?", strategy="got")["answer"] == "4"
+    assert model.purposes().count("thought.generate") == 0  # it is not asked for its reasoning again
+
+    e, model = make_engine({"thought": no})  # what it will not answer either way is said, not made up
+    with pytest.raises(Declined):
+        e.think("What is 2+2?", strategy="cot")
 
 
 def test_self_consistency_votes(make_engine) -> None:

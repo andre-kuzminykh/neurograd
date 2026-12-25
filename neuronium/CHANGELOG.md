@@ -640,6 +640,13 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   the right answer stands in place of the wrong one.
 * **An evaluation asks as if for the first time.** A case made of your correction, and a question two models are
   compared on, found their own answer among the "similar past tasks", so they passed whatever was being measured.
+* **A request the provider's safeguard declines is said to be one, and changed.** A refusal of Anthropic's (a 200 with
+  `stop_reason: "refusal"`) or an OpenAI-compatible server's `content_filter` was taken for an empty answer. Now it is
+  an error with the provider's reason, and the same request is not sent again. A step that has the model write out its
+  reasoning (`strategy: cot`, the default, and the richer ones) is one that current Claude models may decline
+  (`reasoning_extraction`): it is asked for the answer alone, from then on (`thought.declined`).
+* **What a provider says went wrong is told in its words**, not as raw JSON, and a chat does not show the step's number
+  and `ModelError` before it.
 * **An answer cut off on the way is asked for again.** A connection that ended in the middle of an answer was neither
   tried again nor told as a lost connection: a model's call failed at once, and `neuronium telegram run` ended with a
   traceback when it was Telegram's.

@@ -12,7 +12,8 @@ from typing import Any
 import pytest
 
 from neuronium import Engine
-from neuronium.models.base import ModelError, ModelResponse, Usage, post_json
+from neuronium.models.anthropic import AnthropicModel
+from neuronium.models.base import Declined, Message, ModelError, ModelRequest, ModelResponse, Usage, post_json
 from neuronium.models.speech import SpeechError, transcribe
 from neuronium.models.openai_compat import OpenAICompatModel
 from neuronium.tools.base import Tool, ToolRegistry, _time_limit, schema
@@ -241,6 +242,53 @@ def test_the_provider_says_which_failures_may_pass(monkeypatch) -> None:
     with pytest.raises(ModelError) as caught:
         post_json("https://api.example/v1", {}, {}, retries=0, transport=down)
     assert caught.value.transient and caught.value.status is None
+
+
+def _answers(status: int, body: dict, asked: list[int]):
+    def send(url: str, headers: dict, data: bytes, timeout: float) -> tuple[int, bytes, dict]:
+        asked.append(1)
+        return status, json.dumps(body).encode(), {}
+    return send
+
+
+@pytest.mark.parametrize("provider, status, body, says", [
+    ("anthropic", 200, {"stop_reason": "refusal", "content": [{"type": "text", "text": "Sure, first"}],
+                        "stop_details": {"type": "refusal", "category": "reasoning_extraction", "explanation": "It asks for "
+                                                                                                              "reasoning."}},
+     "declined this request (reasoning_extraction): It asks for reasoning."),
+    ("anthropic", 200, {"stop_reason": "refusal", "content": [], "stop_details": None}, "declined this request"),
+    ("anthropic", 529, {"type": "error", "error": {"type": "overloaded_error", "message": "The model's safeguards flagged "
+                                                                                          "this message."}},
+     "answered 529: The model's safeguards flagged this message. (overloaded_error)"),
+    ("openai", 400, {"error": {"message": "The response was filtered", "code": "content_filter", "type": None}},
+     "answered 400: The response was filtered (content_filter)"),
+    ("openai", 200, {"choices": [{"finish_reason": "content_filter", "message": {"content": None}}]},
+     "declined this request (content_filter)")])
+def test_a_request_a_providers_safeguard_declines_is_not_sent_again(provider, status, body, says) -> None:
+    """Regression: a refusal came as an empty answer (Anthropic's 200), or was sent four more times (a proxy's 529)."""
+    asked: list[int] = []
+    model = (AnthropicModel if provider == "anthropic" else OpenAICompatModel)(
+        "m", api_key="k", base_url="https://api.example/v1", transport=_answers(status, body, asked))
+    with pytest.raises(Declined) as caught:
+        model.complete(ModelRequest([Message("user", "Think step by step")]))
+    assert says in str(caught.value) and not caught.value.transient and len(asked) == 1
+
+
+def test_what_a_provider_says_went_wrong_is_told_in_its_words() -> None:
+    """Regression: a person in a chat read the provider's raw JSON."""
+    def said(body: Any) -> str:
+        raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+        with pytest.raises(ModelError) as caught:
+            post_json("https://api.example/v1", {}, {}, retries=0, transport=lambda *a: (400, raw, {}))
+        return str(caught.value).removeprefix("api.example answered 400: ")
+
+    assert said({"type": "error", "error": {"type": "invalid_request_error", "message": "No such\nmodel"}}) == \
+        "No such model (invalid_request_error)"
+    assert said({"error": {"code": 404, "message": "No such model", "status": "NOT_FOUND"}}) == "No such model"
+    assert said({"error": "model 'x' not found"}) == "model 'x' not found"
+    assert said({"object": "error", "message": "Bad", "type": "BadRequestError"}) == "Bad (BadRequestError)"
+    for odd in (b"<html>Bad gateway</html>", b"[1]", b'{"detail": "no"}', b'{"error": {"message": 7}}', b"[" * 100_000):
+        assert said(odd) == odd.decode()[:600]
 
 
 def test_an_answer_cut_off_on_the_way_is_asked_for_again(cut_off) -> None:

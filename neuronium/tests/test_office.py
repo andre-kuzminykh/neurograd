@@ -13,9 +13,11 @@ import pytest
 from company import GOOD, Chat, FakeLine, employee, last, merged, person, until
 
 from neuronium.channels.line import LineError
+from neuronium.channels.common import plain_error
 from neuronium.channels.office import by_name, command
 from neuronium.company.access import Employee
 from neuronium.company.desk import OWN
+from neuronium.models.base import ModelError
 
 ANNA, BORIS, OLGA, STRANGER, GROUP = "111", "222", "444", "999", "C1"
 WRITE = {"tool_calls": [{"name": "fs_write", "arguments": {"path": "note.txt", "content": "done"}}]}
@@ -139,6 +141,17 @@ def test_an_answer_that_did_not_pass_its_check_says_so(open_office) -> None:
     chat, *_ = open_office({"verify": {"pass": False, "score": 0.2, "issues": ["no date"]}, "refine": "Hello."})
     said = chat.say(ANNA, "When does order 17 come?")
     assert "Hello." in said[-1] and "did not pass: no date" in said[-1]
+
+
+def test_what_a_model_server_says_is_told_without_a_steps_number_and_an_errors_name(open_office) -> None:
+    def busy(_req: Any) -> Any:
+        raise ModelError("api.example answered 529: Overloaded (overloaded_error)", status=529)
+
+    chat, *_ = open_office({"loop": busy})
+    assert chat.say(ANNA, "Where is order 17?") == ["This did not work out: api.example answered 529: Overloaded "
+                                                    "(overloaded_error)"]
+    assert plain_error("s3: ModelError: gone") == plain_error(ValueError("gone")) == plain_error("gone") == "gone"
+    assert plain_error("s3: KeyError: 'x'") == "s3: KeyError: 'x'" and plain_error(RuntimeError("a")) == "RuntimeError: a"
 
 
 def test_a_task_that_fails_is_said_in_a_line_and_can_be_tried_again(open_office) -> None:

@@ -731,6 +731,11 @@ harness chooses per task type.
 Thought graphs (nodes, edges, scores) are stored in `thoughts` and served by `trace --thoughts` and
 `GET /v1/runs/{id}/thoughts`. Offline, every strategy runs as `direct`: no fake deliberation.
 
+Every strategy but `direct` has the model write out how it reasons. Some providers decline such a request (Anthropic
+says `reasoning_extraction`). Then the step is asked for its answer alone, and so is every later step on that model
+while the process runs (`thought.declined`). A model that thinks by itself does not need these prompts: give it
+`"harness": {"strategy": "direct"}` in its entry of `models`.
+
 ## Recursion
 
 An `agent` op is a sub-agent, and so is the `delegate` tool in loop mode. It gets:
@@ -1305,7 +1310,7 @@ of its own, not in the table above: its calls are made in the `writer` role). A 
 | `reasoning_effort` | OpenAI's `reasoning_effort`; Anthropic's `output_config.effort` |
 | `extra` | provider-specific body fields, merged into every request as given |
 | `token_param` | the name of the reply limit: `max_completion_tokens` for OpenAI's reasoning models |
-| `timeout`, `retries` | the connection. The pause before a retry (a provider's `Retry-After`, up to a minute, or a backoff) ends at once when the run is cancelled; a request already sent runs to its answer or its `timeout`. When the request's retries are spent on the network, a rate limit or a server's error, the tool loop asks its step again, up to `harness.step_retries` times (5), after `min(0.5·2ⁿ⁻¹, 10)` seconds ±10%, a wait a cancel ends (`step.retry`, NG-505); a refused key, request or model (400, 401, 403, 404…) is not asked again |
+| `timeout`, `retries` | the connection. The pause before a retry (a provider's `Retry-After`, up to a minute, or a backoff) ends at once when the run is cancelled; a request already sent runs to its answer or its `timeout`. When the request's retries are spent on the network, a rate limit or a server's error, the tool loop asks its step again, up to `harness.step_retries` times (5), after `min(0.5·2ⁿ⁻¹, 10)` seconds ±10%, a wait a cancel ends (`step.retry`, NG-505); a refused key, request or model (400, 401, 403, 404…) is not asked again, nor is a request the provider's safeguard declined, whatever the status |
 | `cache` | Anthropic's prompt caching: `true` (five minutes, the default), `{"ttl": "1h"}` or `false` |
 
 A value the code passes for a call wins over the role's: a reasoning strategy that samples several thoughts asks
@@ -1431,7 +1436,7 @@ stream.
 | the graph | `graph.start`, `graph.end`, `op.start`, `op.end`, `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed` |
 | recursion | `child.start` (`read_only`), `agent.inline` |
 | the run's caller | `caller` (the tools and the model it brought), `tool.request`, `model.request` |
-| models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.truncated`, `input.clipped`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `tool.refused`, `tool.error`, `tool.timeout`, `tool.dry_run`, `mcp.error` |
+| models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.truncated`, `input.clipped`, `thought.done`, `thought.declined`, `tool.call`, `tool.result`, `tool.denied`, `tool.refused`, `tool.error`, `tool.timeout`, `tool.dry_run`, `mcp.error` |
 | loop mode | `context.instructions`, `context.time`, `loop.compacted`, `loop.stuck`, `loop.cut` (a turn cut in a call), `loop.sent_back` (the check's issues), `loop.turn_limit`, `loop.resumed`, `step.retry` |
 | questions to a person | `question.asked`, `question.answered` (`late`), `question.unanswered`, `question.waiting`, `question.delivered`, `question.withdrawn`, `question.error`, `human.dry_run` |
 | subscriptions | `hook.denied`, `hook.asked`, `hook.rewrote`, `hook.changed`, `hook.reminded`, `hook.continued`, `hook.error` |

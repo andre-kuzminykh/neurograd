@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from .base import Image, Message, Model, ModelRequest, ModelResponse, ToolCall, Transport, Usage, merge_extra, post_json
+from .base import (Declined, Image, Message, Model, ModelRequest, ModelResponse, ToolCall, Transport, Usage, merge_extra,
+                   post_json)
 
 DEFAULT_BASE_URL = "https://api.anthropic.com/v1"
 API_VERSION = "2023-06-01"
@@ -115,7 +116,16 @@ def _images(images: list[Image]) -> list[dict[str, Any]]:
             for i in images]
 
 
+def _refusal(details: Any) -> str:
+    said = details if isinstance(details, dict) else {}
+    kind, why = str(said.get("category") or ""), " ".join(str(said.get("explanation") or "").split())
+    return "the provider's safeguard declined this request" + (f" ({kind})" if kind else "") + (f": {why[:400]}" if why
+                                                                                               else "")
+
+
 def parse_response(data: dict[str, Any], model: str) -> ModelResponse:
+    if data.get("stop_reason") == "refusal":  # a 200 all the same; what was written before it is not an answer
+        raise Declined(_refusal(data.get("stop_details")))
     texts, calls = [], []
     for block in data.get("content") or []:
         if block.get("type") == "text":

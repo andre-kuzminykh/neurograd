@@ -41,7 +41,8 @@ from ..tools.base import Tool, ToolCtx, ToolError, schema
 from ..tools.builtin import SECRET_NAME, confine
 from ..util import clip, new_id
 from .common import (FRAMES, HIDDEN, MAX_INPUT, MAX_PARTS, MAX_STEPS, MAX_SUMMARY, PART, STATUS,  # noqa: F401 - some of
-                     Progress, alive, human, moves, phrase, safe_name, split, tables, tool_group, window)  # them for others
+                     Progress, alive, human, moves, phrase, plain_error, safe_name, split, tables, tool_group,  # them for
+                     window)  # others
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..engine import Engine
@@ -1295,9 +1296,9 @@ class TelegramBot:
                 if result.created_skill:  # the engine learned one from this run: said, and 🗑 under it
                     answer += "\n\n" + self.t("learned", name=result.created_skill)
             else:
-                answer = self.t("failed", why=clip(result.error or result.status, 300))
+                answer = self.t("failed", why=plain_error(result.error or result.status))
         except Exception as exc:  # noqa: BLE001 - said in a short sentence; the run's events keep the rest
-            answer = self.t("failed", why=clip(f"{type(exc).__name__}: {exc}", 300))
+            answer = self.t("failed", why=plain_error(exc))
         finally:
             status.end()
             with self.lock:

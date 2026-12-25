@@ -53,6 +53,15 @@ STATUS: dict[str, dict[str, str]] = {  # what a task is doing, by the keys of ``
 
 # == an answer as messages ========================================================================================
 
+_NAMED = re.compile(r"^(?:[\w.-]{1,40}: )?(?:ModelError|Declined|ContextOverflow|CallCut|ValueError): ")
+
+
+def plain_error(error: Any) -> str:
+    """What a failed run ended with, as a person reads it: without the step's number and the name of an error that says
+    itself in words. One that nobody foresaw keeps its name: that is what a developer looks for."""
+    return clip(_NAMED.sub("", f"{type(error).__name__}: {error}" if isinstance(error, Exception) else str(error or "")), 300)
+
+
 def split(text: str, size: int = PART) -> list[str]:
     """``text`` in parts of at most ``size`` characters, cut between paragraphs where it can (never inside a code
     block unless one block is longer than a part), else between lines, else anywhere."""

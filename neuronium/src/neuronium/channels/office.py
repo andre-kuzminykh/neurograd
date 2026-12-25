@@ -36,7 +36,7 @@ from ..store import loads
 from ..tools.base import Tool, ToolCtx, ToolError, schema
 from ..tools.builtin import PEOPLE_DIR, _safe, hide_secrets, reach
 from ..util import clip, human, new_id, now, short_hash
-from .common import MAX_INPUT, MAX_PARTS, MAX_SUMMARY, alive, moves, safe_name, split
+from .common import MAX_INPUT, MAX_PARTS, MAX_SUMMARY, alive, moves, plain_error, safe_name, split
 from .line import Incoming, Lanes, Line, LineError, Live, Press, Rows
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -951,8 +951,8 @@ class Office:
             self.answer(at.place, str(exc), n)
         except Exception as exc:  # noqa: BLE001 - an employee that is gone, a model that is not in the config, a full disk
             self.failed(exc)
-            why = str(exc.args[0]) if isinstance(exc, (KeyError, ValueError)) and exc.args else f"{type(exc).__name__}: {exc}"
-            self.answer(at.place, self.say(at.lang, "failed", why=clip(why, 300)), n)
+            why = str(exc.args[0]) if isinstance(exc, KeyError) and exc.args else exc
+            self.answer(at.place, self.say(at.lang, "failed", why=plain_error(why)), n)
 
     def scope(self, at: At) -> str:
         """Whose memory and files a task works with: the person's when they write alone, the place's own where others read
@@ -1028,7 +1028,7 @@ class Office:
             answer = exc.text(at.lang)
         except Exception as exc:  # noqa: BLE001 - said in a short line; the run's events keep the rest
             self.failed(exc)
-            answer = self.say(at.lang, "failed", why=clip(f"{type(exc).__name__}: {exc}", 300))
+            answer = self.say(at.lang, "failed", why=plain_error(exc))
             buttons = [[(words.say(at.lang, "b.again"), f"co:r:{run_id}")]]
         finally:
             live.end()
@@ -1057,7 +1057,7 @@ class Office:
 
     def outcome(self, at: At, result: Any) -> str:
         if not result.ok or result.output is None:
-            return self.say(at.lang, "failed", why=clip(result.error or result.status, 300))
+            return self.say(at.lang, "failed", why=plain_error(result.error or result.status))
         answer = result.text().strip() or self.say(at.lang, "empty")
         if not result.passed:  # said, never sent as if it were checked
             why = "; ".join(result.issues[:2]) or f"score {result.score:.2f}"
