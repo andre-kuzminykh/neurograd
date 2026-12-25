@@ -1391,7 +1391,10 @@ def build_server(engine: "Engine", *, host: str | None = None, port: int | None 
             raise ValueError(f"refusing to listen on {host} without a token: set ${cfg.get('token_env') or 'NEURONIUM_API_TOKEN'}")
     api = Api(engine, token=token, cors=cors if cors is not None else str(cfg.get("cors") or ""),
               approval_timeout=float(cfg.get("approval_timeout") or 300))
-    server = ThreadingHTTPServer((host, port), make_handler(api))
+    try:
+        server = ThreadingHTTPServer((host, port), make_handler(api))
+    except OSError as exc:  # another program has the port, most often
+        raise ValueError(f"cannot listen on {host}:{port} ({exc.strerror or exc}); give another port: --port N") from None
     server.daemon_threads = True
     return server, api
 
@@ -1401,7 +1404,7 @@ def serve(engine: "Engine", *, host: str | None = None, port: int | None = None,
     server, api = build_server(engine, host=host, port=port, cors=cors, allow_remote=allow_remote)
     h, p = server.server_address[:2]
     sys.stderr.write(f"neuronium {__version__} API on http://{h}:{p}/v1"
-                     f"{' (token required)' if api.token else ' (no token: loopback only)'}\n")
+                     f"{' (token required)' if api.token or api.company.tokens_given_out() else ' (no token: loopback only)'}\n")
     found = api.recover()
     if api.company.there:
         api.company.c.settle()

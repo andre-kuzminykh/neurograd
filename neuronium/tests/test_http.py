@@ -249,6 +249,18 @@ def test_server_binding_rules(engine) -> None:
         build_server(engine, host="0.0.0.0", port=0, allow_remote=True)
 
 
+def test_a_port_that_is_taken_is_said_in_words(engine) -> None:
+    """Regression: `neuronium serve` on a port of another program ended with a traceback."""
+    import socket
+
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        port = other.getsockname()[1]
+        with pytest.raises(ValueError, match=f"cannot listen on 127.0.0.1:{port} .*--port"):
+            build_server(engine, host="127.0.0.1", port=port)
+
+
 def test_over_a_real_socket(engine, monkeypatch) -> None:
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
     monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
