@@ -60,6 +60,24 @@ def make_engine(tmp_path: Path):
         e.close()
 
 
+@pytest.fixture
+def make_company(make_engine):
+    """``make_company(handlers, config=None, **kw)`` → (the company, its scripted model, its clock): ``company.build``,
+    closed after the test."""
+    from company import build
+
+    made = []
+
+    def make(handlers: dict[str, Any] | None = None, config: dict[str, Any] | None = None, **kw: Any):
+        out = build(make_engine, handlers, config, **kw)
+        made.append(out[0])
+        return out
+
+    yield make
+    for c in made:
+        c.close()
+
+
 class FakeCtx:
     """Just enough of a run context for the graph runtime."""
 

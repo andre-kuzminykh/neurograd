@@ -7,6 +7,20 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **AI employees for a company, and the people who use them** (`docs/COMPANY.md`; NG-1301…1345). An employee is a
+  name, what it does, its instructions, one of the config's `models`, its tools and skills, a folder, what it may read,
+  how its actions are allowed, who may talk to it and who approves. It works in a memory of its own; what one person
+  tells it is not there for another. People have an id in each channel, a role (owner, admin, member, guest or your
+  own), groups and limits for a day; nobody is known by default. One pure function, `access.decide`, says allow, ask
+  (whom) or no (why) for every surface; every change of access and every refusal is a line of a record that is only
+  added to. Invitations and API tokens are kept as hashes. A manager describes an employee in words and accepts the
+  draft. Each person's wishes about answers ("prices with VAT") are kept with an undo, proposed from their repeated
+  corrections, applied to every answer they get and shown to nobody else; "forget me" removes what is kept of them.
+  `neuronium employee | people | roles | tokens | audit | approvals | preferences | company`.
+* **An employee on your own open model** (`docs/OWN-MODELS.md`; NG-1350…1353). `neuronium employee export` writes one
+  employee's accepted work and corrections as training data (secrets out, personal data masked, kept or left out by
+  your choice), `compare` gives the old and the new model the same accepted work, `model` switches only when the new one
+  did not do worse (or by force, with a reason, in the journal), `rollback` takes it back.
 * **What belongs to one person, and a gate beside the permissions** (the engine's side of AI employees; NG-1307, 1311,
   1312, 1345). A run may carry whose it is (`harness._person`): its notes, episodes and cases are found only in that
   person's runs, another person's files in `people/<id>/` and another run's spilled outputs are not there for its file
