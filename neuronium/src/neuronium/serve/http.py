@@ -1244,7 +1244,8 @@ def follow(e: "Engine", root: str, after: int = 0,
            see: Callable[[dict[str, Any]], dict[str, Any] | None] = lambda ev: ev) -> Response:
     """A run's tree as Server-Sent Events: its events so far, then new ones until the root run ends. ``see``: an event as
     whoever follows may read it, None for one that is not theirs.
-    Regression: the stream of a run that was continued ended at once, at the end its first attempt had."""
+    Regression: the stream of a run that was continued ended at once, at the end its first attempt had; and one opened
+    just as a run ended closed without its end, for the run's row says so a moment before the event is written."""
     inbox: "queue.Queue[dict[str, Any]]" = queue.Queue()
     tree = {r["id"] for r in e.store.query("SELECT id FROM runs WHERE root_id=?", [root])} | {root}
     lock = threading.Lock()
@@ -1271,25 +1272,21 @@ def follow(e: "Engine", root: str, after: int = 0,
                 yield from seen(ev)
                 if ev["run_id"] == root and ev["type"] in ("run.end", "run.resumed"):
                     done = ev["type"] == "run.end"  # one continued since is running again
-            if done or (e.runs.get(root) or {}).get("status") not in ("running", None):
-                yield b"event: end\ndata: {}\n\n"
-                return
-            while True:
-                try:
-                    ev = inbox.get(timeout=15)
+            while not done:
+                status = (e.runs.get(root) or {}).get("status")
+                try:  # after the row says it is over, its end comes at once, or was read before, or never (cut off)
+                    ev = inbox.get(timeout=15 if status in ("running", None) else 0.5)
                 except queue.Empty:
+                    if status != "running":
+                        break
                     yield b": keep-alive\n\n"
-                    if (e.runs.get(root) or {}).get("status") != "running":
-                        yield b"event: end\ndata: {}\n\n"
-                        return
                     continue
                 if (ev.get("id") or 0) <= last:
                     continue
                 last = ev.get("id") or last
                 yield from seen(ev)
-                if ev["type"] == "run.end" and ev["run_id"] == root:
-                    yield b"event: end\ndata: {}\n\n"
-                    return
+                done = ev["type"] == "run.end" and ev["run_id"] == root
+            yield b"event: end\ndata: {}\n\n"
         finally:
             unsubscribe()
     return Response(200, None, {"Content-Type": "text/event-stream", "Cache-Control": "no-cache",
