@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from company import employee, last, merged, person, until
-from test_office import DRAFT, WRITE, asks_first, writes_once
+from test_office import DRAFT, asks_first, writes_once
 from test_telegram import ME, OTHER, STRANGER, TOKEN, FakeTelegram, message, press
 
 from neuronium.channels.line import LineError, Press

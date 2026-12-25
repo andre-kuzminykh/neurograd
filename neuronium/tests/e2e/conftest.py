@@ -2,10 +2,12 @@
 serve``) against the scripted model server in ``fake_llm``. Nothing here talks to the internet."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import queue
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -26,6 +28,10 @@ from fake_llm import FakeLLM  # noqa: E402
 
 KEY = "dummy-key-for-the-fake-model"
 TOKEN = "e2e-api-token"
+# Ctrl-C as a terminal gives it: a suite started in the background (`cmd &` in a script) hands its children an
+# ignored SIGINT, and Python then installs no Ctrl-C handler, so a bot is started with the default one.
+AS_FOREGROUND = ("import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); "
+                 "os.execv(sys.executable, [sys.executable, '-m', 'neuronium', *sys.argv[1:]])")
 
 
 @pytest.fixture
@@ -68,6 +74,21 @@ class Cli:
             return json.loads(out)
         except json.JSONDecodeError as exc:
             raise AssertionError(f"neuronium {' '.join(args)} --json printed no JSON:\n{out}") from exc
+
+
+@contextlib.contextmanager
+def running(cli: Cli, *command: str) -> Iterator[subprocess.Popen]:
+    """A messenger's bots as a process, ended with Ctrl-C (and killed when that does not do)."""
+    proc = subprocess.Popen([sys.executable, "-c", AS_FOREGROUND, *command], cwd=cli.root, env=cli.env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        yield proc
+        proc.send_signal(signal.SIGINT)
+        assert proc.wait(30) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
 
 
 def make_project(tmp_path: Path, env: dict[str, str], config: dict[str, Any] | None = None) -> Cli:

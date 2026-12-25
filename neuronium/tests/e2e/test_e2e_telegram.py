@@ -7,23 +7,16 @@ from __future__ import annotations
 import contextlib
 import json
 import re
-import signal
-import subprocess
-import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
-from conftest import Cli, base_env, make_project, model_env
+from conftest import base_env, make_project, model_env, running
 
 TOKEN, OWN_TOKEN = "123456:e2e-bot-token-for-the-fake-api", "654321:e2e-token-of-an-employees-own-bot"
 OWNER, STRANGER = 555, 777
-# Ctrl-C as a terminal gives it: a suite started in the background (`cmd &` in a script) hands its children an
-# ignored SIGINT, and Python then installs no Ctrl-C handler, so the bot is started with the default one.
-AS_FOREGROUND = ("import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); "
-                 "os.execv(sys.executable, [sys.executable, '-m', 'neuronium', *sys.argv[1:]])")
 
 
 class FakeBotApi:
@@ -107,21 +100,6 @@ class FakeBotApi:
                         return p
             time.sleep(0.05)
         raise AssertionError(f"not sent: {self.sent}")
-
-
-@contextlib.contextmanager
-def running(cli: Cli, *command: str) -> Iterator[subprocess.Popen]:
-    """The bots as a process, ended with Ctrl-C (and killed when that does not do)."""
-    proc = subprocess.Popen([sys.executable, "-c", AS_FOREGROUND, *command], cwd=cli.root, env=cli.env,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    try:
-        yield proc
-        proc.send_signal(signal.SIGINT)
-        assert proc.wait(30) == 0
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
 
 
 def test_install_pair_and_talk_to_your_bot(tmp_path: Path) -> None:

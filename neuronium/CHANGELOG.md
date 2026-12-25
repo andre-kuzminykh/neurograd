@@ -29,6 +29,17 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   suppliers" → a draft → Create), invites with a link, changes and switches employees off from their cards. Wishes about
   answers are kept with an undo, in the owner's own agent too. A person whose role does not allow the workspace never
   reaches the own agent, its settings or its buttons. An employee may have a bot of its own (`telegram_token_env`).
+* **The company in Slack** (`docs/COMPANY.md`, "Slack"; NG-1320…1330). `neuronium slack run` brings the employees, and
+  the workspace's own agent, into Slack over Socket Mode: the computer needs no public address, and nothing is installed
+  (the WebSocket is Neuronium's own, on the standard library, through an HTTPS proxy too). Direct messages, and mentions
+  in channels answered in the thread, where a thread is one conversation; a live status with Stop, approvals by buttons,
+  files both ways, voice clips, long answers in parts or as a file, 👍 and 👎, and the employee chosen with a button only
+  the asker sees. `neuronium slack manifest` prints the app to paste at api.slack.com, with the rights it uses and no
+  more; `slack check` says what is missing; `neuronium setup slack` does it by questions. An employee may have an app of
+  its own (`slack_token_env`, `slack_app_token_env`). A token goes to Slack's own hosts and nowhere else.
+* **Your wishes in the terminal** (NG-1340…1345). `neuronium run` and `neuronium chat` answer by the preferences of the
+  person at this computer, once there is a company here; a lasting wish said in the chat ("always give me prices with
+  VAT") is kept with a line that says so and the command that takes it back.
 * **An employee on your own open model** (`docs/OWN-MODELS.md`; NG-1350…1353). `neuronium employee export` writes one
   employee's accepted work and corrections as training data (secrets out, personal data masked, kept or left out by
   your choice), `compare` gives the old and the new model the same accepted work, `model` switches only when the new one

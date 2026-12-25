@@ -746,9 +746,10 @@ def cmd_preferences(app: "App") -> int:
         if not lines:
             _out("no wishes kept: `neuronium preferences add \"Answer in English\"`")
         for p in waiting:
-            _out(f"proposed from your remarks: {p['text']}  (`neuronium preferences accept {p['id']}` or `decline {p['id']}`)")
-        _err(app.style.dim(f"  these are yours alone ({_who(c, me.id)}); how you write in a chat is another set until `neuronium "
-                           "people me WHO` says you are that person"))
+            _out(f"proposed from your remarks: {p['text']}  "
+                 f"(`neuronium preferences accept {p['id']}` or `decline {p['id']}`)")
+        _err(app.style.dim(f"  these are yours alone ({_who(c, me.id)}); how you write in a chat is another set until "
+                           "`neuronium people me WHO` says you are that person"))
     return 0
 
 
@@ -781,7 +782,8 @@ def heard_wish(app: "App", line: str) -> bool:
             c.undo_preference(c.me, pid, surface=SURFACE)
             _err(app.style.dim(f"  taken back: {pid}"))
         for row in kept:
-            _err(app.style.dim(f"  kept for all answers to you: {row['text']} (undo: `neuronium preferences undo {row['id']}`)"))
+            _err(app.style.dim(f"  kept for all answers to you: {row['text']} "
+                               f"(undo: `neuronium preferences undo {row['id']}`)"))
         return wish.only
 
 
@@ -800,6 +802,15 @@ def own_tokens(c: "Company", channel: str, but: str = "") -> list[tuple["Employe
             seen.add(token)
             found.append((e, token))
     return found
+
+
+def first_code(c: "Company", *, fresh: bool = False) -> str:
+    """An invitation, for a day, for the company's owner in a messenger where nobody is known yet; an owner known from
+    elsewhere stays the same person there. "" while one that was given out waits, unless a ``fresh`` one is wanted."""
+    if not fresh and any(i["role"] == "owner" for i in c.invites()):
+        return ""
+    owners = [p for p in c.everyone() if p.active and p.role == "owner" and p.id != c.me.id]
+    return c.invite(c.me, role="owner", person=owners[0].id if len(owners) == 1 else "", days=1, surface=SURFACE)[1]
 
 
 def in_channel(c: "Company", channel: str) -> list[str]:
@@ -866,7 +877,8 @@ def cmd_company(app: "App") -> int:
             _json({"employees": len(staff), "people": len(people), "roles": sorted(c.roles()), "invitations": len(c.invites()),
                    "tokens": sum(t["works"] for t in c.tokens()), "approvals": len(waiting)})
             return 0
-        _out(f"employees:   {', '.join(e.id + ('' if e.on else ' (off)') for e in staff) or 'none yet (neuronium employee draft …)'}")
+        names = ", ".join(e.id + ("" if e.on else " (off)") for e in staff)
+        _out(f"employees:   {names or 'none yet (neuronium employee draft …)'}")
         _out(f"people:      {len(people)}" + (f", {len(c.invites())} invitation(s) wait" if c.invites() else ""))
         _out(f"roles:       {', '.join(c.roles())}")
         _out(f"API tokens:  {sum(t['works'] for t in c.tokens())}")

@@ -23,7 +23,7 @@ from typing import Any, Callable, Sequence
 
 from ._version import __version__
 from .checklist import render as render_check
-from .cli_company import add_commands, heard_wish, in_channel, my_wishes, own_tokens
+from .cli_company import add_commands, first_code, heard_wish, in_channel, my_wishes, own_tokens
 from .records.schema import show
 from .util import clip
 
@@ -1471,6 +1471,95 @@ def _telegram(app: App, config: dict[str, Any], company: Any, bots: list[tuple[A
             serving[0].store.close()
 
 
+def cmd_slack(app: App) -> int:
+    """`slack manifest` (what to paste at api.slack.com/apps to make the app), `slack check` (its two tokens, what it may
+    do, who may write), `slack run` (the company's employees and the workspace's own agent in Slack, until Ctrl-C)."""
+    from .channels.slack import manifest
+    from .company import Company, has_company
+    from .workspace import Workspace
+
+    a = app.args
+    if a.what == "manifest" and not a.employee:
+        _json(manifest())
+        return 0
+    workspace = Workspace.find(None, a.workspace)
+    cfg = (workspace.config.get("channels") or {}).get("slack") or {}
+    needs = [str(cfg.get("token_env") or "SLACK_BOT_TOKEN"), str(cfg.get("app_token_env") or "SLACK_APP_TOKEN")]
+    has = [workspace.secret(var) for var in needs]
+    company = Company(app.open(trace=a.verbose > 0)) if has_company(workspace.home) or (a.what == "run" and all(has)) \
+        else None
+    try:
+        if a.what == "manifest":
+            if company is None:
+                raise KeyError(f"no employee {a.employee!r}: there is none here yet")
+            employee = company.find_employee(a.employee)
+            _json(manifest(employee.name or employee.id, employee.does))
+            return 0
+        bots: list[tuple[Any, str, str]] = [(None, has[0], has[1])] if all(has) else []
+        for employee, token in own_tokens(company, "slack", but=has[0]) if company is not None else []:
+            var = employee.slack_app_token_env
+            if var and workspace.secret(var):
+                bots.append((employee, token, workspace.secret(var)))
+            else:
+                _err(f"the app of {employee.name or employee.id} has a second token, its own (xapp-…): "
+                     + (f"{var} is not set" if var else "name its variable in slack_app_token_env"))
+        if any(has) and not all(has):
+            _err(f"{needs[has.index('')]} is not set: an app has two tokens, the bot's (xoxb-…) in {needs[0]} and its own "
+                 f"(xapp-…) in {needs[1]}")
+        elif not bots:
+            _err("no Slack app here yet: `neuronium setup slack` makes one by questions. Or by hand: paste what `neuronium "
+                 "slack manifest` prints at https://api.slack.com/apps (Create New App, From a manifest), install it, and "
+                 f"set {needs[0]} (Install App) and {needs[1]} (Basic Information, App-Level Tokens, connections:write)")
+        if not bots:
+            return 2
+        return _slack(app, str(cfg.get("api_url") or ""), company, bots)
+    finally:
+        if company is not None:
+            company.close()
+
+
+def _slack(app: App, base: str, company: Any, bots: list[tuple[Any, str, str]]) -> int:
+    """`slack check | run` for the apps there are: ``(whose, the bot's token, the app's)``, the workspace's first."""
+    from .channels.slack import SCOPES, SlackApi, SlackBot, SlackError
+
+    lines, serving, check, whole = [], [], app.args.what == "check", True
+    for employee, *tokens in bots:
+        whose = "slack" if employee is None else f"slack: the app of {employee.id}"
+        try:
+            api, own = SlackApi(tokens[0], base=base), SlackApi(tokens[1], app=True, base=base)
+            if check:
+                me = api.me()
+                own.socket()
+            else:
+                bot = SlackBot(company, api, own, employee=employee.id if employee is not None else "",
+                               warn=lambda text, whose=whose: _err(f"{whose}: {text}"))
+                me = bot.line.me
+        except SlackError as exc:
+            _err(f"{whose}: {exc}")
+            return 1
+        name = f"@{me.get('user')} in {me.get('team')}"
+        lacks = [s for s in SCOPES if api.scopes is not None and s not in api.scopes]
+        if lacks:
+            whole = False
+            _err(f"{whose}: the app lacks {', '.join(lacks)}: give it the manifest of `neuronium slack manifest`, and "
+                 "install it again")
+        lines.append(f"bot:        {name}, and its connection opens" if employee is None else
+                     f"own bot:    {name} of {employee.name or employee.id}, and its connection opens")
+        if not check:
+            serving.append((name, bot))
+    if check:
+        for line in [*lines, *(in_channel(company, "slack") if company is not None else ())]:
+            _out(line)
+        return 0 if whole else 1
+    app.offline_hint()
+    if bots[0][0] is None and not any(company.handle(p.id, "slack") for p in company.everyone()):
+        code = first_code(company)
+        _err("nobody may write to the bot yet: " + (
+            f"send it this in a direct message in Slack, within a day:  {code}" if code else
+            "send it the code you were given (or run `neuronium people invite --role owner` for a new one)"))
+    return serve_bots(app, "slack", serving, SlackError)
+
+
 def serve_bots(app: App, channel: str, bots: list[tuple[str, Any]], error: type[Exception]) -> int:
     """Serves the bots of a messenger until Ctrl-C: the first one here, the others in threads of their own."""
     ended: list[str] = []
@@ -1497,8 +1586,8 @@ def serve_bots(app: App, channel: str, bots: list[tuple[str, Any]], error: type[
 
 
 def cmd_setup(app: App) -> int:
-    """`setup`: the model, web search, voice and the Telegram bot, by questions (in a folder with no workspace,
-    one is made here first)."""
+    """`setup`: the model, web search, voice and the Telegram bot, by questions; `setup slack` (or `telegram`): that
+    messenger alone (in a folder with no workspace, one is made here first)."""
     from .wizard import Wizard
     from .workspace import DIRNAME, LEGACY_DIRNAME, Workspace
 
@@ -1508,7 +1597,7 @@ def cmd_setup(app: App) -> int:
         Workspace.init(".")
     workspace = Workspace.find(None, a.workspace)
     try:
-        return Wizard(workspace).run()
+        return Wizard(workspace).run(a.part or "")
     except KeyboardInterrupt:
         _err("\nstopped: what was set so far is kept")
         return 130
@@ -2509,11 +2598,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--cors", help="allowed origin for browsers (e.g. http://localhost:5173)")
     sp.add_argument("--allow-remote", action="store_true", help="bind a non-loopback address (needs a token)")
 
-    add("setup", cmd_setup, "set up the agent by questions: a model, web search, voice messages and a Telegram bot")
+    sp = add("setup", cmd_setup, "set up the agent by questions: a model, web search, voice messages and a Telegram bot; "
+                                 "`setup slack`: a Slack app")
+    sp.add_argument("part", nargs="?", choices=["slack", "telegram"], help="only this messenger")
 
     sp = add("telegram", cmd_telegram, "the agent in your Telegram: check | pair | run (long polling, no public "
                                        "address; the token from @BotFather in TELEGRAM_BOT_TOKEN)")
     sp.add_argument("what", choices=["check", "pair", "run"])
+
+    sp = add("slack", cmd_slack, "the company's employees in your Slack: manifest | check | run (Socket Mode, no public "
+                                 "address; an app's two tokens in SLACK_BOT_TOKEN and SLACK_APP_TOKEN)")
+    sp.add_argument("what", choices=["manifest", "check", "run"])
+    sp.add_argument("--employee", metavar="ID", help="manifest: for an employee's own bot, with its name")
 
     sp = add("mcp", cmd_mcp, "MCP: `mcp serve` runs neuronium as an MCP server on stdio; `mcp list` shows clients")
     sp.add_argument("what", choices=["serve", "list"])

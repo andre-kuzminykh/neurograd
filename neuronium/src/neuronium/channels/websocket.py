@@ -7,7 +7,6 @@ extension and no subprotocol is asked for, so none is accepted. One thread uses 
 from __future__ import annotations
 
 import base64
-import binascii
 import hashlib
 import hmac
 import ipaddress

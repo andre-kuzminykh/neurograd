@@ -142,14 +142,21 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # summary); engine: "auto", "plan" or "loop" (as `neuronium run --engine`); language: "en" or "ru";
     # api_url: Telegram's Bot API, or a Bot API server of your own; status_every: seconds between updates of the
     # message that says what a task is doing (0: none, "typing…" alone)
+    # slack (`neuronium slack`): the same over Socket Mode. token_env: the bot's token (xoxb-…), app_token_env: the
+    # app's (xapp-…, with connections:write); allow_users: "T…:U…", a workspace and a user in it; language: "auto"
+    # answers in the one a person writes in; api_url: Slack's own, or a test's server on this computer
     "channels": {"telegram": {"token_env": "TELEGRAM_BOT_TOKEN", "allow_users": [], "admins": [], "mode": "ask",
                               "history": 20, "context_tokens": 6000, "max_runs_per_hour": 30,
                               "approval_timeout": 300,
                               "deny_reply": True, "engine": "auto", "language": "en", "status_every": 3,
-                              "api_url": "https://api.telegram.org"}},
+                              "api_url": "https://api.telegram.org"},
+                 "slack": {"token_env": "SLACK_BOT_TOKEN", "app_token_env": "SLACK_APP_TOKEN", "allow_users": [],
+                           "admins": [], "history": 20, "context_tokens": 6000, "deny_reply": True, "engine": "auto",
+                           "language": "auto", "status_every": 5, "api_url": "https://slack.com/api"}},
     # AI employees and the people who use them (``neuronium.company``, docs/COMPANY.md): who they are is kept in the
-    # workspace's company.db, not here; approval_timeout: seconds an employee's action waits for a person's yes
-    "company": {"approval_timeout": 1800},
+    # workspace's company.db, not here; approval_timeout: seconds an employee's action waits for a person's yes;
+    # keep_days: what was said to them, and the files sent, are deleted after so many days (0: never)
+    "company": {"approval_timeout": 1800, "keep_days": 30},
     # who decides in this workspace: opaque ids only (never a name or an e-mail address)
     "identity": {"person": "local", "team": "", "company": ""},
     # Computer Use (neuronium.desktop): off unless enabled. backend "mock" (a fixture desktop, fixture its JSON) or a

@@ -4,12 +4,15 @@ reads them as environment variables, under the environment itself."""
 from __future__ import annotations
 
 import json
+import re
 import stat
 from pathlib import Path
 from typing import Any
 
 from neuronium.channels.telegram import Store, pairing_pending
 from neuronium.cli import main
+from neuronium.company import Company
+from neuronium.engine import Engine
 from neuronium.wizard import Wizard, list_models
 from neuronium.workspace import Workspace
 
@@ -97,6 +100,42 @@ def test_the_whole_setup_by_questions_with_keys_kept_out_of_the_config(tmp_path:
     assert "/start " in shown and "@my_agent_bot" in shown and "or-key" not in shown and TOKEN not in shown
     fresh = Workspace(ws.home, tmp_path, env={})
     assert fresh.secret("TAVILY_API_KEY") == "tvly-key-123456"  # the engine reads the file as variables
+
+
+def test_slack_is_set_up_by_questions_of_its_own(tmp_path: Path) -> None:
+    """NG-1330: the manifest to paste, the two tokens (each checked by one call, a wrong one asked for again), a service,
+    and a code that lets the owner in."""
+    from slack_server import APP, BOT, Slack
+
+    slack, said, ran = Slack(), [], []
+    ws = Workspace.init(tmp_path, env={})
+    ws.set("channels.slack.api_url", slack.url)
+
+    def wizard(answers: Script, *secrets: str) -> Wizard:
+        return Wizard(ws, ask=answers, ask_secret=Script(*secrets), say=said.append, platform="linux", systemd=True,
+                      executable="/opt/venv/bin/python", unit_dir=tmp_path / "units",
+                      run=lambda cmd, **kw: ran.append(cmd) or type("R", (), {"returncode": 0}))
+    assert wizard(Script("1", "y"), APP, BOT, APP).run("slack") == 0  # the first is the wrong one of the two
+    shown = "\n".join(said)
+    assert '"socket_mode_enabled": true' in shown and "has to be the bot's (xoxb-…)" in shown
+    assert "@neuronium in the workspace Acme" in shown and BOT not in shown and APP not in shown
+    code = re.search(r"direct message:  ([A-Z0-9]{5}-[A-Z0-9]{5})", shown).group(1)  # type: ignore[union-attr]
+    unit = (tmp_path / "units" / "neuronium-slack.service").read_text()
+    assert "Description=Neuronium in Slack" in unit and "ExecStart=/opt/venv/bin/python -m neuronium slack run" in unit
+    assert ["systemctl", "--user", "enable", "--now", "neuronium-slack.service"] in ran
+    assert "journalctl --user -u neuronium-slack" in shown
+    kept = (ws.home / "secrets.env").read_text()
+    assert f"SLACK_BOT_TOKEN={BOT}" in kept and f"SLACK_APP_TOKEN={APP}" in kept
+    assert BOT not in (ws.home / "config.json").read_text()
+
+    company = Company(Engine(workspace=Workspace(ws.home, tmp_path, env={})))
+    assert company.use_invite(code, "slack", "T1:UOLGA", name="Olga").role == "owner"  # type: ignore[union-attr]
+    company.close(), company.engine.close()
+    said.clear()
+    assert wizard(Script("2", "н"), "", "").run("slack") == 0  # Enter keeps both; the owner is known: no code
+    assert "рабочем пространстве Acme" in "\n".join(said) and not re.search(r"[A-Z0-9]{5}-[A-Z0-9]{5}", "\n".join(said[2:]))
+    assert wizard(Script("1"), "xoxb-wrong", "xoxb-wrong", "xoxb-wrong").run("slack") == 0  # and it ends
+    slack.stop()
 
 
 def test_the_environment_wins_over_the_secrets_file(tmp_path: Path) -> None:

@@ -16,7 +16,6 @@ import dataclasses
 import json
 import os
 import re
-import shutil
 import threading
 import time
 from dataclasses import dataclass, field

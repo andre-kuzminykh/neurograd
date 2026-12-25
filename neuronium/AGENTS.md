@@ -65,7 +65,8 @@ tests/             one file per area; conftest.py has the fixtures, scripts.py s
   e2e/             user journeys through the real surfaces (CLI, HTTP API, MCP server) as subprocesses,
                    against fake_llm.py: an OpenAI- and Anthropic-compatible scripted model on 127.0.0.1
 docs/              ARCHITECTURE, API, RESEARCH
-examples/          flows, an eval suite and a config (all checked by tests/test_cli.py)
+examples/          flows, an eval suite and a config (all checked by tests/test_cli.py); an invented company with its
+                   handbook (tests/test_cli_company.py) and the Slack app's manifest (tests/test_slack.py)
 ```
 
 ## Before you push

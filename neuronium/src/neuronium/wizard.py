@@ -1,8 +1,9 @@
 """``neuronium setup``: the agent set up by questions, one at a time, in English or Russian: a model (a service by
 its key, or one on this computer), web search, voice messages and a Telegram bot, each checked by one real call as
-it is chosen. Keys are asked without echo and go to the workspace's ``secrets.env`` (its owner alone may read it;
-kept out of git), never to ``config.json``. On Linux it can start the bot as a user service. Standard library only;
-every outside call goes through an injected function, so the tests drive it with no network.
+it is chosen; ``neuronium setup slack``: a Slack app in the same way. Keys are asked without echo and go to the
+workspace's ``secrets.env`` (its owner alone may read it; kept out of git), never to ``config.json``. On Linux it can
+start the bot as a user service. Standard library only; every outside call goes through an injected function, so the
+tests drive it with no network.
 """
 from __future__ import annotations
 
@@ -92,11 +93,21 @@ T = {
         "botfather": "In Telegram, write to @BotFather, send /newbot, pick a name, and copy the token it gives.",
         "token": "Paste the bot's token", "bot_ok": "The bot is @{name}.", "bot_bad": "Telegram refused it: {why}",
         "service": "Start the bot now and every time this computer starts?",
-        "service_ok": "The bot runs as a service (logs: journalctl --user -u neuronium-telegram -f).",
-        "service_bad": "Could not start the service ({why}): run `neuronium telegram run` yourself.",
+        "service_ok": "The bot runs as a service (logs: journalctl --user -u neuronium-{channel} -f).",
+        "service_bad": "Could not start the service ({why}): run `neuronium {channel} run` yourself.",
         "pair_now": "Open @{name} in Telegram and send:  /start {code}   (within 10 minutes)",
         "pair_run": "Start the bot (`neuronium telegram run` here, or `docker compose up -d` for the container), "
                     "then send @{name}:  /start {code}   (within 10 minutes)",
+        "slack_later": "Slack is set up on its own: `neuronium setup slack`.",
+        "slack_app": "1. Open https://api.slack.com/apps, press «Create New App», «From a manifest», choose your workspace, "
+                     "and put this in place of what is under «JSON»:",
+        "slack_bot": "2. Press «Install App» (or «Install to Workspace») and copy the «Bot User OAuth Token», xoxb-…",
+        "slack_own": "3. In «Basic Information», under «App-Level Tokens», make a token with the scope connections:write "
+                     "and copy it, xapp-…",
+        "slack_bad": "Slack did not take it: {why}", "slack_ok": "The bot is @{name} in the workspace {team}.",
+        "slack_now": "Write this to @{name} in Slack, in a direct message:  {code}   (within a day)",
+        "slack_run": "Start the bot (`neuronium slack run`), then write this to @{name} in Slack, in a direct message:  "
+                     "{code}   (within a day)",
         "done": "Done. Settings: {config}. Change any later with `neuronium setup` again or `neuronium config set`.",
         "yes": "Y/n", "no": "y/N",
     },
@@ -126,11 +137,21 @@ T = {
         "botfather": "Напишите в Telegram @BotFather, отправьте /newbot, придумайте имя и скопируйте токен.",
         "token": "Вставьте токен бота", "bot_ok": "Бот: @{name}.", "bot_bad": "Telegram не принял токен: {why}",
         "service": "Запустить бота сейчас и при каждом включении компьютера?",
-        "service_ok": "Бот работает как служба (журнал: journalctl --user -u neuronium-telegram -f).",
-        "service_bad": "Не удалось запустить службу ({why}): запустите `neuronium telegram run` сами.",
+        "service_ok": "Бот работает как служба (журнал: journalctl --user -u neuronium-{channel} -f).",
+        "service_bad": "Не удалось запустить службу ({why}): запустите `neuronium {channel} run` сами.",
         "pair_now": "Откройте @{name} в Telegram и отправьте:  /start {code}   (в течение 10 минут)",
         "pair_run": "Запустите бота (`neuronium telegram run` здесь или `docker compose up -d` для контейнера) и "
                     "отправьте @{name}:  /start {code}   (в течение 10 минут)",
+        "slack_later": "Slack настраивается отдельно: `neuronium setup slack`.",
+        "slack_app": "1. Откройте https://api.slack.com/apps, нажмите «Create New App», «From a manifest», выберите своё "
+                     "рабочее пространство и вставьте это вместо того, что написано под «JSON»:",
+        "slack_bot": "2. Нажмите «Install App» (или «Install to Workspace») и скопируйте «Bot User OAuth Token», xoxb-…",
+        "slack_own": "3. В «Basic Information», раздел «App-Level Tokens», создайте токен с правом connections:write и "
+                     "скопируйте его, xapp-…",
+        "slack_bad": "Slack не принял токен: {why}", "slack_ok": "Бот: @{name} в рабочем пространстве {team}.",
+        "slack_now": "Напишите это @{name} в Slack, в личном сообщении:  {code}   (в течение дня)",
+        "slack_run": "Запустите бота (`neuronium slack run`) и напишите это @{name} в Slack, в личном сообщении:  {code}   "
+                     "(в течение дня)",
         "done": "Готово. Настройки: {config}. Изменить их можно, снова запустив `neuronium setup`, или командой "
                 "`neuronium config set`.",
         "yes": "Д/н", "no": "д/Н",
@@ -191,14 +212,15 @@ class Wizard:
     def __init__(self, workspace: Workspace, *, ask: Callable[[str], str] = input,
                  ask_secret: Callable[[str], str] = getpass.getpass, say: Callable[[str], Any] = print,
                  http: Http = urllib_get, check_model: Callable[[Workspace], tuple[bool, str]] = engine_check,
-                 telegram_transport: Any = None, search_transport: Any = None,
+                 telegram_transport: Any = None, slack_transport: Any = None, search_transport: Any = None,
                  run: Callable[..., Any] = subprocess.run, platform: str = sys.platform,
                  executable: str = sys.executable, unit_dir: Path | None = None,
                  systemd: bool | None = None, which: Callable[[str], str | None] = shutil.which) -> None:
         self.ws = workspace
         self._ask, self._secret, self.say = ask, ask_secret, say
         self.http, self.check_model = http, check_model
-        self.telegram_transport, self.search_transport = telegram_transport, search_transport
+        self.telegram_transport, self.slack_transport = telegram_transport, slack_transport
+        self.search_transport = search_transport
         self.run_cmd, self.platform, self.executable = run, platform, executable
         self.unit_dir = unit_dir or Path.home() / ".config" / "systemd" / "user"
         self.systemd = (platform.startswith("linux") and bool(shutil.which("systemctl"))) if systemd is None \
@@ -248,14 +270,21 @@ class Wizard:
         return value or kept
 
     # -- the steps ------------------------------------------------------------------------------------------------
-    def run(self) -> int:
+    def run(self, part: str = "") -> int:
+        """Everything, or one messenger (``part``: ``slack``, ``telegram``) alone."""
         self.lang = "ru" if self.choose("Language / Язык", ["English", "Русский"]) == 1 else "en"
         self.say(self.t("hello", folder=self.ws.project_root, secrets=self.ws.home / "secrets.env"))
-        self.model_step()
-        self.search_step()
-        self.agents_step()
-        self.voice_step()
-        self.telegram_step()
+        if not part:
+            self.model_step()
+            self.search_step()
+            self.agents_step()
+            self.voice_step()
+        if part != "slack":
+            self.telegram_step()
+        else:
+            self.slack_step()
+        if not part:
+            self.say(self.t("slack_later"))
         self.say(self.t("done", config=self.ws.home / "config.json"))
         return 0
 
@@ -398,32 +427,80 @@ class Wizard:
         store.close()
         started = False
         if self.systemd and self.yes(self.t("service")):
-            started = self.start_service()
+            started = self.start_service("telegram")
         if code:
             self.say(self.t("pair_now" if started else "pair_run", name=name, code=code))
 
-    def start_service(self) -> bool:
+    def slack_step(self) -> None:
+        """A Slack app from the manifest, its two tokens (each checked by one call), and a code for the first owner."""
+        from .channels.slack import SlackApi, SlackError, manifest
+
+        cfg = (self.ws.config.get("channels") or {}).get("slack") or {}
+        self.say(self.t("slack_app"))
+        self.say(json.dumps(manifest(), ensure_ascii=False, indent=2))
+        me: dict[str, Any] = {}
+        for app in (False, True):
+            var = (cfg.get("app_token_env") or "SLACK_APP_TOKEN") if app else (cfg.get("token_env") or "SLACK_BOT_TOKEN")
+            self.say(self.t("slack_own" if app else "slack_bot"))
+            for _ in range(3):
+                token = self.secret(str(var))
+                if not token:
+                    return self.say(self.t("no_key"))
+                try:
+                    api = SlackApi(token, app=app, base=str(cfg.get("api_url") or ""), transport=self.slack_transport)
+                    if app:
+                        api.socket()
+                    else:
+                        me = api.me()
+                    break
+                except SlackError as exc:
+                    self.say(self.t("slack_bad", why=str(exc)[:300]))
+            else:
+                return None
+        self.say(self.t("slack_ok", name=me.get("user"), team=me.get("team")))
+        code = self.owner_code("slack")
+        started = self.systemd and self.yes(self.t("service")) and self.start_service("slack")
+        if code:
+            self.say(self.t("slack_now" if started else "slack_run", name=me.get("user"), code=code))
+        return None
+
+    def owner_code(self, channel: str) -> str:
+        """An invitation for the owner in a messenger where nobody is known yet ("" when somebody is)."""
+        from .cli_company import first_code
+        from .company import Company
+        from .engine import Engine
+
+        engine = Engine(workspace=Workspace(self.ws.home, self.ws.project_root))
+        company = Company(engine)
+        try:
+            known = any(company.handle(p.id, channel) for p in company.everyone())
+            return "" if known else first_code(company, fresh=True)
+        finally:
+            company.close()
+            engine.close()
+
+    def start_service(self, channel: str) -> bool:
         """The bot as a systemd user service: started now, again after a failure and at every boot."""
-        unit = self.unit_dir / "neuronium-telegram.service"
+        unit = self.unit_dir / f"neuronium-{channel}.service"
         unit.parent.mkdir(parents=True, exist_ok=True)
         unit.write_text(
-            "[Unit]\nDescription=Neuronium in Telegram\nAfter=network-online.target\nWants=network-online.target\n\n"
+            f"[Unit]\nDescription=Neuronium in {channel.title()}\nAfter=network-online.target\nWants=network-online.target\n\n"
             f"[Service]\nWorkingDirectory={self.ws.project_root}\n"
-            f"ExecStart={self.executable} -m neuronium telegram run\nRestart=on-failure\nRestartSec=10\n"
+            f"ExecStart={self.executable} -m neuronium {channel} run\nRestart=on-failure\nRestartSec=10\n"
             "Environment=PYTHONUNBUFFERED=1\n\n[Install]\nWantedBy=default.target\n", encoding="utf-8")
         try:
             for cmd in (["systemctl", "--user", "daemon-reload"],
-                        ["systemctl", "--user", "enable", "--now", "neuronium-telegram.service"]):
+                        ["systemctl", "--user", "enable", "--now", unit.name]):
                 done = self.run_cmd(cmd, capture_output=True, text=True, timeout=60)
                 if getattr(done, "returncode", 0) != 0:
                     raise RuntimeError((getattr(done, "stderr", "") or "").strip()[:200] or "failed")
         except Exception as exc:  # noqa: BLE001
-            self.say(self.t("service_bad", why=str(exc)))
+            self.say(self.t("service_bad", why=str(exc), channel=channel))
             return False
         try:  # so it runs while nobody is logged in; may need rights the person lacks, and the bot runs anyway
             self.run_cmd(["loginctl", "enable-linger", os.environ.get("USER", "")], capture_output=True, text=True,
                          timeout=30)
         except Exception:  # noqa: BLE001
             pass
-        self.say(self.t("service_ok"))
+        self.say(self.t("service_ok", channel=channel))
         return True

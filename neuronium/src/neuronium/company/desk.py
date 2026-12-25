@@ -36,7 +36,7 @@ from ..transcript import CARRIED, sweep
 from ..util import canonical_json, clip, new_id, now
 from ..workspace import Workspace
 from . import words
-from .access import ASKER, SAFE, Action, Decision, Employee, Person, decide, limits_of, matches, offered
+from .access import ASKER, SAFE, Action, Decision, Employee, Person, decide, limits_of, offered
 from .directory import Refused, _age
 from .prefs import Preferences
 from .staff import KITS, kept_form

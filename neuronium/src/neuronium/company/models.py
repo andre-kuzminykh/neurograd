@@ -22,7 +22,7 @@ from ..tools.builtin import hide_secrets
 from ..util import canonical_json, clip, new_id, now, short_hash
 from ..workspace import Workspace
 from .access import Action, Employee, Person
-from .desk import Desk, Work
+from .desk import Desk
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..engine import Engine
@@ -168,8 +168,9 @@ class OwnModels(Desk):
         paired = gate.compare(base, cand)
         verdict, why = judged(paired, len(both), len(cases))
         report = {"id": new_id("trial"), "employee": e.id, "old": old or MAIN, "new": new or MAIN, "cases": len(cases),
-                  "judged": len(both), "score": {"old": base["score"], "new": cand["score"]}, "better": paired["paired"]["wins"],
-                  "worse": paired["paired"]["losses"], "p": paired["paired"]["p"], "verdict": verdict, "reason": why,
+                  "judged": len(both), "score": {"old": base["score"], "new": cand["score"]},
+                  "better": paired["paired"]["wins"], "worse": paired["paired"]["losses"], "p": paired["paired"]["p"],
+                  "verdict": verdict, "reason": why,
                   "judged_by": self._judged_by(), "prints": [self._print(old), self._print(new)],
                   "rows": [{"id": c["id"], "task": clip(c["task"], 400), "wanted": clip(c["wanted"], 600),
                             **{side: {"score": r["score"], "answer": r["output"], "note": clip("; ".join(
