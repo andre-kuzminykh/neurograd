@@ -214,15 +214,16 @@ class Cases:
     def get(self, run_id: str) -> dict[str, Any] | None:
         return self.store.one("SELECT * FROM cases WHERE run_id=?", [run_id])
 
-    def judge(self, run_id: str, *, reward: float, comment: str = "", correction: str = "", node: str | None = None
-              ) -> bool:
+    def judge(self, run_id: str, *, reward: float, comment: str = "", correction: str = "", node: str | None = None,
+              learned: bool = True) -> bool:
         """A person's verdict on the run a case is of; False when it left none. What they said stands beside what was
         done, and a corrected answer in place of the wrong one, so the next similar task is shown the right one. A later
-        verdict on the same run takes the place of the earlier."""
+        verdict on the same run takes the place of the earlier. ``learned`` False: see ``Engine.remember_verdict``."""
         case = self.get(run_id)
         if case is None:
             return False
-        said = prompts.judged(reward, clip(comment, 200), clip(correction, 300), node)
+        said = prompts.judged(reward, clip(comment, 200), clip(correction, 300), node,
+                              learned=learned or bool(case["person"]))
         if said:
             how, _, result = str(case["summary"] or "").partition(" | result: ")
             said = f"{clip(how, 120)} | {said}" + (f" | result: {result}" if result and (node or not correction) else "")

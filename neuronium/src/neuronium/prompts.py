@@ -43,8 +43,11 @@ def context_blocks(playbook: str = "", cases: str = "", skills: str = "", memory
     ])
 
 
-def judged(reward: float, comment: str = "", correction: str = "", node: str | None = None) -> str:
-    """What a person said of an answer, as memory keeps it next to the task ("" when they just accepted it)."""
+def judged(reward: float, comment: str = "", correction: str = "", node: str | None = None, *, learned: bool = True) -> str:
+    """What a person said of an answer, as memory keeps it next to the task ("" when they just accepted it).
+    ``learned`` False: nothing is to be learned from it, so that they corrected it is said, and not how."""
+    if correction and not learned:
+        return f"a person corrected the step {node}" if node else "a person refused it and gave another answer"
     if correction:
         return f"a person corrected the step {node}: {correction}" if node else \
             f"the right answer, from a person: {correction}"

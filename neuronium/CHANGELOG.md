@@ -645,7 +645,7 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   nothing was learned from your verdict (`learn: false`, `learn.on_feedback: manual`, an AI employee that does not
   learn), a wrong answer stayed there marked ✓, and a small model copied it; where you had given the right one, it
   stood after the wrong one and was often cut off. Your verdict now has the last word in the run's case and episode:
-  the right answer stands in place of the wrong one.
+  the right answer stands in place of the wrong one, once it is learned or where the run was for one person alone.
 * **An evaluation asks as if for the first time.** A case made of your correction, and a question two models are
   compared on, found their own answer among the "similar past tasks", so they passed whatever was being measured.
 * **A request the provider's safeguard declines is said to be one, and changed.** A refusal of Anthropic's (a 200 with

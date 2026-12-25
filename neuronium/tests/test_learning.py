@@ -69,17 +69,17 @@ def shown(model) -> str:
     return str([m.content for m in [c for c in model.calls if c.purpose == "loop"][-1].messages])
 
 
-@pytest.mark.parametrize("learn", [False, True])
-def test_the_next_similar_task_is_shown_the_right_answer_not_the_refused_one(make_engine, learn) -> None:
-    """Regression: where nothing is learned (an employee that does not learn, ``learn=False``), an answer a person had
-    put right stayed "✓ … result: <the wrong answer>" in the prompt of the next similar task."""
+@pytest.mark.parametrize("learn, whose", [(True, {}), (False, {"_person": "p_anna"})])
+def test_the_next_similar_task_is_shown_the_right_answer_not_the_refused_one(make_engine, learn, whose) -> None:
+    """Regression: where nothing is learned (an employee that does not learn), an answer a person had put right stayed
+    "✓ … result: <the wrong answer>" in the prompt of the next similar task."""
     e, model = make_engine({"loop": "queue: product", "reflect": {"lessons": []}}, {**NO_EXPLORE, "harness": {
         "engine": "loop", "fast_path": False, "verify": False}})
-    r = e.run(LETTER)
-    e.run(ALIKE)
+    r = e.run(LETTER, harness=whose)
+    e.run(ALIKE, harness=whose)
     assert "✓" in shown(model) and "result: queue: product" in shown(model)
     e.feedback(r.run_id, "-", correction="queue: billing", learn=learn)
-    e.run(ALIKE.replace("Delta Foods", "Fjord Travel"))
+    e.run(ALIKE.replace("Delta Foods", "Fjord Travel"), harness=whose)
     said = next(line for line in shown(model).split("\\n") if "Kestrel" in line and "→" in line)
     assert "✗ 0.00" in said and said.endswith("llm:final answer | the right answer, from a person: queue: billing")
     kept = next(n["text"] for n in e.graph.nodes("episode") if "Kestrel" in n["text"])
@@ -94,9 +94,28 @@ def test_the_next_similar_task_is_shown_the_right_answer_not_the_refused_one(mak
     assert kept == [f"Task: {LETTER}\nOutcome: ok, a person accepted it\nResult: queue: product"]
 
 
+def test_a_correction_nobody_learns_from_is_told_to_nobody(make_engine) -> None:
+    """Regression: a correction given with ``learn=False`` stood in the prompts of the next similar tasks at once, the
+    planner's among them. The refused answer is not shown as one that worked either; when it is learned, it is told."""
+    e, model = make_engine({"loop": "queue: product", "reflect": {"lessons": []}}, {**NO_EXPLORE, "harness": {
+        "engine": "loop", "fast_path": False, "verify": False}})
+    r = e.run(LETTER)
+    e.feedback(r.run_id, "-", correction="queue: billing", learn=False)
+    e.run(ALIKE)
+    said = next(line for line in shown(model).split("\\n") if "Kestrel" in line and "→" in line)
+    assert "✗ 0.00" in said and said.endswith("llm:final answer | a person refused it and gave another answer")
+    assert "billing" not in shown(model) and "billing" not in str(e.graph.nodes("episode"))
+    assert "Outcome: a person refused it and gave another answer" in str(e.graph.nodes("episode"))
+    e.learner.learn(r.run_id)
+    e.run(ALIKE.replace("Delta Foods", "Fjord Travel"))
+    assert "the right answer, from a person: queue: billing" in shown(model)
+
+
 def test_a_step_put_right_is_not_taken_for_the_answer(engine) -> None:
     r = engine.run("Summarize the plan")
     engine.feedback(r.run_id, "-", node="s1", correction="read the whole plan", learn=False)
+    assert "a person corrected the step s1 | result: " in engine.cases.get(r.run_id)["said"]
+    engine.learner.learn(r.run_id)
     case, episode = engine.cases.get(r.run_id), engine.graph.nodes("episode")[0]["text"]
     assert "a person corrected the step s1: read the whole plan | result: " in case["said"]
     assert "Outcome: a person corrected the step s1: read the whole plan\nResult: " in episode and r.text()[:40] in episode

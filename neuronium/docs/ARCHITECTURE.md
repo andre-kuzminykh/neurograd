@@ -360,9 +360,11 @@ sequenceDiagram
   it off; a shadow run changes nothing and keeps none.
 * **Recording.** Recording updates the case memory, the skill's statistics and the harness arm's reward. It
   then emits a `counted` event that states what was added. A person's later feedback replaces those numbers
-  instead of adding to them. Their verdict also has the last word in the case and in the run's episode, learned from
-  or not (`Engine.remember_verdict`): a refused answer says that it was refused and why, and a corrected one stands
-  there as it should have been, so the next similar task is shown the right answer.
+  instead of adding to them. Their verdict also has the last word in the case and in the run's episode
+  (`Engine.remember_verdict`): a refused answer says that it was refused and why, and a corrected one stands there as
+  it should have been, so the next similar task is shown the right answer. Where nothing is learned from the verdict
+  (`learn: false`), the refused answer is marked and the right one is not told, unless the run was for one person (an AI
+  employee's), who alone is shown it.
 * **Crystallization.** A verified new graph becomes a provisional skill when it is a method. It must read its
   input (`{{task}}`, `{{inputs}}` or an input by name): a plan that wrote this task's particulars into its steps
   would give every later task the same answer. And it must have two or more steps, or be one model call whose

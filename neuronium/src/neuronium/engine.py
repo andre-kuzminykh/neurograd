@@ -593,21 +593,24 @@ class Engine:
                                person=person)
 
     def remember_verdict(self, run: Mapping[str, Any], *, reward: float, comment: str = "", correction: str = "",
-                         node: str | None = None) -> bool:
+                         node: str | None = None, learned: bool = True) -> bool:
         """What memory keeps of a run after a person's verdict on it: its case, and its episode, say what the person said,
-        with a corrected answer in place of the wrong one. That is what happened, not a lesson, so it holds where nothing
-        is learned too; whose memory it is does not change. False when the run left no case."""
-        kept = self.cases.judge(run["id"], reward=reward, comment=comment, correction=correction, node=node)
+        with a corrected answer in place of the wrong one. ``learned`` False (nothing is to be learned from the verdict):
+        a refused answer is still not shown as one that worked, but the right one is not told, unless the run was for one
+        person (an AI employee's), who alone is shown it. Whose memory it is does not change. False when the run left no
+        case."""
+        kept = self.cases.judge(run["id"], reward=reward, comment=comment, correction=correction, node=node, learned=learned)
         source = f"run:{run['id']}"
         episodes = self.graph.notes_of(source, "episode")
         if episodes:
-            right = correction if not node else ""
-            said = "a person gave the right answer" if right else \
-                prompts.judged(reward, clip(comment, 200), clip(correction, 200), node) or "ok, a person accepted it"
+            person = str((episodes[0]["attrs"] or {}).get("person") or "")
+            learned = learned or bool(person)
+            right = correction if learned and not node else ""
+            said = "a person gave the right answer" if right else prompts.judged(
+                reward, clip(comment, 200), clip(correction, 200), node, learned=learned) or "ok, a person accepted it"
             try:
                 self.graph.delete_notes(source)
-                self._episode(run["id"], str(run["task"] or ""), said, right or str(run.get("output") or ""), reward,
-                              str((episodes[0]["attrs"] or {}).get("person") or ""))
+                self._episode(run["id"], str(run["task"] or ""), said, right or str(run.get("output") or ""), reward, person)
             except Exception:  # memory is best effort: the verdict itself is stored
                 pass
         return kept
@@ -678,7 +681,8 @@ class Engine:
         if report is None:
             # Regression: where nothing is learned, an answer a person had refused or put right went on being shown to
             # the next similar task as one that worked
-            self.remember_verdict(run, reward=fb["rating"], comment=fb["comment"], correction=fb["correction"], node=node)
+            self.remember_verdict(run, reward=fb["rating"], comment=fb["comment"], correction=fb["correction"], node=node,
+                                  learned=False)
         return {"feedback": fb, "journal": entry["id"], "learn": report}
 
     # == typed records ============================================================================================
