@@ -19,7 +19,7 @@ until 1.0, minor versions may change the pack's payload and the export files, an
   one, so an answer could be trained on in one record and measured in another.
 * **A model is served as it was trained.** `serve.sh` started the server with the chat template's own reasoning, which
   Qwen3's has on, though a reflex is trained with it off. A Qwen3-0.6B tuned on short answers thought aloud before each
-  of them: 4 to 7 seconds instead of half a second. The recipe's switch now goes to the server (`--reasoning`,
+  of them: 96 to 186 tokens in place of 19. The recipe's switch now goes to the server (`--reasoning`,
   `--default-chat-template-kwargs`), and into the requests of `neuronium_roles()`, where one server holds two models.
 * **Nothing measured is not "no difference".** Where every held-out answer was free text, which code cannot score, the
   report said so all the same.

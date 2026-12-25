@@ -15,8 +15,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   (`talk`: `team`, everybody but guests, when nothing else is said). One pure function, `access.decide`, says allow, ask
   (whom) or no (why) for every surface; every change of access and every refusal is a line of a record that is only
   added to. Nobody hands out a right they do not hold, nor steers an employee that does alone what they may not do.
-  Invitations and API tokens are kept as hashes. A manager describes an employee in words and accepts the draft. Each person's wishes about answers ("prices with VAT") are kept with an undo, proposed from their repeated
-  corrections, applied to every answer they get and shown to nobody else; "forget me" removes what is kept of them.
+  Invitations and API tokens are kept as hashes. A manager describes an employee in words and accepts the draft. Each
+  person's wishes about answers ("prices with VAT") are kept with an undo, proposed from their repeated corrections,
+  applied to every answer they get and shown to nobody else; "forget me" removes what is kept of them.
   `neuronium employee | people | roles | tokens | audit | approvals | preferences | company`.
 * **The company over the HTTP API, and named tokens** (`docs/API.md`, "The company"; NG-1315, NG-1318). 46 routes:
   employees and work with them (`/v1/employees/{id}/runs`, its stream, say, cancel, feedback), approvals, one's own
@@ -42,12 +43,13 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   person at this computer, once there is a company here; a lasting wish said in the chat ("always give me prices with
   VAT") is kept with a line that says so and the command that takes it back.
 * **An employee on your own open model** (`docs/OWN-MODELS.md`; NG-1350…1353). `neuronium employee export` writes one
-  employee's accepted work and corrections as training data (secrets out, personal data masked, kept or left out by
-  your choice), `compare` gives the old and the new model the same accepted work, `model` switches only when the new one
-  did not do worse (or by force, with a reason, in the journal), `rollback` takes it back. A model knows the answers it
-  was trained on, so an export keeps a fifth of the questions back (`--hold-out`), and a comparison takes only what never
-  went out. In a chat, 👎 takes the right answer too (**Give the right answer**), which teaches a model more than a
-  remark. `examples/letters.py` is invented work to try the whole path with.
+  employee's accepted work and corrections as training data (secrets and the workspace's place out, personal data
+  masked, kept or left out by your choice), `compare` gives the old and the new model the same accepted work and your own
+  cases, `model` switches only when the new one did not do worse (or by force, with a reason, in the journal), `rollback`
+  takes it back. A model knows the answers it was trained on, so an export keeps a fifth of the questions back
+  (`--hold-out`), and a comparison takes only what never went out. In a chat, 👎 takes the right answer too (**Give the
+  right answer**), which teaches a model more than a remark. `examples/letters.py` is invented work to try the whole path
+  with; the page says what a Qwen3-0.6B made of it on a CPU.
 * **A model says how work is done on it** (NG-1304). An entry of the config's `models` may have `harness` settings and
   `roles` of its own, for the runs on it: a small model can do the work without judging its own answers
   (`"harness": {"verify": false}`), or have them judged by another (`"roles": {"critic": {…}}`). And a run that is
@@ -351,7 +353,7 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   criteria), one yes/no question per item, instead of one holistic grade.
 * **Skills are found through the skill graph** (see Added), and the planner sees a budgeted bundle of skills,
   each with the inputs it takes and the skills it needs.
-* **The HTTP API has 103 routes** (41 in 0.1.0); none was removed. They are listed in [docs/API.md](docs/API.md).
+* **The HTTP API has 156 routes** (41 in 0.1.0); none was removed. They are listed in [docs/API.md](docs/API.md).
 * **A task that needs no tools is answered in one call** (`harness.fast_path`, on). Where the planner would have
   been asked, a responder answers the task, or replies `NEEDS_PLAN` and the planner takes over. The answer is
   judged like any other, and one that still scores below 0.5 after its refinement is planned after all. The fast
@@ -653,6 +655,8 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   (`reasoning_extraction`): it is asked for the answer alone, from then on (`thought.declined`).
 * **What a provider says went wrong is told in its words**, not as raw JSON, and a chat does not show the step's number
   and `ModelError` before it.
+* **An answer full of "[" does not hold the Telegram bot up.** Looking for links in 40,000 of them took 13 seconds, in
+  which the bot answered nobody.
 * **An answer cut off on the way is asked for again.** A connection that ended in the middle of an answer was neither
   tried again nor told as a lost connection: a model's call failed at once, and `neuronium telegram run` ended with a
   traceback when it was Telegram's.
