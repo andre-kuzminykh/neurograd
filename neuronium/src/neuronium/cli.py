@@ -23,7 +23,7 @@ from typing import Any, Callable, Sequence
 
 from ._version import __version__
 from .checklist import render as render_check
-from .cli_company import add_commands
+from .cli_company import add_commands, heard_wish, my_wishes
 from .records.schema import show
 from .util import clip
 
@@ -533,7 +533,8 @@ def cmd_run(app: App) -> int:
     e = app.open()
     app.offline_hint()
     started = time.time()
-    result = e.run(task, skill=a.skill, inputs=_pairs(a.input), harness=_harness_overrides(a), mode=a.engine,
+    harness = {**(_harness_overrides(a) or {}), **my_wishes(app)}
+    result = e.run(task, skill=a.skill, inputs=_pairs(a.input), harness=harness or None, mode=a.engine,
                    context=Path(a.context).read_text(encoding="utf-8") if a.context else None,
                    checklist=_checklist_args(a))
     _report(app, result, started)
@@ -697,9 +698,11 @@ def cmd_chat(app: App) -> int:
             else:
                 _err(f"unknown command /{cmd}; /help lists them")
             continue
+        if heard_wish(app, line):
+            continue
         context = "\n\n".join(f"User: {q}\nAssistant: {clip(ans, 1500)}" for q, ans in history[-3:])
         started = time.time()
-        result = e.run(line, context=context or None, mode=a.engine)
+        result = e.run(line, context=context or None, mode=a.engine, harness=my_wishes(app) or None)
         _out(result.text() if result.output is not None else (result.error or ""))
         _err(_summary_line(app, result, started))
         if result.checklist:

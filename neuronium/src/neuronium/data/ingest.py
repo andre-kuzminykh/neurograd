@@ -10,7 +10,7 @@ import html
 import re
 import zipfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from .. import prompts
 from ..util import _STOP, clip, short_hash
@@ -233,12 +233,16 @@ class Ingestor:
             return False
         return self._llm_used < self.max_llm_chunks
 
-    def ingest_path(self, path: str | Path, ctx: "Ctx | None" = None, *, base: Path | None = None) -> dict[str, Any]:
+    def ingest_path(self, path: str | Path, ctx: "Ctx | None" = None, *, base: Path | None = None,
+                    leave_out: Callable[[Path], bool] | None = None) -> dict[str, Any]:
+        """A file, or every file of a folder; ``leave_out``: which of the files found are passed over."""
         root = Path(path)
         report: dict[str, Any] = {"files": 0, "skipped": [], "unchanged": 0, "chunks": 0, "entities": 0}
         if not root.exists():
             raise FileNotFoundError(f"no such file or folder: {path}")
         for file in walk(root):
+            if leave_out is not None and leave_out(file):
+                continue
             text, note = read_file(file, self.max_bytes)
             rel = str(file.relative_to(base)) if base and base in file.resolve().parents else str(file)
             if text is None:

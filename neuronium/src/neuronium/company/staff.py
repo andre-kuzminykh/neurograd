@@ -46,6 +46,7 @@ KIT_NOTES = {
     "records": "read the company's typed business records", "skills": "use the methods it learned",
     "calc": "exact arithmetic", "exec": "run commands and programs on the computer (not sandboxed)",
     "agents": "hand work to coding agents (not sandboxed)"}
+ORDER = {t: i for i, t in enumerate(dict.fromkeys(t for tools in KITS.values() for t in tools))}
 DEFAULT_KITS = ("files.read", "memory", "company", "skills", "calc", "send")
 DRAFT_KITS = ("files.read", "files", "send", "web", "memory", "company", "records", "calc")  # never the unsandboxed
 MODES = ("ask", "auto", "read-only")
@@ -70,7 +71,8 @@ def make_id(name: str) -> str:
 
 
 def unpack(patterns: Iterable[Any], what: str = "tools") -> tuple[str, ...]:
-    """Tools and kits as tools, each once, in the order given."""
+    """Tools and kits as tools, each once: those of the kits in the kits' order (so the same set is the same employee,
+    in whatever order it was written), then the others as they were given."""
     out: list[str] = []
     for raw in patterns:
         text = str(raw or "").strip()
@@ -79,7 +81,7 @@ def unpack(patterns: Iterable[Any], what: str = "tools") -> tuple[str, ...]:
         if any(ch.isspace() for ch in text.partition(":")[0]) or len(text) > 300:
             raise ValueError(f"{what}: a tool's name or a kit ({', '.join(KITS)}): {clip(text, 80)!r}")
         out += [t for t in KITS.get(text, (text,)) if t not in out]
-    return tuple(out)
+    return tuple(sorted(out, key=lambda t: ORDER.get(t, len(ORDER))))
 
 
 def kits_of(tools: Iterable[str]) -> tuple[list[str], list[str]]:

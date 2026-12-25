@@ -37,7 +37,7 @@ from ..util import canonical_json, clip, new_id, now
 from ..workspace import Workspace
 from . import words
 from .access import ASKER, SAFE, Action, Decision, Employee, Person, decide, limits_of, matches, offered
-from .directory import Refused
+from .directory import Refused, _age
 from .prefs import Preferences
 from .staff import KITS, kept_form
 
@@ -343,9 +343,11 @@ class Desk(Preferences):
         return work
 
     def carry_out(self, work: Work, task: str, *, harness: Mapping[str, Any] | None = None, resume: bool = False,
-                  added: Iterable[str] = (), **given: Any) -> "Result":
+                  added: Iterable[str] = (), prepare: Callable[[], Mapping[str, Any]] | None = None, **given: Any
+                  ) -> "Result":
         """The run ``begin`` let start, to its end. ``given``: what ``Engine.run`` takes (``context``, ``mode``,
-        ``skill``…); ``harness``: private keys a channel adds; ``resume``: goes on with a stopped run of the same id."""
+        ``skill``…), and ``prepare`` gives more of it once the run is under way (a conversation summed up, a file
+        fetched); ``harness``: private keys a channel adds; ``resume``: goes on with a stopped run of the same id."""
         engine = work.engine
         try:
             who, e = self.resolve(work.person), self.staffed(work.employee)
@@ -358,7 +360,7 @@ class Desk(Preferences):
                 for said in added:
                     engine.steer(work.run_id, str(said))
                 return go()
-            return engine.run(task, run_id=work.run_id, harness=settings, **given)
+            return engine.run(task, run_id=work.run_id, harness=settings, **given, **(prepare() if prepare else {}))
         finally:
             self._count(work)
             run = engine.runs.get(work.run_id) or {}
@@ -613,6 +615,63 @@ class Desk(Preferences):
                                        "asked_by": row["asker"], "surface": surface})
         return row
 
+    def settle(self) -> list[str]:
+        """When a server or a bot starts: a run whose process died is over (``transcript.sweep`` knows by its owner), and
+        what it had asked is taken back, so nobody allows an action that no longer waits. A run another living process
+        works on is left alone. Returns the ids of those that ended this way."""
+        ended = []
+        for row in self.db.query("SELECT * FROM work WHERE status='running'"):
+            run_id, eid = str(row["run_id"]), str(row["employee"])
+            if run_id in self.live:
+                continue
+            engine = self.engine_of(eid) if eid == OWN or self.employee(eid) is not None else None
+            if engine is not None:
+                sweep(engine.store, engine.events, engine.live)
+            run = engine.runs.get(run_id) if engine is not None else None
+            if (run or {}).get("status") == "running" or (run is None and engine is not None
+                                                          and _age(str(row["started"]), now()) < 3600):
+                continue
+            self.db.execute("UPDATE work SET status=?, ended=? WHERE run_id=? AND status='running'",
+                            [(run or {}).get("status") or "interrupted", now(), run_id])
+            self.db.execute("UPDATE approvals SET status='withdrawn', answered=? WHERE run_id=? AND status='waiting'",
+                            [now(), run_id])
+            ended.append(run_id)
+        return ended
+
+    # == what an employee knows =========================================================================================
+    def read_documents(self, who: Person, ref: str, paths: Iterable[Path] = (), *, text: str | None = None,
+                       title: str = "", surface: str = "") -> dict[str, Any]:
+        """Puts documents into an employee's memory, where whoever asks it finds them (so it takes ``teach``): a text,
+        files or folders, or its own folder when nothing is named. What people sent it is theirs and is never among them;
+        a file from outside its folder is the workspace's to give."""
+        e = self.find_employee(ref)
+        self.check(who, Action("teach"), surface=surface, target=e.id)
+        engine, folder = self.engine_of(e.id), self.folder_of(e).resolve()
+        out: dict[str, Any] = {"employee": e.id, "files": 0, "unchanged": 0, "chunks": 0, "skipped": []}
+        if text is not None:
+            if not str(text).strip():
+                raise ValueError("an empty text")
+            title = clip(" ".join(str(title or "").split()), 120)
+            report = engine.ingest(text=str(text), source=title or f"text:{new_id('doc')}", title=title or None)
+            out.update({"files": int(not report.get("unchanged")), "unchanged": int(bool(report.get("unchanged"))),
+                        "chunks": int(report.get("chunks") or 0)})
+        else:
+            for path in [Path(p).resolve() for p in paths] or [folder]:
+                if not path.exists():
+                    raise FileNotFoundError(f"no file or folder {path.name!r}")
+                if path != folder and folder not in path.parents:
+                    self.check(who, Action("workspace"), surface=surface, target=e.id, data={"for": "a file"})
+
+                def leave_out(file: Path, root: Path = path) -> bool:
+                    real, sent = file.resolve(), folder / PEOPLE_DIR
+                    return sent in real.parents or (real != root and root not in real.parents)  # a link that leads out
+                report = engine.ingest(path, leave_out=leave_out)
+                for key in ("files", "unchanged", "chunks"):
+                    out[key] += int(report.get(key) or 0)
+                out["skipped"] += report.get("skipped") or []
+        self.record(who, "employee.read", e.id, surface=surface, data={"files": out["files"]})
+        return out
+
     # == a verdict on an answer =========================================================================================
     def work_of(self, run_id: str) -> dict[str, Any] | None:
         return self.db.one("SELECT * FROM work WHERE run_id=? AND kind != 'small'", [str(run_id or "")])
@@ -639,8 +698,9 @@ class Desk(Preferences):
     def rate(self, who: Person, run_id: str, rating: Any, *, comment: str = "", correction: str = "",
              surface: str = "", language: str = "en") -> dict[str, Any]:
         """A person's verdict on an answer they got (👍, 👎 and why, how it should have been; ``rating``: ``+``, ``-``,
-        -1…1 or 1…5). It is theirs in the journal. It teaches the employee for everybody only when the employee learns and the person may teach it; what it
-        says of the form of answers is a remark for their own preferences: ``proposal`` is what it led to."""
+        -1…1 or 1…5). It is theirs in the journal. It teaches the employee for everybody only when the employee learns
+        and the person may teach it; what it says of the form of answers is a remark for their own preferences:
+        ``proposal`` is what it led to."""
         bad = reward_of(rating) < 0.5  # (a rating it cannot read is said before anything is stored)
         work = self.their_run(who, run_id, surface=surface)
         engine = self.engine_of(work["employee"])
@@ -708,19 +768,23 @@ class Desk(Preferences):
             self.check(who, Action("people", gives=had.rights if had else frozenset()), surface=surface,
                        target=person.id)
         out = {"preferences": self.forget_preferences(person, surface=surface), "runs": 0, "files": 0}
+        # a program's token keeps the memory of each of its conversations apart, under the token's own id (``serve``)
+        scopes = {person.id, *(str(r["scope"]) for r in self.db.query(
+            "SELECT DISTINCT scope FROM work WHERE person=? AND substr(scope, 1, ?)=?",
+            [person.id, len(person.id) + 1, person.id + "/"]))}
         for work in [w for w in self.live.values() if w.person == person.id]:
             work.engine.cancel(work.run_id, "the person asked to be forgotten")
         runs: dict[str, list[str]] = {}
         for row in self.db.query("SELECT run_id, employee FROM work WHERE person=? AND kind != 'small'", [person.id]):
             runs.setdefault(row["employee"], []).append(row["run_id"])
-        self._forget_in(self.engine, person.id, runs.get(OWN, []), None, out)
+        self._forget_in(self.engine, person.id, scopes, runs.get(OWN, []), None, out)
         for e in self.employees():
             if self.home_of(e.id).is_dir():
-                self._forget_in(self.engine_of(e.id), person.id, runs.get(e.id, []), self.folder_of(e), out)
+                self._forget_in(self.engine_of(e.id), person.id, scopes, runs.get(e.id, []), self.folder_of(e), out)
         for aside in sorted((Path(self.engine.workspace.home) / "staff").glob(f"{ASIDE}*")):
             with self._put_aside(aside) as engine:
                 mine = [r for ids in runs.values() for r in ids if engine.runs.get(r)]
-                self._forget_in(engine, person.id, mine, aside, out)
+                self._forget_in(engine, person.id, scopes, mine, aside, out)
         with self.db.transaction():
             for row in self.db.query("SELECT DISTINCT line, chat FROM inbox WHERE person=? UNION SELECT DISTINCT line, "
                                      "chat FROM turns WHERE person=?", [person.id, person.id]):
@@ -736,23 +800,24 @@ class Desk(Preferences):
         self.record(who, "person.forgotten", person.id, surface=surface, data=out)
         return out
 
-    def _forget_in(self, engine: "Engine", pid: str, runs: list[str], folder: Path | None, out: dict[str, int]
-                   ) -> None:
+    def _forget_in(self, engine: "Engine", pid: str, scopes: set[str], runs: list[str], folder: Path | None,
+                   out: dict[str, int]) -> None:
         """Deletes a person's runs, notes, cases, learned examples of their words and files from one engine's memory."""
         for run_id in runs:
             with contextlib.suppress(LookupError, RuntimeError):  # gone already, or it still ends: the next one takes it
                 engine.forget(run_id)
                 out["runs"] += 1
-        engine.graph.delete_of(pid)
-        engine.store.execute("DELETE FROM cases WHERE person=?", [pid])
+        for scope in scopes:
+            engine.graph.delete_of(scope)
+            engine.store.execute("DELETE FROM cases WHERE person=?", [scope])
+            sent = folder / PEOPLE_DIR / _safe(scope) if folder is not None else None
+            if sent is not None and sent.is_dir():
+                out["files"] += sum(1 for p in sent.rglob("*") if p.is_file())
+                shutil.rmtree(sent, ignore_errors=True)
         for run_id in runs:  # a case for the evals, and the proposal of it, hold what they wrote
             engine.store.execute("DELETE FROM proposals WHERE run_id=? AND kind='eval_add'", [run_id])
         engine.evals.forget(runs)
         engine.journal.forget(pid, runs)
-        sent = folder / PEOPLE_DIR / _safe(pid) if folder is not None else None
-        if sent is not None and sent.is_dir():
-            out["files"] += sum(1 for p in sent.rglob("*") if p.is_file())
-            shutil.rmtree(sent, ignore_errors=True)
 
     @contextlib.contextmanager
     def _put_aside(self, home: Path) -> Iterator["Engine"]:

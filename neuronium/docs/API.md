@@ -7,6 +7,8 @@ Both run the same engine as the CLI, over the same workspace.
 * [Conventions](#conventions)
 * [Runs](#runs) · [Checklists](#checklists-and-improving-a-result) ·
   [Streaming (SSE)](#streaming-server-sent-events) · [Approvals](#approvals)
+* [The company](#the-company): [employees](#employees) · [work with one](#work-with-an-employee) ·
+  [one's own preferences](#ones-own-preferences) · [people and access](#people-and-access)
 * [Memory and the data graph](#memory-and-the-data-graph) · [Skills](#skills)
 * [Feedback and learning](#feedback-and-learning) · [The decision journal](#the-decision-journal) ·
   [Measuring](#measuring)
@@ -23,11 +25,15 @@ neuronium serve --port 9000 --cors http://localhost:5173,https://ui.example.inte
 neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS in front (a reverse proxy)
 ```
 
-* **Base path** `/v1`. `GET /v1` lists every route with a one-line description.
+* **Base path** `/v1`. `GET /v1` lists every route with a one-line description (`routes`), and the right each needs
+  (`rights`, by `METHOD path`).
 * **Bodies.** Request and response bodies are JSON. POST bodies must be JSON objects, up to 20 MB.
 * **Auth.** If the variable named by `server.token_env` (default `NEURONIUM_API_TOKEN`) is set, every route
   except `GET /v1/health` requires `Authorization: Bearer <token>`. The server refuses to bind a non-loopback
-  address without a token and `--allow-remote`.
+  address without a token and `--allow-remote`. This token is the owner's. A company gives other people and programs
+  [named tokens](#the-company), each with a role.
+* **Without a token** the API answers programs of the same computer. A web page may call it only from an origin given
+  with `--cors`: a page of any other site, or one whose name was made to lead to this computer, gets 403.
 * **CORS.** It is off unless origins are listed with `--cors` (or `server.cors`). Allowed origins receive the
   usual headers, and `OPTIONS` is answered with 204.
 * **Errors.** An error is `{"error": "message"}` with a status code. A stack trace never reaches the client;
@@ -37,7 +43,7 @@ neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS i
   |---|---|
   | 400 | invalid input |
   | 401 | missing or wrong token |
-  | 403 | a path outside the project |
+  | 403 | a path outside the project; something the caller may not do ([the company](#the-company)); a web page that was not let in |
   | 404 | unknown route, run, skill, node or proposal, or any other thing a path or body names (a record, an alarm, a journal entry, an artifact, a plug-in, a bench, an experiment, a process or a version) |
   | 405 | wrong method |
   | 409 | conflict, for example an approval that was already answered, a run that is not running, an experiment that is no longer running, or a process version that cannot make that move |
@@ -311,6 +317,123 @@ on become `withdrawn` (`approval.withdrawn`), and an answer to one gets 409.
 |---|---|
 | `GET /v1/approvals?status=pending` | `{approvals: [{id, run_id, node, kind, prompt, status, answer, created}]}`; `status` is `pending`, `allowed`, `denied`, `answered`, `expired`, `withdrawn` or `all` |
 | `POST /v1/approvals/{id}` | the updated row. 404 if unknown, 409 if already answered, expired or withdrawn, 410 if the run that asked is gone (a restart) |
+
+## The company
+
+A company has [AI employees, people and rules of access](COMPANY.md). A product of yours calls these routes with a
+[named token](#people-and-access) of its own; an employee works with its own instructions, model, tools and documents,
+whoever calls it.
+
+**Who calls.** The token says it, and a request never does:
+
+* the token in `NEURONIUM_API_TOKEN` is the owner's, and opens every route of this document;
+* a **named token** (`nrn_…`, made with `neuronium tokens add` or `POST /v1/tokens`) stands for one person, with the role
+  they have at that moment, or for a program, with a role of its own. It is shown once, kept as a hash, ends on its day
+  and can be revoked at once;
+* without `NEURONIUM_API_TOKEN` a program on the same computer is the owner, until the first named token is made. From
+  then on every call needs a token (a revoked one counts: the open door does not come back by itself).
+
+`GET /v1` gives each route's `right`: `open` (no token), `known` (any token that works; the company's rules decide the
+rest), or the right a caller must hold: `employees`, `people`, `tokens`, `audit`, `runs`, `teach`, `export` or
+`workspace`. A route that is not in this section needs `workspace`, which only the role `owner` has unless you give it to
+a role of your own.
+
+A refusal is `403 {"error": "in words", "reason": "no_right", "about": "act"}` and a line of the
+[record of access](#people-and-access). The reasons: `inactive`, `no_role`, `no_right`, `more_than_own`, `off`, `not_open`,
+`tool_denied`, `tool_not_given`, `read_only`, `no_approver`, `second_person`, `not_approver`, `limit_runs`,
+`limit_tokens`. An employee that is not open to the caller is `404`, like one that does not exist.
+
+### Employees
+
+| Route | |
+|---|---|
+| `GET /v1/employees` | `{employees: […]}`: those open to the caller, each `{id, name, does, tools, mode}`. For who may manage employees: all of them, whole, with the `kits` of tools and the `models` one can be given |
+| `POST /v1/employees` | makes one from `{name, does?, instructions?, tools?, deny?, model?, mode?, talk?, …}` ([the fields](COMPANY.md#an-employee)) |
+| `POST /v1/employees/draft` | `{words, previous?, language?}` → `{draft}`: an employee drafted by the model from "I need someone who answers suppliers". Nothing is made: show it, and `POST /v1/employees` it on a yes |
+| `GET /v1/employees/{id}` | one of them, by id or name |
+| `POST /v1/employees/{id}` | changes the fields named and no others |
+| `POST /v1/employees/{id}/remove` | `{purge?}`. Its memory is put aside; `purge: true` deletes it |
+| `POST /v1/employees/{id}/read` | documents into its memory, for everybody who asks it: `{text, title?}`, `{path}` (inside its folder), or `{}` for the whole folder → `{files, unchanged, chunks, skipped}` |
+| `POST /v1/employees/{id}/export` | `{personal?: "mask" \| "keep" \| "skip", plain_only?}` → `{journal: […], trajectories: […], runs, verdicts, masked, …}`: [training data](OWN-MODELS.md) from the work people accepted |
+| `POST /v1/employees/{id}/compare` | `{model, limit?}` → the employee's model and another one on its own accepted cases: `{verdict, reason, score, better, worse, rows}`. It answers when the cases are done, which takes minutes |
+| `POST /v1/employees/{id}/model` | `{model, force?, reason?}`: puts it to work on another model, only after a comparison that found it not worse, or with `force` and a `reason` |
+| `POST /v1/employees/{id}/rollback` | back to the model it had before |
+
+### Work with an employee
+
+`POST /v1/employees/{id}/runs` gives it a task:
+
+```bash
+curl -s http://127.0.0.1:8765/v1/employees/suppliers/runs -H "Authorization: Bearer $TOKEN" \
+  -d '{"task": "Which supplier has the shortest delivery?", "conversation": "ticket-7"}'
+```
+
+| Field | |
+|---|---|
+| `task` | required |
+| `context` | text it should know for this task |
+| `conversation` | a name of yours: what was said in it before goes along. Each token has conversations of its own, and a program's token keeps the memory of each apart too, so one of your customers is not told of another |
+| `mode` | `auto`, `plan` or `loop` |
+| `wait` | `true` (default): the answer is `{run_id, status, output, score, error, issues, notes, mode, checklist}`. `false`: `202 {run_id, status, stream}` at once |
+
+Its instructions, model and tools are its own: a request that names them gets 400.
+
+| Route | |
+|---|---|
+| `GET /v1/employees/{id}/runs?limit=50` | `{runs: […]}`: the caller's. With the right `runs`, everybody's (`?person=`), and looking is written in the record |
+| `GET /v1/employees/{id}/runs/{run}` | `{run_id, person, status, task, output, score, tokens, running, feedback, approvals, …}` |
+| `GET /v1/employees/{id}/runs/{run}/stream` | what it is doing, as [Server-Sent Events](#streaming-server-sent-events). A caller without `workspace` gets the steps and the names of the tools, and never a prompt, the employee's instructions or what a tool returned |
+| `POST /v1/employees/{id}/runs/{run}/say` | `{text}`: words to a task that runs, from the person who gave it |
+| `POST /v1/employees/{id}/runs/{run}/cancel` | stops it |
+| `POST /v1/employees/{id}/runs/{run}/feedback` | `{rating, comment?, correction?, language?}` → `{noted, proposal}`. `proposal` is a wish the person's remarks point to together: ask them, and `POST /v1/me/proposals/{id}` |
+
+**An action that needs a yes** waits up to `company.approval_timeout` seconds (1800), and any surface may answer it: this
+API, a chat, the terminal.
+
+| Route | |
+|---|---|
+| `GET /v1/company/approvals?all=1` | `{approvals: [{id, kind, employee, run_id, tool, risk, args, prompt, options, asker, approvers, status, yours}]}`: those the caller may answer (`yours`) or asked for. `all=1`: with those that ended |
+| `POST /v1/company/approvals/{id}` | `{"answer": "yes"}` or `"no"`; for a `question`, the answer in words. 403 for one who may not, 409 when it was answered already or its time ended |
+
+### One's own preferences
+
+They are the caller's own. No route shows, or lets anybody change, those of somebody else.
+
+| Route | |
+|---|---|
+| `GET /v1/me` | `{id, name, role, groups, rights, limits, today: {runs, tokens}}` |
+| `GET /v1/me/preferences` | `{preferences: [{id, kind, text, origin, said, surface, created}], proposals: [{id, text, evidence}]}` |
+| `POST /v1/me/preferences` | `{text, kind?}`: a short line, "Prices with VAT". `kind` is `language`, `length`, `tone`, `format`, `units`, `always`, `never` or `other` |
+| `POST /v1/me/preferences/{id}` | `{text}` puts other words; `{undo: true}` takes it back and returns what it had replaced; `{remove: true}` deletes it |
+| `POST /v1/me/proposals/{id}` | `{accept: true}` or `false` |
+| `POST /v1/me/forget` | `{sure: true}`: "forget me". Deletes the caller's preferences, conversations, runs, notes and files in every employee → `{forgotten: {preferences, runs, files}}` ([what stays](COMPANY.md#forget-me)) |
+
+### People and access
+
+| Route | |
+|---|---|
+| `GET /v1/people` | `{people: [{id, name, role, groups, active, limits, handles, today, from}], groups}`. `from: "config"`: let in by `allow_users` of a channel |
+| `POST /v1/people` | `{name, role?, groups?, handles?: {telegram, slack, email}, limits?: {runs_per_day, tokens_per_day}}` |
+| `GET /v1/people/{id}` | one person, by id or name |
+| `GET /v1/people/{id}/can?employee=&tool=&subject=` | what would be decided: `{verdict: "allow" \| "ask" \| "deny", reason, by}`. Nothing is done |
+| `POST /v1/people/{id}` | changes the fields named; `{active: false}` switches somebody off at once. `tokens_they_made` lists the programs' tokens that go on working |
+| `POST /v1/people/{id}/remove` | `{forget?}`: removes them, with what they wrote when `forget` is true |
+| `POST /v1/people/{id}/forget` | deletes what is kept of their words |
+| `GET /v1/invites` | those that wait |
+| `POST /v1/invites` | `{role?, groups?, name?, days?, person?}` → `{code, expires, …}`. The code lets one person in, once, and is shown this once. `person`: somebody already here, who adds a channel |
+| `POST /v1/invites/{id}/cancel` | |
+| `GET /v1/roles` | `{roles: [{name, rights, limits, note}], rights: {right: what it means}}` |
+| `POST /v1/roles` | `{name, rights?, limits?, note?}` makes or changes a role |
+| `POST /v1/roles/{name}/remove` | a role of your own that nobody has |
+| `GET /v1/tokens` | `{tokens: [{id, name, role, person, by, created, expires, revoked, used, works}]}` |
+| `POST /v1/tokens` | `{name, role \| person, days?}` → the line and the `token`, this once. 90 days unless said; `days: 0`: no end |
+| `POST /v1/tokens/{id}/revoke` | |
+| `GET /v1/audit?who=&action=&target=&denied=1&since=&after=&limit=100` | `{audit: [{n, ts, who, surface, action, target, verdict, reason, data, times}]}`: every change of access and every refusal, oldest first. Keep the last `n` and ask `after=` it for the next ones |
+| `GET /v1/company/usage?days=30` | `{usage: [{employee, person, runs, tokens}]}` |
+| `GET /v1/company/export?people=1` | [the company as one file](COMPANY.md#the-company-in-a-file). `people=1` adds the people with their ids, which are personal data |
+| `POST /v1/company/load` | brings the company to what such a file says → `{roles, people, employees}`, each `{added, changed, same}` |
+
+Nobody gives a role, a token or an employee a right they do not hold themselves (`more_than_own`).
 
 ## Memory and the data graph
 

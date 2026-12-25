@@ -261,3 +261,26 @@ def test_the_terminal_answers_for_whoever_sits_there(make_company, capsys, monke
     c.surfaces.append(Admin())
     assert "wrote" in c.run(c.me, "suppliers", "write").output
     assert "waits for somebody else's yes" in capsys.readouterr().err
+
+
+def test_ones_wishes_go_with_ones_own_runs_from_the_terminal(cli, monkeypatch) -> None:
+    """NG-1341, NG-1342: they are kept from what is said in ``chat``, with a word of it, and used in ``run`` and ``chat``."""
+    from neuronium.engine import Engine
+
+    given, run = [], Engine.run
+    monkeypatch.setattr(Engine, "run", lambda self, task, **kw: given.append((task, kw.get("harness"))) or run(self, task, **kw))
+    cli("run", "hello")
+    assert given == [("hello", None)] and not (cli.root / ".neuronium" / "company.db").exists()  # nothing makes a company
+    monkeypatch.setattr("sys.stdin", io.StringIO("always answer in English\nhello\n/exit\n"))
+    assert cli("chat")[0] == 0 and given.pop()[1] is None  # without a company file it is a message like any other
+    given.clear()
+    cli("people", "add", "Anna")
+    monkeypatch.setattr("sys.stdin", io.StringIO("always answer in English\nhello\nshorter this time: hello\n/exit\n"))
+    code, _, err = cli("chat")
+    kept = js(cli("preferences", "--json"))["preferences"]
+    assert code == 0 and [(p["text"], p["origin"], p["surface"]) for p in kept] == [("always answer in English", "said", "cli")]
+    assert f"undo: `neuronium preferences undo {kept[0]['id']}`" in err
+    wishes = {"_preferences": ["always answer in English"]}
+    assert given == [("hello", wishes), ("shorter this time: hello", wishes)]  # a wish alone is no task
+    cli("run", "hello", "--depth", "0")
+    assert given[-1][1] == {"max_depth": 0, **wishes}

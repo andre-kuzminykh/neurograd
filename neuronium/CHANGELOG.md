@@ -17,6 +17,11 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   draft. Each person's wishes about answers ("prices with VAT") are kept with an undo, proposed from their repeated
   corrections, applied to every answer they get and shown to nobody else; "forget me" removes what is kept of them.
   `neuronium employee | people | roles | tokens | audit | approvals | preferences | company`.
+* **The company over the HTTP API, and named tokens** (`docs/API.md`, "The company"; NG-1315, NG-1318). 46 routes:
+  employees and work with them (`/v1/employees/{id}/runs`, its stream, say, cancel, feedback), approvals, one's own
+  preferences, people, invitations, roles, tokens, the record. A token has a name, a role or a person, a day it ends and
+  can be revoked; it is shown once and kept as a hash, and `NEURONIUM_API_TOKEN` stays the owner's. Every route names
+  the right it needs (`GET /v1` lists them under `rights`); one that names none needs `workspace`.
 * **An employee on your own open model** (`docs/OWN-MODELS.md`; NG-1350…1353). `neuronium employee export` writes one
   employee's accepted work and corrections as training data (secrets out, personal data masked, kept or left out by
   your choice), `compare` gives the old and the new model the same accepted work, `model` switches only when the new one
@@ -197,6 +202,10 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Security
 
+* **A web page could call the API of this computer.** Without a token the API answers whoever reaches it from the
+  computer itself, and a page of any site, open in its browser, does: it could start a run or change the config with a
+  plain form or `fetch`, also under a host name of its own that points to 127.0.0.1. Without a token, a request with an
+  `Origin` that `--cors` does not name, or with a `Host` that is not this computer's, now gets 403.
 * **A pattern or a link no longer leads the file tools out of the workspace's folder.** `fs_read` kept to the folder,
   but `fs_list` and `fs_grep` with `..` in the pattern, or through a link inside it, listed and read the files of the
   folder beside it.

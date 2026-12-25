@@ -419,21 +419,15 @@ def _rate(app: "App", c: "Company", args: list[str]) -> int:
 
 def _read(app: "App", c: "Company", ref: str, paths: Sequence[str]) -> int:
     """Documents into an employee's memory: its own folder, or the files named (given to it on purpose)."""
-    e = c.find_employee(ref)
-    engine = c.engine_of(e.id)
-    todo = [Path(p) for p in paths] or [c.folder_of(e)]
-    n = chunks = 0
-    for path in todo:
-        if not path.exists():
-            raise FileNotFoundError(f"no file or folder {path}")
-        report = engine.ingest(path)
-        n += int(report.get("files") or 0)
-        chunks += int(report.get("chunks") or 0)
-    c.record(c.me, "employee.read", e.id, surface=SURFACE, data={"files": n})
+    out = c.read_documents(c.me, ref, [Path(p) for p in paths], surface=SURFACE)
     if app.args.json:
-        _json({"employee": e.id, "files": n, "chunks": chunks})
-    else:
-        _out(f"{e.id} has read {n} file(s), {chunks} passage(s): memory_search and memory_ask find them")
+        _json(out)
+        return 0
+    _out(f"{out['employee']} has read {out['files']} file(s), {out['chunks']} passage(s)"
+         + (f"; {out['unchanged']} it knew already" if out["unchanged"] else "")
+         + ": memory_search and memory_ask find them")
+    for note in out["skipped"]:
+        _err(app.style.dim(f"  not read: {note}"))
     return 0
 
 
@@ -755,6 +749,51 @@ def cmd_preferences(app: "App") -> int:
         _err(app.style.dim(f"  these are yours alone ({_who(c, me.id)}); how you write in a chat is another set until `neuronium "
                            "people me WHO` says you are that person"))
     return 0
+
+
+def my_wishes(app: "App") -> dict[str, Any]:
+    """How whoever sits here likes answers, for a run of the workspace's own agent (NG-1341); nothing where there is no
+    company file."""
+    from .company import has_company
+
+    if not has_company(app.engine.workspace.home):
+        return {}
+    with _mine(app) as c:
+        wishes = c.wishes(c.me)
+    return {"_preferences": wishes} if wishes else {}
+
+
+def heard_wish(app: "App", line: str) -> bool:
+    """A standing wish said in ``neuronium chat`` is kept, with a word of it and a way back. True when the line asked for
+    nothing else."""
+    from .company import has_company
+
+    if not has_company(app.engine.workspace.home):
+        return False
+    with _mine(app) as c:
+        wish = c.wish_in(app.engine, c.me, line)
+        if wish is None:
+            return False
+        kept = [c.keep_preference(c.me, w["text"], kind=w["kind"], origin="said", said=line, surface=SURFACE,
+                                  drop=wish.drop if i == 0 else ()) for i, w in enumerate(wish.wishes)]
+        for pid in wish.drop if not kept else ():
+            c.undo_preference(c.me, pid, surface=SURFACE)
+            _err(app.style.dim(f"  taken back: {pid}"))
+        for row in kept:
+            _err(app.style.dim(f"  kept for all answers to you: {row['text']} (undo: `neuronium preferences undo {row['id']}`)"))
+        return wish.only
+
+
+@contextlib.contextmanager
+def _mine(app: "App") -> Iterator["Company"]:
+    """The company over the engine that is open here already."""
+    from .company import Company
+
+    c = Company(app.engine)
+    try:
+        yield c
+    finally:
+        c.close()
 
 
 # == the company ======================================================================================================

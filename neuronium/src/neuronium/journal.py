@@ -18,8 +18,10 @@ train synthetic.
 """
 from __future__ import annotations
 
+import contextlib
 import json
-from typing import IO, Any, Iterable
+from contextvars import ContextVar
+from typing import IO, Any, Iterable, Iterator
 
 from .contracts import JOURNAL, schema, validate
 from .store import Store, loads
@@ -27,6 +29,18 @@ from .util import clip, new_id, now
 
 VERDICTS = ("accept", "reject", "edit", "rate")
 ORIGIN_OF = {"person": "human", "agent": "agent", "system": "agent", "plugin": "simulated"}
+_ACTING: ContextVar[str] = ContextVar("neuronium_acting", default="")  # who acts in this thread, when it is said
+
+
+@contextlib.contextmanager
+def acting(person: str) -> Iterator[None]:
+    """While it lasts, what is written in this thread without an actor of its own is the decision of ``person`` (an opaque
+    id): several people may use one workspace, each through a token or a messenger of their own (NG-1318)."""
+    token = _ACTING.set(str(person or ""))
+    try:
+        yield
+    finally:
+        _ACTING.reset(token)
 
 
 def _enum(path: list[str]) -> tuple[str, ...]:
@@ -48,8 +62,19 @@ class Journal:
     def __init__(self, store: Store, *, actor: dict[str, Any] | None = None,
                  scope: dict[str, Any] | None = None) -> None:
         self.store = store
-        self.actor = actor or {"kind": "person", "id": "local"}
-        self.scope = scope or {"level": "personal", "id": self.actor.get("id", "local")}
+        self._actor = actor or {"kind": "person", "id": "local"}
+        self._scope = scope or {"level": "personal", "id": self._actor.get("id", "local")}
+
+    @property
+    def actor(self) -> dict[str, Any]:
+        """Who decides, unless an entry says: whoever is ``acting`` in this thread, else the workspace's person."""
+        who = _ACTING.get()
+        return {"kind": "person", "id": who} if who else self._actor
+
+    @property
+    def scope(self) -> dict[str, Any]:
+        who = _ACTING.get()
+        return {**self._scope, "id": who} if who and self._scope.get("level") == "personal" else self._scope
 
     # -- writing ------------------------------------------------------------------------------------------
     def write(self, action: str, target_kind: str, target_id: str | None = None, *, version: Any = None,

@@ -539,7 +539,7 @@ class Engine:
 
     # == the data graph ============================================================================================
     def ingest(self, target: str | Path | None = None, *, text: str | None = None, source: str | None = None,
-               title: str | None = None) -> dict[str, Any]:
+               title: str | None = None, leave_out: Callable[[Path], bool] | None = None) -> dict[str, Any]:
         cfg = self.workspace.config.get("ingest") or {}
         label = source or (str(target) if target is not None else "text")
         ctx = self.open_run(f"ingest {label}", kind="ingest",
@@ -552,7 +552,8 @@ class Engine:
                 path = Path(target or ".")
                 if not path.is_absolute():
                     path = (Path.cwd() / path).resolve()
-                report = self.ingestor.ingest_path(path, ctx, base=self.workspace.project_root.resolve())
+                report = self.ingestor.ingest_path(path, ctx, base=self.workspace.project_root.resolve(),
+                                                   leave_out=leave_out)
         except Exception as exc:
             self.close_run(ctx, "failed", error=f"{type(exc).__name__}: {exc}")
             raise

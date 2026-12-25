@@ -380,7 +380,7 @@ curl -s localhost:8765/v1/runs -H "Authorization: Bearer $NEURONIUM_API_TOKEN" \
 ```
 
 The server binds to 127.0.0.1 by default. A non-loopback address needs `--allow-remote` *and* a token. Tool calls
-that need approval wait in a queue (`GET /v1/approvals`, `POST /v1/approvals/{id}`). All 103 routes are
+that need approval wait in a queue (`GET /v1/approvals`, `POST /v1/approvals/{id}`). All 156 routes are
 documented in [docs/API.md](docs/API.md).
 
 To use Neuronium from another agent or an IDE, run it as an MCP server over stdio:

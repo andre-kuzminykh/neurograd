@@ -337,7 +337,7 @@ curl -s localhost:8765/v1/runs -H "Authorization: Bearer $NEURONIUM_API_TOKEN" \
 
 * По умолчанию сервер слушает 127.0.0.1. Внешний адрес требует и `--allow-remote`, и токен.
 * Вызовы инструментов, которым нужно согласие, ждут в очереди: `GET /v1/approvals`, `POST /v1/approvals/{id}`.
-* Все 103 маршрута описаны в [docs/API.md](docs/API.md).
+* Все 156 маршрутов описаны в [docs/API.md](docs/API.md).
 
 Чтобы Neuronium вызывал другой агент или IDE, запустите его как MCP-сервер по stdio:
 
