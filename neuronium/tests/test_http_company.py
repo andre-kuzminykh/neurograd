@@ -14,6 +14,7 @@ from neuronium.serve.http import Api
 
 from company import employee, person, until
 from test_company_desk import acting, system
+from test_http import _stopped_run
 
 TOKEN = "the-owners-token"
 
@@ -128,6 +129,26 @@ def test_what_is_written_in_the_journal_through_a_token_is_that_persons(make_api
     assert call(api, "POST", f"/v1/runs/{run['run_id']}/feedback", {"rating": "+"})[0] == 200
     actors = [x["actor"]["id"] for x in c.engine.journal.query(run_id=run["run_id"], actions=["accept", "rate"])]
     assert actors == [dina.id, "local"]
+
+
+def test_a_run_in_the_background_works_in_the_name_of_whoever_asked_for_it(make_api) -> None:
+    """Regression: a run that somebody with a token of their own continued in the background would have written in the
+    journal as the workspace's owner; one they started so did not."""
+    whose: list[str] = []
+
+    def answer(req: Any) -> str:
+        whose.append(c.engine.journal.actor["id"])
+        return "Done."
+    api, c, _ = make_api({"loop": answer, "direct": answer})
+    c.set_role(c.me, "builder", rights=["talk", "act", "approve_own", "workspace"])
+    dina = person(c, "Dina", "builder")
+    hers = token_of(c, dina)
+    for route, token, who in (("", hers, dina.id), ("/resume", hers, dina.id), ("/resume", TOKEN, "local")):
+        path = f"/v1/runs/{_stopped_run(c.engine)}{route}" if route else "/v1/runs"
+        status, out = call(api, "POST", path, {"task": "Say hello", "wait": False}, token=token)
+        until(lambda: out["run_id"] not in api.jobs)
+        assert (status, set(whose), c.engine.runs.get(out["run_id"])["status"]) == (202, {who}, "ok"), route
+        whose.clear()
 
 
 # -- employees (NG-1302, NG-1305) ----------------------------------------------------------------------------------------
@@ -296,16 +317,17 @@ def test_the_stream_says_what_it_does_and_keeps_the_employees_instructions(make_
     until(lambda: out["run_id"] not in api.jobs)
 
 
-def test_a_server_that_stops_in_the_middle_of_a_run_says_nothing_of_it(make_api, monkeypatch) -> None:
+@pytest.mark.parametrize("path", ["/v1/employees/suppliers/runs", "/v1/runs"])
+def test_a_server_that_stops_in_the_middle_of_a_run_says_nothing_of_it(make_api, monkeypatch, path) -> None:
     here, go, said = threading.Event(), threading.Event(), []
 
     def slow(req: Any) -> Any:
         here.set()
         go.wait(10)
         return "Done."
-    api, c, _ = make_api({"loop": slow})
+    api, c, _ = make_api({"loop": slow, "direct": slow})
     employee(c)
-    rid = call(api, "POST", "/v1/employees/suppliers/runs", {"task": "Work", "wait": False})[1]["run_id"]
+    rid = call(api, "POST", path, {"task": "Work", "wait": False})[1]["run_id"]
     assert here.wait(10)
     thread = api.jobs[rid]
     monkeypatch.setattr(threading, "excepthook", said.append)

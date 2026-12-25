@@ -640,7 +640,8 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   the run's row is written a moment before its last event. The stream waits for it now.
 * A `rating` that is neither text nor a number is refused in words (`400`), not an internal error.
 * `neuronium serve` on a port that is taken says so and what to do, not a traceback; and the line it starts with says
-  "token required" also when only named tokens were given out.
+  "token required" also when only named tokens were given out. Stopped in the middle of a background run, it no longer
+  ends with that run's traceback; the next start says what became of the run.
 * **An answer you refused is not shown as one that worked.** A task is shown what was done on similar ones. Where
   nothing was learned from your verdict (`learn: false`, `learn.on_feedback: manual`, an AI employee that does not
   learn), a wrong answer stayed there marked ✓, and a small model copied it; where you had given the right one, it

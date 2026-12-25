@@ -23,6 +23,7 @@ import ipaddress
 import json
 import queue
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -482,15 +483,7 @@ class Api:
             return result.to_dict()
         rid = new_id("run")
 
-        def work() -> None:
-            try:
-                e.run(task, run_id=rid, **kwargs)
-            finally:
-                self.jobs.pop(rid, None)
-        # in the caller's name, as here: what the run writes in the journal is theirs
-        thread = threading.Thread(target=copy_context().run, args=(work,), name=f"run-{rid}", daemon=True)
-        self.jobs[rid] = thread
-        thread.start()
+        thread = self._background(rid, lambda: e.run(task, run_id=rid, **kwargs))
         deadline = time.monotonic() + 5  # the run row exists before the id is handed out (no 404 on /stream)
         while e.runs.get(rid) is None and thread.is_alive() and time.monotonic() < deadline:
             time.sleep(0.005)
@@ -665,15 +658,21 @@ class Api:
         self._background(run["id"], work)
         return Response(202, {"run_id": run["id"], "status": "running", "stream": f"/v1/runs/{run['id']}/stream"})
 
-    def _background(self, rid: str, work: Callable[[], Any]) -> None:
+    def _background(self, rid: str, work: Callable[[], Any]) -> threading.Thread:
+        """The work of a run in a thread of its own, in the name of whoever asks for it here: what it writes in the
+        journal is theirs."""
         def go() -> None:
             try:
                 work()
+            except sqlite3.ProgrammingError:
+                if not self.engine.store.closed:
+                    raise  # else the server has stopped in the middle of it, and the next start says so of the run
             finally:
                 self.jobs.pop(rid, None)
-        thread = threading.Thread(target=go, name=f"run-{rid}", daemon=True)
+        thread = threading.Thread(target=copy_context().run, args=(go,), name=f"run-{rid}", daemon=True)
         self.jobs[rid] = thread
         thread.start()
+        return thread
 
     def recover(self) -> dict[str, list[Any]]:
         """At the server's start (NG-504): the runs whose process died are marked interrupted, and those
