@@ -20,7 +20,7 @@ from ..store import loads
 from ..util import clip, now
 from ..workspace import DIRNAME, ENV_NAME, LEGACY_DIRNAME
 from . import words
-from .access import ASKER, EVERYONE, KINDS, SAFE, TEAM, Action, Employee, Person, offered, right_for
+from .access import ASKER, EVERYONE, KINDS, SAFE, TEAM, Action, Decision, Employee, Person, decide, offered, right_for
 from .directory import Directory
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -248,14 +248,11 @@ class Staff(Directory):
         if path.as_posix() != had.folder or any(r not in had.reads for r in reads if not r.startswith("employee:")) or \
                 any(getattr(e, key) != getattr(had, key) for key in TOKENS):
             self.check(who, Action("workspace"), surface=surface, target=e.id, data={"for": "folder, reads or a bot"})
-        off = old is not None and e == dataclasses.replace(old, on=False)
-        alone = () if e.mode == "read-only" or off else ("*",) if e.mode == "auto" else \
-            tuple(p.partition(":")[0] for p in e.no_ask)
-        # Regression: an administrator could rewrite an employee the owner had made with commands and no questions
-        needs = frozenset(right_for(t.risk) for t in self.engine.tools.list() if t.risk not in SAFE and offered(e, t.name)
-                          and (not (old and offered(old, t.name)) or any(fnmatch(t.name, p) for p in alone)))
-        if needs:
-            self.check(who, Action("employees", gives=needs), surface=surface, target=e.id)
+        if old is None or e != dataclasses.replace(old, on=False):
+            given = frozenset(right_for(t.risk) for t in self.engine.tools.list()
+                              if t.risk not in SAFE and offered(e, t.name) and not (old and offered(old, t.name)))
+            # Regression: an administrator could rewrite an employee the owner had made with commands and no questions
+            self.check(who, Action("employees", gives=given, alone=self.alone(e)), surface=surface, target=e.id)
         strange = [p for p in self.not_here(e) if p in e.tools and not (old and p in old.tools)]
         if strange and "code" not in self.role(who.role).rights:
             raise ValueError(f"there is no tool {', '.join(strange)} here now, so nobody can say what it does: connect it "
@@ -265,6 +262,18 @@ class Staff(Directory):
             if var and any(var == getattr(o, key) for o in others):
                 raise ValueError(f"{key}: another employee has {var} already: a bot of one's own is one employee's")
         return dataclasses.replace(e, folder=path.as_posix(), reads=reads, **subjects)
+
+    def alone(self, e: Employee) -> frozenset[str]:
+        """The rights an employee uses without asking anybody: all its tools need in the mode ``auto``, what ``no_ask``
+        names in the mode ``ask``."""
+        free = () if e.mode == "read-only" else ("*",) if e.mode == "auto" else tuple(p.partition(":")[0] for p in e.no_ask)
+        return frozenset(right_for(t.risk) for t in self.engine.tools.list()
+                         if t.risk not in SAFE and offered(e, t.name) and any(fnmatch(t.name, p) for p in free))
+
+    def steers(self, who: Person, e: Employee) -> Decision:
+        """Whether somebody may change an employee as it is, or switch it on, and why not; it leaves no line in the
+        record. (To switch it off or remove it, the right ``employees`` is enough.)"""
+        return decide(who, None, Action("employees", alone=self.alone(e)), roles=self.roles())
 
     def _subject(self, subject: str, key: str) -> str:
         kind, _, value = subject.partition(":")

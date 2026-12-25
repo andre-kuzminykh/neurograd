@@ -339,9 +339,9 @@ rest), or the right a caller must hold: `employees`, `people`, `tokens`, `audit`
 a role of your own.
 
 A refusal is `403 {"error": "in words", "reason": "no_right", "about": "act"}` and a line of the
-[record of access](#people-and-access). The reasons: `inactive`, `no_role`, `no_right`, `more_than_own`, `off`, `not_open`,
-`tool_denied`, `tool_not_given`, `read_only`, `no_approver`, `second_person`, `not_approver`, `limit_runs`,
-`limit_tokens`. An employee that is not open to the caller is `404`, like one that does not exist.
+[record of access](#people-and-access). The reasons: `inactive`, `no_role`, `no_right`, `more_than_own`, `acts_alone`,
+`off`, `not_open`, `tool_denied`, `tool_not_given`, `read_only`, `no_approver`, `second_person`, `not_approver`,
+`limit_runs`, `limit_tokens`. An employee that is not open to the caller is `404`, like one that does not exist.
 
 ### Employees
 
@@ -433,7 +433,8 @@ They are the caller's own. No route shows, or lets anybody change, those of some
 | `GET /v1/company/export?people=1` | [the company as one file](COMPANY.md#the-company-in-a-file). `people=1` adds the people with their ids, which are personal data |
 | `POST /v1/company/load` | brings the company to what such a file says → `{roles, people, employees}`, each `{added, changed, same}` |
 
-Nobody gives a role, a token or an employee a right they do not hold themselves (`more_than_own`).
+Nobody gives a role, a token or an employee a right they do not hold themselves (`more_than_own`), nor changes or switches
+on an employee that does without asking what they may not do (`acts_alone`): they may switch it off or remove it.
 
 ## Memory and the data graph
 

@@ -864,9 +864,14 @@ class Office:
         return ""
 
     def _managed(self, at: At, e: Employee) -> tuple[str, Rows]:
-        return "\n".join(self._card(e, at.lang)), [
-            [(words.say(at.lang, "b.off" if e.on else "b.on"), f"co:o:{e.id}:{'n' if e.on else 'y'}"),
-             (words.say(at.lang, "b.change"), f"co:g:{e.id}")], [(words.say(at.lang, "b.remove"), f"co:z:{e.id}")]]
+        """The card and its buttons: only those that do something for this person, and why the others are missing."""
+        steers = self.company.steers(at.who, e)
+        first = [(words.say(at.lang, "b.off"), f"co:o:{e.id}:n")] if e.on else \
+            [(words.say(at.lang, "b.on"), f"co:o:{e.id}:y")] if steers.ok else []
+        if steers.ok:
+            first.append((words.say(at.lang, "b.change"), f"co:g:{e.id}"))
+        return "\n".join([*self._card(e, at.lang), *([] if steers.ok else ["", words.reason(at.lang, steers)])]), [
+            *([first] if first else []), [(words.say(at.lang, "b.remove"), f"co:z:{e.id}")]]
 
     def _on_o(self, at: At, ref: str, more: str, press: Press) -> str:
         e = self.company.change_employee(at.who, ref, {"on": more == "y"}, surface=self.line.name)
@@ -875,7 +880,9 @@ class Office:
 
     def _on_g(self, at: At, ref: str, _more: str, press: Press) -> str:
         self.company.check(at.who, Action("employees"), surface=self.line.name, target=ref)
-        self.expect(at.place, at.who.id, "change", self.company.find_employee(ref).id)
+        e = self.company.find_employee(ref)
+        self.company.check(at.who, Action("employees", alone=self.company.alone(e)), surface=self.line.name, target=e.id)
+        self.expect(at.place, at.who.id, "change", e.id)
         self.tell(at.place, self.say(at.lang, "draft.what"))
         return ""
 

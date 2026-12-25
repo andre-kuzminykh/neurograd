@@ -123,7 +123,8 @@ class Action:
     """What is wanted. ``kind``: ``talk`` (see an employee and choose it), ``run`` (give it a task), ``tool`` (a call
     it wants to make: ``tool``, ``risk``, ``args``), ``approve`` (say yes to a call that ``asker`` caused), or one of
     ``MANAGE``. ``gives``: the rights that managing hands over or takes from somebody (a role given, a token made, the
-    role of the person who is changed): never more than one's own."""
+    role of the person who is changed): never more than one's own. ``alone``: the rights that an employee which is
+    changed uses without asking anybody."""
 
     kind: str
     tool: str = ""
@@ -131,11 +132,12 @@ class Action:
     args: Mapping[str, Any] = field(default_factory=dict)
     asker: str = ""
     gives: frozenset[str] = frozenset()
+    alone: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
 class Decision:
-    """``verdict``: ``allow``, ``ask`` or ``deny``; ``reason``: a word for the code and for ``words.REASONS``;
+    """``verdict``: ``allow``, ``ask`` or ``deny``; ``reason``: a word for the code, and a key of ``words.TEXT``;
     ``by``: the ids of the people who may say yes, for ``ask``; ``detail``: what the reason is about."""
 
     verdict: str
@@ -170,7 +172,11 @@ def decide(who: Person | None, employee: Employee | None, action: Action, *, rol
         if action.kind not in role.rights:
             return deny("no_right", action.kind)
         over = sorted(action.gives - role.rights)  # nobody hands over, or takes away, more than they hold
-        return deny("more_than_own", ", ".join(over)) if over else ALLOW
+        if over:
+            return deny("more_than_own", ", ".join(over))
+        # an employee acts with the rights of whoever asks it: who wrote its words would do so through the next question
+        alone = sorted(action.alone - role.rights)
+        return deny("acts_alone", ", ".join(alone)) if alone else ALLOW
     if action.kind not in ("talk", "run", "tool", "approve"):
         return deny("no_such_action", action.kind)
     if employee is None:

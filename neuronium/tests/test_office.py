@@ -1016,25 +1016,49 @@ def test_only_who_may_manage_hires_and_only_in_private(open_office) -> None:
 def test_an_employee_is_changed_switched_off_and_removed_from_its_card(open_office) -> None:
     chat, c, _, _ = open_office({"employee.draft": {**DRAFT, "tools": ["files.read", "web"], "mode": "ask"}}, employees=())
     c.add_employee(c.me, {"name": "Suppliers", "tools": ["files.read", "shell"], "mode": "auto", "does": "Orders"})
-    chat.say(BORIS, "employees")
-    chat.press(BORIS, "⚙️ Suppliers")
+    person(c, "Olga", role="owner", handles={"telegram": OLGA})
+    chat.say(OLGA, "employees")
+    chat.press(OLGA, "⚙️ Suppliers")
     assert "Open to: everyone here" in chat.last["text"]
-    chat.press(BORIS, "Switch off")
+    chat.press(OLGA, "Switch off")
     assert c.employee("suppliers").on is False and "Switched off." in chat.last["text"]
-    chat.press(BORIS, "Switch on")
-    chat.press(BORIS, "Change")
-    chat.say(BORIS, "It may search the web")
+    chat.press(OLGA, "Switch on")
+    chat.press(OLGA, "Change")
+    chat.say(OLGA, "It may search the web")
     assert "How Suppliers would be" in chat.last["text"]
-    chat.press(BORIS, "Save")
+    chat.press(OLGA, "Save")
     e = c.employee("suppliers")
     assert set(e.tools) == {"fs_read", "fs_list", "fs_grep", "web_search", "http_get", "shell"}  # what it was given stays
     assert (e.mode, e.does, e.on) == ("auto", "Answers suppliers about their orders", True)
-    chat.say(BORIS, "employees")
-    chat.press(BORIS, "⚙️ Suppliers")
-    chat.press(BORIS, "Remove")
+    chat.say(OLGA, "employees")
+    chat.press(OLGA, "⚙️ Suppliers")
+    chat.press(OLGA, "Remove")
     assert c.employee("suppliers") is not None
-    chat.press(BORIS, "✅ Yes")
+    chat.press(OLGA, "✅ Yes")
     assert c.employee("suppliers") is None and "no longer works here" in chat.last["text"]
+
+
+def test_what_acts_alone_is_only_stopped_by_who_may_do_less(open_office) -> None:
+    """Regression: an administrator was offered to change an employee that runs commands without asking, a model wrote a
+    draft for it, and only **Save** said no, without saying why."""
+    chat, c, model, _ = open_office({"employee.draft": {**DRAFT, "tools": ["files.read"]}}, employees=())
+    c.add_employee(c.me, {"name": "Builder", "tools": ["files.read", "shell"], "mode": "auto"})
+    chat.say(BORIS, "employees")
+    chat.press(BORIS, "⚙️ Builder")
+    assert "acts without asking, and may do what your role does not allow: running commands" in chat.last["text"]
+    assert [b[0][0] for b in chat.last["buttons"]] == ["⏸ Switch off", "🗑 Remove"]
+    old = "co:g:builder", "co:o:builder:y"  # buttons of a card from before
+    chat.press(BORIS, "Switch off")
+    assert not c.employee("builder").on and [b[0][0] for b in chat.last["buttons"]] == ["🗑 Remove"]
+    for data in old:
+        assert "somebody who may do the same" in chat.push(BORIS, data, f"p{BORIS}")
+    assert not c.employee("builder").on and model.calls == [] and last(c)["reason"] == "acts_alone"
+    person(c, "Olga", role="owner", handles={"telegram": OLGA})
+    chat.say(OLGA, "employees")
+    chat.press(OLGA, "⚙️ Builder")
+    assert "acts without asking, and" not in chat.last["text"]
+    chat.press(OLGA, "Switch on")
+    assert c.employee("builder").on and [b[0] for b in chat.last["buttons"][0]] == ["⏸ Switch off", "✏️ Change"]
 
 
 def test_an_administrator_gives_no_more_than_they_hold_by_a_press(open_office) -> None:

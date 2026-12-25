@@ -160,8 +160,8 @@ def test_nobody_steers_an_employee_that_does_alone_what_they_may_not(make_compan
                        {"talk": ["everyone"]}):
             with pytest.raises(Refused) as no:
                 c.change_employee(admin, made.id, change)
-            assert (no.value.decision.reason, no.value.decision.detail) == ("more_than_own", "code")
-        assert c.employee(made.id) == made
+            assert (no.value.decision.reason, no.value.decision.detail) == ("acts_alone", "code")
+        assert c.employee(made.id) == made and c.steers(admin, made).reason == "acts_alone" and c.steers(c.me, made).ok
         assert not c.change_employee(admin, made.id, {"on": False}).on  # anybody who manages employees may stop it
         with pytest.raises(Refused):
             c.change_employee(admin, made.id, {"on": True})
@@ -169,6 +169,7 @@ def test_nobody_steers_an_employee_that_does_alone_what_they_may_not(make_compan
         c.remove_employee(admin, made.id)
     # with questions, somebody who may run commands sees each one before it runs
     asks = employee(c, "Careful", tools=["files", "exec"], mode="ask", no_ask=["fs_write"])
+    assert c.steers(admin, asks).ok and c.alone(asks) == {"act"}
     assert c.change_employee(admin, asks.id, {"instructions": "Be brief."}).instructions == "Be brief."
     for change in ({"mode": "auto"}, {"no_ask": ["shell"]}, {"no_ask": ["*"]}):
         with pytest.raises(Refused):

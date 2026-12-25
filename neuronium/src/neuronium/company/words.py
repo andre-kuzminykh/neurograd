@@ -23,7 +23,9 @@ TEXT: dict[str, dict[str, str]] = {
         "inactive": "Your access is switched off. Ask whoever runs the employees here.",
         "no_role": "Your role is gone. Ask whoever runs the employees here to give you another.",
         "no_right": "Your role does not allow this: {right}.",
-        "more_than_own": "You cannot give or take rights you do not have: {detail}.",
+        "more_than_own": "You cannot give or take rights you do not have: {right}.",
+        "acts_alone": "This employee acts without asking, and may do what your role does not allow: {right}. You can "
+                      "switch it off or remove it; to change it or switch it on takes somebody who may do the same.",
         "no_such_action": "There is no such action: {detail}.",
         "no_employee": "There is no such employee.",
         "off": "This employee is switched off now.",
@@ -236,7 +238,9 @@ TEXT: dict[str, dict[str, str]] = {
         "inactive": "Ваш доступ выключен. Обратитесь к тому, кто здесь управляет сотрудниками.",
         "no_role": "Вашей роли больше нет. Попросите того, кто здесь управляет сотрудниками, дать вам другую.",
         "no_right": "Ваша роль этого не разрешает: {right}.",
-        "more_than_own": "Нельзя дать или забрать права, которых нет у вас: {detail}.",
+        "more_than_own": "Нельзя дать или забрать права, которых нет у вас: {right}.",
+        "acts_alone": "Этот сотрудник действует без спроса и может то, чего ваша роль не разрешает: {right}. Вы можете "
+                      "выключить его или убрать; изменить или включить его может тот, кому это тоже разрешено.",
         "no_such_action": "Такого действия нет: {detail}.",
         "no_employee": "Такого сотрудника нет.",
         "off": "Этот сотрудник сейчас выключен.",
@@ -455,6 +459,5 @@ def say(language: str | None, key: str, **fields: Any) -> str:
 
 def reason(language: str | None, decision: "Decision") -> str:
     """Why something was refused, said to a person."""
-    right = f"right.{decision.detail}"
-    return say(language, decision.reason, detail=decision.detail,
-               right=say(language, right) if right in TEXT["en"] else decision.detail)
+    rights = [say(language, f"right.{r}") if f"right.{r}" in TEXT["en"] else r for r in decision.detail.split(", ")]
+    return say(language, decision.reason, detail=decision.detail, right=", ".join(rights))
