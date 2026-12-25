@@ -206,7 +206,10 @@ def test_a_card_says_it_in_plain_words(make_company) -> None:
                  "group “sales”, Anna", "role “admin” (never the person who asked)", "the company's documents in docs",
                  "the documents of First", "Asks before"):
         assert part in text, part
+    assert "a server that is not connected: mcp__crm__*" in text
     assert "{" not in text and "{" not in "\n".join(c.card(e, "ru", full=True))
+    typo = c.change_employee(c.me, "first", {"tools": ["files.read", "send", "chat"], "deny": ["http_get:https://a.example/*"]})
+    assert c.not_here(typo) == ["chat"]  # a tool of a chat is one, though it is given only there
     short = "\n".join(c.card(c.change_employee(c.me, e.id, {"on": False}), "ru"))
     assert "Выключен" in short and "Anna" not in short  # who may use it is for whoever manages it
     assert first.id == "first" and public(e)["id"] == e.id and "id" not in kept_form(e)

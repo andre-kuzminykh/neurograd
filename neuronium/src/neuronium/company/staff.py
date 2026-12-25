@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Iterable, Mapping
 
@@ -360,6 +361,12 @@ class Staff(Directory):
         names += [words.say(language, "tools.other", name=t) for t in left if not any(t in m for m in KITS.values())]
         return ", ".join(dict.fromkeys(names))
 
+    def not_here(self, e: Employee) -> list[str]:
+        """The tools an employee names that there are none of: a typo, or an MCP server's that is not connected."""
+        known = {t.name for t in self.engine.tools.list()} | set(ORDER)
+        return [p for p in dict.fromkeys((*e.tools, *e.deny, *e.no_ask))
+                if not any(fnmatch(t, p.partition(":")[0]) for t in known)]
+
     def card(self, e: Employee, language: str = "en", *, full: bool = False) -> list[str]:
         """An employee in a few plain lines; ``full``: also who may use it and who allows its actions (for whoever
         manages it)."""
@@ -379,6 +386,7 @@ class Staff(Directory):
             allows = self.who_words(e.approvers, language) or say("card.approvers.own")
             lines += [say("card.reads", reads=", ".join(reads)),
                       *([say("card.deny", deny=self.can_words(e.deny, language))] if e.deny else []),
+                      *([say("card.not_here", tools=", ".join(lost))] if (lost := self.not_here(e)) else []),
                       say("card.model", model=e.model or say("card.model.main")),
                       say("card.talk", talk=self.who_words(e.talk, language) or "—"),
                       say("card.approvers", approvers=allows + (f" ({say('card.second')})" if e.second_person else ""))]
