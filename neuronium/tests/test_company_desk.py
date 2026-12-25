@@ -591,6 +591,24 @@ def test_a_verdict_belongs_to_whoever_gives_it(make_company) -> None:
     assert c.preferences(admin) == [] == c.preferences(anna)
 
 
+def test_what_a_person_corrected_is_there_for_them_alone_though_nothing_is_learned(make_company) -> None:
+    """Regression: an employee that does not learn went on showing a person's next similar task the answer they had
+    refused, as one that worked."""
+    c, model, _ = make_company({"loop": "queue: product"})
+    anna, boris = person(c), person(c, "Boris")
+    assert employee(c).learns is False
+    run = c.run(anna, "suppliers", "Sort: Acme was billed twice this morning").run_id
+    c.rate(anna, run, -1.0, correction="queue: billing")
+
+    def past(who: Person) -> str:
+        c.run(who, "suppliers", "Sort: Delta was billed twice this morning")
+        text = str([x for x in model.calls if x.purpose == "loop"][-1].messages[-1].content)
+        return next((line for line in text.splitlines() if "Acme" in line), "")
+
+    assert past(anna).endswith("→ llm:final answer | the right answer, from a person: queue: billing")
+    assert past(boris) == ""
+
+
 def test_only_who_may_teach_changes_an_employee_for_everybody(make_company) -> None:
     c, model, _ = make_company({"gradient": {"lessons": [{"text": "Always greet first", "why": "x"}]}})
     anna, admin = person(c), person(c, "Admin", "admin")
@@ -609,12 +627,14 @@ def test_only_who_may_teach_changes_an_employee_for_everybody(make_company) -> N
 def test_forget_me_leaves_nothing_of_a_persons_words(make_company) -> None:
     c, _, _ = make_company({"loop": lambda req: then_say(req) if req.messages[-1].role == "tool" else call(
         "remember", text=req.messages[-1].content[-60:])})
-    anna, boris = person(c), person(c, "Boris")
+    anna, boris = person(c, role="admin"), person(c, "Boris")
     for name in ("One", "Gone"):
         employee(c, name, tools=["memory", "files"])
         for who, words in ((anna, "Violets are my secret"), (boris, "Tulips are my secret")):
             run = c.run(who, name, f"Remember this for me: {words}").run_id
             c.rate(who, run, -1.0, comment=f"{words}, not so long")
+            if who is boris:  # what they wrote of somebody else's answer is their words too
+                c.rate(anna, run, -1.0, comment="Violets would be shorter", correction="Violets, in one word")
             sent = c.folder_of(c.employee(name.lower())) / "people" / who.id
             sent.mkdir(parents=True)
             (sent / "photo.txt").write_text(words, encoding="utf-8")

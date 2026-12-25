@@ -236,8 +236,7 @@ class Preferences(Staff):
             answer = None
         finally:
             engine.close_run(ctx, "ok", output=purpose)
-        if ctx.budget.tokens:
-            self.count_tokens(who, ctx.run_id, ctx.budget.tokens)
+        self.count_tokens(who, ctx.run_id, ctx.budget.tokens)  # (0 too: its trace holds their words, NG-1345)
         return answer if isinstance(answer, dict) else None
 
     def count_tokens(self, who: Person, run_id: str, tokens: int) -> None:

@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping
 
 from .. import prompts
+from ..journal import VERDICTS
 from ..learn.memory import reward_of
 from ..models.router import apart
 from ..store import loads
@@ -802,14 +803,16 @@ class Desk(Preferences):
         for kept in [channel(person) for channel in list(self.on_forget)]:
             runs[OWN] = [*runs.get(OWN, []), *kept.get("runs", ())]
             out["files"] += int(kept.get("files") or 0)
-        self._forget_in(self.engine, person.id, scopes, runs.get(OWN, []), None, out)
+        # the small questions about their wishes were asked of whichever employee was at hand
+        small = [r["run_id"] for r in self.db.query("SELECT run_id FROM work WHERE person=? AND kind='small'", [person.id])]
+        self._forget_in(self.engine, person.id, scopes, runs.get(OWN, []), small, None, out)
         for e in self.employees():
             if self.home_of(e.id).is_dir():
-                self._forget_in(self.engine_of(e.id), person.id, scopes, runs.get(e.id, []), self.folder_of(e), out)
+                self._forget_in(self.engine_of(e.id), person.id, scopes, runs.get(e.id, []), small, self.folder_of(e), out)
         for aside in sorted((Path(self.engine.workspace.home) / "staff").glob(f"{ASIDE}*")):
             with self._put_aside(aside) as engine:
                 mine = [r for ids in runs.values() for r in ids if engine.runs.get(r)]
-                self._forget_in(engine, person.id, scopes, mine, aside, out)
+                self._forget_in(engine, person.id, scopes, mine, small, aside, out)
         with self.db.transaction():
             for row in self.db.query("SELECT DISTINCT line, chat FROM inbox WHERE person=? UNION SELECT DISTINCT line, "
                                      "chat FROM turns WHERE person=?", [person.id, person.id]):
@@ -825,13 +828,14 @@ class Desk(Preferences):
         self.record(who, "person.forgotten", person.id, surface=surface, data=out)
         return out
 
-    def _forget_in(self, engine: "Engine", pid: str, scopes: set[str], runs: list[str], folder: Path | None,
-                   out: dict[str, int]) -> None:
-        """Deletes a person's runs, notes, cases, learned examples of their words and files from one engine's memory."""
-        for run_id in runs:
+    def _forget_in(self, engine: "Engine", pid: str, scopes: set[str], runs: list[str], small: list[str],
+                   folder: Path | None, out: dict[str, int]) -> None:
+        """Deletes a person's runs, notes, cases, learned examples of their words and files from one engine's memory.
+        ``small``: the questions about their wishes, which count as no run of theirs."""
+        for run_id in [*runs, *small]:
             with contextlib.suppress(LookupError, RuntimeError):  # gone already, or it still ends: the next one takes it
                 engine.forget(run_id)
-                out["runs"] += 1
+                out["runs"] += run_id not in small
         for scope in scopes:
             engine.graph.delete_of(scope)
             engine.store.execute("DELETE FROM cases WHERE person=?", [scope])
@@ -842,7 +846,23 @@ class Desk(Preferences):
         for run_id in runs:  # a case for the evals, and the proposal of it, hold what they wrote
             engine.store.execute("DELETE FROM proposals WHERE run_id=? AND kind='eval_add'", [run_id])
         engine.evals.forget(runs)
+        self._unsay(engine, pid)
         engine.journal.forget(pid, runs)
+
+    @staticmethod
+    def _unsay(engine: "Engine", pid: str) -> None:
+        """What a person wrote of somebody else's answer (why it was wrong, how it should have been) goes from that run's
+        feedback, case and episode; the verdict itself stays."""
+        for entry in engine.journal.query(actions=VERDICTS, target_kind="run", actor_id=pid):
+            why, right = str(entry.get("reason") or ""), str(entry.get("correction") or "")
+            run = engine.runs.get(str(entry.get("run_id") or ""))
+            if run is None or not (why or right):
+                continue
+            engine.store.execute("UPDATE feedback SET comment='', correction='' WHERE run_id=? AND comment=? AND "
+                                 "correction=?", [run["id"], why, right])
+            said = str((engine.cases.get(run["id"]) or {}).get("said") or "")
+            if any(text and text in said for text in (clip(why, 200), clip(right, 300))):
+                engine.remember_verdict(run, reward=float(entry.get("rating") or 0.0))
 
     @contextlib.contextmanager
     def _put_aside(self, home: Path) -> Iterator["Engine"]:
