@@ -225,6 +225,8 @@ A person says it once, in their own words, before or after choosing an employee:
   else sees them or is affected by them, managers included.
 * **Below everything else.** A wish changes the form of an answer. It never overrides what this task asks for, the
   facts, a check, a limit or a rule of access.
+* **Not for somebody else's eyes.** A letter to a supplier, or a file others will read, is written as if there were no
+  wish: yours are for what you read.
 
 ```bash
 neuronium preferences                                # yours, from the terminal

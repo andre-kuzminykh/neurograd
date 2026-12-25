@@ -423,6 +423,51 @@ def test_the_wishes_reach_a_direct_answer_and_the_last_step_of_a_plan(make_engin
     assert WISH in "".join(str(m.content) for m in last.messages)
 
 
+LETTER = {"steps": [{"id": "s1", "kind": "llm", "name": "write the letter", "prompt": "THE LETTER"},
+                    {"id": "s2", "kind": "llm", "name": "say what was done", "prompt": "THE ANSWER about {{s1}}"}], "output": "s2"}
+
+
+def test_a_wish_is_for_its_reader_and_not_for_a_letter_to_somebody_else(make_engine) -> None:
+    """Regression: with "prices with VAT" kept, a letter to a supplier named an "amount including VAT" nobody had asked for:
+    the planner wrote the wish into the step that wrote the letter, and that step was shown it too. The planner is told
+    of it in other words now, and only the step that writes the answer itself is shown it."""
+    from scripts import NO_EXPLORE
+
+    e, model = make_engine({"plan": LETTER, "thought.cot": "Text.", "verify": GOOD}, NO_EXPLORE)
+    e.run("Write to Nordfrost", harness={"_preferences": [WISH]})
+
+    def shown(purpose: str, about: str = "") -> str:
+        [said] = [t for c in model.calls if c.purpose.startswith(purpose)
+                  if about in (t := "\n\n".join(str(m.content) for m in c.messages))]
+        return said
+    plan = shown("plan")
+    assert WISH in plan and "do not write it into a step" in plan and "Follow it in that answer" not in plan
+    letter, answer = shown("thought", "THE LETTER"), shown("thought", "THE ANSWER")
+    assert WISH not in letter and prompts.LIKES not in letter
+    assert WISH in answer and "Follow it in that answer" in answer and "as if you had not been told this" in answer
+    # what the steps share comes first, so a provider's cache serves it to the last one too
+    assert answer.startswith(letter[:letter.index("THE LETTER")].rstrip()[:400])
+
+
+def test_a_step_that_turns_out_to_be_the_answer_is_written_for_its_reader(make_engine) -> None:
+    """A plan made in parts that ends with nothing more to do: its last step was written as one on the way."""
+    from scripts import NO_EXPLORE
+
+    first = {"steps": [{"id": "s1", "kind": "llm", "name": "look", "prompt": "LOOK"}], "output": "s1", "more": True,
+             "remaining": "answer"}
+    for wishes, calls in (([WISH], 2), ([], 1)):
+        e, model = make_engine({"plan": first, "plan.extend": {"steps": [], "more": False}, "thought.cot": "Text.",
+                                "verify": GOOD}, NO_EXPLORE)
+        assert e.run("Look at it", harness={"_preferences": wishes}).text() == "Text."
+        steps = ["".join(str(m.content) for m in c.messages) for c in model.calls if c.purpose.startswith("thought")]
+        assert len(steps) == calls and [WISH in s for s in steps] == [False, True][:calls]
+
+
+def test_the_wishes_block_is_taken_out_of_the_planners_words_too() -> None:
+    for block in (prompts.person_preferences([WISH]), prompts.person_preferences([WISH], planner=True)):
+        assert prompts.without_preferences(f"## Rules\n\n{block}\n\n## Task") == "## Rules\n\n## Task"
+
+
 def test_without_wishes_a_prompt_is_as_it_was(make_engine) -> None:
     assert prompts.person_preferences([]) == "" == prompts.person_preferences(["  "])
     e, model = make_engine({"loop": "Done.", "verify": GOOD}, LOOP)

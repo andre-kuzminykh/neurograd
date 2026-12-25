@@ -129,7 +129,8 @@ class Runtime:
                     continue
                 for op in ready:
                     states[op.id].status = "running"
-                futures = {op.id: pool.submit(self._run_op, op, self._env(g, base, states, op), ctx, workers)
+                futures = {op.id: pool.submit(self._run_op, op, self._env(g, base, states, op),
+                                              ctx.with_node(op.id, final=self._answers(g, op)), workers)
                            for op in ready}
                 fatal: BaseException | None = None
                 for op in ready:  # results are applied in graph order: the outcome is deterministic
@@ -263,6 +264,10 @@ class Runtime:
                 return False
             g.more, g.remaining = False, ""
             ctx.emit("plan.extended", part=part, ops=[], more=False)
+            answer = g.op(g.output)
+            if ctx.wishes and answer is not None and answer.kind == "llm":
+                last.status = "pending"  # written as a step on the way, it is the answer: once more, for its reader
+                return True
             return False
         added = join_part(g, window, states, prefix=f"w{part}_")
         named = {o.id: o.name for o in g.ops}
@@ -405,6 +410,12 @@ class Runtime:
         return True
 
     # -- running one operation ---------------------------------------------------------------------------------
+    @staticmethod
+    def _answers(g: SkillGraph, op: Op) -> bool:
+        """Whether what ``op`` makes is the graph's answer (its output, or the end of a branch, which stands in for
+        it), as far as the plan is made."""
+        return not g.more and (op.id == g.output or not any(e.src == op.id for e in g.edges))
+
     def _env(self, g: SkillGraph, base: dict[str, Any], states: dict[str, OpState], op: Op) -> dict[str, Any]:
         env = dict(base)
         nodes = {}
@@ -418,15 +429,15 @@ class Runtime:
             env["error"] = "; ".join(errors)
         return env
 
-    def _run_op(self, op: Op, env: dict[str, Any], ctx: "Ctx", workers: int
+    def _run_op(self, op: Op, env: dict[str, Any], octx: "Ctx", workers: int
                 ) -> tuple[Any, str | None, int, float, BaseException | None]:
-        octx = ctx.with_node(op.id)
+        """``octx``: the run's context at this step."""
         t0 = time.monotonic()
         octx.emit("op.start", kind=op.kind, name=op.label())
         attempts = 0
         try:
             if op.foreach:
-                items = _items(render(op.foreach, env))[: int(ctx.h("max_foreach", 20))]
+                items = _items(render(op.foreach, env))[: int(octx.h("max_foreach", 20))]
                 outputs: list[Any] = [None] * len(items)
                 errors: list[str] = []
                 if items:

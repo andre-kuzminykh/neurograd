@@ -17,7 +17,8 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   added to. Nobody hands out a right they do not hold, nor steers an employee that does alone what they may not do.
   Invitations and API tokens are kept as hashes. A manager describes an employee in words and accepts the draft. Each
   person's wishes about answers ("prices with VAT") are kept with an undo, proposed from their repeated corrections,
-  applied to every answer they get and shown to nobody else; "forget me" removes what is kept of them.
+  applied to every answer they get, never to a letter written for somebody else, and shown to nobody else; "forget me"
+  removes what is kept of them. A letter to somebody outside is signed as the company, not with the employee's name.
   `neuronium employee | people | roles | tokens | audit | approvals | preferences | company`.
 * **The company over the HTTP API, and named tokens** (`docs/API.md`, "The company"; NG-1315, NG-1318). 46 routes:
   employees and work with them (`/v1/employees/{id}/runs`, its stream, say, cancel, feedback), approvals, one's own
@@ -636,6 +637,7 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* A command whose output is closed before its end (`neuronium approvals | head -1`) ends quietly, not with a traceback.
 * The stream of a run (`GET /v1/runs/{id}/stream`) that was opened just as the run ended could close without `run.end`:
   the run's row is written a moment before its last event. The stream waits for it now.
 * A `rating` that is neither text nor a number is refused in words (`400`), not an internal error.

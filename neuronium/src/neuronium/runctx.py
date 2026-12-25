@@ -55,6 +55,9 @@ class Ctx:
     # the tools this run tree sees when its caller brought its own (caller.RunTools, NG-1201), shared by every
     # run in the tree; None: the workspace's
     registry: Any = None
+    # whether what is written here is the run's answer, for the person who reads it, and not a step on the way to it
+    # (``wishes``, NG-1341)
+    final: bool = True
     # what the tool loop's own check said of its last answer (agent.recursive.Judged, NG-1207): the run is judged by
     # it, and the answer is not checked twice; None when the loop checked nothing (``harness.check_rounds`` 0)
     judged: Any = None
@@ -69,13 +72,20 @@ class Ctx:
         data.setdefault("depth", self.depth)
         return self.engine.events.emit(self.run_id, type, self.node, **data)
 
-    def with_node(self, node: str | None) -> "Ctx":
-        return dataclasses.replace(self, node=node)
+    def with_node(self, node: str | None, *, final: bool = True) -> "Ctx":
+        return dataclasses.replace(self, node=node, final=self.final and final)
 
     def child(self, run_id: str, depth: int | None = None, harness: dict[str, Any] | None = None) -> "Ctx":
         return dataclasses.replace(self, run_id=run_id, depth=self.depth if depth is None else depth,
                                    node=None, harness=harness if harness is not None else self.harness,
                                    vision=False)  # a run's own loop says whether its model sees
+
+    @property
+    def wishes(self) -> list[str]:
+        """How the person who reads the answer likes answers (``harness._preferences``, NG-1341), where the answer is
+        written, planned or checked; nothing for a step on the way to it: what that writes (a letter it is to save, say)
+        may be for somebody else."""
+        return [str(w) for w in self.harness.get("_preferences") or ()] if self.final else []
 
     def h(self, key: str, default: Any = None) -> Any:
         """A harness setting for this run (the run's arm over the workspace defaults)."""

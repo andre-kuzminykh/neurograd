@@ -13,6 +13,7 @@ The answer goes to stdout (pipe it); the live trace, prompts and hints go to std
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -2745,6 +2746,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         message = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
         _err(f"neuronium: {message}")
         return 1
+    except BrokenPipeError:  # whoever read the output has enough of it (``| head``): an end, not an error
+        with contextlib.suppress(OSError, ValueError):  # and nothing more is written there as Python ends
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 141  # what a shell shows for a program that ends this way
     finally:
         app.close()
 

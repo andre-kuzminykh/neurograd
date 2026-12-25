@@ -235,7 +235,7 @@ class Agent:
         Regression: "find everything about" a company was planned as a look in memory, which held nothing, and the
         answer was that there was no information: the web search the agent has was never tried."""
         task = self.take_news(task, ctx)  # what the person added so far is part of the task the plan is for
-        graph = self.plan(task, self.told(context, ctx), ctx)
+        graph = self.plan(task, self.told(context, ctx, planner=True), ctx)
         if graph is None:  # no usable plan: the tool loop plans as it goes
             ctx.emit("solve.mode", mode="loop")
             return "loop", self.loop.run(task, context, ctx)
@@ -546,11 +546,11 @@ class Agent:
         return clip(text, ctx.context_tokens() * 3) + self.today(ctx)
 
     @staticmethod
-    def told(context: str, ctx: "Ctx") -> str:
+    def told(context: str, ctx: "Ctx", *, planner: bool = False) -> str:
         """The context with what the run's caller instructs (NG-1203) before it, for a call whose system message is
         the engine's own: the responder's, the planner's and the check's. The loop has them in its system message."""
         text = "\n\n".join(p for p in (prompts.caller_instructions(str(ctx.harness.get("_instructions") or "")),
-                                      prompts.person_preferences(ctx.harness.get("_preferences") or ())) if p)
+                                      prompts.person_preferences(ctx.wishes, planner=planner)) if p)
         return f"{text}\n\n{context}" if text else context
 
     @staticmethod
@@ -590,9 +590,6 @@ class Agent:
         request = str(ctx.harness.get("_request") or task)  # a channel gives the person's own words
         if request.strip():
             parts.append(prompts.person_language(request, ctx.harness.get("_earlier") or ()) + self.today(ctx))
-        wishes = prompts.person_preferences(ctx.harness.get("_preferences") or ())  # after the rule on language: a
-        if wishes:                                                                  # wish for one language wins
-            parts.append(wishes)
         if given:  # the same for every step of a run: a provider's cache serves it from the second step on
             can = self.abilities(ctx)
             if can:  # a step calls no tools itself, but may be the one asked what the agent can do
@@ -601,6 +598,9 @@ class Agent:
             if context:
                 title = str(ctx.harness.get("_context_title") or "Context from the parent agent")
                 parts.append(f"## {title}\n" + head_tail(context, STEP_CONTEXT))
+        # last: a wish for one language wins over the rule on language, and what comes before is the same for the steps
+        # on the way, which are not shown it (``Ctx.wishes``)
+        parts += [p for p in (prompts.person_preferences(ctx.wishes),) if p]
         return "\n\n".join(parts)
 
     def abilities(self, ctx: "Ctx") -> str:
@@ -1142,7 +1142,7 @@ class Agent:
         budget = ctx.context_tokens()
         told = prompts.caller_instructions(str(ctx.harness.get("_instructions") or ""))  # NG-1203: what the answer
         parts = [head_tail(told, budget * 2)] if told else []                            # was told to be is no issue
-        wishes = prompts.person_preferences(ctx.harness.get("_preferences") or ())  # nor is the form they like
+        wishes = prompts.person_preferences(ctx.wishes)  # nor is the form they like
         if wishes:
             parts.append(wishes)
         given = str(ctx.harness.get("_context") or "").strip()

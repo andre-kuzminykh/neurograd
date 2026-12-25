@@ -6,10 +6,10 @@ words in the conversation.
 
 ## Start here (2026-12-25, the last session's note)
 
-* **Branch now:** `staff-work`: all of `claude/nifty-cori-e43hhk` (`7a4be31`) plus **AI employees for a company, in
-  Telegram and Slack, with access, wishes and models of their own** (NG-1301…1353). Why: the owner opens the engine to
+* **Branch now:** `claude/nifty-cori-e43hhk`, pushed. Since `7a4be31` it holds **AI employees for a company, in Telegram
+  and Slack, with access, wishes and models of their own** (NG-1301…1353). Why: the owner opens the engine to
   developers, who will connect it to messengers, hire employees, manage access and tune open models on their own work.
-  Local commits only: not pushed, no PR. Both are the owner's to decide.
+  No PR and no move of `main`: both are the owner's to decide.
 * **Read** [`neuronium/docs/COMPANY.md`](neuronium/docs/COMPANY.md) (the handbook), then
   [`neuronium/docs/OWN-MODELS.md`](neuronium/docs/OWN-MODELS.md), then "A company: employees, people and access" in
   [`neuronium/docs/ARCHITECTURE.md`](neuronium/docs/ARCHITECTURE.md).
@@ -29,6 +29,11 @@ words in the conversation.
   same facts, another form), a yes and a no pressed by somebody else, a guest refused. Slack was the training one: **nothing
   has been tried against the real Slack**, whose documentation this session could not reach; what it expects was read from
   Slack's own packages. Qwen3-0.6B was tuned on an employee's work on a CPU; the numbers are in OWN-MODELS.md.
+* **Walked by a second pair of eyes** (25.12, a clean folder, the README's and COMPANY.md's own commands, a real model):
+  a person's wish leaked into a letter to a supplier ("amount, including VAT"), so only the step that writes the answer
+  is shown the wishes now (`Ctx.wishes`): of ten letters, five by a plan and five by the tool loop, none carried it;
+  before, four of four in the loop did. A letter was signed with the employee's own name; a run killed in its terminal went on
+  asking, and took a yes that led nowhere; `… | head -1` ended with a traceback. All with their tests.
 * **Run `integration/` after any change to prompts, purposes or memory.** It holds what the three frameworks promise each
   other: here it caught a correction that reached the planner, and Syntropy's copy of the purposes left behind.
 * **Next, in this order:** try `neuronium setup slack` in a real workspace; read "What it does not do" in COMPANY.md and

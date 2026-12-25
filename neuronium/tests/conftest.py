@@ -99,7 +99,9 @@ class FakeCtx:
     def emit(self, type: str, **data: Any) -> None:
         self.events.append((self.node, type, data))
 
-    def with_node(self, node: str | None) -> "FakeCtx":
+    wishes: tuple[str, ...] = ()  # nobody's: the runtime alone
+
+    def with_node(self, node: str | None, *, final: bool = True) -> "FakeCtx":
         c = copy.copy(self)
         c.node = node
         return c

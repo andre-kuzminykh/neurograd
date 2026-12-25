@@ -32,15 +32,19 @@ family-wide rules are in [the root AGENTS.md](../AGENTS.md), and they win where 
    and its tests must pass, with none of them installed.
 9. **A person's decision is a journal entry.** Accepting, rejecting, editing, redoing, approving or rolling
    back anything writes an append-only entry in the decision journal (`neuronium/journal.py`); nothing edits or
-   deletes one. The journal is the one format every framework of the family reads.
+   deletes one, but for a person's own "forget me" in a company (`Journal.forget`): their words go, the decision
+   stays. The journal is the one format every framework of the family reads.
 
 ## Layout
 
 ```
 src/neuronium/
   engine.py        the facade every surface uses
-  cli.py           the command line
-  serve/           HTTP API (http.py) and MCP server (mcp_server.py)
+  cli.py           the command line; cli_company.py: the company's part of it
+  serve/           HTTP API (http.py; company_api.py: the company's routes) and MCP server (mcp_server.py)
+  company/         AI employees, the people who use them, access, wishes and models of their own; access.py's one
+                   pure function decides for every surface (table: tests/test_company_access.py)
+  channels/        Telegram and Slack: office.py is the company in any messenger, telegram.py the owner's own agent
   agent/           recursive agent (plan mode) and tool loop
   skills/          IR, runtime, expressions, code ops, library, and rag.py: agentic GraphRAG over the skill
                    graph (search, typed io, composition check, calibration)
@@ -64,7 +68,7 @@ src/neuronium/
 tests/             one file per area; conftest.py has the fixtures, scripts.py shared scripted answers
   e2e/             user journeys through the real surfaces (CLI, HTTP API, MCP server) as subprocesses,
                    against fake_llm.py: an OpenAI- and Anthropic-compatible scripted model on 127.0.0.1
-docs/              ARCHITECTURE, API, RESEARCH
+docs/              ARCHITECTURE, API, RESEARCH; COMPANY and OWN-MODELS (AI employees), TELEGRAM-UX
 examples/          flows, an eval suite and a config (all checked by tests/test_cli.py); an invented company with its
                    handbook (tests/test_cli_company.py) and the Slack app's manifest (tests/test_slack.py)
 ```

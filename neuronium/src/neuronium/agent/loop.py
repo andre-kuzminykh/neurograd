@@ -376,7 +376,7 @@ class ToolLoop:
         to the project's folder, within ``harness.instructions_chars``. ``context.instructions`` names the files.
         What the run's caller instructs (NG-1203) comes after them, and last how the person likes answers."""
         told = prompts.caller_instructions(str(ctx.harness.get("_instructions") or ""))
-        wishes = prompts.person_preferences(ctx.harness.get("_preferences") or ())  # NG-1341: after every rule
+        wishes = prompts.person_preferences(ctx.wishes)  # NG-1341: after every rule
         told = "\n\n".join(p for p in (told, wishes) if p)
         names = ctx.h("instructions", list(project.INSTRUCTIONS))
         names = [names] if isinstance(names, str) else [str(n) for n in names or []]

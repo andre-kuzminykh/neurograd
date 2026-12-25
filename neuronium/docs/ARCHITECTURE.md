@@ -1641,8 +1641,11 @@ sequenceDiagram
   every surface that reaches an approver shows it, one `UPDATE` takes the first answer, and the rules are asked once more
   before the call goes ahead. So a yes may come from another process: a run started over the API is allowed in Slack.
 * **Preferences** go into the run's context after the task's own rules and say that they are under them
-  (`prompts.person_preferences`). They are left out of what others may read: exports, comparisons and the API's view of
-  a run.
+  (`prompts.person_preferences`). Only the step that writes the answer is shown them (`Ctx.wishes`): a letter a plan
+  writes on the way is for somebody else. The planner is told of them so that it plans nothing against them, and that
+  they belong into no step. They are left out of what others may read: exports, comparisons and the API's view of a run.
+* **A question waits only while its run is there.** Whoever lists what waits, or answers it, first has the runs of other
+  processes looked at (`Desk.settle`): what a run asked whose process died is taken back, and no yes is kept for it.
 * **People's names and ids are in `company.db` and nowhere else.** A run, its trace and the journal name a person by an
   opaque id, so "forget me" has one place to forget the name, and their words are blanked where they were kept.
 * **Its own open model** ([OWN-MODELS.md](OWN-MODELS.md)): `export_work` writes an employee's rated runs as the family's

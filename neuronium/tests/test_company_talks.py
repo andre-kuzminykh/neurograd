@@ -9,6 +9,7 @@ import pytest
 from neuronium.channels import common
 from neuronium.channels.common import Progress, moves, tables, window
 from neuronium.company import Company
+from neuronium.company.desk import Answered
 from neuronium.company.talks import SUMMARY, Talks
 from neuronium.journal import acting
 from neuronium.util import now
@@ -122,6 +123,33 @@ def test_a_run_of_a_dead_process_is_over_and_its_question_is_taken_back(make_com
     assert c.work_of("run_dead")["status"] == "interrupted" and c.work_of("run_live")["status"] == "running"
     assert c.approval("ask_run_dead")["status"] == "withdrawn" and c.approval("ask_run_live")["status"] == "waiting"
     assert c.settle() == []
+
+
+def test_what_a_dead_run_asked_is_not_shown_nor_answered(make_company) -> None:
+    """Regression: a run stopped by closing its terminal went on asking for half an hour, and a yes to it was taken and led
+    to nothing."""
+    c, _, _ = make_company()
+    anna = person(c)
+    employee(c)
+    engine = c.engine_of("suppliers")
+    mine = engine.runs.get(c.run(anna, "suppliers", "hi").run_id)["owner"]
+    for rid, owner, lease in (("run_a", "elsewhere:1", "2020-01-01T00:00:00+00:00"), ("run_b", mine, now()),
+                              ("run_c", "elsewhere:1", "2020-01-01T00:00:00+00:00")):
+        work = c.begin(anna, "suppliers", run_id=rid)
+        engine.runs.start("task", kind="agent", run_id=rid, owner=owner, lease_until=lease)
+        if rid != "run_c":
+            c.db.insert("approvals", {"id": f"ask_{rid}", "kind": "tool", "employee": "suppliers", "run_id": rid,
+                                      "tool": "fs_write", "risk": "write", "asker": anna.id, "status": "waiting",
+                                      "created": now(), "expires": c.clock() + 100})
+        c.live.pop(work.run_id)  # as a process that was killed, or another that lives, leaves it here
+    with pytest.raises(Answered, match="withdrawn"):
+        c.answer(c.me, "ask_run_a", yes=True)
+    assert not [r for r in c.audit() if r["action"].startswith("approval.")]  # no yes that led to nothing
+    c.db.update("approvals", {"id": "ask_run_a"}, {"status": "waiting"})
+    c.db.update("work", {"run_id": "run_a"}, {"status": "running"})
+    assert [r["id"] for r in c.approvals()] == ["ask_run_b"] and c.approval("ask_run_a")["status"] == "withdrawn"
+    assert c.work_of("run_c")["status"] == "running"  # it asked nothing: the next start of a server sees to it
+    assert c.answer(c.me, "ask_run_b", yes=True)["status"] == "allowed"
 
 
 def test_another_company_object_leaves_a_live_run_alone(make_company) -> None:

@@ -87,6 +87,22 @@ def test_work_of_an_employee_from_the_command_line(cli) -> None:
     assert "1 accepted answer(s)" in out and (cli.root / "out" / "journal.jsonl").is_file()
 
 
+def test_an_output_nobody_reads_to_its_end_is_no_error(cli) -> None:
+    """Regression: ``neuronium approvals | head -1`` ended with a traceback about a broken pipe."""
+    for n in range(3):
+        cli("employee", "add", f"Employee {n}", "--does", "x" * 200)
+    src = Path(__file__).resolve().parent.parent / "src"
+    env = {**os.environ, "PYTHONPATH": f"{src}{os.pathsep}{os.environ.get('PYTHONPATH', '')}"}
+    reads, writes = os.pipe()
+    os.close(reads)
+    try:
+        done = subprocess.run([sys.executable, "-m", "neuronium.cli", "-w", str(cli.root), "employee", "list"], env=env,
+                              stdout=writes, stderr=subprocess.PIPE, text=True, timeout=60)
+    finally:
+        os.close(writes)
+    assert done.returncode == 141 and done.stderr == ""
+
+
 def test_a_draft_is_made_by_a_yes(cli, monkeypatch) -> None:
     code, out, err = cli("employee", "draft", "answers suppliers")
     assert code == 0 and "answers suppliers" in out and "not made yet" in err and "no employees yet" in cli("employee")[1]

@@ -582,10 +582,17 @@ class Desk(Preferences):
         return _approval(row) if row else None
 
     def approvals(self, who: Person | None = None, *, waiting: bool = True, limit: int = 100) -> list[dict[str, Any]]:
-        """What waits for a word; with ``who``, only what they may answer or asked for."""
-        rows = [_approval(r) for r in self.db.query(
-            "SELECT * FROM approvals" + (" WHERE status='waiting' AND expires > ?" if waiting else " WHERE 0 <= ?")
-            + " ORDER BY created DESC, rowid DESC LIMIT ?", [self.clock() if waiting else 0, int(limit)])][::-1]
+        """What waits for a word; with ``who``, only what they may answer or asked for. What a run of another process
+        asked waits only while that process is there."""
+        def read() -> list[dict[str, Any]]:
+            return [_approval(r) for r in self.db.query(
+                "SELECT * FROM approvals" + (" WHERE status='waiting' AND expires > ?" if waiting else " WHERE 0 <= ?")
+                + " ORDER BY created DESC, rowid DESC LIMIT ?", [self.clock() if waiting else 0, int(limit)])][::-1]
+
+        rows = read()
+        elsewhere = {r["run_id"] for r in rows if r["status"] == "waiting" and r["run_id"] not in self.live}
+        if elsewhere and self.settle(elsewhere):
+            rows = read()
         return rows if who is None else [r for r in rows if who.id == r["asker"] or self.may_answer(who, r)]
 
     def may_answer(self, who: Person | None, row: Mapping[str, Any]) -> bool:
@@ -610,6 +617,8 @@ class Desk(Preferences):
             self.refuse(who, "approve", d, surface=surface, target=row["employee"], data={"tool": row["tool"]})
         if row["status"] == "waiting" and self.clock() >= float(row["expires"]):
             self._end(aid, "expired")
+        elif row["status"] == "waiting" and row["run_id"] not in self.live:
+            self.settle([row["run_id"]])  # a yes to a run whose process died would be written down and do nothing
         if row["kind"] == "question":
             text = " ".join(str(text or "").split())
             if not text:
@@ -638,14 +647,17 @@ class Desk(Preferences):
                                        "asked_by": row["asker"], "surface": surface})
         return row
 
-    def settle(self) -> list[str]:
-        """When a server or a bot starts: a run whose process died is over (``transcript.sweep`` knows by its owner), and
-        what it had asked is taken back, so nobody allows an action that no longer waits. A run another living process
-        works on is left alone. Returns the ids of those that ended this way."""
-        ended = []
+    def settle(self, runs: Iterable[str] | None = None) -> list[str]:
+        """A run whose process died is over (``transcript.sweep`` knows by its owner), and what it had asked is taken
+        back, so nobody allows an action that no longer waits: all of them when a server or a bot starts, ``runs`` alone
+        when somebody looks at what they ask, or answers it. A run another living process works on is left alone.
+        Returns the ids of those that ended this way.
+        Regression: a run stopped by closing its terminal went on asking for half an hour in ``neuronium approvals``, and
+        a yes to it was taken, written down and led to nothing."""
+        ended, only = [], None if runs is None else {str(r) for r in runs}
         for row in self.db.query("SELECT * FROM work WHERE status='running'"):
             run_id, eid = str(row["run_id"]), str(row["employee"])
-            if run_id in self.live:
+            if run_id in self.live or (only is not None and run_id not in only):
                 continue
             engine = self.engine_of(eid) if eid == OWN or self.employee(eid) is not None else None
             if engine is not None:
