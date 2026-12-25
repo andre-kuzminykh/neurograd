@@ -61,12 +61,13 @@ ROLES: dict[str, Role] = {
                   note="employees, people and access; not the workspace's own agent and settings, nor commands"),
     "member": Role("member", frozenset({"talk", "act", "approve_own"}),
                    note="works with the employees and allows the actions they asked for"),
-    "guest": Role("guest", frozenset({"talk"}), note="asks questions; causes no action"),
+    "guest": Role("guest", frozenset({"talk"}), note="asks the employees opened to guests; causes no action"),
 }
 LIMITS = ("runs_per_day", "tokens_per_day")
-EVERYONE = "everyone"
+EVERYONE = "everyone"  # whoever is known here, guests too
+TEAM = "team"  # and without the guests: whom an employee is open to when nothing is said of it
 ASKER = "asker"  # among an employee's approvers: the person who asked for the action
-KINDS = (EVERYONE, "role", "group", "person")
+KINDS = (EVERYONE, TEAM, "role", "group", "person")
 SAFE = ("read", "internal")  # risks that change nothing outside the engine's own memory
 
 
@@ -90,7 +91,7 @@ class Employee:
     ``tools``: patterns of the tools it has (``fs_read``, ``mcp__crm__*``, ``http_get:https://prices.example/*``);
     ``deny`` wins over them. ``mode``: ``ask`` (a person allows each action), ``auto`` (its tools act without asking)
     or ``read-only``; ``no_ask``: tools that act without asking in the mode ``ask``. ``talk`` and ``not_talk``: who may
-    use it (``everyone``, ``role:admin``, ``group:sales``, ``person:p_1a2b``). ``approvers``: who allows its actions
+    use it (``team``, ``everyone``, ``role:admin``, ``group:sales``, ``person:p_1a2b``). ``approvers``: who allows its actions
     (the same words, and ``asker``); none: whoever has the right. ``second_person``: never the one who asked."""
 
     id: str
@@ -105,7 +106,7 @@ class Employee:
     no_ask: tuple[str, ...] = ()
     folder: str = ""
     reads: tuple[str, ...] = ()
-    talk: tuple[str, ...] = (EVERYONE,)
+    talk: tuple[str, ...] = (TEAM,)
     not_talk: tuple[str, ...] = ()
     approvers: tuple[str, ...] = ()
     second_person: bool = False
@@ -264,11 +265,12 @@ def right_for(risk: str) -> str:
 
 
 def matches(subjects: Iterable[str], who: Person) -> bool:
-    """Whether a person is among ``subjects``: ``everyone`` (that is known), ``role:…``, ``group:…``, ``person:…``."""
+    """Whether a person is among ``subjects``: ``everyone`` (that is known), ``team`` (everyone but guests),
+    ``role:…``, ``group:…``, ``person:…``."""
     for subject in subjects:
         kind, _, value = str(subject).partition(":")
-        if kind == EVERYONE or (kind == "role" and value == who.role) or (kind == "group" and value in who.groups) \
-                or (kind == "person" and value == who.id):
+        if kind == EVERYONE or (kind == TEAM and who.role != "guest") or (kind == "role" and value == who.role) \
+                or (kind == "group" and value in who.groups) or (kind == "person" and value == who.id):
             return True
     return False
 

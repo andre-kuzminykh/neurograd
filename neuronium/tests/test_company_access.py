@@ -45,6 +45,7 @@ def yes(asker: str, risk: str = "write", tool: str = "fs_write") -> Action:
     return Action("approve", tool, risk, asker=f"p_{asker}")
 
 
+ALL = {"talk": ("everyone",)}  # open to guests too
 # who, what the employee has instead of ANNA's, action, used today, verdict, reason, who may say yes
 TABLE = [
     # closed by default: unknown, switched off, or with a role nobody kept
@@ -53,8 +54,15 @@ TABLE = [
     ("gone", {}, TALK, {}, "deny", "inactive", ()),
     ("gone", {}, Action("people"), {}, "deny", "inactive", ()),
     ("lost", {}, TALK, {}, "deny", "no_role", ()),
-    # who may talk to whom
-    ("guest", {}, TALK, {}, "allow", "ok", ()),
+    # who may talk to whom: when nothing is said of it, everybody here but guests
+    ("member", {}, TALK, {}, "allow", "ok", ()),
+    ("checker", {}, RUN, {}, "allow", "ok", ()),  # a role of the company's own is of the team too
+    ("guest", {}, TALK, {}, "deny", "not_open", ()),
+    ("guest", {"mode": "auto"}, READ, {}, "deny", "not_open", ()),
+    ("guest", {"talk": ("team", "group:sales")}, RUN, {}, "deny", "not_open", ()),
+    ("guest", {"talk": ("everyone",)}, TALK, {}, "allow", "ok", ()),
+    ("guest", {"talk": ("team", "role:guest")}, RUN, {}, "allow", "ok", ()),
+    ("guest", {"talk": ("everyone",), "not_talk": ("role:guest",)}, TALK, {}, "deny", "not_open", ()),
     ("member", {"talk": ("group:sales",)}, RUN, {}, "allow", "ok", ()),
     ("other", {"talk": ("group:sales",)}, RUN, {}, "deny", "not_open", ()),
     ("owner", {"talk": ("group:sales",)}, RUN, {}, "deny", "not_open", ()),  # not even the owner, unless let in
@@ -77,11 +85,11 @@ TABLE = [
     ("owner", {"mode": "auto"}, PRICES, {}, "allow", "ok", ()),
     ("owner", {"mode": "auto"}, ELSEWHERE, {}, "deny", "tool_not_given", ()),  # a tool given for one address
     # an employee never does more than the person asking may cause
-    ("guest", {"mode": "auto"}, READ, {}, "allow", "ok", ()),
-    ("guest", {"mode": "auto"}, WRITE, {}, "deny", "no_right", ()),
-    ("guest", {}, WRITE, {}, "deny", "no_right", ()),
-    ("guest", {"no_ask": ("fs_write",)}, WRITE, {}, "deny", "no_right", ()),
-    ("guest", {"mode": "auto"}, WEB, {}, "deny", "no_right", ()),
+    ("guest", {**ALL, "mode": "auto"}, READ, {}, "allow", "ok", ()),
+    ("guest", {**ALL, "mode": "auto"}, WRITE, {}, "deny", "no_right", ()),
+    ("guest", ALL, WRITE, {}, "deny", "no_right", ()),
+    ("guest", {**ALL, "no_ask": ("fs_write",)}, WRITE, {}, "deny", "no_right", ()),
+    ("guest", {**ALL, "mode": "auto"}, WEB, {}, "deny", "no_right", ()),
     ("member", {"mode": "auto"}, SHELL, {}, "deny", "no_right", ()),
     ("member", {"mode": "auto"}, ODD, {}, "deny", "no_right", ()),  # a risk nobody knows counts as the greatest
     ("admin", {"mode": "auto"}, ODD, {}, "deny", "no_right", ()),
@@ -207,6 +215,8 @@ def test_ng1310_the_roles_that_come_with_it() -> None:
 
 def test_ng1310_names_of_people_and_tools() -> None:
     assert matches(("everyone",), GUEST) and not matches((), OWNER)
+    assert matches(("team",), MEMBER) and matches(("team",), CHECKER) and not matches(("team",), GUEST)
+    assert not matches(("team",), Person("token:t_1"))  # somebody whose role is not said is a guest
     assert not matches(("role:", "group:", "person:", "anyone", ""), Person("p_1", "member"))  # an empty rule lets
     assert not matches(("Everyone",), GUEST)                                                  # nobody in
     assert offered(ANNA, "http_get") and offered(ANNA, "fs_read")

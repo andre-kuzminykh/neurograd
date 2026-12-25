@@ -11,7 +11,8 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   name, what it does, its instructions, one of the config's `models`, its tools and skills, a folder, what it may read,
   how its actions are allowed, who may talk to it and who approves. It works in a memory of its own; what one person
   tells it is not there for another. People have an id in each channel, a role (owner, admin, member, guest or your
-  own), groups and limits for a day; nobody is known by default. One pure function, `access.decide`, says allow, ask
+  own), groups and limits for a day; nobody is known by default, and a guest reaches only the employees opened to guests
+  (`talk`: `team`, everybody but guests, when nothing else is said). One pure function, `access.decide`, says allow, ask
   (whom) or no (why) for every surface; every change of access and every refusal is a line of a record that is only
   added to. Invitations and API tokens are kept as hashes. A manager describes an employee in words and accepts the
   draft. Each person's wishes about answers ("prices with VAT") are kept with an undo, proposed from their repeated

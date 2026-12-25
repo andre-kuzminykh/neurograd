@@ -99,7 +99,7 @@ documents or records are shared with it when an owner says so ("it may look into
 | `no_ask` | in the mode `ask`, what needs no yes: `fs_write:reports/*` |
 | `folder` | its folder in the workspace, `staff/<id>` when you name none. Its file tools do not leave it |
 | `reads` | what is shared with it on purpose: `company` (the documents of the workspace), `company:<folder>` (some of them), `records`, `employee:<id>` (another employee's documents) |
-| `talk`, `not_talk` | who may use it: `everyone` (that is, everyone you let in), `role:member`, `group:sales`, `person:p_1a2b…`. `not_talk` wins |
+| `talk`, `not_talk` | who may use it: `team` (everyone you let in but guests: so it is when you say nothing), `everyone` (guests too), `role:member`, `group:sales`, `person:p_1a2b…`. `not_talk` wins |
 | `approvers` | who may allow its actions: the same words, and `asker`, the person who asked. None: whoever has the right |
 | `second_person` | what a person asked for is allowed by somebody else, never by them |
 | `learns` | it learns for everybody from people who have the right `teach`. Off (the default): an answer you put right is remembered for you alone |
@@ -148,7 +148,7 @@ writes e-mail yet). `people invite --for Boris` gives somebody already here a co
 | **owner** | everything. You, at this computer's terminal, are an owner |
 | **admin** | manage employees, people, tokens; read the record and everybody's work; allow others' actions. Not the workspace's own agent and settings, nor commands on the computer |
 | **member** | talk, cause actions, allow the ones they asked for themselves |
-| **guest** | ask questions. Causes no action |
+| **guest** | ask the employees you opened to guests (`--talk everyone`, or `role:guest` among others). Causes no action |
 
 Your own: `neuronium roles set buyer --rights talk,act,approve_own --runs-per-day 60 --tokens-per-day 600000`. The rights
 are `talk`, `act` (change a file, a record; open a web page), `code` (run a command or a program), `approve_own`,

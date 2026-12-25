@@ -20,7 +20,7 @@ from ..store import loads
 from ..util import clip, now
 from ..workspace import DIRNAME, ENV_NAME, LEGACY_DIRNAME
 from . import words
-from .access import ASKER, EVERYONE, KINDS, SAFE, Action, Employee, Person, offered, right_for
+from .access import ASKER, EVERYONE, KINDS, SAFE, TEAM, Action, Employee, Person, offered, right_for
 from .directory import Directory
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -53,7 +53,7 @@ DRAFT_KITS = ("files.read", "files", "send", "web", "memory", "company", "record
 SHARED = ("company", "records")  # kits that read what ``reads`` shares: without it an employee has them in name only
 MODES = ("ask", "auto", "read-only")
 ID = re.compile(r"[a-z][a-z0-9-]{1,31}")
-RESERVED = {"main", "own", "me", "all", "company", "people", "everyone", "new", "none"}
+RESERVED = {"main", "own", "me", "all", "company", "people", "everyone", "team", "new", "none"}
 MAX = {"name": 60, "does": 300, "instructions": 20_000}
 LISTS = ("tools", "deny", "skills", "no_ask", "reads", "talk", "not_talk", "approvers")
 FLAGS = ("second_person", "on", "learns")
@@ -259,10 +259,10 @@ class Staff(Directory):
 
     def _subject(self, subject: str, key: str) -> str:
         kind, _, value = subject.partition(":")
-        if subject in (EVERYONE, *((ASKER,) if key == "approvers" else ())):
+        if subject in (EVERYONE, TEAM, *((ASKER,) if key == "approvers" else ())):
             return subject
-        if kind not in KINDS or kind == EVERYONE or not value:
-            raise ValueError(f"{key}: who is {EVERYONE}, role:…, group:… or person:…"
+        if kind not in KINDS or kind in (EVERYONE, TEAM) or not value:
+            raise ValueError(f"{key}: who is {EVERYONE}, {TEAM} (but guests), role:…, group:… or person:…"
                              + (f", or {ASKER}" if key == "approvers" else "") + f", not {subject!r}")
         if kind == "role":
             return f"role:{self.role(value).name}"

@@ -17,7 +17,7 @@ from company import employee, last, person
 def test_an_employee_needs_a_name_and_the_rest_is_careful() -> None:
     e = shape({"name": "  Anna's   helper "})
     assert (e.id, e.name, e.mode, e.on, e.learns, e.talk) == ("anna-s-helper", "Anna's helper", "ask", True, False,
-                                                              ("everyone",))
+                                                              ("team",))
     assert "shell" not in e.tools and "http_get" not in e.tools and "fs_write" not in e.tools and "fs_read" in e.tools
 
 

@@ -87,6 +87,7 @@ def test_the_reply_to_strangers_can_be_switched_off(open_office) -> None:
 
 def test_an_invitation_opens_the_door_in_a_private_chat(open_office) -> None:
     chat, c, _, _ = open_office()
+    c.change_employee(c.me, "suppliers", {"talk": ["everyone"]})
     _, code = c.invite(c.me, role="guest")
     chat.line.names[STRANGER] = "Vera"
     said = chat.say(STRANGER, code, GROUP)  # in a group others read it: it is not used up there

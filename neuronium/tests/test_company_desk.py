@@ -399,11 +399,25 @@ def test_a_member_allows_what_they_asked_for(make_company) -> None:
 
 def test_a_guest_causes_no_action_and_nobody_is_asked(make_company) -> None:
     c, _, _ = make_company({"loop": acting("fs_write", path="a.txt", content="x")})
-    employee(c, tools=["files"], mode="auto")
+    employee(c, tools=["files"], mode="auto", talk=["everyone"])
     w = Watcher(c)
     r = c.run(person(c, "Guest", "guest"), "suppliers", "write")
     assert "Your role does not allow this" in r.output and w.seen == []
     assert last(c)["reason"] == "no_right"
+
+
+def test_a_guest_reaches_only_what_was_opened_to_guests(make_company) -> None:
+    """Regression: an employee drafted in a chat to read the company's records was offered to a guest at once, because an
+    employee nobody was named for was open to everybody."""
+    c, _, _ = make_company()
+    employee(c, "Payments", tools=["records"], reads=["records"])
+    employee(c, "Helpdesk", talk=["everyone"])
+    vera, anna = person(c, "Vera", "guest"), person(c, "Anna", "member")
+    assert [e.id for e in c.open_to(vera)] == ["helpdesk"] and len(c.open_to(anna)) == 2
+    with pytest.raises(Refused, match="no such employee"):
+        c.run(vera, "payments", "who owes us money?")
+    c.change_employee(c.me, "payments", {"talk": ["team", "role:guest"]})
+    assert len(c.open_to(vera)) == 2
 
 
 def test_a_second_person_allows_it_when_the_rule_says_so(make_company) -> None:

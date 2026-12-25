@@ -48,7 +48,8 @@ def add_commands(add: Add) -> None:
     sp.add_argument("--no-ask", dest="no_ask", metavar="LIST", help="tools that act without asking in the mode ask")
     sp.add_argument("--folder", help="its folder inside the workspace's (default: staff/<id>)")
     sp.add_argument("--reads", metavar="LIST", help="shared with it: company, company:<folder>, records, employee:<id>")
-    sp.add_argument("--talk", metavar="LIST", help="who may use it: everyone, role:…, group:…, person:…")
+    sp.add_argument("--talk", metavar="LIST", help="who may use it: team (everyone but guests; as it is when you do not say), "
+                                                    "everyone, role:…, group:…, person:…")
     sp.add_argument("--not-talk", dest="not_talk", metavar="LIST", help="who may not, whatever --talk says")
     sp.add_argument("--approvers", metavar="LIST", help="who allows its actions (the same words, and asker)")
     for name, text in (("second-person", "somebody else allows what a person asked for"),
