@@ -31,11 +31,10 @@ def reward_of(rating: Any) -> float:
             return 1.0
         if r in ("-", "bad", "no", "down", "👎", "плохо", "нет"):
             return 0.0
-        try:
-            rating = float(r)
-        except ValueError:
-            raise ValueError(f"cannot read the rating {rating!r}: use +, -, -1..1 or 1..5") from None
-    value = float(rating)
+    try:
+        value = float(rating)
+    except (TypeError, ValueError):
+        raise ValueError(f"cannot read the rating {rating!r}: use +, -, -1..1 or 1..5") from None
     if value in (-1.0, 0.0, 1.0):
         return (value + 1) / 2
     if 1 <= value <= 5:

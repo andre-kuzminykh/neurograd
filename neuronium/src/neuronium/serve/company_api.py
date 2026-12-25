@@ -8,6 +8,7 @@ runs they may read. Whoever calls acts for themselves: a request never says for 
 from __future__ import annotations
 
 import json
+import math
 import tempfile
 import threading
 import time
@@ -224,23 +225,27 @@ class CompanyApi:
         folder = self.c.folder_of(self.c.find_employee(eid))
         try:  # over the API a file is named within the employee's folder, whoever asks
             paths = [confine(folder, str(body["path"]))] if body.get("path") else []
+            return self.c.read_documents(who, eid, paths, surface=SURFACE)
         except ToolError as exc:
             raise PermissionError(str(exc)) from exc
-        return self.c.read_documents(who, eid, paths, surface=SURFACE)
+        except OSError as exc:  # a name no file can have
+            raise ValueError(f"it could not be read: {exc.strerror or exc}") from exc
 
     def employee_export(self, who: Person, eid: str, body: dict[str, Any], **_: Any) -> Any:
         """The three files of ``neuronium employee export``, in the answer: nothing is left on the server's disk."""
+        given = _typed(body, hold_out=float)
         with tempfile.TemporaryDirectory(prefix="neuronium-export-") as tmp:
             about = self.c.export_work(who, eid, tmp, personal=str(body.get("personal") or "mask"),
                                        plain_only=body.get("plain_only") is True,
-                                       hold_out=float(body.get("hold_out", HOLD_OUT)), surface=SURFACE)
+                                       hold_out=given.get("hold_out", HOLD_OUT), surface=SURFACE)
             rows = {name: [json.loads(line) for line in (Path(tmp) / f"{name}.jsonl").read_text(encoding="utf-8").splitlines()]
                     for name in ("journal", "trajectories")}
         return {**{k: v for k, v in about.items() if k not in ("folder", "files")}, **rows}
 
     def employee_compare(self, who: Person, eid: str, body: dict[str, Any], **_: Any) -> Any:
-        return self.c.compare_models(who, eid, str(self._need(body, "model")), limit=int(body.get("limit") or 20),
-                                     exported=body.get("exported") is True, surface=SURFACE)
+        return self.c.compare_models(who, eid, str(self._need(body, "model")), surface=SURFACE,
+                                     limit=int(_typed(body, limit=float).get("limit") or 20),
+                                     exported=body.get("exported") is True)
 
     def employee_model(self, who: Person, eid: str, body: dict[str, Any], **_: Any) -> Any:
         return self.c.switch_model(who, eid, str(self._need(body, "model")), force=body.get("force") is True,
@@ -458,11 +463,7 @@ class CompanyApi:
         extra = sorted(set(body) - set(allowed))
         if extra:
             raise ValueError(f"a person has {', '.join(allowed)}, not {', '.join(extra)}")
-        for key, kind in (("groups", list), ("handles", dict), ("limits", dict), ("active", bool), ("name", str),
-                          ("role", str)):
-            if key in body and not isinstance(body[key], kind):
-                raise ValueError(f"'{key}' is {'a list' if kind is list else 'an object' if kind is dict else kind.__name__}")
-        return dict(body)
+        return _typed(body, groups=list, handles=dict, limits=dict, active=bool, name=str, role=str)
 
     def person_add(self, who: Person, body: dict[str, Any], **_: Any) -> Any:
         return self._person(self.c.add_person(who, surface=SURFACE, **self._of_a_person(
@@ -486,9 +487,10 @@ class CompanyApi:
         return {"invites": self.c.invites()}
 
     def invite(self, who: Person, body: dict[str, Any], **_: Any) -> Any:
-        row, code = self.c.invite(who, role=str(body.get("role") or "member"), groups=list(body.get("groups") or []),
+        given = _typed(body, groups=list, days=float)
+        row, code = self.c.invite(who, role=str(body.get("role") or "member"), groups=given.get("groups") or [],
                                   name=str(body.get("name") or ""), person=str(body.get("person") or ""),
-                                  days=float(body.get("days") or 7), surface=SURFACE)
+                                  days=given.get("days") or 7, surface=SURFACE)
         return {**row, "code": code}
 
     def invite_cancel(self, who: Person, iid: str, **_: Any) -> Any:
@@ -504,8 +506,8 @@ class CompanyApi:
                 "note": role.note}
 
     def role_set(self, who: Person, body: dict[str, Any], **_: Any) -> Any:
-        return self._role(self.c.set_role(who, str(self._need(body, "name")), rights=body.get("rights"),
-                                          limits=body.get("limits"), note=body.get("note"), surface=SURFACE))
+        return self._role(self.c.set_role(who, str(self._need(body, "name")), surface=SURFACE,
+                                          **_typed(body, rights=list, limits=dict, note=str)))
 
     def role_remove(self, who: Person, name: str, **_: Any) -> Any:
         self.c.remove_role(who, name, surface=SURFACE)
@@ -515,9 +517,8 @@ class CompanyApi:
         return {"tokens": self.c.tokens()}
 
     def token_add(self, who: Person, body: dict[str, Any], **_: Any) -> Any:
-        days = body.get("days")
         row, secret = self.c.make_token(who, str(self._need(body, "name")), role=str(body.get("role") or ""),
-                                        person=str(body.get("person") or ""), days=90 if days is None else float(days),
+                                        person=str(body.get("person") or ""), days=_typed(body, days=float).get("days", 90),
                                         surface=SURFACE)
         return {**row, "token": secret}
 
@@ -537,3 +538,21 @@ class CompanyApi:
         if value in (None, ""):
             raise ValueError(f"{key!r} is required")
         return value
+
+
+KINDS = {list: "a list", dict: "an object", str: "text", bool: "true or false", float: "a number"}
+
+
+def _typed(body: Mapping[str, Any], **kinds: type) -> dict[str, Any]:
+    """The body's fields of these names, each looked at to be of its kind (``float``: any number there is); what is not
+    there, or null, is left out."""
+    out = {}
+    for key, kind in kinds.items():
+        value = body.get(key)
+        if value is None:
+            continue
+        if not (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+                if kind is float else isinstance(value, kind)):
+            raise ValueError(f"{key!r} is {KINDS[kind]}")
+        out[key] = value
+    return out

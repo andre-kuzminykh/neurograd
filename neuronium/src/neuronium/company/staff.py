@@ -227,6 +227,8 @@ class Staff(Directory):
         others = [x for x in self.employees() if x.id != e.id]
         folder = e.folder or f"staff/{e.id}"
         path = PurePosixPath(folder.replace("\\", "/"))
+        if len(folder.encode("utf-8", "replace")) > 200 or not folder.isprintable():
+            raise ValueError("folder is a short name of a folder, at most 200 bytes, without control characters")
         root = Path(self.engine.workspace.project_root).resolve()
         real = (root / path).resolve()
         if path.is_absolute() or ".." in path.parts or not path.parts or root not in real.parents or \

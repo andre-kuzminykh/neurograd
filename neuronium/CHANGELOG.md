@@ -628,6 +628,7 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 * The stream of a run (`GET /v1/runs/{id}/stream`) that was opened just as the run ended could close without `run.end`:
   the run's row is written a moment before its last event. The stream waits for it now.
+* A `rating` that is neither text nor a number is refused in words (`400`), not an internal error.
 * **An answer cut off on the way is asked for again.** A connection that ended in the middle of an answer was neither
   tried again nor told as a lost connection: a model's call failed at once, and `neuronium telegram run` ended with a
   traceback when it was Telegram's.

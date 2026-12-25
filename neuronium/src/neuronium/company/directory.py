@@ -360,7 +360,7 @@ class Directory:
         known = self.find(person) if person else None
         given = self.role(known.role if known else role)
         self.check(who, Action("tokens", gives=given.rights), surface=surface, target="token")
-        if float(days) < 0 or float(days) > 3650:
+        if not 0 <= float(days) <= 3650:
             raise ValueError("a token holds for up to 3650 days, or 0 for no end")
         tid = secrets.token_hex(6)
         secret = f"nrn_{tid}_{secrets.token_urlsafe(32)}"
@@ -484,7 +484,7 @@ def _limits(value: Mapping[str, Any] | None, *, own: bool = False) -> dict[str, 
             continue
         try:
             n = int(number)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ValueError(f"{key} is a whole number: {number!r}") from None
         if n < 0:
             raise ValueError(f"{key} cannot be below 0")

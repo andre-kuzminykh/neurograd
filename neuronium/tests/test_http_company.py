@@ -473,3 +473,56 @@ def test_a_workspace_without_a_company_gets_no_company_file(make_engine) -> None
     assert not company_file(engine.workspace.home).exists() and isinstance(api.company, CompanyApi)
     assert call(api, "GET", "/v1/employees", token=None)[1]["employees"] == []
     api.company.close()
+
+
+# -- what a body may hold (NG-1318) -----------------------------------------------------------------------------------------
+def test_whatever_a_body_holds_the_answer_is_in_words(make_api, monkeypatch) -> None:
+    """Regression: a number where a list belongs ended as "internal error: TypeError", and a name of a folder too long
+    for a disk was kept: from then on nothing could be done with that employee, not even naming another folder."""
+    api, c, _ = make_api({"*": "ok", "employee.draft": {"name": "Suppliers", "does": "answers"}})
+    monkeypatch.setattr(c, "presets", lambda: {"small": {"provider": "offline"}})
+    anna = person(c, "Anna")
+    employee(c)
+    run = call(api, "POST", "/v1/employees/suppliers/runs", {"task": "hi", "wait": True})[1]["run_id"]
+    wish = c.keep_preference(c.me, "Prices with VAT")["id"]
+    good = {
+        "/v1/me/preferences": {"text": "Short answers", "kind": "length"},
+        f"/v1/me/preferences/{wish}": {"text": "Prices without VAT", "remove": False, "undo": False},
+        "/v1/me/forget": {"sure": False},
+        "/v1/employees": {"id": "new", "name": "New", "does": "x", "instructions": "x", "model": "small", "tools": ["calc"],
+                          "deny": [], "skills": ["*"], "mode": "ask", "no_ask": [], "folder": "staff/new", "reads": [],
+                          "talk": ["everyone"], "not_talk": [], "approvers": ["asker"], "second_person": False,
+                          "learns": False, "on": True, "telegram_token_env": "A_TOKEN"},
+        "/v1/employees/draft": {"words": "somebody for letters", "previous": {"name": "x"}, "language": "en"},
+        "/v1/employees/suppliers/runs": {"task": "hi", "context": "", "conversation": "", "mode": "loop", "wait": True},
+        f"/v1/employees/suppliers/runs/{run}/say": {"text": "more"},
+        f"/v1/employees/suppliers/runs/{run}/feedback": {"rating": 1, "comment": "", "correction": ""},
+        "/v1/employees/suppliers/read": {"text": "Nails cost 12.", "title": "prices", "path": "prices.md"},
+        "/v1/employees/suppliers/export": {"personal": "mask", "plain_only": False, "hold_out": 0.2},
+        "/v1/employees/suppliers/compare": {"model": "small", "limit": 1, "exported": True},
+        "/v1/employees/suppliers/model": {"model": "small", "force": False, "reason": ""},
+        "/v1/employees/suppliers/rollback": {"reason": ""},
+        "/v1/company/approvals/apv_none": {"answer": "yes"},
+        "/v1/company/load": {"format": "neuronium.company/1", "roles": [], "people": [], "employees": []},
+        "/v1/people": {"name": "Li", "role": "guest", "groups": ["sales"], "handles": {"telegram": "7"}, "limits": {}},
+        f"/v1/people/{anna.id}": {"name": "Anna", "role": "member", "groups": [], "active": True, "limits": {
+            "runs_per_day": 5}},
+        "/v1/invites": {"role": "guest", "groups": [], "name": "Bo", "person": "", "days": 1},
+        "/v1/roles": {"name": "clerk", "rights": ["talk"], "limits": {"runs_per_day": 5}, "note": "x"},
+        "/v1/tokens": {"name": "crm", "role": "guest", "person": "", "days": 1},
+    }
+    posts = {rx.pattern for m, rx, fn, _ in api.routes if m == "POST" and isinstance(getattr(fn, "__self__", None), CompanyApi)}
+    takes = {p for p in posts if not re.search(r"/(cancel|revoke|remove|forget|proposals/\(.*)\$?$", p) or "/me/" in p}
+    named = {p for p in takes for path in good if re.fullmatch(p, path)}
+    assert takes - named <= {p for p in takes if "proposals" in p}  # every route that takes a body is tried
+    odd = (1, -1, 1.5, float("nan"), float("inf"), 1e300, "", "x", "\x00", "x" * 5000, [], [1], [[]], {}, {"a": {"b": []}}, None, True)
+    wrong = []
+    for path, body in good.items():
+        for key in body:
+            for value in odd:
+                status, said = call(api, "POST", path, {**body, key: value})
+                if status >= 500 or status >= 400 and not str(said.get("error") or "").strip():
+                    wrong.append((path, key, repr(value)[:20], status, said))
+        assert call(api, "GET", "/v1/employees/suppliers")[0] == 200, f"after {path}"
+    assert wrong == []
+    c.change_employee(c.me, "suppliers", {"does": "still works"})
