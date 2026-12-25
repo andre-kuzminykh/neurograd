@@ -23,6 +23,7 @@ from typing import Any, Callable, Sequence
 
 from ._version import __version__
 from .checklist import render as render_check
+from .cli_company import add_commands
 from .records.schema import show
 from .util import clip
 
@@ -2581,6 +2582,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--approve", choices=["ask", "yes", "no"], default="ask",
                     help="demo: who answers the person's questions (yes or no: for the mock desktop only)")
 
+    add_commands(add)
     add("info", cmd_info, "workspace, model and memory at a glance")
     return p
 
@@ -2597,7 +2599,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         _err("interrupted")
         return 130
-    except (KeyError, ValueError, FileNotFoundError) as exc:
+    except (KeyError, ValueError, FileNotFoundError, PermissionError) as exc:  # the last: ``company.Refused`` too
         message = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
         _err(f"neuronium: {message}")
         return 1
