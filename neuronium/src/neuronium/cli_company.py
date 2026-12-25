@@ -396,7 +396,8 @@ def _run(app: "App", c: "Company", ref: str, words: Sequence[str]) -> int:
         _err(app.style.dim(f"  {result.status} · {result.run_id} · {tokens} tokens · {time.time() - started:.1f}s"
                            + (f" · {result.error}" if result.error else "")))
         if result.ok:
-            _err(app.style.dim(f"  rate it: `neuronium employee rate {result.run_id} +` (or `- -m \"what was wrong\"`)"))
+            _err(app.style.dim(f"  rate it: `neuronium employee rate {result.run_id} +` (or `- -m \"what was wrong\"`, "
+                               "`- --fix \"the right answer\"`)"))
     return 0 if result.ok else 1
 
 
@@ -481,8 +482,15 @@ def _compare(app: "App", c: "Company", ref: str, model: str) -> int:
         _json(r)
     else:
         shown = {k: "—" if v is None else f"{v:.2f}" for k, v in r["score"].items()}
-        _out(f"{r['old']}: {shown['old']}   {r['new']}: {shown['new']}   ({r['judged']} of {r['cases']} cases judged by "
-             f"{r['judged_by']}; better on {r['better']}, worse on {r['worse']})")
+        _out(f"{r['old']}: {shown['old']}   {r['new']}: {shown['new']}   ({r['judged']} of {r['cases']} cases judged; better "
+             f"on {r['better']}, worse on {r['worse']})")
+        by = "by the words they share with the accepted ones: there is no model here to judge them" \
+            if r["judged_by"] == "offline" else f"by {r['judged_by']}"
+        for name, how, own in (("answers people accepted", by, False), ("cases of your own", "by their checks", True)):
+            rows = [x for x in r["rows"] if bool(x["wanted"]) != own and None not in (x["old"]["score"], x["new"]["score"])]
+            if rows:
+                old, new = (sum(x[side]["score"] for x in rows) / len(rows) for side in ("old", "new"))
+                _out(f"  {name}: {old:.2f} → {new:.2f} on {len(rows)}, judged {how}")
         for row in r["rows"]:
             if (row["new"]["score"] or 0) < (row["old"]["score"] or 0):
                 _out(f"  worse: {clip(row['task'], 90)}" + (f" — {clip(row['new']['note'], 120)}" if row["new"]["note"] else ""))

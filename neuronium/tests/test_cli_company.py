@@ -271,6 +271,9 @@ def test_the_example_letters_work_as_the_docs_say(cli) -> None:
     assert cli("config", "set", "models.other", '{"provider": "offline"}')[0] == 0
     report = js(cli("employee", "compare", "inbox", "--model", "other", "--json"))
     assert (report["cases"], report["judged"], report["score"]) == (10, 10, {"old": 0.0, "new": 0.0})  # none was exported
+    code, out, _ = cli("employee", "compare", "inbox", "--model", "other", "--exported")
+    assert "13 of 13 cases judged" in out and "cases of your own: 0.00 → 0.00 on 10, judged by their checks" in out
+    assert re.search(r"answers people accepted: \S+ → \S+ on 3, judged by the words they share .*no model here", out), out
 
 
 @pytest.mark.parametrize("data, says", [

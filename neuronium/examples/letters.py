@@ -3,7 +3,8 @@ own from the first letter to the switch (docs/OWN-MODELS.md). Run it in the fold
 
     python letters.py work 90      gives the employee ninety letters and says of each answer whether it is right,
                                    with the right one where it is not: what a person does with the buttons of a chat
-    python letters.py test 40      forty letters in wordings that "work" never uses: only counts, and teaches nothing
+    python letters.py test 40      forty letters in wordings that "work" never uses: counts the right answers, and tells
+                                   the employee nothing
     python letters.py cases 40     the same forty as cases with exact checks, for `neuronium employee compare`
 
 ``--employee ID`` (inbox), ``--seed N`` (1: another number, other letters). Nobody in the letters is real.
