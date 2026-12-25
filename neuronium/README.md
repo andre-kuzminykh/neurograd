@@ -14,6 +14,10 @@ Neuronium is the first framework of the [Neurograd family](../README.md). The ot
 contracts and are never imported: [Syntropy](../syntropy/) learns from people's corrections,
 [Pygmalion](../pygmalion/) simulates personas that live in time.
 
+* **AI employees for a company, in Telegram and Slack.** Each with a job, a model, tools and a memory of its own;
+  people with roles, limits and approvals; a record of who was let in and what was refused; answers in the form each
+  person likes; your own open model, tuned on the work people accepted
+  ([below](#ai-employees-for-your-company-in-telegram-and-slack)).
 * **A skill graph, searched as a graph.** Skills are versioned graphs of operations: `llm` (each one a small
   reasoning graph), `tool` (built-ins, MCP servers, HTTP APIs), `code`, `skill`, `agent` (a sub-agent) and
   `human`. They declare typed inputs and outputs and the skills they require. A task finds its methods through
@@ -86,6 +90,43 @@ neuronium --version      # also available as `nrn`
 
 Optional: `pip install '.[pdf]'` adds PDF ingestion; `pip install '.[pgvector]'` keeps plug-ins' passages in PostgreSQL.
 
+## AI employees for your company in Telegram and Slack
+
+An **AI employee** is an agent with a job: a name, what it does, its own instructions, model, tools, folder and memory.
+Your colleagues write to it in Telegram or Slack, and your own products call it over the HTTP API. You decide who may
+talk to it, what it may do, and who says yes before it acts. Nobody is known until you let them in.
+
+**Five minutes**, in the folder you work in, with [a model connected](#connect-a-model):
+
+```bash
+neuronium init
+neuronium employee add Suppliers --does "answers suppliers about their orders" --tools files --approvers role:owner
+neuronium employee run suppliers "Write to Nordfrost that order 17 is late, and save the letter"   # asks you first
+
+neuronium setup telegram        # asks for your bot's token (from @BotFather, /newbot) and lets you in
+neuronium people invite --role member --name Anna       # a code: Anna sends it to the bot and is in
+neuronium telegram run
+```
+
+For Slack: `neuronium setup slack`, then `neuronium slack run`. It needs no public address, and `neuronium slack manifest`
+prints the app to paste at api.slack.com. Now Anna writes to the bot *"Suppliers: ask Nordfrost for a new date"* and
+reads the answer. When the employee wants to save a file, the button **Allow** comes to you, not to her.
+`neuronium audit` shows who was let in, who said yes, and what was refused.
+
+* **Hire in words.** Write to the bot *"I need someone who answers customers that pay late"*: the model drafts an
+  employee, you read it and press **Create**. A draft never gets commands or programs.
+* **Access in one place.** One function decides for every chat, the API and the terminal: closed by default, a denial
+  wins, and an employee never does more than the person who asks it may cause. Roles, groups, limits for a day, a second
+  person's yes, one-time invitations, API tokens with an end, a record you can export.
+* **Answers fit the person.** *"Always give me prices with VAT"* is kept with a line that says so and an **Undo**. It
+  shapes every answer that person gets, from every employee, and nobody else's; it never changes the facts or the rules.
+* **Your own open model.** Run Qwen or another open model on your computer, give it to one employee, tune it on the
+  answers people accepted and put right, compare the old and the new on that employee's own cases, and switch only when
+  it is not worse: [docs/OWN-MODELS.md](docs/OWN-MODELS.md).
+
+Everything about it, with an invented company to load and try, is in **[docs/COMPANY.md](docs/COMPANY.md)**; the 46 routes
+are in [docs/API.md](docs/API.md#the-company).
+
 ## Five minutes, offline
 
 With no model configured, Neuronium runs on a deterministic placeholder model. Use this mode to see the
@@ -142,7 +183,8 @@ Qwen3-1.7B and Qwen3-4B on llama.cpp's server, on a CPU: the 4B read files, wrot
 sometimes read too little, and the check said so. A reasoning model
 spends tokens on thinking: give its roles a larger `max_tokens`. The runs it does well become its training data:
 `neuronium export trajectories` writes every model call of the runs a person rated or the check passed (the
-messages, the tools offered with their descriptions, the answer and the tool calls) as JSON lines.
+messages, the tools offered with their descriptions, the answer and the tool calls) as JSON lines. From an open model
+to one tuned on an employee's work, step by step: [docs/OWN-MODELS.md](docs/OWN-MODELS.md).
 
 Different roles can use different models (`planner`, `critic`, `learner`, `worker`, `extractor`,
 `summarizer`). For example, a strong model can plan and judge while a cheap local model does the leaves. Each
@@ -502,6 +544,9 @@ loginctl enable-linger "$USER"      # keep it running after you log out
 On macOS, keep `neuronium telegram run` open in a terminal, or use the container. Run one copy per bot: a second
 one is refused.
 
+The same bot serves your colleagues, when you have [AI employees](#ai-employees-for-your-company-in-telegram-and-slack):
+they reach the employees you opened to them and never this agent, which is yours. In Slack: `neuronium setup slack`.
+
 ## Open core
 
 The engine is everything in this folder: the CLI, the HTTP API, the MCP server, the learning loop, both graphs,
@@ -529,6 +574,10 @@ learning review. Nothing in the engine depends on it, and you are welcome to bui
 | `runs` · `trace` · `harness` · `tools` · `export` | history, traces, harness arms, tools, trajectories (JSONL) |
 | `serve` · `mcp serve` · `mcp list` | the HTTP API · neuronium as an MCP server · configured MCP clients |
 | `telegram check` · `pair` · `run` | your agent in Telegram: check the token · a one-time code to let a person in · the bot |
+| `slack manifest` · `check` · `run` | the company in Slack: the app to paste at api.slack.com · its tokens and rights · the bot |
+| `employee` | AI employees: list, show, add, draft (from words), set, on, off, remove, run, runs, rate, read (its folder), export, compare, model, rollback |
+| `people` · `roles` · `tokens` | who may use them: add, invite, set, on, off, remove, can (what would be decided) · roles and limits · tokens for programs |
+| `approvals` · `audit` · `preferences` · `company` | what waits for a yes · the record of access · how you like answers · usage, and the company in a file |
 | `desktop` | Computer Use: status · stop (the kill switch) · reset · demo (the mock desktop) |
 
 `-w PATH` picks a workspace, `-v`/`-vv` shows more of the trace, `-q` prints only the answer, and `--json`
@@ -555,12 +604,20 @@ gives machine-readable output.
   `neuronium eval add`, or every `--fix` you give becomes one. Small samples get wide intervals, honestly.
 * **Computer Use has run on a mock desktop only.** No real backend ships, and the runtime shares the agent's
   process; see [docs/COMPUTER-USE.md](docs/COMPUTER-USE.md#status).
+* **The company lives on one computer**, whose owner can read and change everything on it. Commands and coding agents are
+  not sandboxed, so employees do not get them unless you give them by hand. Slack was tried against a training server
+  built from Slack's published libraries, not yet against Slack itself; see
+  [what it does not do](docs/COMPANY.md#what-it-does-not-do).
 * Most results this design draws on are recent single-lab preprints; see [docs/RESEARCH.md](docs/RESEARCH.md).
 
 ## Documentation
 
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): modules, the life of a run, checklists, both graphs, typed
   records, learning and its gate, measuring, the journal, plug-ins, processes and security
+* [docs/COMPANY.md](docs/COMPANY.md): AI employees, people, roles and access, the record, how a person likes answers,
+  Telegram and Slack
+* [docs/OWN-MODELS.md](docs/OWN-MODELS.md): an employee on your own open model, tuned on its accepted work
+* [docs/TELEGRAM-UX.md](docs/TELEGRAM-UX.md): how the chat behaves, screen by screen
 * [docs/API.md](docs/API.md): the HTTP API, Server-Sent Events, approvals and the MCP server
 * [docs/RESEARCH.md](docs/RESEARCH.md): the research, mapped to code, with what we did not do
 * [docs/COMPUTER-USE.md](docs/COMPUTER-USE.md): Computer Use: the checks, the person's yes, stop, privacy, the

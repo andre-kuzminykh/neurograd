@@ -68,9 +68,9 @@ COMMANDS: dict[str, tuple[str, ...]] = {
 }
 # what a manager writes when they want somebody new, without the word for it: offered by a button, never done by itself
 HIRE = re.compile(
-    r"\b(?:i|we) need (?:someone|somebody|an? (?:new )?(?:ai )?(?:employee|assistant|agent)) (?:who|to|that|for)\b"
+    r"(?:\b(?:i|we) |^\W*)need (?:someone|somebody|an? (?:new )?(?:ai )?(?:employee|assistant|agent)) (?:who|to|that|for)\b"
     r"|\bhire (?:me |us )?(?:someone|somebody|an? (?:new )?(?:ai )?(?:employee|assistant))\b"
-    r"|\b(?:мне|нам) нуж(?:ен|на|но|ны)\s+(?:новый |новая )?(?:ии[- ])?(?:сотрудни\w+|помощни\w+|кто-то|тот)\b"
+    r"|(?:\b(?:мне|нам) |^\W*)нуж(?:ен|на|но|ны)\s+(?:новый |новая )?(?:ии[- ])?(?:сотрудни\w+|помощни\w+|кто-то|тот)\b"
     r"|\bсозда(?:й|йте|ть) (?:нового )?(?:ии[- ])?сотрудника\b", re.I)
 
 

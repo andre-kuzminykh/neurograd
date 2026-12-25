@@ -48,5 +48,10 @@ It installs Neuronium and asks a few questions: a model (a service by its key, o
 web search, voice messages and your bot's token from @BotFather. Then you give it tasks from Telegram, by text,
 voice or files. The details are in [Your agent in Telegram](neuronium/README.md#your-agent-in-telegram).
 
+**AI employees for your company, in Telegram and Slack.** Create employees, each with a job, a model, tools and a memory
+of its own; let colleagues in by a code, with roles, limits and approvals; plug in your own open model, such as Qwen,
+and tune it with Syntropy on the work people accepted; every person gets answers in the form they like. Five minutes to
+the first one: [AI employees for your company](neuronium/README.md#ai-employees-for-your-company-in-telegram-and-slack).
+
 Start with [neuronium/README.md](neuronium/README.md). The working contract for the whole family is
 [AGENTS.md](AGENTS.md). Licensed under Apache-2.0.

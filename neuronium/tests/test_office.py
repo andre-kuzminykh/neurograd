@@ -14,7 +14,7 @@ from company import GOOD, Chat, FakeLine, employee, last, merged, person, until
 
 from neuronium.channels.line import LineError
 from neuronium.channels.common import plain_error
-from neuronium.channels.office import by_name, command
+from neuronium.channels.office import HIRE, by_name, command
 from neuronium.company.access import Employee
 from neuronium.company.desk import OWN
 from neuronium.models.base import ModelError
@@ -238,6 +238,16 @@ def test_an_employee_that_is_not_open_to_somebody_is_not_there_for_them(open_off
     out = chat.push(ANNA, data.rpartition(":")[0] + ":payroll", message["place"], message["mid"])  # a made-up press
     assert out == "This button is no longer of use." and model.calls == [] and n
     assert "Payroll" in "\n".join(chat.say(BORIS, "employees"))
+
+
+@pytest.mark.parametrize("text, wants", [
+    ("I need someone who answers suppliers", True), ("Need somebody to sort the mail", True),
+    ("Мне нужен сотрудник, который отвечает поставщикам", True), ("Нужен сотрудник, который отвечает клиентам", True),
+    ("«Нужна помощница для писем»", True), ("Создай ИИ-сотрудника для счетов", True),
+    ("Where do I find what I need?", False), ("Suppliers need someone who answers them faster", False),
+    ("Спроси, зачем им нужен сотрудник на складе", False), ("Нужен счёт на 25 мест", False)])
+def test_what_sounds_like_hiring_gets_the_question(text: str, wants: bool) -> None:
+    assert bool(HIRE.search(text)) is wants
 
 
 def test_a_name_that_is_closed_to_somebody_leaves_a_line_in_the_record(open_office) -> None:
