@@ -211,7 +211,8 @@ Slack shows the same screens in its own marks; there the words are written witho
   for each, and the message waits for the press. A name chooses too: "Suppliers: where is order 17?", or the name alone.
   The one chosen goes on answering here; `/employees` shows who that is. In a group a choice is each person's own.
 * **An answer** begins with the employee's name when there are several, and has 👍 and 👎. After 👎 the next message is what was
-  wrong; the same remark a second time is offered as a lasting wish (Yes · No).
+  wrong, or, after **✍️ Give the right answer**, the whole answer as it should have been; **Skip** leaves a bare 👎. The same
+  remark a second time is offered as a lasting wish (Yes · No).
 * **While it works**: the same status, ➕, ⏭, 🔄 and ⏹ as in sections 2 and 6.
 * **A yes** is asked of whoever may give it: "✋ Suppliers asks for a yes: work with files", who asks, and exactly what it
   wants to do, with ✅ Allow · ✖️ Don't allow, and ✅ Always allow this for somebody who manages employees. When that is

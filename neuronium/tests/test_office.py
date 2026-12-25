@@ -880,6 +880,35 @@ def test_a_thumb_down_without_a_reason_counts_too(open_office) -> None:
     assert chat.say(ANNA, "Hello") == ["Hello."]  # and the next message is a task again
 
 
+def test_the_right_answer_can_be_given_in_the_chat(open_office) -> None:
+    """NG-1328, NG-1350: after 👎 a person writes the answer as it should have been, not only what was wrong with it."""
+    chat, c, _, _ = open_office()
+    chat.say(ANNA, "Where is order 17?")
+    chat.press(ANNA, "👎")
+    data, message = chat.button("Give the right answer")
+    assert chat.push(BORIS, data, message["place"], message["mid"]) == "This was for somebody else."
+    chat.press(ANNA, "Give the right answer")
+    assert chat.last["text"].startswith("Write the whole answer") and not chat.last["buttons"]
+    assert chat.say(ANNA, "Order 17 comes on Friday.") == ["Thank you, kept as the right answer."]
+    entry = c.engine_of("suppliers").journal.query()[-1]
+    assert (entry["action"], entry["correction"], entry["actor"]["id"]) == \
+        ("edit", "Order 17 comes on Friday.", c.find("Anna").id)
+    assert [x["wanted"] for x in c.cases_of(c.employee("suppliers"))] == ["Order 17 comes on Friday."]
+    assert len(c.works()) == 1 and chat.say(ANNA, "Hello") == ["Hello."]  # and the next message is a task again
+
+
+def test_a_late_skip_does_not_take_the_reason_away(open_office) -> None:
+    """Regression: Skip, pressed under the question after it had been answered, put a bare 👎 in place of the reason."""
+    chat, c, _, _ = open_office()
+    chat.say(ANNA, "Where is order 17?")
+    chat.press(ANNA, "👎")
+    data, message = chat.button("Skip")
+    chat.say(ANNA, "I need the date")
+    chat.push(ANNA, data, message["place"], message["mid"])
+    entry = c.engine_of("suppliers").journal.query(effective=True)[-1]
+    assert (entry["action"], entry["reason"]) == ("reject", "I need the date")
+
+
 def test_an_answer_is_done_again_with_what_was_wrong_in_mind(open_office) -> None:
     chat, c, model, _ = open_office()
     chat.say(ANNA, "Where is order 17?")

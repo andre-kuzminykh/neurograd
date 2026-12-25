@@ -931,7 +931,8 @@ class Office:
 
     def expected(self, at: At, text: str) -> bool:
         """Whether a message answers something the bot asked this person here: a question of a run, why an answer was not
-        right, what a draft should be like. It is taken once; an old question is forgotten, and the message is a task."""
+        right or what the right one is, what a draft should be like. It is taken once; an old question is forgotten, and
+        the message is a task."""
         want = loads(self.talks.take(at.place, f"expect.{at.who.id}"), {}) or {}
         what, ref = want.get("what"), str(want.get("id") or "")
         if not what or (what != "answer" and self.clock() - float(want.get("at") or 0) > ASIDE):
@@ -946,6 +947,11 @@ class Office:
             self.talks.put(at.place, f"why.{ref}", clip(text, 4000))
             self.rate(at, ref, "-", comment=text)
             self.tell(at.place, self.say(at.lang, "fix.thanks"), [[(words.say(at.lang, "b.redo"), f"co:f:{ref}")]])
+            return True
+        if what == "right":
+            self.talks.put(at.place, f"why.{ref}", clip(text, 4000))
+            self.rate(at, ref, "-", correction=text)
+            self.tell(at.place, self.say(at.lang, "fix.right"))
             return True
         if not self.company.may(at.who, "employees"):  # taken away since
             return False
@@ -1283,9 +1289,10 @@ class Office:
     def _of_another(self, at: At, run_id: str) -> str:
         return self.say(at.lang, "not_yours" if self.talks.turn_of(run_id) else "old")
 
-    def rate(self, at: At, run_id: str, rating: str, *, comment: str = "") -> None:
+    def rate(self, at: At, run_id: str, rating: str, *, comment: str = "", correction: str = "") -> None:
         def work() -> None:
-            out = self.company.rate(at.who, run_id, rating, comment=comment, surface=self.line.name, language=at.lang)
+            out = self.company.rate(at.who, run_id, rating, comment=comment, correction=correction,
+                                    surface=self.line.name, language=at.lang)
             if out.get("proposal"):
                 self.propose(at, out["proposal"])
         self.job(work)
@@ -1305,7 +1312,17 @@ class Office:
             return self._of_another(at, ref)
         self.unbutton(press)
         self.expect(at.place, at.who.id, "why", ref)
-        self.tell(at.place, self.say(at.lang, "fix") + self._by_name(at), [[(words.say(at.lang, "b.skip"), f"co:k:{ref}")]])
+        self.tell(at.place, self.say(at.lang, "fix") + self._by_name(at), [[
+            (words.say(at.lang, "b.right"), f"co:b:{ref}"), (words.say(at.lang, "b.skip"), f"co:k:{ref}")]])
+        return ""
+
+    def _on_b(self, at: At, ref: str, _more: str, press: Press) -> str:
+        """Not what was wrong but the answer itself: an employee is shown it when a like task comes, and a model of its own
+        is trained on it (NG-1350)."""
+        if self.turn(at, ref) is None:
+            return self._of_another(at, ref)
+        self.expect(at.place, at.who.id, "right", ref)
+        self.settle(press, self.say(at.lang, "fix.whole") + self._by_name(at))
         return ""
 
     def _by_name(self, at: At) -> str:
@@ -1318,6 +1335,9 @@ class Office:
         want = loads(self.talks.get(at.place, f"expect.{at.who.id}"), {}) or {}
         if want.get("id") == ref:
             self.talks.put(at.place, f"expect.{at.who.id}", "")
+        if self.talks.get(at.place, f"why.{ref}"):  # they had said what was wrong: a bare 👎 would take its place
+            self.unbutton(press)
+            return ""
         self.settle(press, self.say(at.lang, "fix.skipped"))
         self.rate(at, ref, "-")
         return ""

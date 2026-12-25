@@ -259,8 +259,9 @@ The same in Telegram and Slack, in English and Russian. One bot serves the compa
   their own; a Slack thread is one conversation of those who write in it.
 * **While it works** one message shows the time and what it is doing, with **Stop**. What you add meanwhile goes into
   the task. A long answer comes in parts, or as a file.
-* **After it** 👍 or 👎 and why. The reasons are remarks for your own wishes, and teach the employee only if it learns
-  and you may teach it.
+* **After it** 👍 or 👎. After 👎 the bot asks what was wrong. Say it in a line, or press **Give the right answer** and
+  write the answer as it should have been: then the employee is shown it when you ask something alike. What you say is
+  a remark for your own wishes, and teaches the employee for everybody only if it learns and you may teach it.
 * **Words the bot knows** (in Slack as they are, in Telegram with `/` too): `employees`, `new` (a fresh conversation),
   `stop`, `status`, `preferences`, `forget me`, `help`. For who manages: `hire …`, `invite`.
 * **Files and voice** are taken; voice needs a transcription model (`speech` in the config).
