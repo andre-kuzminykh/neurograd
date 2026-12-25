@@ -98,13 +98,7 @@ class Learner:
     def _statistics(self, run: dict[str, Any], signal: dict[str, Any], ok: bool) -> list[str]:
         e = self.engine
         done = []
-        summary = None
-        if signal["correction"]:
-            case = e.cases.get(run["id"])
-            base = case["summary"] if case else ""
-            summary = clip(f"{base} | a person corrected it: {signal['correction']}", 1500)
-        if e.cases.get(run["id"]):
-            e.cases.update(run["id"], outcome="ok" if ok else "failed", score=signal["reward"], summary=summary)
+        if e.remember_verdict(run, **signal):
             done.append("case memory updated")
         counted = e.events.of_run(run["id"], ("counted",))
         last = counted[-1]["data"] if counted else {}

@@ -213,6 +213,26 @@ def test_two_models_do_the_work_people_accepted(make_company) -> None:
     assert r["rows"][0]["task"].startswith("How much") and r["rows"][0]["new"]["answer"] == "exact answer"
 
 
+def test_a_comparison_shows_neither_model_the_answers_it_is_measured_by(make_company) -> None:
+    """Regression: each question was asked as by the person who had asked it, so both models found it among that person's
+    past tasks, with the accepted answer beside it, and a comparison said little of the models."""
+    c, model, tuned = two_models(make_company, "exact", "exact", {"exact"})
+    anna = person(c)
+    employee(c)
+    asked = [f"Letter {i}: when will order {i} from the {w} catalogue arrive?" for i, w in
+             enumerate(("spring", "summer", "autumn", "winter", "Christmas"), 1)]
+    worked(c, anna, "suppliers", asked, -1.0, correction="exact: on Monday")
+    c.compare_models(c.me, "suppliers", "tuned")
+    prompts = [str(x.messages[-1].content) for x in tuned.calls if x.purpose == "loop"]
+    assert len(prompts) == AT_LEAST
+    for text in prompts:
+        past, _, task = text.partition("\nTask:\n")
+        assert task in asked and task not in past and "from a person: exact: on Monday" in past  # the others are shown
+    c.run(anna, "suppliers", asked[0])  # at work the person's own correction is there
+    said = [str(x.messages[-1].content) for x in model.calls if x.purpose == "loop"][-1]
+    assert f"{asked[0]} → llm:final answer | the right answer, from a person: exact: on Monday" in said
+
+
 def test_a_model_that_does_worse_is_said_to(make_company) -> None:
     c, _, _ = two_models(make_company, "exact", "vague", {"exact"})
     employee(c)

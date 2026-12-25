@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
 from .. import gate, prompts
 from ..journal import VERDICTS
 from ..learn.evals import coverage, report_of
+from ..learn.memory import asked
 from ..store import loads
 from ..tools.builtin import hide_secrets
 from ..util import canonical_json, clip, new_id, now, short_hash
@@ -125,7 +126,7 @@ class OwnModels(Desk):
         return {**about, "folder": str(folder), "files": ["journal.jsonl", "trajectories.jsonl", "about.json"]}
 
     def _taught(self, engine: "Engine", eid: str) -> set[str]:
-        """The tasks that went out in an export, as ``_asked`` writes them: the same question is known however often it
+        """The tasks that went out in an export, as ``asked`` writes them: the same question is known however often it
         was asked."""
         return {_task(engine, r["run_id"]) for r in self.db.query("SELECT run_id FROM taught WHERE employee=?", [eid])} - {""}
 
@@ -150,9 +151,9 @@ class OwnModels(Desk):
         out, seen = [], set() if exported else self._taught(engine, e.id)
         for run_id, wanted in reversed(list(accepted_runs(engine).items())):
             run = engine.runs.get(run_id)
-            if run is None or run_id not in ours or len(out) >= max(1, int(limit)) or _asked(run["task"]) in seen:
+            if run is None or run_id not in ours or len(out) >= max(1, int(limit)) or asked(run["task"]) in seen:
                 continue
-            seen.add(_asked(run["task"]))
+            seen.add(asked(run["task"]))
             carried = loads(run.get("carried"), {}) or {}
             out.append({"id": run_id, "task": run["task"], "context": str(carried.get("_context") or ""),
                         "scope": ours[run_id] or "", "wanted": wanted,
@@ -230,7 +231,7 @@ class OwnModels(Desk):
         work.engine = engine
         try:
             result = self.carry_out(work, str(case["task"]), context=str(case.get("context") or "") or None, record=False,
-                                    kind="eval")
+                                    kind="eval", harness={"_unseen": str(case["task"])})
             text = result.text()
             score, details = judge.evals.check(dict(case), result.output) if result.ok else \
                 (0.0, [{"ok": False, "note": result.error}])
@@ -385,13 +386,8 @@ def accepted_runs(engine: "Engine") -> dict[str, str]:
     return out
 
 
-def _asked(task: Any) -> str:
-    """A task as it is told from others: without case and spacing."""
-    return " ".join(str(task or "").casefold().split())
-
-
 def _task(engine: "Engine", run_id: str) -> str:
-    return _asked((engine.runs.get(run_id) or {}).get("task"))
+    return asked((engine.runs.get(run_id) or {}).get("task"))
 
 
 # -- taking out what is somebody's ------------------------------------------------------------------------------------

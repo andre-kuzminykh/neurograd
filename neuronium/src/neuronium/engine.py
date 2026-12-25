@@ -38,7 +38,7 @@ from .journal import Journal
 from .learn.evals import Evals
 from .learn.harness import Harness
 from .learn.learner import Learner
-from .learn.memory import Cases, Feedback, Playbook
+from .learn.memory import Cases, Feedback, Playbook, asked
 from .models.base import Model
 from .models.embed import build_embedder
 from .models.router import Router
@@ -581,13 +581,36 @@ class Engine:
 
     def remember_episode(self, task: str, result: Result, person: str = "") -> None:
         score = f", score {result.score:.2f}" if result.score is not None else ""
-        answer = re.sub(r"\[\d{1,3}\]", "", clip(result.text(), 800))  # citations point into another context
-        text = f"Task: {task}\nOutcome: {result.status}{score}\nResult: {answer}"
         try:
-            self.ingestor.add_note(text, source=f"run:{result.run_id}", type="episode", title=clip(task, 60),
-                                   attrs={"run_id": result.run_id, "score": result.score}, person=person)
+            self._episode(result.run_id, task, f"{result.status}{score}", result.text(), result.score, person)
         except Exception:  # memory is best effort; the run already succeeded or failed on its own
             pass
+
+    def _episode(self, run_id: str, task: str, outcome: str, answer: str, score: float | None, person: str) -> None:
+        answer = re.sub(r"\[\d{1,3}\]", "", clip(answer, 800))  # citations point into another context
+        self.ingestor.add_note(f"Task: {task}\nOutcome: {outcome}\nResult: {answer}", source=f"run:{run_id}",
+                               type="episode", title=clip(task, 60), attrs={"run_id": run_id, "score": score},
+                               person=person)
+
+    def remember_verdict(self, run: Mapping[str, Any], *, reward: float, comment: str = "", correction: str = "",
+                         node: str | None = None) -> bool:
+        """What memory keeps of a run after a person's verdict on it: its case, and its episode, say what the person said,
+        with a corrected answer in place of the wrong one. That is what happened, not a lesson, so it holds where nothing
+        is learned too; whose memory it is does not change. False when the run left no case."""
+        kept = self.cases.judge(run["id"], reward=reward, comment=comment, correction=correction, node=node)
+        source = f"run:{run['id']}"
+        episodes = self.graph.notes_of(source, "episode")
+        if episodes:
+            right = correction if not node else ""
+            said = "a person gave the right answer" if right else \
+                prompts.judged(reward, clip(comment, 200), clip(correction, 200), node) or "ok, a person accepted it"
+            try:
+                self.graph.delete_notes(source)
+                self._episode(run["id"], str(run["task"] or ""), said, right or str(run.get("output") or ""), reward,
+                              str((episodes[0]["attrs"] or {}).get("person") or ""))
+            except Exception:  # memory is best effort: the verdict itself is stored
+                pass
+        return kept
 
     def has_memory(self) -> bool:
         version = self.graph.version()
@@ -598,13 +621,24 @@ class Engine:
             self._memory_version = version
         return self._memory_size > 0
 
+    def recall(self, query: str, k: int, types: tuple[str, ...] = TEXT_TYPES, *, within: str | None = None,
+               person: str = "", unseen: str = "") -> list[dict[str, Any]]:
+        """The ``k`` passages of memory nearest to a query. ``unseen``: the task of an evaluation's case, asked as if for
+        the first time, so the episodes of that very task are left out: its answer would stand in them."""
+        if not unseen:
+            return self.search.hybrid(query, k=k, types=types, within=within, person=person)
+        own = asked(f"Task: {unseen}\nOutcome:")
+        return [h for h in self.search.hybrid(query, k=3 * k + 10, types=types, within=within, person=person)
+                if h["type"] != "episode" or not asked(h["text"]).startswith(own)][:k]
+
     def memory_snippets(self, task: str, k: int = 4, types: tuple[str, ...] = TEXT_TYPES, *,
-                        within: str | None = None, person: str = "") -> str:
+                        within: str | None = None, person: str = "", unseen: str = "") -> str:
         """What memory says about a task, a line a hit; ``within`` keeps documents to one folder's files; ``person``:
-        whose run it is, so their own notes and episodes are found too (another person's never are)."""
+        whose run it is, so their own notes and episodes are found too (another person's never are); ``unseen``: see
+        :meth:`recall`."""
         if not self.has_memory():
             return ""
-        hits = self.search.hybrid(task, k=k, types=types, within=within, person=person)
+        hits = self.recall(task, k, types, within=within, person=person, unseen=unseen)
         if getattr(self.embedder, "offline", False):
             hits = [h for h in hits if "bm25" in h["via"]]
         return "\n".join(f"- [{h.get('source') or h['type']}] {clip(' '.join(h['text'].split()), 300)}" for h in hits)
@@ -641,6 +675,10 @@ class Engine:
             self.alarms.settle_run(run["id"], accepted=entry["action"] == "accept")
         auto = str(self.workspace.config["learn"].get("on_feedback", "auto")) == "auto"
         report = self.learner.learn(run["id"]) if (learn if learn is not None else auto) else None
+        if report is None:
+            # Regression: where nothing is learned, an answer a person had refused or put right went on being shown to
+            # the next similar task as one that worked
+            self.remember_verdict(run, reward=fb["rating"], comment=fb["comment"], correction=fb["correction"], node=node)
         return {"feedback": fb, "journal": entry["id"], "learn": report}
 
     # == typed records ============================================================================================
@@ -1136,8 +1174,8 @@ class Engine:
             return str((t.ctx.harness.get("_person") if t.ctx is not None else "") or "")
 
         def memory_search(args: dict[str, Any], t: ToolCtx) -> str:
-            hits = self.search.hybrid(str(args["query"]), k=int(args.get("k") or 6), types=TEXT_TYPES,
-                                      within=within(t), person=person(t))
+            hits = self.recall(str(args["query"]), int(args.get("k") or 6), within=within(t), person=person(t),
+                               unseen=str((t.ctx.harness.get("_unseen") if t.ctx is not None else "") or ""))
             if not hits:
                 return "nothing found in memory"
             return "\n\n".join(f"[{i + 1}] ({h.get('source') or h['type']}) {clip(h['text'], 700)}"

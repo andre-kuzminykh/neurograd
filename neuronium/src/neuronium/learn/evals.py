@@ -170,8 +170,10 @@ class Evals:
                  doc: str | None = None, extra: dict[str, Any] | None = None) -> dict[str, Any]:
         """Run one case: as the named skill, or as a ``graph`` (with ``doc``, the documentation a skill version
         built from it would carry, so a candidate is judged as it would run). ``extra`` adds harness settings
-        for the run (``_artifacts``: the plug-in artifacts to apply, for a gate's trial)."""
-        harness = {**(case.get("harness") or {}), **({"_skill_doc": doc} if doc else {}), **(extra or {})} or None
+        for the run (``_artifacts``: the plug-in artifacts to apply, for a gate's trial). The task is asked as if for
+        the first time (``_unseen``): a case made of a person's correction would else find its answer in memory."""
+        harness = {**(case.get("harness") or {}), "_unseen": str(case["task"]), **({"_skill_doc": doc} if doc else {}),
+                   **(extra or {})}
         result = self.engine.run(case["task"], skill=skill or (None if graph is not None else case.get("skill")),
                                  graph=graph, record=False, kind="eval", harness=harness)
         score, details = self.check(case, result.output) if result.ok else (0.0, [{"ok": False, "note": result.error}])

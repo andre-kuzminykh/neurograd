@@ -631,6 +631,13 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 * The stream of a run (`GET /v1/runs/{id}/stream`) that was opened just as the run ended could close without `run.end`:
   the run's row is written a moment before its last event. The stream waits for it now.
 * A `rating` that is neither text nor a number is refused in words (`400`), not an internal error.
+* **An answer you refused is not shown as one that worked.** A task is shown what was done on similar ones. Where
+  nothing was learned from your verdict (`learn: false`, `learn.on_feedback: manual`, an AI employee that does not
+  learn), a wrong answer stayed there marked ✓, and a small model copied it; where you had given the right one, it
+  stood after the wrong one and was often cut off. Your verdict now has the last word in the run's case and episode:
+  the right answer stands in place of the wrong one.
+* **An evaluation asks as if for the first time.** A case made of your correction, and a question two models are
+  compared on, found their own answer among the "similar past tasks", so they passed whatever was being measured.
 * **An answer cut off on the way is asked for again.** A connection that ended in the middle of an answer was neither
   tried again nor told as a lost connection: a model's call failed at once, and `neuronium telegram run` ended with a
   traceback when it was Telegram's.

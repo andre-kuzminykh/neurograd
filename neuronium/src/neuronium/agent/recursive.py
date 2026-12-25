@@ -513,12 +513,15 @@ class Agent:
         pb = e.playbook.select(task, k=6, min_relevance=float(e.workspace.config["learn"].get(
             "lesson_min_relevance", 0.15))) if ctx.h("use_playbook", True) else []
         person = str(ctx.harness.get("_person") or "")
-        cases = e.cases.similar(task, k=3, exclude=ctx.run_id, person=person) if ctx.h("use_cases", True) else []
+        unseen = str(ctx.harness.get("_unseen") or "")  # an evaluation's case: its own past answers are not shown
+        cases = e.cases.similar(task, k=3, exclude=ctx.run_id, person=person, unseen=unseen) \
+            if ctx.h("use_cases", True) else []
         matches = e.skills.match(task, k=5, exclude=self.skipped_skills(ctx), model=e.model_name())
         # the planner sees a bundle from the skill graph: fused seeds, what they need, what goes with them
         listed, listing = e.skill_rag.bundle(task, budget=int(ctx.h("skill_tokens", 1200)), exclude=self.skipped_skills(ctx),
                                              model=e.model_name())
-        memory = e.memory_snippets(task, k=4, within=self.within(ctx), person=person) if self.recalls(ctx) else ""
+        memory = e.memory_snippets(task, k=4, within=self.within(ctx), person=person, unseen=unseen) \
+            if self.recalls(ctx) else ""
         records = self.records_note(task) if e.has_records() else ""
         playbook_text = e.playbook.render(pb)
         ctx.harness["_playbook"] = playbook_text
@@ -1658,9 +1661,10 @@ def escalates(text: str) -> bool:
 EVIDENCE_STEP, EVIDENCE_ARGS = 1500, 2000
 
 # private settings a sub-run keeps: a gate's trial covers the whole tree, and so does a caller's grant of tools
-# (``_person``: whose run it is, NG-1307; how they like answers is for the answer, so it stays with the top run)
+# (``_person``: whose run it is, NG-1307; how they like answers is for the answer, so it stays with the top run;
+# ``_unseen``: the task of an evaluation's case, whose own past answers no part of the run is shown)
 INHERITED = ("_artifacts", "_tools", "_tools_off", "_skills_off", "_within", "_model", "_instructions", "_person",
-             "_learns")
+             "_learns", "_unseen")
 
 
 def step_line(op: Op) -> str:

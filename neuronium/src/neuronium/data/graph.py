@@ -202,6 +202,11 @@ class DataGraph:
         self._dirty = True
         return len(ids)
 
+    def notes_of(self, source: str, type: str = "note") -> list[dict[str, Any]]:
+        """The notes, or the episodes, of a source (``run:<id>``)."""
+        return [n for n in (self.node(r["id"]) for r in self.store.query(
+            "SELECT id FROM kg_nodes WHERE source=? AND type=?", [source, type])) if n is not None]
+
     def delete_notes(self, source: str) -> int:
         """Remove the notes and episodes of a source (a run that is forgotten: ``run:<id>``), with their links."""
         return self._delete([r["id"] for r in self.store.query(

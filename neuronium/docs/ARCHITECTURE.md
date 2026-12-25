@@ -352,7 +352,9 @@ sequenceDiagram
   it off; a shadow run changes nothing and keeps none.
 * **Recording.** Recording updates the case memory, the skill's statistics and the harness arm's reward. It
   then emits a `counted` event that states what was added. A person's later feedback replaces those numbers
-  instead of adding to them.
+  instead of adding to them. Their verdict also has the last word in the case and in the run's episode, learned from
+  or not (`Engine.remember_verdict`): a refused answer says that it was refused and why, and a corrected one stands
+  there as it should have been, so the next similar task is shown the right answer.
 * **Crystallization.** A verified new graph becomes a provisional skill when it is a method. It must read its
   input (`{{task}}`, `{{inputs}}` or an input by name): a plan that wrote this task's particulars into its steps
   would give every later task the same answer. And it must have two or more steps, or be one model call whose
@@ -1025,7 +1027,7 @@ carries its evidence, its gate result and its fate.
 
 | Kind | From | Gate |
 |---|---|---|
-| `eval_add` | a correction | applied: the case joins the `feedback` suite, so every lesson is also a regression test |
+| `eval_add` | a correction | applied: the case joins the `feedback` suite, so every lesson is also a regression test. An eval case is asked as if for the first time: neither the run nor its memory tools are shown the past answers to that very task |
 | `playbook_add` | a lesson from reflection | applied: deterministic merge; a near-duplicate strengthens the existing bullet |
 | `skill_new` | a highly rated run with no skill | applied as a `provisional` skill |
 | `skill_edit` | a gradient on a skill's op | one bounded edit to one instruction, which makes a new version. The gate runs the old and the new version on up to `learn.gate_cases` (20) eval cases, the regression set first: the skill's own, or cases of the same task type that name no skill. Cases derived from this very feedback are excluded, because they trained the edit. Both arms run the same way, as graphs with the documentation their version carries (the candidate's records the change), with no lessons, verifier or refinement on either side, so the comparison is of the two methods. No case that passed before may fail, and the mean score may not drop by more than `learn.tolerance`. Without cases (or when the checks cannot score), `learn.no_eval` decides: `low-risk` commits it as provisional, `manual` leaves it pending |

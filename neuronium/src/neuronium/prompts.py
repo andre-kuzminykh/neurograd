@@ -43,6 +43,16 @@ def context_blocks(playbook: str = "", cases: str = "", skills: str = "", memory
     ])
 
 
+def judged(reward: float, comment: str = "", correction: str = "", node: str | None = None) -> str:
+    """What a person said of an answer, as memory keeps it next to the task ("" when they just accepted it)."""
+    if correction:
+        return f"a person corrected the step {node}: {correction}" if node else \
+            f"the right answer, from a person: {correction}"
+    if reward < 0.5:
+        return f"a person refused it: {comment}" if comment else "a person refused it"
+    return f"a person said: {comment}" if comment else ""
+
+
 # --- planning: a task becomes a graph of operations ------------------------------------------------------
 
 PLAN_SCHEMA = """{

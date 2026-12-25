@@ -7,12 +7,13 @@
   lesson close to an existing one strengthens that one instead of duplicating it; items whose harm outweighs
   their help retire themselves.
 * **Cases** — every finished run as (task, approach, outcome, score): similar past successes show the way,
-  similar failures warn (case-based reasoning, Memento).
+  similar failures warn (case-based reasoning, Memento). A person's verdict has the last word on a case.
 """
 from __future__ import annotations
 
 from typing import Any, Iterable
 
+from .. import prompts
 from ..store import Store
 from ..util import clip, new_id, now, similarity
 
@@ -190,10 +191,15 @@ class Playbook:
 
 # --- case memory ---------------------------------------------------------------------------------------------
 
+def asked(task: Any) -> str:
+    """A task as it is told from others: without case and spacing."""
+    return " ".join(str(task or "").casefold().split())
+
+
 class Cases:
     def __init__(self, store: Store) -> None:
         self.store = store
-        store.ensure_columns("cases", {"person": "TEXT"})
+        store.ensure_columns("cases", {"person": "TEXT", "said": "TEXT"})
 
     def add(self, run_id: str, task: str, task_type: str, *, summary: str, outcome: str,
             score: float | None = None, person: str = "") -> str:
@@ -208,25 +214,31 @@ class Cases:
     def get(self, run_id: str) -> dict[str, Any] | None:
         return self.store.one("SELECT * FROM cases WHERE run_id=?", [run_id])
 
-    def update(self, run_id: str, *, outcome: str | None = None, score: float | None = None,
-               summary: str | None = None) -> None:
-        values: dict[str, Any] = {}
-        if summary is not None:
-            values["summary"] = clip(summary, 1500)
-        if outcome is not None:
-            values["outcome"] = outcome
-        if score is not None:
-            values["score"] = score
-        if values:
-            self.store.update("cases", {"run_id": run_id}, values)
+    def judge(self, run_id: str, *, reward: float, comment: str = "", correction: str = "", node: str | None = None
+              ) -> bool:
+        """A person's verdict on the run a case is of; False when it left none. What they said stands beside what was
+        done, and a corrected answer in place of the wrong one, so the next similar task is shown the right one. A later
+        verdict on the same run takes the place of the earlier."""
+        case = self.get(run_id)
+        if case is None:
+            return False
+        said = prompts.judged(reward, clip(comment, 200), clip(correction, 300), node)
+        if said:
+            how, _, result = str(case["summary"] or "").partition(" | result: ")
+            said = f"{clip(how, 120)} | {said}" + (f" | result: {result}" if result and (node or not correction) else "")
+        self.store.update("cases", {"run_id": run_id}, {
+            "outcome": "ok" if reward >= 0.5 else "failed", "score": reward, "said": said or None})
+        return True
 
-    def similar(self, task: str, k: int = 3, *, exclude: str | None = None, limit: int = 5000, person: str = ""
-                ) -> list[dict[str, Any]]:
+    def similar(self, task: str, k: int = 3, *, exclude: str | None = None, limit: int = 5000, person: str = "",
+                unseen: str = "") -> list[dict[str, Any]]:
+        """The cases most like a task. ``person``: whose run it is; ``unseen``: a task asked as if for the first time
+        (a case of an evaluation), whose own past answers are left out."""
         rows = self.store.query("SELECT * FROM cases WHERE person IS NULL OR person=? ORDER BY created DESC LIMIT ?",
                                 [person, limit])
-        scored = []
+        scored, unseen = [], asked(clip(unseen, 2000))
         for r in rows:
-            if exclude and r["run_id"] == exclude:
+            if (exclude and r["run_id"] == exclude) or (unseen and asked(r["task"]) == unseen):
                 continue
             s = similarity(task, r["task"])
             if s >= 0.3:
@@ -243,5 +255,6 @@ class Cases:
         for c in cases:
             mark = "✓" if c["outcome"] == "ok" else "✗"
             score = f" {c['score']:.2f}" if isinstance(c.get("score"), (int, float)) else ""
-            lines.append(f"- {mark}{score} {clip(c['task'], 160)} → {clip(c['summary'], 300)}")
+            what = clip(c["said"], 700) if c.get("said") else clip(c["summary"], 300)
+            lines.append(f"- {mark}{score} {clip(c['task'], 160)} → {what}")
         return "\n".join(lines)
