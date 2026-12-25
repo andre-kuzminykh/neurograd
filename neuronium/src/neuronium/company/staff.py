@@ -220,8 +220,9 @@ class Staff(Directory):
     def _fit(self, e: Employee, old: Employee | None, who: Person, surface: str) -> Employee:
         """Whether an employee fits this workspace: its model, folder, the people and employees it names; and whether
         ``who`` may give it all that. An employee acts with the rights of whoever asks it, so somebody who may not run
-        commands does not make one that does: the owner would run them by asking it a question. And what is the
-        workspace's own (a folder of it, its documents, a bot's token) is its owner's to give."""
+        commands does not make one that does, nor writes the words of one that runs them without asking: the owner would
+        run them by asking it a question. (They may always switch it off.) And what is the workspace's own (a folder of
+        it, its documents, a bot's token) is its owner's to give."""
         presets = self.engine.router.presets()
         if e.model and e.model not in presets:
             raise ValueError(f"no model {e.model!r} in the config's \"models\" ({', '.join(sorted(presets)) or 'none'})")
@@ -247,10 +248,18 @@ class Staff(Directory):
         if path.as_posix() != had.folder or any(r not in had.reads for r in reads if not r.startswith("employee:")) or \
                 any(getattr(e, key) != getattr(had, key) for key in TOKENS):
             self.check(who, Action("workspace"), surface=surface, target=e.id, data={"for": "folder, reads or a bot"})
-        needs = frozenset(right_for(t.risk) for t in self.engine.tools.list()
-                          if t.risk not in SAFE and offered(e, t.name) and not (old and offered(old, t.name)))
+        off = old is not None and e == dataclasses.replace(old, on=False)
+        alone = () if e.mode == "read-only" or off else ("*",) if e.mode == "auto" else \
+            tuple(p.partition(":")[0] for p in e.no_ask)
+        # Regression: an administrator could rewrite an employee the owner had made with commands and no questions
+        needs = frozenset(right_for(t.risk) for t in self.engine.tools.list() if t.risk not in SAFE and offered(e, t.name)
+                          and (not (old and offered(old, t.name)) or any(fnmatch(t.name, p) for p in alone)))
         if needs:
             self.check(who, Action("employees", gives=needs), surface=surface, target=e.id)
+        strange = [p for p in self.not_here(e) if p in e.tools and not (old and p in old.tools)]
+        if strange and "code" not in self.role(who.role).rights:
+            raise ValueError(f"there is no tool {', '.join(strange)} here now, so nobody can say what it does: connect it "
+                             "first, or let somebody who may run commands name it")
         for key in TOKENS:
             var = getattr(e, key)
             if var and any(var == getattr(o, key) for o in others):

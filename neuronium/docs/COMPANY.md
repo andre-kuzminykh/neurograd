@@ -154,7 +154,12 @@ Your own: `neuronium roles set buyer --rights talk,act,approve_own --runs-per-da
 are `talk`, `act` (change a file, a record; open a web page), `code` (run a command or a program), `approve_own`,
 `approve` (what somebody else asked for), `teach`, `employees`, `people`, `tokens`, `audit`, `runs` (read everybody's
 work), `export`, `workspace` (the workspace's own agent, memory and settings). `neuronium roles list` explains each.
-Nobody gives a right they do not have, nor changes a person who has more.
+Nobody gives a right they do not have, nor changes a person who has more, nor an employee that does without asking what
+they may not do themselves (such an employee they can only switch off or remove).
+
+Two of the rights are for people you trust with the rules themselves. Who has `employees` decides who may talk to an
+employee, who must say yes to its actions, and whether a second person has to. Who has `people` decides who is in which
+group. Each of these changes is a line in the record.
 
 **Limits for a day**, for a role or for one person: `runs_per_day`, `tokens_per_day`. A run that reaches the limit of
 tokens ends with an answer from what it has. The day is the computer's.

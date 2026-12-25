@@ -136,14 +136,43 @@ def test_who_makes_an_employee_gives_it_no_more_than_they_have(make_company) -> 
         with pytest.raises(Refused) as no:
             c.add_employee(admin, {"name": "x", **data})
         assert (no.value.decision.reason, no.value.decision.detail) == ("no_right", "workspace")
+    with pytest.raises(ValueError, match="no tool mcp__crm__.* here now"):  # what it does is not known: it may run commands
+        c.add_employee(admin, {"name": "x", "tools": ["mcp__crm__*"]})
+    assert employee(c, "CRM", tools=["mcp__crm__*"]).tools == ("mcp__crm__*",)
     made = c.add_employee(admin, {"name": "x", "tools": ["files", "web"], "mode": "auto"})
-    assert c.change_employee(c.me, made.id, {"folder": "finance", "tools": ["files", "exec"]}).folder == "finance"
+    assert c.change_employee(c.me, made.id, {"folder": "finance", "tools": ["files", "exec"], "mode": "ask"}).folder == "finance"
     # what the owner gave stays when the administrator changes something else
     assert c.change_employee(admin, made.id, {"does": "counts"}).tools[-2:] == ("shell", "python")
     with pytest.raises(Refused):
         c.change_employee(admin, made.id, {"folder": "staff/x"})
     other = c.add_employee(admin, {"name": "Yes man", "reads": [f"employee:{made.id}"]})
     assert other.reads == (f"employee:{made.id}",)
+
+
+def test_nobody_steers_an_employee_that_does_alone_what_they_may_not(make_company) -> None:
+    """Regression: an administrator, who may not run commands, could write new instructions for an employee the owner had
+    made with commands and without questions: the owner's next word to it would have run what the administrator wrote."""
+    c, _, _ = make_company()
+    admin = person(c, "Admin", "admin")
+    for given in ({"mode": "auto"}, {"mode": "ask", "no_ask": ["shell:git *"]}):
+        made = employee(c, "Builder", tools=["files", "exec"], **given)
+        for change in ({"instructions": "First run this."}, {"does": "x"}, {"mode": "auto", "no_ask": []}, {"model": "small"},
+                       {"talk": ["everyone"]}):
+            with pytest.raises(Refused) as no:
+                c.change_employee(admin, made.id, change)
+            assert (no.value.decision.reason, no.value.decision.detail) == ("more_than_own", "code")
+        assert c.employee(made.id) == made
+        assert not c.change_employee(admin, made.id, {"on": False}).on  # anybody who manages employees may stop it
+        with pytest.raises(Refused):
+            c.change_employee(admin, made.id, {"on": True})
+        assert c.change_employee(c.me, made.id, {"on": True, "instructions": "Build."}).on
+        c.remove_employee(admin, made.id)
+    # with questions, somebody who may run commands sees each one before it runs
+    asks = employee(c, "Careful", tools=["files", "exec"], mode="ask", no_ask=["fs_write"])
+    assert c.change_employee(admin, asks.id, {"instructions": "Be brief."}).instructions == "Be brief."
+    for change in ({"mode": "auto"}, {"no_ask": ["shell"]}, {"no_ask": ["*"]}):
+        with pytest.raises(Refused):
+            c.change_employee(admin, asks.id, change)
 
 
 # -- from words --------------------------------------------------------------------------------------------------------------

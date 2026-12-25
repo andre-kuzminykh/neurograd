@@ -14,8 +14,8 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   own), groups and limits for a day; nobody is known by default, and a guest reaches only the employees opened to guests
   (`talk`: `team`, everybody but guests, when nothing else is said). One pure function, `access.decide`, says allow, ask
   (whom) or no (why) for every surface; every change of access and every refusal is a line of a record that is only
-  added to. Invitations and API tokens are kept as hashes. A manager describes an employee in words and accepts the
-  draft. Each person's wishes about answers ("prices with VAT") are kept with an undo, proposed from their repeated
+  added to. Nobody hands out a right they do not hold, nor steers an employee that does alone what they may not do.
+  Invitations and API tokens are kept as hashes. A manager describes an employee in words and accepts the draft. Each person's wishes about answers ("prices with VAT") are kept with an undo, proposed from their repeated
   corrections, applied to every answer they get and shown to nobody else; "forget me" removes what is kept of them.
   `neuronium employee | people | roles | tokens | audit | approvals | preferences | company`.
 * **The company over the HTTP API, and named tokens** (`docs/API.md`, "The company"; NG-1315, NG-1318). 46 routes:
@@ -255,6 +255,10 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Changed
 
+* **A model is told whose no it was** (NG-1317). After a person's no, a tool's answer said "change permissions or approve
+  it", and an employee told somebody who can allow nothing that "it needs your approval". The answer now says that a
+  person was asked and said no, that nobody answered in time, or that the rules changed meanwhile, and whether whoever
+  gave the task could allow it at all. It names nobody.
 * A learned skill's name comes from the task without what was added to it while it ran.
 * ⏹ and `/stop` in Telegram answer "⏹ Stopped. Done so far: …" (or "Stopped before anything was done") in place of
   "The task failed: cancelled …".
