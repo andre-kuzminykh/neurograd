@@ -71,6 +71,7 @@ HOST_PURPOSE_ROLES = {
     "checklist": "critic", "security": "critic", "skill.judge": "critic",
     "gradient": "learner", "update": "learner", "reflect": "learner", "distill": "learner", "diagnose": "learner",
     "extract": "extractor", "compact": "summarizer", "direct": "worker",
+    "employee.draft": "planner", "preference": "extractor", "preference.propose": "learner",
 }
 
 
