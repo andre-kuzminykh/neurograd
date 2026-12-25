@@ -199,6 +199,10 @@ def test_a_file_is_sent_in_three_steps_and_its_bytes_without_the_token() -> None
     ("see https://a.example/w_(x).", "see <https://a.example/w_(x)>."), ("<https://a.example/x>", "<https://a.example/x>"),
     ("(https://a.example/x)", "(<https://a.example/x>)"),
     ("[https://bank.example](https://evil.example)", "<https://evil.example>"),  # where it really goes
+    ("[bank.example/login](https://evil.example/a)", "<https://evil.example/a|bank.example/login> (evil.example)"),
+    ("[www.bank.example](https://bank.example/a)", "<https://bank.example/a|www.bank.example>"),
+    ("[report.pdf](https://files.example/9)", "<https://files.example/9|report.pdf> (files.example)"),
+    ("[v1.2 and 3.5](https://a.example)", "<https://a.example|v1.2 and 3.5>"),
     ("[x](javascript:alert(1))", "[x](javascript:alert(1))"),
     ("| A | B |\n|---|---|\n| 1 | **2** |", "*A · B*\n1 · *2*"), ("\x000\x00 and \x01", "0 and ")])
 def test_markdown_becomes_slacks_own(md: str, slack: str) -> None:

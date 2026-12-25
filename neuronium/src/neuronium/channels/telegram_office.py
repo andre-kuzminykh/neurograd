@@ -377,6 +377,8 @@ class CompanyBot(TelegramBot):
             if named is not None:
                 self.office.choose(m.place, OWN)
                 return said
+            if self.company.may(who, "employees") and self.office.other(m.text, here, lang) is not None:
+                return None  # one that is closed to them: they are told why, and it is no task for the own agent
             if HIRE.search(m.text) and not m.files and self.line.private(m.place) \
                     and self.company.may(who, "employees"):
                 return None

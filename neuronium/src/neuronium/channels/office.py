@@ -478,13 +478,18 @@ class Office:
         """Whether a message names an employee that is closed to whoever wrote it, and that is all there is to say. Who
         manages employees is told why; anybody else reads nothing of it, and their message goes on as if the name meant
         nothing here."""
-        e = None if self.employee else by_name(text, [(e, self.title(e, at.lang)) for e in self.company.employees()
-                                                      if e not in here])[0]
+        e = self.other(text, here, at.lang)
         why = self.not_for(at, e) if e is not None else None
         if why is None or not self.company.may(at.who, "employees"):
             return False
         self.tell(at.place, words.reason(at.lang, why))
         return True
+
+    def other(self, text: str, here: Iterable[Employee], lang: str) -> Employee | None:
+        """The employee a message names that is not among those ``here``."""
+        there = {e.id for e in here}
+        return None if self.employee else by_name(
+            text, [(e, self.title(e, lang)) for e in self.company.employees() if e.id not in there])[0]
 
     def not_for(self, at: At, e: Employee) -> Decision | None:
         """Why somebody may not talk to an employee they named or pressed a button for: a line of the record. None: they

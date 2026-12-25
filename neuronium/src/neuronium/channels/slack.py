@@ -241,6 +241,7 @@ def escape(text: str) -> str:
 _URL = r"https?://(?:[^\s<>|()\x00]|\([^\s<>|()\x00]*\))+"
 _LINK = re.compile(rf"!?\[([^\]\n]*)\]\(({_URL})(?:\s+\"[^\"\n]*\")?\)")
 _BARE = re.compile(rf"<({_URL})>|(?<![\w/]){_URL}")
+_SITE = re.compile(r"(?:[\w-]+\.)+[^\W\d_]{2,}(?=[:/?#]|$)")  # words that look like a site's name
 _BOLD = "\x01"
 
 
@@ -267,9 +268,12 @@ def _marked(text: str) -> str:
 
     def link(m: re.Match[str]) -> str:
         label = re.sub(r"[*_`~<>|]", "", re.sub(r"\x00\d+\x00", "", m.group(1))).strip()
-        # words that look like an address of their own would hide where the link goes
-        return keep(f"<{_address(m.group(2))}>" if not label or "://" in label else
-                    f"<{_address(m.group(2))}|{escape(label)}>")
+        # words that look like an address of their own would hide where the link goes: its site is said beside them
+        if not label or "://" in label:
+            return keep(f"<{_address(m.group(2))}>")
+        site, looks = _site(m.group(2)), _SITE.match(label)
+        hidden = looks is not None and looks.group(0).lower().removeprefix("www.") != site.removeprefix("www.")
+        return keep(f"<{_address(m.group(2))}|{escape(label)}>{f' ({escape(site)})' if hidden and site else ''}")
 
     def bare(m: re.Match[str]) -> str:
         url = m.group(1) or m.group(0)
@@ -298,6 +302,13 @@ def _marked(text: str) -> str:
     text = re.sub(r"~~(?!\s)(.+?)(?<!\s)~~", r"~\1~", text).replace(_BOLD, "*")
     text = re.sub(r"\n{3,}", "\n\n", text)
     return re.sub(r"\x00(\d+)\x00", lambda m: held[int(m.group(1))], text)
+
+
+def _site(url: str) -> str:
+    try:
+        return (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return ""
 
 
 def _address(url: str) -> str:

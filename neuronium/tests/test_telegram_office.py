@@ -162,6 +162,17 @@ def test_the_own_agents_words_stay_its_own_while_an_employee_answers(make_bot) -
     assert said(fake)[-1].startswith("Forgot our conversation")
 
 
+def test_the_owner_who_names_a_closed_employee_is_told_why(make_bot) -> None:
+    """Regression: "Payroll: …" to an employee the owner is not among went to the owner's own agent as a task."""
+    bot, fake, c, model = make_bot()
+    employee(c, "Payroll", talk=["group:hr"])
+    feed(bot, message("Payroll: who is new?"))
+    assert said(fake) == ["This employee is not open to you."] and model.calls == []
+    assert (last(c)["target"], last(c)["reason"]) == ("payroll", "not_open")
+    feed(bot, message("Payroll is late again"))  # no name at the start of a message: a task like any other
+    assert said(fake)[-1] == "Hello."
+
+
 # -- the door (NG-1310, NG-1314) -----------------------------------------------------------------------------------------
 def test_an_invitations_link_lets_a_stranger_in(make_bot) -> None:
     bot, fake, c, _ = make_bot()
