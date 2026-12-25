@@ -268,8 +268,8 @@ class ToolLoop:
         else:
             messages = [Message("system", prompts.loop_system(ctx.depth, max_depth, delegate=delegate,
                                                               confirm=confirm or None, compute=compute,
-                                                              instructions=self._instructions(ctx))),
-                        Message("user", prompts.loop_task(task, context, self._environment(ctx)))]
+                                                              instructions=self._instructions(ctx), tools=bool(specs))),
+                        Message("user", prompts.loop_task(task, context, self._environment(ctx) if specs else ""))]
         # where this loop reads on in what the person said while the task ran (Budget.said): the top loop from what
         # its task does not have yet (a plan that found nothing hands it the task with what was added before)
         base = heard = ctx.budget.planned if ctx.depth == 0 else 0

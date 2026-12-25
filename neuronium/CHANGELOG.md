@@ -48,7 +48,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   went out.
 * **A model says how work is done on it** (NG-1304). An entry of the config's `models` may have `harness` settings and
   `roles` of its own, for the runs on it: a small model can do the work without judging its own answers
-  (`"harness": {"verify": false}`), or have them judged by another (`"roles": {"critic": {…}}`).
+  (`"harness": {"verify": false}`), or have them judged by another (`"roles": {"critic": {…}}`). And a run that is
+  offered no tools is not told how to use them: the tool loop's instructions are a tenth as long, and the folder and the
+  system it runs on are left out.
 * **What belongs to one person, and a gate beside the permissions** (the engine's side of AI employees; NG-1307, 1311,
   1312, 1345). A run may carry whose it is (`harness._person`): its notes, episodes and cases are found only in that
   person's runs, another person's files in `people/<id>/` and another run's spilled outputs are not there for its file

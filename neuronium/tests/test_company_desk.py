@@ -123,6 +123,23 @@ def test_a_models_entry_says_how_work_is_done_on_it(make_engine) -> None:
     c.close()
 
 
+def test_an_employee_without_tools_is_not_told_how_to_use_them(make_company) -> None:
+    """NG-1304: a small model that only sorts letters read four hundred words on tools it did not have, and the folder
+    and the system of the computer it was on."""
+    c, model, _ = make_company(config={"harness": {"ask_person": False, "max_depth": 0}})
+    employee(c, tools=[])
+    c.run(c.me, "suppliers", "hi")
+    system, first = (m.content for m in model.calls[0].messages)
+    assert not model.calls[0].tools and "You have no tools" in system and "calling tools in a loop" not in system
+    assert "works on Suppliers" in system  # what it does, and its own instructions, are there
+    assert "Today is" in first and "Working folder" not in first and "Permissions" not in first
+    model.calls.clear()
+    c.change_employee(c.me, "suppliers", {"tools": ["calc"]})
+    c.run(c.me, "suppliers", "hi")
+    system, first = (m.content for m in model.calls[0].messages)
+    assert "calling tools in a loop" in system and "Working folder" in first
+
+
 def test_a_question_goes_where_somebody_can_answer(make_company) -> None:
     """Regression: ``employee run`` in a script, with nobody at the terminal, offered the model a question to ask; a small
     one asked for the date, and was told that nobody answered."""

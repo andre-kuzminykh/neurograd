@@ -853,7 +853,7 @@ def distill(task: str, graph: str, output: str) -> tuple[str, str]:
 # --- the tool loop -------------------------------------------------------------------------------------------
 
 def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confirm: list[str] | None = None,
-                compute: str = "", instructions: str = "") -> str:
+                compute: str = "", instructions: str = "", tools: bool = True) -> str:
     """The tool loop's system prompt: the same for every task at a depth, so it stays a cacheable prefix.
     ``delegate`` False: delegation is not offered (a caller's grant of tools did not name it). ``confirm``: the
     tools that change records, before which the person's explicit yes is asked for (``harness.confirm_writes``),
@@ -873,6 +873,8 @@ def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confir
     ``compute``: the name of a tool that computes, offered to the run (``calc``): every figure is worked out with it.
     ``instructions``: the project's own instructions (``project_instructions``), last: the same for every task of a
     project, so the prefix stays the same from one run to the next.
+    ``tools`` False: the run is offered none (an AI employee that only talks), and is not told how to use them: a small
+    model is given a third of the words, and those about its work.
     A sub-agent (``depth`` over 0) is told who reads its answer and what a report holds (NG-1214).
     Regression: a sub-agent answered as if the person read it, with an account of its steps and no word on where a
     fact came from or what it had not found, and the agent above it looked the same things up again.
@@ -897,6 +899,14 @@ def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confir
     in the order, instead of reading the line's options and letting the customer choose (τ²-bench retail, task 45).
     Regression: the agent cancelled a whole order and told the customer that only the two items it had agreed to
     were cancelled, with their refund, though the tool's result showed the whole order cancelled (task 33)."""
+    reports = (" You are a sub-agent: the agent that gave you this task reads your answer, not the person, and it "
+               "sees nothing of your work but that answer. Report what you found or did, each fact with where it is "
+               "from (the file, the record, the page), then what you looked for and did not find, and what is "
+               "uncertain. No account of your steps." if depth > 0 else "")
+    if not tools:
+        return (BASE + "\n\nYou have no tools for this task: do it in this one reply, from what you are given. Never say "
+                "that you looked something up, sent it or did it somewhere else." + reports +
+                (f"\n\n{instructions}" if instructions else ""))
     delegate = depth < max_depth if delegate is None else delegate
     deleg = ("You may call 'delegate' to hand a self-contained sub-task to a new sub-agent with its own context. "
              if delegate else "Delegation is not available at this depth. " if depth >= max_depth else "")
@@ -924,11 +934,7 @@ def loop_system(depth: int, max_depth: int, delegate: bool | None = None, confir
                 f"Work out every figure you give the person or put in a call (a total, a difference, an amount to "
                 f"charge or refund, the lowest or the highest of several) with {compute}, not in your head, and use "
                 "the figure it returns. " if compute else "") +
-            "When the task is complete, reply with the final answer and no tool calls." + (
-                " You are a sub-agent: the agent that gave you this task reads your answer, not the person, and it "
-                "sees nothing of your work but that answer. Report what you found or did, each fact with where it is "
-                "from (the file, the record, the page), then what you looked for and did not find, and what is "
-                "uncertain. No account of your steps." if depth > 0 else "") +
+            "When the task is complete, reply with the final answer and no tool calls." + reports +
             (f"\n\n{instructions}" if instructions else ""))
 
 
