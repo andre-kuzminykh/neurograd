@@ -126,7 +126,9 @@ def test_a_model_that_answers_nonsense_leaves_it_to_the_rules(make_company) -> N
 @pytest.mark.parametrize("said, kind", [
     ("Always answer me in English.", "language"), ("Отвечай мне по-русски", "language"),
     ("Всегда пиши цены с НДС", "units"), ("From now on answer me shorter", "length"), ("Никогда не используй таблицы", "format"),
-    ("Never use emoji", "format"),
+    ("Never use emoji", "format"), ("Give me prices with VAT from now on", "units"), ("From now on call me Anna", "other"),
+    ("I prefer short answers", "length"), ("Reply to me in a friendly tone", "tone"), ("Говори мне проще и короче", "length"),
+    ("Обращайся ко мне на вы", "tone"), ("Впредь, пожалуйста, не предлагай конкурентов", "never"),
 ])
 def test_the_rules_hear_a_plain_wish(said, kind) -> None:
     wish = by_rules(said)
@@ -135,10 +137,19 @@ def test_the_rules_hear_a_plain_wish(said, kind) -> None:
 
 @pytest.mark.parametrize("said", [
     "Answer me: what is the price?", "Всегда ли цены с НДС?", "Make this answer shorter", "Напиши письмо поставщику",
-    "В этот раз отвечай короче", "Write to me when the delivery comes", "Пиши письмо Анне",
+    "В этот раз отвечай короче", "Write to me when the delivery comes", "Пиши письмо Анне", "Пиши короткое письмо Анне",
+    "never mind, what is 2+2", "The build never finishes in a short time, please fix it", "Write me a short letter to Acme",
+    "Our suppliers always quote prices in euros, convert this table", "By default use port 8080 and a short timeout",
+    "Они всегда пишут в таблицу цены без НДС, исправь", "I prefer the short table, send it", "Answer me what VAT is",
 ])
 def test_the_rules_do_not_take_a_task_for_a_wish(said) -> None:
+    """Regression: "never mind, what is 2+2" was kept as a wish when no model could read it, and was not answered."""
     assert by_rules(said) is None
+
+
+def test_a_long_line_with_a_wish_is_done_as_a_task_too() -> None:
+    wish = by_rules("Always show prices with VAT in the offer for Acme, and send that offer to Boris by the evening")
+    assert wish is not None and not wish.only
 
 
 def test_a_wish_beside_a_task_leaves_the_task() -> None:

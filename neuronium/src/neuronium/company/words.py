@@ -204,6 +204,20 @@ TEXT: dict[str, dict[str, str]] = {
         "chat.invite": "Which role should the person get?",
         "chat.invited": "Send this code to one person. They write it to me here, in a private chat:\n\n**{code}**\n\nIt "
                         "works once, for {days} days, and gives the role “{role}”.",
+        "chat.invited.link": "Or send them this link: {link}",
+        "chat.help.company": "AI employees: /hire and whom you need (I draft one, you say yes); /employees shows them and "
+                             "lets you choose who answers here; /invite lets a person in. /preferences: how you like "
+                             "answers.",
+        # the menu of the bot's words
+        "menu.employees": "who works here, and who answers you",
+        "menu.new": "start the conversation afresh",
+        "menu.stop": "stop the task that runs now",
+        "menu.status": "what is going on",
+        "menu.preferences": "how you like answers",
+        "menu.forget_me": "delete what is kept of you",
+        "menu.help": "what I do, and the words I know",
+        "menu.hire": "a new AI employee, from your own words",
+        "menu.invite": "a code that lets one person in",
         # buttons
         "b.stop": "⏹ Stop", "b.continue": "▶️ Continue", "b.again": "🔁 Try again", "b.redo": "🔁 Redo with this",
         "b.skip": "Skip", "b.undo": "↩️ Undo", "b.yes": "✅ Yes", "b.no": "✖️ No", "b.allow": "✅ Allow",
@@ -395,6 +409,19 @@ TEXT: dict[str, dict[str, str]] = {
         "chat.invite": "Какую роль дать человеку?",
         "chat.invited": "Отправьте этот код одному человеку. Пусть напишет его мне сюда, в личный чат:\n\n**{code}**\n\n"
                         "Код сработает один раз, действует {days} дн. и даёт роль «{role}».",
+        "chat.invited.link": "Или отправьте эту ссылку: {link}",
+        "chat.help.company": "ИИ-сотрудники: /hire и кто вам нужен (я составлю черновик, вы скажете «да»); /employees "
+                             "покажет, кто здесь работает, и даст выбрать, кто отвечает; /invite впустит человека. "
+                             "/preferences: какие ответы вы любите.",
+        "menu.employees": "кто здесь работает и кто вам отвечает",
+        "menu.new": "начать разговор заново",
+        "menu.stop": "остановить задачу, которая идёт",
+        "menu.status": "что сейчас происходит",
+        "menu.preferences": "какие ответы вы любите",
+        "menu.forget_me": "удалить всё, что о вас хранится",
+        "menu.help": "что я умею и какие слова знаю",
+        "menu.hire": "новый ИИ-сотрудник, вашими словами",
+        "menu.invite": "код, который впустит одного человека",
         "b.stop": "⏹ Остановить", "b.continue": "▶️ Продолжить", "b.again": "🔁 Ещё раз", "b.redo": "🔁 Переделать с учётом",
         "b.skip": "Пропустить", "b.undo": "↩️ Отменить", "b.yes": "✅ Да", "b.no": "✖️ Нет", "b.allow": "✅ Разрешить",
         "b.deny": "✖️ Не разрешать", "b.always": "✅ Разрешать это всегда", "b.create": "✅ Создать", "b.save": "✅ Сохранить",

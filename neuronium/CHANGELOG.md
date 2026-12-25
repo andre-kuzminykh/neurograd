@@ -22,6 +22,13 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   preferences, people, invitations, roles, tokens, the record. A token has a name, a role or a person, a day it ends and
   can be revoked; it is shown once and kept as a hash, and `NEURONIUM_API_TOKEN` stays the owner's. Every route names
   the right it needs (`GET /v1` lists them under `rights`); one that names none needs `workspace`.
+* **The company in Telegram** (`docs/COMPANY.md`, `docs/TELEGRAM-UX.md`; NG-1335, NG-1341…1345). `neuronium telegram
+  run` serves the employees beside the owner's own agent: everybody sees the employees they may talk to, picks one with
+  a button or by its name ("Suppliers: where is order 17?"), and in a group the one who is named answers. An action
+  that needs a yes is asked in the chats of those who may give it. A manager hires in words ("I need someone who answers
+  suppliers" → a draft → Create), invites with a link, changes and switches employees off from their cards. Wishes about
+  answers are kept with an undo, in the owner's own agent too. A person whose role does not allow the workspace never
+  reaches the own agent, its settings or its buttons. An employee may have a bot of its own (`telegram_token_env`).
 * **An employee on your own open model** (`docs/OWN-MODELS.md`; NG-1350…1353). `neuronium employee export` writes one
   employee's accepted work and corrections as training data (secrets out, personal data masked, kept or left out by
   your choice), `compare` gives the old and the new model the same accepted work, `model` switches only when the new one

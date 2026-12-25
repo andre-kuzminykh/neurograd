@@ -124,7 +124,7 @@ class Office:
         self.album_wait = ALBUM_WAIT
         self.undo: list[Callable[[], Any]] = []
         company.surfaces.append(self)
-        company.on_engine.append(self._equip)
+        company.equip(self._equip)
         if own:
             engine = company.engine
             engine.approver = Yes(company, engine)
@@ -140,16 +140,19 @@ class Office:
     def cfg(self) -> dict[str, Any]:
         return (self.company.engine.workspace.config.get("channels") or {}).get(self.line.channel) or {}
 
-    def language(self, place: str, text: str = "") -> str:
-        """The language of the bot's own words: the config's, else the one written in here last."""
+    def language(self, place: str, text: str = "", theirs: str = "") -> str:
+        """The language of the bot's own words: the config's, else the one written in here last (a command and a code are
+        in none), else ``theirs``: the one the person has the messenger in."""
         fixed = str(self.cfg.get("language") or "auto").lower()
         if fixed in words.LANGUAGES:
             return fixed
         had = self.talks.get(place, "lang")
-        now_ = "ru" if re.search("[а-яё]", text, re.I) else "en" if re.search("[a-z]{3}", text, re.I) else had or "en"
-        if now_ != had:
-            self.talks.put(place, "lang", now_)
-        return now_
+        said = "" if text.startswith("/") else INVITE.sub("", text.upper())
+        heard = "ru" if re.search("[А-ЯЁ]", said) else "en" if re.search("[A-Z]{3}", said) else had or (
+            words.lang(theirs) if theirs else "")
+        if heard and heard != had:
+            self.talks.put(place, "lang", heard)
+        return heard or "en"
 
     @staticmethod
     def say(lang: str, key: str, **kw: Any) -> str:
@@ -380,7 +383,7 @@ class Office:
     def at_the_door(self, m: Incoming, who: Person | None) -> None:
         """Somebody unknown, or switched off: a polite line with their own id, once a day. An invitation's code lets them
         in (only from a private chat: in a group others would read it)."""
-        lang = self.language(m.place, m.text)
+        lang = self.language(m.place, m.text, m.lang)
         code = INVITE.search(m.text.upper()) if who is None and self.line.private(m.place) else None
         if code:
             person = self.company.use_invite(code.group(1), self.line.channel, m.user, surface=self.line.name,
@@ -419,9 +422,9 @@ class Office:
         if who is None:
             self.talks.move(n, "done")
             return
-        at = At(place, who, str(p.get("user") or ""), self.language(place, text))
-        said = bool(text) and not p.get("files")
-        name, rest = command(text, self.company.roles()) if said and not p.get("plain") else ("", "")
+        at = At(place, who, str(p.get("user") or ""), self.language(place, text, str(p.get("lang") or "")))
+        said, theirs = bool(text) and not p.get("files"), bool(p.get("forwarded"))  # somebody else's words are content
+        name, rest = command(text, self.company.roles()) if said and not p.get("plain") and not theirs else ("", "")
         if name:
             self.talks.move(n, "done")
             try:
@@ -430,8 +433,10 @@ class Office:
                 self.tell(place, exc.text(at.lang))
             return
         here = self.open_to(who)
-        named, rest = by_name(text, [(e, self.title(e, at.lang)) for e in here]) if not self.employee else (None, text)
-        if said and not p.get("plain") and self.expected(at, rest or text):  # ("Suppliers, May" answers "Which month?")
+        named, rest = by_name(text, [(e, self.title(e, at.lang)) for e in here]) if not self.employee and not theirs \
+            else (None, text)
+        answer = prompts.forwarded(text) if theirs else rest or text  # ("Suppliers, May" answers "Which month?")
+        if said and not p.get("plain") and self.expected(at, answer):
             self.talks.move(n, "done")
             return
         if named is not None:
@@ -445,8 +450,8 @@ class Office:
                 return
             self.choose(place, named.id)
             p = {**p, "text": rest}
-        elif said and not p.get("plain") and not self.employee and HIRE.search(text) and self.line.private(place) \
-                and self.company.may(who, "employees"):
+        elif said and not theirs and not p.get("plain") and not self.employee and HIRE.search(text) \
+                and self.line.private(place) and self.company.may(who, "employees"):
             self.talks.move(n, "choosing", payload={**p, "plain": True})
             self.tell(place, self.say(at.lang, "hire.offer"), [[(words.say(at.lang, "b.yes"), f"co:n:{n}:y"),
                                                                 (words.say(at.lang, "b.answer"), f"co:n:{n}:n")]])
@@ -693,7 +698,9 @@ class Office:
             return exc.text(at.lang)
         except ValueError as exc:
             return self.say(at.lang, "failed", why=exc)
-        return self.say(at.lang, "invited", code=code, days=INVITE_DAYS, role=row["role"])
+        link = self.line.way_in(code)
+        return self.say(at.lang, "invited", code=code, days=INVITE_DAYS, role=row["role"]) + (
+            "\n\n" + self.say(at.lang, "invited.link", link=link) if link else "")
 
     def _on_i(self, at: At, ref: str, _more: str, press: Press) -> str:
         if not self.line.private(at.place):
@@ -859,6 +866,12 @@ class Office:
     def expect(self, place: str, pid: str, what: str, ref: str) -> None:
         self.talks.put(place, f"expect.{pid}", json.dumps({"what": what, "id": ref, "at": self.clock()}))
 
+    def awaits(self, place: str, pid: str) -> float:
+        """When the bot asked this person something here that their next message answers; 0 when it did not."""
+        want = loads(self.talks.get(place, f"expect.{pid}"), {}) or {}
+        at = float(want.get("at") or 0)
+        return at if want.get("what") == "answer" or self.clock() - at <= ASIDE else 0.0
+
     def expected(self, at: At, text: str) -> bool:
         """Whether a message answers something the bot asked this person here: a question of a run, why an answer was not
         right, what a draft should be like. It is taken once; an old question is forgotten, and the message is a task."""
@@ -941,7 +954,8 @@ class Office:
             raise Say(self.say(at.lang, "no_text"))
         if len(text.encode()) > MAX_INPUT:
             raise Say(self.say(at.lang, "too_long"))
-        if not (p.get("again") or p.get("tries") or p.get("wished")) and self.wish(at, engine, text):
+        # (not in what the bot sets itself, or has looked at; and somebody else's words are nobody's wish here)
+        if not any(p.get(k) for k in ("again", "tries", "wished", "forwarded")) and self.wish(at, engine, text):
             self.talks.move(n, "done")
             return
         files = [*self._waiting_files(at, e), *files]
@@ -960,8 +974,8 @@ class Office:
         shared = not self.line.private(at.place)
         work = c.begin(at.who, eid, surface=self.line.name, chat=at.place, scope=scope, run_id=run_id)
         every = self.cfg.get("status_every")
-        live = Live(self.line, at.place, at.lang, self.mask, every=float(every or 0), stopping=self.stopping,
-                    buttons=[[(words.say(at.lang, "b.stop"), f"co:s:{run_id}")]])
+        live = Live(self.line, at.place, at.lang, self.mask, every=None if every is None else float(every),
+                    stopping=self.stopping, buttons=[[(words.say(at.lang, "b.stop"), f"co:s:{run_id}")]])
         if heard:
             live.done.append(("st_heard", f"🎤 {self.mask(clip(heard, 200))}"))
         going = Going(run_id, at.who.id, eid, engine, live, time.monotonic())
@@ -1132,7 +1146,8 @@ class Office:
             self.on_its_own(n, at, "steer.late" if said else "")
             return
         self.talks.move(n, "steered", was="steered", payload={**p, "wished": True})
-        self.job(lambda: self.wish(at, going.engine, str(p.get("text") or "")))  # "always with VAT": this answer, and all
+        if not p.get("forwarded"):  # "always with VAT": for this answer, and for all
+            self.job(lambda: self.wish(at, going.engine, str(p.get("text") or "")))
         mid = self.tell(at.place, self.say(at.lang, "steer"), [[(words.say(at.lang, "b.apart"), f"co:v:{n}")]])
         with self.lock:
             open_ = any(entry[0] == n for g in self.going.values() for entry in g.added)
@@ -1532,6 +1547,8 @@ def command(text: str, roles: Iterable[str] = ()) -> tuple[str, str]:
         if bare in forms:
             return name, ""
     head, _, rest = said.lstrip("/").partition(" ")
+    if slash and head.casefold() == "start":  # the link of an invitation, opened by somebody who is in already
+        return "help", ""
     for name in ("hire", "invite"):
         if head.casefold() in COMMANDS[name] and rest.strip() and (
                 slash or name == "hire" or rest.split()[0].casefold() in {r.casefold() for r in roles}):

@@ -40,6 +40,7 @@ class Incoming:
     quoted_mine: bool = False  # what it answers was said by the bot
     forwarded: bool = False
     group: str = ""
+    lang: str = ""  # the language the messenger is in for them, when it says
 
     def kept(self) -> dict[str, Any]:
         """What is kept of it until it is answered."""
@@ -111,8 +112,16 @@ class Line:
     def busy(self, place: str) -> None:
         """"typing…", where a messenger has it."""
 
+    def pace(self, place: str) -> tuple[float, float]:
+        """``edit_every`` and ``clock_every`` in one place."""
+        return self.edit_every, self.clock_every
+
     def name_of(self, user: str) -> str:
         """How the messenger calls a person ("" when it does not say)."""
+        return ""
+
+    def way_in(self, code: str) -> str:
+        """An address that brings a person to this bot with a code written already ("" where there is none)."""
         return ""
 
     def mark(self) -> tuple[Callable[[str], str], Callable[[str], str], Callable[[str], str]]:
@@ -182,11 +191,13 @@ class Live(Progress):
     is edited when what it says changed, and now and then for its clock, never more often than the line allows; an edit
     the messenger refuses is left out, not repeated."""
 
-    def __init__(self, line: Line, place: str, language: str, hide: Callable[[str], str], *, every: float = 0.0,
+    def __init__(self, line: Line, place: str, language: str, hide: Callable[[str], str], *, every: float | None = None,
                  buttons: Rows | None = None, stopping: threading.Event | None = None) -> None:
+        """``every``: seconds between edits, never fewer than the line allows; 0: no message, "typing…" alone."""
         super().__init__(lambda key, values: STATUS[language][key].format(**values), hide)
         self.bot, self.place, self.buttons = line, place, buttons
-        self.every = max(every, line.edit_every) if every else line.edit_every
+        least, self.clock_every = line.pace(place)
+        self.every, self.quiet = max(every or 0.0, least), every == 0
         self.mid = ""
         self.over = stopping or threading.Event()
         self.stopped = threading.Event()
@@ -199,7 +210,7 @@ class Live(Progress):
         """Sends the first one; its id ("" when it could not be sent: the task goes on without one)."""
         try:
             self.bot.busy(self.place)
-            self.mid = self.bot.send(self.place, self.text(), self.buttons, ready=True)
+            self.mid = "" if self.quiet else self.bot.send(self.place, self.text(), self.buttons, ready=True)
         except LineError:
             self.mid = ""
         self.thread = threading.Thread(target=self._tick, daemon=True, name=f"status-{self.place}")
@@ -214,7 +225,7 @@ class Live(Progress):
             body = text.partition("\n")[2]  # the first line is the clock
             try:
                 self.bot.busy(self.place)
-                if self.mid and (body != said or time.monotonic() - at >= self.bot.clock_every):
+                if self.mid and (body != said or time.monotonic() - at >= self.clock_every):
                     said, at = body, time.monotonic()
                     self.bot.edit(self.place, self.mid, text, self.buttons, ready=True)
             except LineError:

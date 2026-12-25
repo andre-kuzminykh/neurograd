@@ -319,9 +319,11 @@ SUMMARY = "Earlier in this conversation (a summary):"
 
 
 class TelegramError(Exception):
-    def __init__(self, message: str, code: int = 0) -> None:
+    """``wait``: the seconds Telegram asked to be left alone, when it did."""
+
+    def __init__(self, message: str, code: int = 0, wait: float = 0.0) -> None:
         super().__init__(message)
-        self.code = code
+        self.code, self.wait = code, wait
 
 
 # == the Bot API ==================================================================================================
@@ -391,8 +393,9 @@ class TelegramApi:
                 return data.get("result")
             data = data if isinstance(data, dict) else {}
             code = int(data.get("error_code") or status or 0)
-            if code == 429 and attempt < self.retries:
-                self.sleep(min(float((data.get("parameters") or {}).get("retry_after") or 1), 60))
+            wait = float((data.get("parameters") or {}).get("retry_after") or 1) if code == 429 else 0.0
+            if wait and attempt < self.retries:
+                self.sleep(min(wait, 60))
                 continue
             if code >= 500 and attempt < self.retries:
                 self.sleep(min(2 ** attempt, 10))
@@ -403,7 +406,7 @@ class TelegramApi:
             if code in (401, 404):
                 raise TelegramError("Telegram refused the token: check the bot's token from @BotFather in the "
                                     "variable channels.telegram.token_env names", code)
-            raise TelegramError(self.scrub(f"{method}: {data.get('description') or f'HTTP {status}'}"), code)
+            raise TelegramError(self.scrub(f"{method}: {data.get('description') or f'HTTP {status}'}"), code, wait)
         raise TelegramError(f"{method}: no answer")  # pragma: no cover - the loop returns or raises
 
     def get_me(self) -> dict[str, Any]:
@@ -465,8 +468,11 @@ class TelegramApi:
     def typing(self, chat: int) -> Any:
         return self.call("sendChatAction", {"chat_id": chat, "action": "typing"})
 
-    def set_commands(self, commands: dict[str, str]) -> Any:
-        return self.call("setMyCommands", {"commands": [{"command": k, "description": v} for k, v in commands.items()]})
+    def set_commands(self, commands: dict[str, str], chat: int = 0, language: str = "") -> Any:
+        """The bot's menu: for everybody or for one ``chat``, and for whoever has Telegram in a ``language``."""
+        return self.call("setMyCommands", {"commands": [{"command": k, "description": v} for k, v in commands.items()],
+                                           "scope": {"type": "chat", "chat_id": chat} if chat else None,
+                                           "language_code": language or None})
 
     def send_document(self, chat: int, name: str, data: bytes, caption: str = "",
                       buttons: list[list[dict[str, str]]] | None = None) -> dict[str, Any]:
@@ -526,6 +532,24 @@ def command(text: str, username: str = "") -> tuple[str, str]:
     if m.group(2) and username and m.group(2).lower() != username.lower():
         return "", ""
     return m.group(1).lower(), m.group(3).strip()
+
+
+def addressed(msg: dict[str, Any], text: str, username: str) -> bool:
+    """Whether a message in a group is for the bot: it names it, answers it, or is a command for it."""
+    reply = (msg.get("reply_to_message") or {}).get("from") or {}
+    if reply.get("is_bot") and username and str(reply.get("username") or "").lower() == username.lower():
+        return True
+    if username and f"@{username.lower()}" in text.lower():
+        return True
+    name, _ = command(text, username)
+    return bool(name) and bool(username) and f"@{username.lower()}" in text.split(" ", 1)[0].lower()
+
+
+def unmention(text: str, username: str) -> str:
+    if not username:
+        return text
+    return re.sub(rf"(?<!/\w)@{re.escape(username)}\b", "", text, flags=re.I).strip() \
+        if not text.startswith("/") else text
 
 
 # == what the bot keeps ===========================================================================================
@@ -642,6 +666,7 @@ def media_of(msg: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+FORWARDED = ("forward_origin", "forward_from", "forward_sender_name")  # any of them: somebody else wrote it
 MEDIA_KEYS = ("voice", "audio", "document", "photo", "video", "caption")  # what ``media_of`` reads, and a caption
 
 
@@ -857,7 +882,7 @@ class TelegramBot:
         me = self.api.get_me()
         self.username = str(me.get("username") or "")
         try:
-            self.api.set_commands(COMMANDS)
+            self.put_commands()
         except TelegramError as exc:
             self.errors.append(str(exc))
         self.forget_old()
@@ -870,6 +895,10 @@ class TelegramBot:
         self.store.x("UPDATE updates SET status='pending' WHERE status='steered'")
         for row in self.store.q("SELECT update_id, chat_id FROM updates WHERE status='pending' ORDER BY update_id"):
             self.dispatch(int(row["chat_id"]), int(row["update_id"]))
+
+    def put_commands(self) -> None:
+        """The commands in Telegram's menu."""
+        self.api.set_commands(COMMANDS)
 
     def renew(self) -> None:
         self.store.put("lease", json.dumps({"pid": os.getpid(), "until": self.clock() + LEASE_SECONDS}))
@@ -983,7 +1012,7 @@ class TelegramBot:
         fix = self.store.get(f"fix.{chat}") if text.strip() and not media_of(msg) else ""
         if fix:  # after 👎: what was wrong with that answer, not a new task
             self.store.put("offset", nxt)
-            self.take_comment(chat, fix, text)
+            self.take_comment(chat, fix, text, user)
             return
         if self.store.q("SELECT 1 FROM updates WHERE update_id=?", (uid,)):
             self.store.put("offset", nxt)
@@ -1018,19 +1047,10 @@ class TelegramBot:
         self.dispatch(chat, uid)
 
     def addressed(self, msg: dict[str, Any], text: str) -> bool:
-        reply = (msg.get("reply_to_message") or {}).get("from") or {}
-        if reply.get("is_bot") and self.username and str(reply.get("username") or "").lower() == self.username.lower():
-            return True
-        if self.username and f"@{self.username.lower()}" in text.lower():
-            return True
-        name, _ = command(text, self.username)
-        return bool(name) and bool(self.username) and f"@{self.username.lower()}" in text.split(" ", 1)[0].lower()
+        return addressed(msg, text, self.username)
 
     def unmention(self, text: str) -> str:
-        if not self.username:
-            return text
-        return re.sub(rf"(?<!/\w)@{re.escape(self.username)}\b", "", text, flags=re.I).strip() \
-            if not text.startswith("/") else text
+        return unmention(text, self.username)
 
     def deny(self, chat: int, user: int) -> None:
         if not self.cfg.get("deny_reply", True):
@@ -1053,6 +1073,18 @@ class TelegramBot:
         users = sorted(self.ids("allow_users") | {user})
         self.engine.workspace.set("channels.telegram.allow_users", users)
         self.send(chat, self.t("paired"))
+
+    # -- what the company's bot adds (``telegram_office.CompanyBot``): how a person likes answers --------------------
+    def personal(self, user: int) -> dict[str, Any]:
+        """What a run of this person carries besides the chat's settings."""
+        return {}
+
+    def wished(self, chat: int, user: int, text: str) -> bool:
+        """Keeps a wish for all answers a message holds; True when the message asks for nothing else."""
+        return False
+
+    def remarked(self, chat: int, user: int, run_id: str, text: str) -> None:
+        """A person said what was wrong with an answer."""
 
     # -- commands -------------------------------------------------------------------------------------------------
     def on_command(self, name: str, rest: str, chat: int, user: int) -> None:
@@ -1178,8 +1210,15 @@ class TelegramBot:
                              (user, self.clock() - 3600))[0]["n"]
             if n >= limit:
                 return self.answer(chat, update_id, self.t("limit", n=n))
+        forwarded = any(msg.get(k) for k in FORWARDED)
+        if update_id > 0 and not forwarded and self.wished(chat, user, text):  # (below zero: the bot's own task)
+            with self.lock:
+                notice = self.notices.pop(update_id, 0)
+            self.drop(chat, notice)
+            self.store.x("UPDATE updates SET status='answered' WHERE update_id=?", (update_id,))
+            return None
         task = text
-        if msg.get("forward_origin") or msg.get("forward_from") or msg.get("forward_sender_name"):
+        if forwarded:
             task = f"{self.t('forwarded')}\n\n{text}"
         router = self.engine.router  # NG-905: a model that sees pictures is shown a photo by fs_read, in the loop
         forced = str(msg.get("_model") or "")  # 🔁 Another model: this message's own ("-": the default)
@@ -1232,7 +1271,7 @@ class TelegramBot:
             policy = self.engine.tools.policy.mode
             # a photo for a model that sees goes to the tool loop: a plan's steps read text only
             harness: dict[str, Any] = {"_permission_mode": self.mode_of(chat) if policy == "ask" else policy,
-                                       "_request": text, "_earlier": earlier}
+                                       "_request": text, "_earlier": earlier, **self.personal(user)}
             for key, value in (("_tools_off", tools_off), ("_skills_off", skills_off), ("_within", folder),
                                ("_model", preset)):
                 if value:
@@ -1368,6 +1407,8 @@ class TelegramBot:
         if n is None:
             self.requeue(chat, uid, note=self.t("steer_late") if said else "")
             return
+        if not any(msg.get(k) for k in FORWARDED):
+            self.job(lambda: self.wished(chat, int((msg.get("from") or {}).get("id") or 0), text))
         mid = self.send(chat, self.t("steer_ok"), buttons=[[
             {"text": self.t("b_apart"), "callback_data": f"v:{uid}:s"},
             {"text": self.t("b_restart"), "callback_data": f"v:{uid}:r"}]])
@@ -1877,6 +1918,8 @@ class TelegramBot:
             status.take(event, rid == root)
 
     def drop(self, chat: int, mid: int) -> None:
+        if not mid:
+            return
         try:
             self.api.delete_message(chat, mid)
         except TelegramError:
@@ -2150,12 +2193,13 @@ class TelegramBot:
         else:
             self.send(chat, self.t("skill_not_made"))
 
-    def take_comment(self, chat: int, run_id: str, text: str) -> None:
+    def take_comment(self, chat: int, run_id: str, text: str, user: int = 0) -> None:
         """What the person said was wrong with an answer, after 👎: kept with the run (``Engine.feedback``, for
         learning), and 🔁 redoes the task with it in mind."""
         self.store.put(f"fix.{chat}", "")
         self.store.put(f"fixed.{run_id}", text[:4000])
-        self.job(lambda: self.engine.feedback(run_id, -1, comment=text, source="telegram"))
+        self.job(lambda: (self.engine.feedback(run_id, -1, comment=text, source="telegram"),
+                          self.remarked(chat, user, run_id, text)))
         self.send(chat, self.t("fix_thanks"), buttons=[[{"text": self.t("b_redo"), "callback_data": f"r:{run_id}:f"}]])
 
     def _buttons(self, chat: int, mid: int, buttons: list[list[dict[str, str]]]) -> None:

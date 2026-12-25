@@ -111,6 +111,9 @@ class Desk(Preferences):
         self._questions: dict[str, str] = {}  # a run's question → its line in ``approvals``
         self.surfaces: list[Any] = []  # what shows approvals to people in this process (``opened``, ``closed``)
         self.on_engine: list[Callable[[Employee, "Engine"], None]] = []  # what a channel adds to an employee's engine
+        # a channel that keeps talk of its own (the own agent's chat in Telegram): it deletes a person's when they ask to be
+        # forgotten, and says which runs were theirs and how many files ({"runs": [ids], "files": n})
+        self.on_forget: list[Callable[[Person], Mapping[str, Any]]] = []
 
     # == the engine of an employee =================================================================================
     def own_agent(self) -> Employee:
@@ -147,6 +150,13 @@ class Desk(Preferences):
             self._engines[e.id] = (shape, engine)
             self._close_old()
             return engine
+
+    def equip(self, add: Callable[[Employee, "Engine"], None]) -> None:
+        """What a channel adds to an employee's engine: to each that is open now, and to each that is made later."""
+        with self._making:
+            self.on_engine.append(add)
+            for eid, (_, engine) in self._engines.items():
+                add(self.find_employee(eid), engine)
 
     def _close_old(self) -> None:
         busy = {id(w.engine) for w in self.live.values()}
@@ -777,6 +787,9 @@ class Desk(Preferences):
         runs: dict[str, list[str]] = {}
         for row in self.db.query("SELECT run_id, employee FROM work WHERE person=? AND kind != 'small'", [person.id]):
             runs.setdefault(row["employee"], []).append(row["run_id"])
+        for kept in [channel(person) for channel in list(self.on_forget)]:
+            runs[OWN] = [*runs.get(OWN, []), *kept.get("runs", ())]
+            out["files"] += int(kept.get("files") or 0)
         self._forget_in(self.engine, person.id, scopes, runs.get(OWN, []), None, out)
         for e in self.employees():
             if self.home_of(e.id).is_dir():

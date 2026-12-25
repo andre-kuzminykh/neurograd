@@ -23,7 +23,7 @@ from typing import Any, Callable, Sequence
 
 from ._version import __version__
 from .checklist import render as render_check
-from .cli_company import add_commands, heard_wish, my_wishes
+from .cli_company import add_commands, heard_wish, in_channel, my_wishes, own_tokens
 from .records.schema import show
 from .util import clip
 
@@ -1396,13 +1396,13 @@ def cmd_serve(app: App) -> int:
 
 def cmd_telegram(app: App) -> int:
     """`telegram check` (the token, the bot's name, who may write), `telegram pair` (a one-time code that adds
-    whoever sends `/start <code>`), `telegram run` (the bot, until Ctrl-C)."""
-    from .channels.telegram import (API, Store, TelegramApi, TelegramBot, TelegramError, new_pairing_code,
-                                    pairing_pending)
+    whoever sends `/start <code>`), `telegram run` (the bot, with the company's employees beside the workspace's own
+    agent, and the bots of employees that have one, until Ctrl-C)."""
+    from .channels.telegram import Store, new_pairing_code
+    from .company import Company, has_company
     from .workspace import Workspace
 
     a = app.args
-    s = app.style
     workspace = Workspace.find(None, a.workspace)
     cfg = (workspace.config.get("channels") or {}).get("telegram") or {}
     var = str(cfg.get("token_env") or "TELEGRAM_BOT_TOKEN")
@@ -1412,45 +1412,88 @@ def cmd_telegram(app: App) -> int:
         code = new_pairing_code(store)
         store.close()
         _out(f"send this to your bot in Telegram within 10 minutes:  /start {code}")
-        _err(s.dim("(a running `neuronium telegram run` picks it up; the code works once)"))
+        _err(app.style.dim("(a running `neuronium telegram run` picks it up; the code works once)"))
         return 0
-    if not token:
-        _err(f"no bot token: create a bot with @BotFather in Telegram, then `export {var}=<its token>` "
-             f"(the variable is channels.telegram.token_env)")
-        return 2
-    api = TelegramApi(token, base=str(cfg.get("api_url") or API))
+    company = Company(app.open(trace=a.verbose > 0)) if has_company(workspace.home) or (a.what == "run" and token) \
+        else None
     try:
-        me = api.get_me()
-    except TelegramError as exc:
-        _err(f"telegram: {exc}")
-        return 1
-    users = cfg.get("allow_users") or []
-    if a.what == "check":
-        _out(f"bot:        @{me.get('username')}")
-        _out(f"may write:  {', '.join(map(str, users)) if users else 'nobody yet (run `neuronium telegram pair`)'}")
-        _out(f"mode:       {cfg.get('mode', 'ask')} (permissions.mode: {workspace.config['permissions']['mode']})")
+        own = own_tokens(company, "telegram", but=token) if company is not None else []
+        if not token and not own:
+            _err(f"no bot token: create a bot with @BotFather in Telegram, then `export {var}=<its token>` "
+                 f"(the variable is channels.telegram.token_env)")
+            return 2
+        return _telegram(app, workspace.config, company, [*([(None, token)] if token else []), *own])
+    finally:
+        if company is not None:
+            company.close()
+
+
+def _telegram(app: App, config: dict[str, Any], company: Any, bots: list[tuple[Any, str]]) -> int:
+    """`telegram check | run` for the bots there are: ``(whose, token)``, the workspace's first (nobody's)."""
+    from .channels.telegram import API, TelegramApi, TelegramError, new_pairing_code, pairing_pending
+    from .channels.telegram_office import CompanyBot, OfficeBot
+
+    cfg, mode = (config.get("channels") or {}).get("telegram") or {}, config["permissions"]["mode"]
+    apis, names = [TelegramApi(token, base=str(cfg.get("api_url") or API)) for _, token in bots], []
+    main = bots[0][0] is None
+    for (employee, _), api in zip(bots, apis):
+        try:
+            names.append(f"@{api.get_me().get('username')}")
+        except TelegramError as exc:
+            _err(f"telegram: {exc}" if employee is None else f"telegram: the bot of {employee.id}: {exc}")
+            return 1
+    if app.args.what == "check":
+        if main:
+            users = cfg.get("allow_users") or []
+            _out(f"bot:        {names[0]}")
+            _out(f"may write:  {', '.join(map(str, users)) if users else 'nobody yet (run `neuronium telegram pair`)'}")
+            _out(f"mode:       {cfg.get('mode', 'ask')} (permissions.mode: {mode})")
+        for line in in_channel(company, "telegram") if company is not None else ():
+            _out(line)
+        for (employee, _), name in zip(bots, names):
+            if employee is not None:
+                _out(f"own bot:    {name} of {employee.name or employee.id}")
         return 0
-    e = app.open(trace=a.verbose > 0)
     app.offline_hint()
-    bot = TelegramBot(e, api)
-    if not users and pairing_pending(bot.store):  # a code `setup` or `pair` printed: a new one would undo it
-        _err("nobody may write to the bot yet: send it the /start code you were given (or run `neuronium telegram "
-             "pair` for a new one)")
-    elif not users:
-        code = new_pairing_code(bot.store)
-        _err(f"nobody may write to the bot yet: send it  /start {code}  in Telegram within 10 minutes")
-    _err(s.dim(f"@{me.get('username')} is listening (Ctrl-C stops it); workspace {workspace.home}"))
+    serving = [CompanyBot(company, api) if employee is None else OfficeBot(company, api, employee.id)
+               for (employee, _), api in zip(bots, apis)]
+    if main and not any(company.handle(p.id, "telegram") for p in company.everyone()):
+        if pairing_pending(serving[0].store):  # a code `setup` or `pair` printed: a new one would undo it
+            _err("nobody may write to the bot yet: send it the /start code you were given (or run `neuronium telegram "
+                 "pair` for a new one)")
+        else:
+            code = new_pairing_code(serving[0].store)
+            _err(f"nobody may write to the bot yet: send it  /start {code}  in Telegram within 10 minutes")
     try:
-        bot.serve_forever()
+        return serve_bots(app, "telegram", list(zip(names, serving)), TelegramError)
+    finally:
+        if main:
+            serving[0].store.close()
+
+
+def serve_bots(app: App, channel: str, bots: list[tuple[str, Any]], error: type[Exception]) -> int:
+    """Serves the bots of a messenger until Ctrl-C: the first one here, the others in threads of their own."""
+    ended: list[str] = []
+
+    def serve(name: str, bot: Any) -> None:
+        try:
+            bot.serve_forever()
+        except error as exc:
+            ended.append(name)
+            _err(f"{channel}: {name}: {exc}")
+    one = len(bots) == 1
+    _err(app.style.dim(f"{', '.join(name for name, _ in bots)} {'is' if one else 'are'} listening (Ctrl-C stops "
+                       f"{'it' if one else 'them'}); workspace {app.engine.workspace.home}"))
+    try:
+        for name, bot in bots[1:]:
+            threading.Thread(target=serve, args=(name, bot), daemon=True).start()
+        serve(*bots[0])
     except KeyboardInterrupt:
         _err("stopping")
-    except TelegramError as exc:
-        _err(f"telegram: {exc}")
-        return 1
     finally:
-        bot.stop()
-        bot.store.close()
-    return 0
+        for _, bot in bots:
+            bot.stop()
+    return 1 if bots[0][0] in ended else 0
 
 
 def cmd_setup(app: App) -> int:

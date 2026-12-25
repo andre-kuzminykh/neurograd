@@ -14,7 +14,9 @@ import pytest
 
 from neuronium.channels.telegram import (FRAMES, MAX_PARTS, PART, Store, TelegramApi, TelegramBot, TelegramError,
                                          command, new_pairing_code, phrase, split, to_html)
+from neuronium.channels.telegram_office import CompanyBot
 from neuronium.cli import main
+from neuronium.company import Company
 from neuronium.skills.ir import SkillGraph
 from neuronium.tools.base import Tool, schema
 
@@ -104,9 +106,10 @@ def press(data: str, user: int = ME, chat: int = ME) -> dict[str, Any]:
                                                      "message": {"message_id": 7, "chat": {"id": chat}, "text": "?"}}}
 
 
-@pytest.fixture
-def make_bot(make_engine):
-    """``make_bot(handlers, telegram=…, env=…)`` → (bot, fake api, scripted model), started, allowing ME."""
+@pytest.fixture(params=["alone", "beside the company"])
+def make_bot(request, make_engine):
+    """``make_bot(handlers, telegram=…, env=…)`` → (bot, fake api, scripted model), started, allowing ME. The same bot
+    twice: by itself, and as `neuronium telegram run` serves it, with the company's side (``CompanyBot``) there."""
     made: list[TelegramBot] = []
 
     def make(handlers: dict[str, Any] | None = None, *, telegram: dict[str, Any] | None = None,
@@ -117,7 +120,8 @@ def make_bot(make_engine):
         if env:
             e.workspace.env.update(env)
         fake = FakeTelegram()
-        bot = TelegramBot(e, TelegramApi(TOKEN, fake, sleep=lambda s: None))
+        api = TelegramApi(TOKEN, fake, sleep=lambda s: None)
+        bot = TelegramBot(e, api) if request.param == "alone" else CompanyBot(Company(e), api)
         made.append(bot)
         for chat in (ME, OTHER):  # these chats have the keyboard at the bottom: no one-time message about it
             bot.store.put(f"kb.{chat}", json.dumps(bot.keyboard(), ensure_ascii=False))

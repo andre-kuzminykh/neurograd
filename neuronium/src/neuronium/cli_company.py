@@ -20,6 +20,7 @@ from .util import clip
 if TYPE_CHECKING:  # pragma: no cover
     from .cli import App
     from .company import Company
+    from .company.access import Employee
 
 SURFACE = "cli"
 EMPLOYEE = ("list", "show", "add", "draft", "set", "on", "off", "remove", "run", "runs", "rate", "read", "export", "compare",
@@ -782,6 +783,34 @@ def heard_wish(app: "App", line: str) -> bool:
         for row in kept:
             _err(app.style.dim(f"  kept for all answers to you: {row['text']} (undo: `neuronium preferences undo {row['id']}`)"))
         return wish.only
+
+
+def own_tokens(c: "Company", channel: str, but: str = "") -> list[tuple["Employee", str]]:
+    """The employees with a bot of their own in a messenger, and its token. One whose variable is empty, or holds the token
+    of another bot here (``but``: the workspace's), is said and left out."""
+    found, seen = [], {but}
+    for e in c.employees():
+        var = getattr(e, f"{channel}_token_env")
+        token = c.engine.workspace.secret(var) if var else ""
+        if var and not token:
+            _err(f"{e.name or e.id} should have a bot of its own, but {var} is not set: only the workspace's bot serves it")
+        elif var and token in seen:
+            _err(f"{var} holds the token of another bot here: {e.name or e.id} needs a bot of its own")
+        elif var:
+            seen.add(token)
+            found.append((e, token))
+    return found
+
+
+def in_channel(c: "Company", channel: str) -> list[str]:
+    """Who works in a messenger and who may write to them there, for `telegram check` and `slack check`."""
+    roles: dict[str, int] = {}
+    for p in c.everyone():
+        if p.active and c.handle(p.id, channel):
+            roles[p.role] = roles.get(p.role, 0) + 1
+    names = ", ".join(f"{e.name or e.id}{'' if e.on else ' (off)'}" for e in c.employees())
+    return [f"employees:  {names or 'none yet (`neuronium employee draft WORDS`)'}",
+            f"people:     {', '.join(f'{n} {role}' for role, n in roles.items()) or 'none yet (`neuronium people invite`)'}"]
 
 
 @contextlib.contextmanager

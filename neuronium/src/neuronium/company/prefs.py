@@ -40,12 +40,32 @@ CUE = re.compile(
     r"мне (?:нравится|удобнее|удобно|не нравится|привычнее)|я (?:люблю|не люблю|хочу|не хочу)|отвечай\w*|пиши(?:те)?|"
     r"говори(?:те)?|объясняй\w*|обращайся|обращайтесь|присылай\w*|давай(?:те)? мне|называй\w*|твои ответы|ваши ответы|"
     r"не пиши\w*|не используй\w*|запомни\w*)\b", re.I)
-# the rules used without a model: what lasts, what is about one answer, what kind it is
-LASTS = re.compile(
-    r"\b(?:always|never|from now on|in (?:the )?future|every time|by default|going forward|i (?:would )?prefer|"
-    r"(?:answer|reply|respond|write|talk|speak)(?: to)? me)\b"
-    r"|\b(?:всегда|никогда|впредь|отныне|каждый раз|по умолчанию|в дальнейшем|с этого (?:момента|дня)|предпочита\w+|"
-    r"отвечай\w*|пиши(?:те)?|говори(?:те)?|обращайся|обращайтесь|объясняй\w*)\b", re.I)
+# the rules used without a model, on one sentence. They are narrow: a task taken for a wish would not be done.
+# LASTING: an order how to answer that lasts ("never use emoji", "give me prices with VAT from now on");
+# MANNER: a short one that lasts by itself when it is about the form of answers ("answer me shorter")
+_ALWAYS = r"(?:always|never|from now on|in (?:the )?future|going forward)"
+_ALWAYS_RU = r"(?:всегда|никогда|впредь|отныне|в дальнейшем|с этого (?:момента|дня))"
+_VERB_RU = (r"(?:отвечай|пиши|говори|объясняй|давай|показывай|указывай|используй|добавляй|называй|обращайся|присылай|"
+            r"начинай|заканчивай|округляй|ставь|приводи|делай|обращайтесь|упоминай|предлагай)(?:те)?\b")
+LASTING = re.compile(
+    rf"(?:please,? )?{_ALWAYS},? (?:please,? )?(?:(?:always|never|do not|don't) )?(?:answer|reply|respond|write|talk|speak|"
+    r"explain|give|show|tell|call|address|use|include|add|put|mention|suggest|cite|quote|round|start|begin|end|keep|avoid|"
+    r"skip|be)\b"
+    r"|(?:please,? )?(?:do not |don't )?(?:answer|reply|respond|talk|speak|write|explain|give|show|tell|call|address)(?: to)?"
+    rf" me\b.*\b{_ALWAYS}\b"
+    rf"|(?:пожалуйста,? )?{_ALWAYS_RU},? (?:пожалуйста,? )?(?:всегда |никогда )?(?:не )?{_VERB_RU}"
+    rf"|(?:пожалуйста,? )?(?:не )?{_VERB_RU}.*\b{_ALWAYS_RU}\b", re.I)
+MANNER = re.compile(
+    r"(?:please,? )?(?:answer|reply(?: to)?|respond to|talk to|speak to|write to|explain (?:it |things )?to) me"
+    r"(?: (?:in|as|with) an?)?(?: (?!(?:what|who|whom|why|how|when|where|which|whether|if|that|the|an?|about)\b)[\w'-]+){1,4}"
+    r"|i(?:'d| would)? prefer(?: (?!(?:the|this|that|these|those)\b)[\w'-]+){1,8}"
+    r"|(?:пожалуйста,? )?(?:отвечай|пиши|говори|объясняй|обращайся|обращайтесь)(?:те)?(?: мне| ко мне| со мной)?"
+    r"(?: (?!(?:что|кто|кому|почему|зачем|как|когда|где|куда|сколько|какой|какая|какие|письм\w*|отч[её]т\w*|текст\w*|"
+    r"стать\w*|сообщени\w*|пост\w*|план\w*)\b)[\w-]+){1,4}"
+    r"|(?:я )?предпочитаю(?: (?!(?:эт\w+|тот|та|те)\b)[\w-]+){1,8}", re.I)
+FORM = ("language", "length", "units", "format", "tone")  # kinds that are about how an answer looks and sounds
+SHORT = 12  # words: a longer line that holds a wish is done as a task too
+# what is about one answer, and what kind a wish is
 ONCE = re.compile(
     r"\b(?:this time|this once|just (?:now|once|this)|this (?:one|answer|table|letter|text|report|time)|here)\b"
     r"|\b(?:в этот раз|на этот раз|сейчас|только (?:здесь|тут|сейчас)|эт(?:от|у|о|и)(?: раз)? (?:ответ|таблиц\w*|письмо|"
@@ -61,7 +81,8 @@ KIND_WORDS: tuple[tuple[str, re.Pattern[str]], ...] = (
                           r"заголов\w+", re.I)),
     ("tone", re.compile(r"\b(?:formal\w*|informal\w*|friendly|polite\w*)\b|официальн\w+|на (?:ты|вы)\b|вежлив\w+|"
                         r"дружелюбн\w+", re.I)),
-    ("never", re.compile(r"\b(?:never|don't|do not|stop)\b|\b(?:никогда|не (?:пиши\w*|используй\w*|надо|нужно))\b", re.I)),
+    ("never", re.compile(r"\b(?:never|don't|do not|stop|avoid)\b|\b(?:никогда|не (?:пиши\w*|используй\w*|"
+                         r"предлагай\w*|упоминай\w*|добавляй\w*|показывай\w*|надо|нужно))\b", re.I)),
     ("always", re.compile(r"\balways\b|\bвсегда\b", re.I)),
 )
 # what remarks on answers say most often, and the wish each points to: found without a model
@@ -287,16 +308,22 @@ class Preferences(Staff):
 
 def by_rules(text: str) -> Wish | None:
     """A standing wish found by rules alone: said of all answers, and not of this one."""
-    if not LASTS.search(text) or ONCE.search(text):
-        return None
-    kind = next((k for k, rx in KIND_WORDS if rx.search(text)), "other")
-    if kind == "other":  # "answer me: what is VAT?" is a task
-        return None
     sentences = [s for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
-    said = [s for s in sentences if LASTS.search(s) and not s.rstrip().endswith("?")]
+    said = [s for s in sentences if _stands(s.strip().rstrip(".!"))] if not ONCE.search(text) else []
     if not said:
         return None
-    return Wish([{"kind": kind, "text": clip(" ".join(said).rstrip("."), LONGEST)}], len(said) == len(sentences))
+    line = " ".join(said).rstrip(".")
+    return Wish([{"kind": _kind(line), "text": clip(line, LONGEST)}],
+                len(said) == len(sentences) and len(line.split()) <= SHORT)
+
+
+def _kind(text: str) -> str:
+    return next((k for k, rx in KIND_WORDS if rx.search(text)), "other")
+
+
+def _stands(sentence: str) -> bool:
+    return bool(LASTING.match(sentence) or (MANNER.fullmatch(sentence) and _kind(sentence) in FORM)) \
+        and not sentence.endswith("?")
 
 
 def remark_rule(recent: list[dict[str, Any]], language: str) -> tuple[str, str, list[dict[str, Any]]] | None:
