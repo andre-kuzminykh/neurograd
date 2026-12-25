@@ -106,7 +106,9 @@ def compare(base: dict[str, Any], trained: dict[str, Any]) -> dict[str, Any]:
     wins = sum(1 for i in both if b[i] and not a[i])
     losses = sum(1 for i in both if a[i] and not b[i])
     p = sign_test(wins, losses)
-    if wins + losses == 0:
+    if not both:
+        verdict = "nothing was scored: no held-out answer is one that code can check (a call, a label, a number)"
+    elif wins + losses == 0:
         verdict = "no difference on the scored examples"
     elif p < 0.05 and wins > losses:
         verdict = "better"

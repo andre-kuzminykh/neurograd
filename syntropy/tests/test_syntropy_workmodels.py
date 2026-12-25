@@ -453,6 +453,10 @@ def test_held_out_scoring_needs_no_judge() -> None:
                                     if m[-1]["content"].startswith("q") else "42")
     cmp_ = evaluate.compare(res, evaluate.score(perfect, rows))
     assert (cmp_["wins"], cmp_["losses"]) == (2, 0) and cmp_["verdict"].startswith("cannot tell")
+    # Regression: held-out answers that are all free text were reported as "no difference", though nothing was measured
+    prose = evaluate.score(always_yes, rows[4:5])
+    assert evaluate.compare(prose, prose)["verdict"].startswith("nothing was scored")
+    assert evaluate.compare(res, res)["verdict"] == "no difference on the scored examples"
     assert evaluate.sign_test(10, 0) < 0.01 and evaluate.sign_test(3, 3) == 1.0
 
 
@@ -479,6 +483,24 @@ def test_recipes_per_work_model() -> None:
     cfg = recipes.neuronium_roles()
     assert cfg["planner"]["name"] == "cortex" and cfg["worker"]["name"] == cfg["extractor"]["name"] == "reflex"
     assert not {"critic", "guard", "checklist", "verify", "learner"} & set(cfg)  # the yardstick keeps its own model
+
+
+def test_a_work_model_is_served_as_it_was_trained() -> None:
+    """Regression: a reflex is trained with its template's reasoning off, and ``serve.sh`` started a server with the
+    template's own default: Qwen3's is on, so the model was asked in a way it had never seen."""
+    gguf = {"engine": "llama.cpp", "quantization": "gguf-q8_0", "merge": True}
+    assert recipes.serve_commands(recipes.recipe("reflex", serve=gguf))[-1].endswith(" --jinja --reasoning off")
+    assert recipes.serve_commands(recipes.recipe("cortex", serve=gguf))[-1].endswith(" --jinja --reasoning on")
+    alone, = recipes.serve_commands(recipes.recipe("reflex"))
+    told = alone.split("--default-chat-template-kwargs ")[1].split("'")[1]
+    assert json.loads(told) == recipes.DEFAULTS["reflex"]["template"] and json.loads(told)["enable_thinking"] is False
+    # two Work Models in one server want different things: there each request says it
+    both, = recipes.serve_commands(recipes.recipe("cortex"), adapters={"cortex": "a", "reflex": "b"})
+    assert "--default-chat-template-kwargs" not in both
+    asked = {k: v["extra"]["chat_template_kwargs"]["enable_thinking"] for k, v in recipes.neuronium_roles().items()}
+    assert asked.pop("planner") is True and set(asked.values()) == {False}
+    old = {k: v for k, v in recipes.recipe("reflex", serve=gguf).items() if k != "template"}
+    assert recipes.serve_commands(old)[-1].endswith(" --jinja")  # a recipe that says nothing of it
 
 
 def test_the_manifest_of_a_trained_model(entry: Any, tmp_path: Path) -> None:

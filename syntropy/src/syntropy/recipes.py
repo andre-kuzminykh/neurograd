@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import copy
 import json
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -158,32 +159,45 @@ def serve_commands(r: dict[str, Any], *, adapters: dict[str, str] | None = None)
     """The commands that quantize and serve a trained Work Model, for ``serve.sh``. Not run by Syntropy.
 
     ``adapters`` maps served names to adapter folders, so cortex and reflex trained on one base can be served by
-    one vLLM process."""
+    one vLLM process. The server is given the chat template's switches the model was trained under (``template``): a
+    reflex that learned to answer at once, asked with reasoning on, is asked in a way it never saw."""
     s, out = r["serve"], Path(r["out"])
     q = s.get("quantization")
     name = s.get("name") or r["role"]
+    template = r.get("template") or {}
     if str(q or "").startswith("gguf"):
         kind = q.split("-", 1)[1].upper()
+        thinks = template.get("enable_thinking")
+        mode = "" if thinks is None else f" --reasoning {'on' if thinks else 'off'}"
         return [
-            "# needs a checkout of llama.cpp (https://github.com/ggml-org/llama.cpp), built, in $LLAMA_CPP",
+            "# needs a checkout of llama.cpp (https://github.com/ggml-org/llama.cpp), built, in $LLAMA_CPP, and for its",
+            "# converter this python with the trainer and `pip install sentencepiece`",
             f"python \"$LLAMA_CPP/convert_hf_to_gguf.py\" {out / 'merged'} --outtype bf16 --outfile {out / 'model-bf16.gguf'}",
             f"\"$LLAMA_CPP/build/bin/llama-quantize\" {out / 'model-bf16.gguf'} {out / f'model-{q[5:]}.gguf'} {kind}",
-            f"\"$LLAMA_CPP/build/bin/llama-server\" -m {out / f'model-{q[5:]}.gguf'} --alias {name} --port 8081 --jinja",
+            f"\"$LLAMA_CPP/build/bin/llama-server\" -m {out / f'model-{q[5:]}.gguf'} --alias {name} --port 8081 --jinja"
+            + mode,
         ]
     lora = adapters or {name: str(out / "adapter")}
     base = str(out / "merged") if s.get("merge") else r["base"]
     flags = "" if s.get("merge") else (" --enable-lora --max-lora-rank " + str(max(64, int(r["adapter"].get("r") or 0)))
                                        + " --lora-modules " + " ".join(f"{k}={v}" for k, v in sorted(lora.items())))
     quant = " --quantization fp8" if q == "fp8" else ""
-    return [f"vllm serve {base}{quant}{flags} --port 8000"]
+    # one default for the whole server: of two Work Models in it, each request says which way (neuronium_roles)
+    same = f" --default-chat-template-kwargs {shlex.quote(json.dumps(template))}" if template and len(lora) == 1 else ""
+    return [f"vllm serve {base}{quant}{flags}{same} --port 8000"]
 
 
 def neuronium_roles(urls: dict[str, str] | None = None) -> dict[str, Any]:
     """The ``roles`` block of a Neuronium config that sends each Work Model its calls, served by the commands
     above. A person puts it in; the host's gate does not measure a model routed this way, so measure it first
-    (``syntropy eval``) on people's held-out examples."""
+    (``syntropy eval``) on people's held-out examples. Each request carries the template's switches of its Work Model:
+    the two are served as one base, and one of them reasons."""
     u = {"cortex": "http://127.0.0.1:8000/v1", "reflex": "http://127.0.0.1:8000/v1", **(urls or {})}
-    reflex = {"provider": "vllm", "name": "reflex", "base_url": u["reflex"]}
+
+    def served(name: str) -> dict[str, Any]:
+        return {"provider": "vllm", "name": name, "base_url": u[name],
+                "extra": {"chat_template_kwargs": dict(DEFAULTS[name]["template"])}}
+
     # the critic and the learner keep their own models: they are the yardstick and the teacher, not the work
-    return {"planner": {"provider": "vllm", "name": "cortex", "base_url": u["cortex"]}, "worker": dict(reflex),
-            "writer": dict(reflex), "extractor": dict(reflex), "summarizer": dict(reflex)}
+    return {"planner": served("cortex"), "worker": served("reflex"), "writer": served("reflex"),
+            "extractor": served("reflex"), "summarizer": served("reflex")}

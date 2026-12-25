@@ -138,6 +138,10 @@ switch (the recipe's `template`), and that your stack supports the architecture.
 where a mistake in the data costs minutes, not a GPU-day. Qwen3.5's linear-attention layers run on slow reference
 code unless `flash-linear-attention` and `causal-conv1d` are installed: put them on the GPU machine.
 
+A model is served as it was trained: `serve.sh` gives the server the template's reasoning switch of the recipe
+(`--reasoning off` for llama.cpp, `--default-chat-template-kwargs` for vLLM), and where one vLLM serves both Work
+Models each request says it.
+
 `recipes.neuronium_roles()` gives the `roles` block of a Neuronium config that sends each Work Model its calls
 (planner → cortex; worker, writer, extractor and summarizer → reflex; the critic and the learner stay as they
 are). A person puts it in; the gate does
@@ -203,6 +207,12 @@ eval cases, or with no model to call (offline), it cannot measure, so the pack s
 admits it: `neuronium plugins admit ID --force --reason "…"` is journaled as that person's decision. An active
 pack applies to runs of the task types its examples came from, and changes only the worker's requests (see
 [How a request is adapted](#how-a-request-is-adapted)).
+
+**A model of its own for one AI employee.** Each of Neuronium's AI employees works on a model, and people judge its
+answers. `neuronium employee export ID DIR` writes one employee's judged work as `journal.jsonl` and
+`trajectories.jsonl`, the two files `syntropy build` reads. The tuned model goes back as an entry of the config's `models`,
+is compared with the old one on the employee's own work, and is put to work only when it did no worse. The whole path, with
+the commands and what a small Qwen did on a CPU: [OWN-MODELS.md](../neuronium/docs/OWN-MODELS.md).
 
 ## Alone
 
@@ -354,7 +364,8 @@ For the Work Models:
 * **No measurement on people's data yet.** The run above measured on rule-labelled synthetic tasks; a manifest
   records a held-out comparison only from people's examples (`eval.jsonl`), so it has none.
 * **Neuronium cannot serve a Work Model through its gate.** cortex and reflex manifests stay `pending`. A model is
-  put in service by a person, in the config's `roles`.
+  put in service by a person, in the config's `roles`, or for one AI employee after a comparison on its own work
+  (`neuronium employee model`).
 * **One reflex adapter for both kinds of step is not measured.** Decisions and tool calls were trained as separate
   adapters; whether one adapter does both as well, or a separate decision model does better, is to be measured.
 * **The trajectory format is not a contract yet.** `real.from_trajectories` reads what `neuronium export
