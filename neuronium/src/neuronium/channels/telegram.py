@@ -1193,7 +1193,7 @@ class TelegramBot:
                 return self.answer(chat, update_id, self.t("skill_gone", name=skill))
             inputs = {n: text for n in chosen.skill_graph().missing({})}  # what else it reads: the same message
         if files:
-            task += "\n\n" + self.files_note(files, seeing)
+            task += "\n\n" + prompts.files_sent(files, seeing)
         past, older = self.conversation(chat)
         earlier = [str(r["question"] or "") for r in past][-3:]
         # what the person chose with /tools, /skills and /folder: the engine holds the run to it (``_tools_off``,
@@ -1202,19 +1202,11 @@ class TelegramBot:
         sends = "send_file" not in tools_off
         chosen = [prompts.chat_choices(sorted({self.group_label(tool_group(t)) for t in self.engine.tools.list()
                                                if t.name in tools_off}), folder)] if tools_off or folder else []
-        context = "\n\n".join([
-            "You are answering in a Telegram chat." + (" To give the person a file you made (a report, a table), "
-                                                        "call send_file with its path." if sends else "")
-            + " In this chat you also understand voice messages, take files of any kind "
-            "(documents, PDF, tables" + (", photos, which you see)" if sees else
-                                          "; photos too, but this model does not see pictures)")
-            + (" and send the files you make back." if sends else "."), *chosen, prompts.CHAT_STYLE,
-            prompts.person_language(text, earlier)])
+        context = "\n\n".join([prompts.chat_room("Telegram", sends=sends, sees=sees), *chosen, prompts.CHAT_STYLE,
+                               prompts.person_language(text, earlier)])
         reply = msg.get("reply_to_message") or {}
         quoted = str(reply.get("text") or reply.get("caption") or "").strip()
-        replied = [("The person is replying to this earlier message of yours:" if (reply.get("from") or {}).get(
-            "is_bot") else "The person is replying to this earlier message:") + f"\n«{clip(quoted, 4000)}»"] \
-            if quoted else []
+        replied = [prompts.replied(quoted, bool((reply.get("from") or {}).get("is_bot")))] if quoted else []
         run_id = resume or new_id("run")
         self.store.x("INSERT INTO started(user_id, at) VALUES(?, ?)", (user, self.clock()))
         if self.store.get(f"kb.{chat}") != json.dumps(self.keyboard(), ensure_ascii=False):
@@ -1301,9 +1293,7 @@ class TelegramBot:
         # the turn keeps what the person answered while it ran ("which phone?" "iPhone 9") and what they added:
         # 🔁 Redo, Try again and Another model ask the task with it, and the conversation and a skill made of it
         # read it
-        asked = text + "".join(f"\n\n(Asked during the task: «{clip(q, 300)}» Answer: «{clip(a, 1000)}»)"
-                               for q, a in told) + "".join(f"\n\n(Added during the task: «{clip(said, 1000)}»)"
-                                                            for said in took)
+        asked = prompts.with_talk(text, told, took)
         try:
             try:
                 buttons = self.answer_buttons(run_id, result)
@@ -1351,14 +1341,6 @@ class TelegramBot:
                 files.append(self.keep_file(chat, media, data))
         return text, heard, files, ""
 
-    @staticmethod
-    def files_note(files: list[dict[str, Any]], seeing: bool) -> str:
-        """The lines that tell a run which files the person sent, where they are, and whether it sees a photo."""
-        photo = ("; a photo: read it with fs_read to see it)" if seeing else
-                 "; a photo: you cannot see images, so say so if the task needs what it shows)")
-        return "Files the person sent, saved in the project folder (read them with fs_read):\n" + "\n".join(
-            f"- {f['path']} ({human(f['size'])}" + (photo if f["kind"] == "photo" else ")") for f in files)
-
     def sees(self, chat: int) -> bool:
         """Whether the chat's model sees pictures (in the tool loop, where a photo is read)."""
         router = self.engine.router
@@ -1377,7 +1359,7 @@ class TelegramBot:
         kept = {k: v for k, v in msg.items() if k not in MEDIA_KEYS}
         kept.update({"text": text, **({"_files": files} if files else {})})
         self.store.x("UPDATE updates SET payload=? WHERE update_id=?", (json.dumps(kept, ensure_ascii=False), uid))
-        said = "\n\n".join(part for part in (text.strip(), self.files_note(files, self.sees(chat)) if files else "")
+        said = "\n\n".join(part for part in (text.strip(), prompts.files_sent(files, self.sees(chat)) if files else "")
                             if part)
         with self.lock:  # the run's end takes these under the same lock: none is lost between the two
             n = self.engine.steer(run_id, said) if said and self.running.get(chat) == run_id else None

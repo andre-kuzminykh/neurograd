@@ -93,6 +93,123 @@ TEXT: dict[str, dict[str, str]] = {
         "tools.agents": "hand work to coding agents",
         "tools.desktop": "use the desktop",
         "tools.other": "{name}",
+        # in a messenger (channels.office)
+        "chat.help": "I am the way to the company's AI employees. Write what you need in your own words. Files and "
+                     "voice messages work too.\n\n"
+                     "**Words I know**\n"
+                     "• **employees**: who works here and who answers you\n"
+                     "• **new**: start the conversation afresh\n"
+                     "• **stop**: stop the task that runs now\n"
+                     "• **status**: what is going on\n"
+                     "• **preferences**: how you like answers\n"
+                     "• **forget me**: delete what is kept of you\n\n"
+                     "Begin with a name to choose who answers: “Suppliers: where is order 17?”",
+        "chat.help.one": "I am {name}. {does}\n\nWrite what you need in your own words. Files and voice messages work "
+                         "too.\n\n"
+                         "**Words I know**\n"
+                         "• **new**: start the conversation afresh\n"
+                         "• **stop**: stop the task that runs now\n"
+                         "• **status**: what is going on\n"
+                         "• **preferences**: how you like answers\n"
+                         "• **forget me**: delete what is kept of you",
+        "chat.help.manage": "**For you, as somebody who manages here**\n"
+                            "• **hire** and whom you need: I draft an employee, you say yes\n"
+                            "• **invite**: a code that lets one person in",
+        "chat.welcome": "Welcome! Your role here: {role}.",
+        "chat.bad_code": "This code opens nothing: it was used, or its time is over. Ask for a new one.",
+        "chat.nobody": "There is no employee here for you to talk to yet.",
+        "chat.nobody.manage": "There are no employees yet. Tell me whom you need, for example: “hire someone who answers "
+                              "suppliers about their orders”.",
+        "chat.who": "Who should answer?",
+        "chat.who.about": "Who should answer this: “{text}”?",
+        "chat.who.name": "Who should answer? Begin with a name (“Suppliers: …”). Write “employees” to me in a private "
+                         "chat to see who is there.",
+        "chat.now": "**{name}** answers here now.",
+        "chat.list": "**Who works here**",
+        "chat.list.one": "• **{name}**: {does}",
+        "chat.list.now": "• **{name}** (answers here now): {does}",
+        "chat.queued": "Got it. I do this next.",
+        "chat.stopping": "Stopping…",
+        "chat.idle": "Nothing is running now.",
+        "chat.stopped": "⏹ Stopped. Done so far:\n{done}",
+        "chat.stopped.nothing": "⏹ Stopped before anything was done.",
+        "chat.failed": "This did not work out: {why}",
+        "chat.empty": "(no answer)",
+        "chat.not_passed": "⚠️ My check of this answer did not pass: {why}",
+        "chat.gave_up": "Twice my program ended while I worked on this, so I leave it. Send it again if you still need it.",
+        "chat.too_long": "This message is too long for me. Send it as a file.",
+        "chat.no_text": "I see no text here. Write what I should do.",
+        "chat.file": "Saved: {names}. Now write what to do with it.",
+        "chat.file.big": "{name} is too big for me ({size} at most).",
+        "chat.file.failed": "I could not get the file: {why}",
+        "chat.voice.failed": "I could not make out the voice message: {why}",
+        "chat.status": "Answers here: {name}\nNow: {now}\nWaiting: {waiting}\nYour tasks today: {runs}",
+        "chat.status.runs": "at work for {minutes} min",
+        "chat.status.of": "{n} of {limit}",
+        "chat.new": "A new conversation. What was said before is not read any more.",
+        "chat.steer": "➕ Added to the task that runs.",
+        "chat.steer.late": "The task ended before it could take this, so I do it next.",
+        "chat.steer.apart": "I do this next, on its own.",
+        "chat.steer.over": "That task is over.",
+        "chat.fix": "What was wrong? Write it in one message.",
+        "chat.fix.thanks": "Thank you, noted.",
+        "chat.fix.skipped": "Noted 👎.",
+        "chat.rated": "Noted 👍",
+        "chat.old": "This answer is no longer in the conversation.",
+        "chat.not_yours": "This was for somebody else.",
+        "chat.gone": "This button is no longer of use.",
+        "chat.cannot_continue": "There is nothing to go on from: start it again.",
+        "chat.redo": "{question}\n\nThe last answer was not right: {comment}. Do it again with this in mind.",
+        "chat.ask": "✋ **{name}** asks for a yes: {what}",
+        "chat.ask.by": "The task is from {name}.",
+        "chat.ask.waits": "✋ {name} needs a yes for this: {what}. Waiting for: {people}.",
+        "chat.allowed": "✅ Allowed by {name}.",
+        "chat.denied": "✖️ Not allowed by {name}.",
+        "chat.expired": "⌛ Nobody answered in time, so it was not done.",
+        "chat.withdrawn": "The task no longer waits for this.",
+        "chat.answered": "Answered already.",
+        "chat.question": "❓ {question}",
+        "chat.by_name": "(Here I see only messages that name me.)",
+        "chat.kept": "📌 From now on, in every answer to you: “{text}”",
+        "chat.kept.quiet": "📌 Kept for every answer to you. Write “preferences” to me in a private chat to see it or take it "
+                           "back.",
+        "chat.taken_back": "↩️ Taken back: “{text}”",
+        "chat.prefs": "**How you like answers** (only you see this)",
+        "chat.prefs.none": "Nothing is kept yet. Say it in your own words: “always give me prices with VAT”, “answer me "
+                           "shorter”.",
+        "chat.prefs.more": "To add one, say it in your own words.",
+        "chat.propose": "You have said more than once: {said}. Shall I keep to this in every answer to you: “{text}”?",
+        "chat.propose.no": "All right, not kept.",
+        "chat.forget": "This deletes what I keep of you: how you like answers, our conversations, the tasks you gave, the "
+                       "files you sent. The record of who did what stays, without your words, and so does your access. "
+                       "What stands here in the chat you delete yourself. Go on?",
+        "chat.forget.done": "Done. Deleted: wishes {preferences}, tasks {runs}, files {files}.",
+        "chat.forget.no": "All right, nothing was deleted.",
+        "chat.drafting": "Drafting…",
+        "chat.draft": "**A draft of a new employee**",
+        "chat.draft.change": "**How {name} would be**",
+        "chat.draft.how": "**What it is told**",
+        "chat.draft.what": "What should be different? Write it in one message.",
+        "chat.draft.gone": "This draft is gone. Say again whom you need.",
+        "chat.draft.no": "All right, nothing was made.",
+        "chat.hire.how": "Write whom you need after the word, for example: “hire someone who answers suppliers about their "
+                         "orders”.",
+        "chat.hire.offer": "Shall I draft a new employee for this?",
+        "chat.hired": "✅ **{name}** works here now. Put documents it should know into the folder {folder}, then run "
+                      "`neuronium employee read {id}`.",
+        "chat.changed": "✅ Saved.",
+        "chat.remove": "Remove {name}? Its memory is put aside, its folder stays.",
+        "chat.removed": "{name} no longer works here.",
+        "chat.private": "Write this to me in a private chat.",
+        "chat.invite": "Which role should the person get?",
+        "chat.invited": "Send this code to one person. They write it to me here, in a private chat:\n\n**{code}**\n\nIt "
+                        "works once, for {days} days, and gives the role “{role}”.",
+        # buttons
+        "b.stop": "⏹ Stop", "b.continue": "▶️ Continue", "b.again": "🔁 Try again", "b.redo": "🔁 Redo with this",
+        "b.skip": "Skip", "b.undo": "↩️ Undo", "b.yes": "✅ Yes", "b.no": "✖️ No", "b.allow": "✅ Allow",
+        "b.deny": "✖️ Don't allow", "b.always": "✅ Always allow this", "b.create": "✅ Create", "b.save": "✅ Save",
+        "b.change": "✏️ Change", "b.apart": "⏭ Separately", "b.on": "▶️ Switch on", "b.off": "⏸ Switch off",
+        "b.remove": "🗑 Remove", "b.manage": "⚙️ {name}", "b.answer": "No, just answer", "b.talk": "💬 Talk to {name}",
     },
     "ru": {
         "unknown": "Мы ещё не знакомы. Передайте тому, кто меня настроил, ваш id: {detail}. Если у вас есть код "
@@ -167,6 +284,123 @@ TEXT: dict[str, dict[str, str]] = {
         "tools.agents": "поручать работу агентам-программистам",
         "tools.desktop": "работать на компьютере",
         "tools.other": "{name}",
+        "chat.help": "Через меня можно говорить с ИИ-сотрудниками компании. Напишите своими словами, что нужно. Файлы и "
+                     "голосовые я тоже понимаю.\n\n"
+                     "**Слова, которые я знаю**\n"
+                     "• **сотрудники**: кто здесь работает и кто вам отвечает\n"
+                     "• **новый**: начать разговор заново\n"
+                     "• **стоп**: остановить задачу, которая идёт\n"
+                     "• **статус**: что сейчас происходит\n"
+                     "• **предпочтения**: какие ответы вам удобны\n"
+                     "• **забудь меня**: удалить то, что о вас хранится\n\n"
+                     "Начните с имени, чтобы выбрать, кто ответит: «Снабжение: где заказ 17?»",
+        "chat.help.one": "Я {name}. {does}\n\nНапишите своими словами, что нужно. Файлы и голосовые я тоже "
+                         "понимаю.\n\n"
+                         "**Слова, которые я знаю**\n"
+                         "• **новый**: начать разговор заново\n"
+                         "• **стоп**: остановить задачу, которая идёт\n"
+                         "• **статус**: что сейчас происходит\n"
+                         "• **предпочтения**: какие ответы вам удобны\n"
+                         "• **забудь меня**: удалить то, что о вас хранится",
+        "chat.help.manage": "**Для вас, раз вы здесь управляете**\n"
+                            "• **нанять** и кто вам нужен: я составлю черновик сотрудника, вы скажете «да»\n"
+                            "• **пригласить**: код, который впустит одного человека",
+        "chat.welcome": "Добро пожаловать! Ваша роль здесь: {role}.",
+        "chat.bad_code": "Этот код ничего не открывает: им уже воспользовались или срок вышел. Попросите новый.",
+        "chat.nobody": "Здесь пока нет сотрудника, с которым вы можете говорить.",
+        "chat.nobody.manage": "Сотрудников пока нет. Скажите, кто вам нужен, например: «нанять того, кто отвечает "
+                              "поставщикам про их заказы».",
+        "chat.who": "Кто должен ответить?",
+        "chat.who.about": "Кто должен ответить на это: «{text}»?",
+        "chat.who.name": "Кто должен ответить? Начните с имени («Снабжение: …»). Напишите мне «сотрудники» в личном чате, "
+                         "чтобы увидеть, кто есть.",
+        "chat.now": "Теперь здесь отвечает **{name}**.",
+        "chat.list": "**Кто здесь работает**",
+        "chat.list.one": "• **{name}**: {does}",
+        "chat.list.now": "• **{name}** (сейчас отвечает здесь): {does}",
+        "chat.queued": "Принял. Сделаю это следующим.",
+        "chat.stopping": "Останавливаю…",
+        "chat.idle": "Сейчас ничего не выполняется.",
+        "chat.stopped": "⏹ Остановлено. Успел:\n{done}",
+        "chat.stopped.nothing": "⏹ Остановлено до того, как что-то было сделано.",
+        "chat.failed": "Не получилось: {why}",
+        "chat.empty": "(нет ответа)",
+        "chat.not_passed": "⚠️ Моя проверка этого ответа не прошла: {why}",
+        "chat.gave_up": "Пока я над этим работал, программа дважды завершилась, поэтому я это оставляю. Пришлите ещё раз, "
+                        "если это всё ещё нужно.",
+        "chat.too_long": "Это сообщение слишком длинное для меня. Пришлите его файлом.",
+        "chat.no_text": "Я не вижу здесь текста. Напишите, что сделать.",
+        "chat.file": "Сохранил: {names}. Теперь напишите, что с этим сделать.",
+        "chat.file.big": "{name} слишком большой для меня (не больше {size}).",
+        "chat.file.failed": "Не смог получить файл: {why}",
+        "chat.voice.failed": "Не разобрал голосовое сообщение: {why}",
+        "chat.status": "Здесь отвечает: {name}\nСейчас: {now}\nВ очереди: {waiting}\nВаших задач сегодня: {runs}",
+        "chat.status.runs": "работает уже {minutes} мин",
+        "chat.status.of": "{n} из {limit}",
+        "chat.new": "Новый разговор. Сказанное раньше больше не читается.",
+        "chat.steer": "➕ Добавил к задаче, которая идёт.",
+        "chat.steer.late": "Задача закончилась раньше, чем успела это учесть, поэтому сделаю следующим.",
+        "chat.steer.apart": "Сделаю это следующим, отдельно.",
+        "chat.steer.over": "Та задача уже закончилась.",
+        "chat.fix": "Что не так? Напишите одним сообщением.",
+        "chat.fix.thanks": "Спасибо, учёл.",
+        "chat.fix.skipped": "Учёл 👎.",
+        "chat.rated": "Учёл 👍",
+        "chat.old": "Этого ответа больше нет в разговоре.",
+        "chat.not_yours": "Это было не для вас.",
+        "chat.gone": "Эта кнопка больше не действует.",
+        "chat.cannot_continue": "Продолжать не с чего: начните заново.",
+        "chat.redo": "{question}\n\nПрошлый ответ не подошёл: {comment}. Сделай заново с учётом этого.",
+        "chat.ask": "✋ **{name}** просит разрешения: {what}",
+        "chat.ask.by": "Задачу дал(а) {name}.",
+        "chat.ask.waits": "✋ {name} ждёт разрешения: {what}. Разрешить могут: {people}.",
+        "chat.allowed": "✅ Разрешил(а) {name}.",
+        "chat.denied": "✖️ Не разрешил(а) {name}.",
+        "chat.expired": "⌛ Вовремя никто не ответил, поэтому это не сделано.",
+        "chat.withdrawn": "Задача этого больше не ждёт.",
+        "chat.answered": "На это уже ответили.",
+        "chat.question": "❓ {question}",
+        "chat.by_name": "(Здесь я вижу только сообщения, где меня назвали.)",
+        "chat.kept": "📌 Теперь в каждом ответе вам: «{text}»",
+        "chat.kept.quiet": "📌 Запомнил для всех ответов вам. Напишите мне «предпочтения» в личном чате, чтобы посмотреть "
+                           "или отменить.",
+        "chat.taken_back": "↩️ Отменил: «{text}»",
+        "chat.prefs": "**Какие ответы вам удобны** (это видите только вы)",
+        "chat.prefs.none": "Пока ничего не записано. Скажите своими словами: «всегда давай мне цены с НДС», «отвечай "
+                           "короче».",
+        "chat.prefs.more": "Чтобы добавить, скажите своими словами.",
+        "chat.propose": "Вы говорили это не один раз: {said}. Учитывать в каждом ответе вам: «{text}»?",
+        "chat.propose.no": "Хорошо, не запоминаю.",
+        "chat.forget": "Будет удалено то, что я о вас храню: какие ответы вам удобны, наши разговоры, ваши задачи и файлы, "
+                       "которые вы присылали. Запись о том, кто что делал, останется, но без ваших слов; доступ тоже "
+                       "останется. Сообщения здесь, в чате, удалите сами. Продолжить?",
+        "chat.forget.done": "Готово. Удалено: пожеланий {preferences}, задач {runs}, файлов {files}.",
+        "chat.forget.no": "Хорошо, ничего не удалено.",
+        "chat.drafting": "Составляю черновик…",
+        "chat.draft": "**Черновик нового сотрудника**",
+        "chat.draft.change": "**Каким станет {name}**",
+        "chat.draft.how": "**Что ему сказано**",
+        "chat.draft.what": "Что сделать иначе? Напишите одним сообщением.",
+        "chat.draft.gone": "Этого черновика больше нет. Скажите ещё раз, кто вам нужен.",
+        "chat.draft.no": "Хорошо, никого не создаю.",
+        "chat.hire.how": "Напишите после этого слова, кто вам нужен, например: «нанять того, кто отвечает поставщикам про их "
+                         "заказы».",
+        "chat.hire.offer": "Составить для этого черновик нового сотрудника?",
+        "chat.hired": "✅ **{name}** теперь здесь работает. Документы, которые он должен знать, положите в папку {folder} и "
+                      "выполните `neuronium employee read {id}`.",
+        "chat.changed": "✅ Сохранил.",
+        "chat.remove": "Убрать сотрудника {name}? Его память отложится в сторону, папка останется.",
+        "chat.removed": "{name} здесь больше не работает.",
+        "chat.private": "Напишите это мне в личном чате.",
+        "chat.invite": "Какую роль дать человеку?",
+        "chat.invited": "Отправьте этот код одному человеку. Пусть напишет его мне сюда, в личный чат:\n\n**{code}**\n\n"
+                        "Код сработает один раз, действует {days} дн. и даёт роль «{role}».",
+        "b.stop": "⏹ Остановить", "b.continue": "▶️ Продолжить", "b.again": "🔁 Ещё раз", "b.redo": "🔁 Переделать с учётом",
+        "b.skip": "Пропустить", "b.undo": "↩️ Отменить", "b.yes": "✅ Да", "b.no": "✖️ Нет", "b.allow": "✅ Разрешить",
+        "b.deny": "✖️ Не разрешать", "b.always": "✅ Разрешать это всегда", "b.create": "✅ Создать", "b.save": "✅ Сохранить",
+        "b.change": "✏️ Изменить", "b.apart": "⏭ Отдельно", "b.on": "▶️ Включить", "b.off": "⏸ Выключить",
+        "b.remove": "🗑 Убрать", "b.manage": "⚙️ {name}", "b.answer": "Нет, просто ответь",
+        "b.talk": "💬 Поговорить: {name}",
     },
 }
 

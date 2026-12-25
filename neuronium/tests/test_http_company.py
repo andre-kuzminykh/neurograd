@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import re
 import threading
-import time
 from typing import Any
 
 import pytest
@@ -13,7 +12,7 @@ import pytest
 from neuronium.serve.company_api import CompanyApi
 from neuronium.serve.http import Api
 
-from company import employee, person
+from company import employee, person, until
 from test_company_desk import acting, system
 
 TOKEN = "the-owners-token"
@@ -39,16 +38,6 @@ def call(api: Api, method: str, path: str, body: Any = None, token: str | None =
 
 def token_of(c: Any, who: Any = None, role: str = "") -> str:
     return c.make_token(c.me, "test", person=who.id if who else "", role=role)[1]
-
-
-def until(what: Any, seconds: float = 10) -> Any:
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        got = what()
-        if got:
-            return got
-        time.sleep(0.01)
-    raise AssertionError("it did not happen in time")
 
 
 # -- who calls (NG-1315, NG-1318) ----------------------------------------------------------------------------------------

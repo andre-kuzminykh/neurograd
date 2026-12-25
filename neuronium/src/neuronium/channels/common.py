@@ -12,7 +12,7 @@ from typing import Any, Callable, Sequence
 
 from ..tools.base import Tool
 from ..transcript import pid_alive
-from ..util import clip
+from ..util import clip, human  # noqa: F401 - ``human`` is used by every channel
 
 PART = 3500  # an answer is cut into parts of at most this, before markup
 MAX_PARTS = 3  # a longer answer is sent as a file
@@ -134,14 +134,6 @@ def tables(text: str, bold: Callable[[str], str]) -> str:
 def safe_name(name: str) -> str:
     base = re.sub(r"[^\w.\- ]+", "_", Path(str(name)).name).strip(" .") or "file"
     return base[-120:]
-
-
-def human(size: float) -> str:
-    for unit in ("B", "KB", "MB", "GB"):
-        if size < 1024 or unit == "GB":
-            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
-        size /= 1024
-    return f"{size:.1f} GB"  # pragma: no cover
 
 
 # == tools, by the switch a person sees ==============================================================================

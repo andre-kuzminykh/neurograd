@@ -140,7 +140,8 @@ class Directory:
         """A person's id in a channel ("" when they have none there)."""
         row = self.db.one("SELECT ident FROM handles WHERE person=? AND channel=? ORDER BY added LIMIT 1",
                           [pid, channel])
-        return row["ident"] if row else ""
+        return row["ident"] if row else next((ident for (where, ident), p in self.config().items()
+                                              if where == channel and p.id == pid), "")
 
     def find(self, ref: str) -> Person:
         """A person by id, by ``channel:id`` or by a name only one of them has; ``KeyError`` otherwise."""
