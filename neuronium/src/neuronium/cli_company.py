@@ -135,6 +135,7 @@ class Terminal:
 
         self.c, self.app = c, app
         self.ask = Prompter(yes=bool(getattr(app.args, "yes", False)), style=app.style)
+        self.answers_questions = self.ask.answers_questions
 
     def opened(self, row: dict[str, Any]) -> None:
         if not self.c.may_answer(self.c.me, row):
@@ -371,9 +372,10 @@ def _run(app: "App", c: "Company", ref: str, words: Sequence[str]) -> int:
     from .cli import _report, _task_text
 
     task = _task_text(words)
-    app.offline_hint()
     started = time.time()
     eid = c.staffed(ref).id
+    if c.engine_of(eid).router.offline:  # an employee may have a model where the workspace has none
+        app.offline_hint()
     result = c.run(c.me, eid, task, surface=SURFACE)
     main, app.engine = app.engine, c.engine_of(eid)  # its usage is in the employee's own memory
     quiet, app.args.quiet = app.args.quiet, True

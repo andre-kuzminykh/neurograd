@@ -326,7 +326,8 @@ class Engine:
                 arm_config = trial[2]
             else:
                 arm, arm_config = self.harness.choose(task_type)
-        merged = {**self.workspace.config["harness"], **arm_config, **(harness or {})}
+        merged = {**self.workspace.config["harness"], **arm_config, **self.router.harness((harness or {}).get("_model")),
+                  **(harness or {})}
         if arm is not None:  # the knobs the bandit tries in this run: no one chose them (``Agent.fast_skip``)
             merged["_bandit"] = sorted(arm_config)
         # the context given with the task (a conversation so far, a policy, a ticket) may fill two thirds of the

@@ -102,7 +102,7 @@ command.
   ```
 
   The list is the config's `models` section, a name for each with a model section of its own (`provider`, `name`,
-  `base_url`, `key_env`, `vision`, and a `note` shown here). Names and models are the owner's: the code names none.
+  `base_url`, `api_key_env`, `vision`, and a `note` shown here). Names and models are the owner's: the code names none.
   The engine: a run's `_model` names the entry, which takes the place of the `model` section for the run's roles
   that have no section of their own in `roles` (a check kept on a cheaper model stays there); the router keeps a
   model a preset and role. `/status` and a new conversation's line name the chat's model.

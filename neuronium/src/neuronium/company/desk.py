@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping
 
 from .. import prompts
 from ..learn.memory import reward_of
+from ..models.router import apart
 from ..store import loads
 from ..tools.base import Tool, ToolCtx, schema
 from ..tools.builtin import PEOPLE_DIR, _safe, hide_secrets
@@ -94,6 +95,13 @@ class Yes:
 
     def __call__(self, req: dict[str, Any]) -> Any:
         return self.desk.ask_people(self.engine, req)
+
+    @property
+    def answers_questions(self) -> bool:
+        """Whether a question of the employee's reaches somebody: not where all there is here is a terminal with nobody at
+        it (``employee run`` in a script). Regression: a small model asked it for the date, and was told "no answer"."""
+        surfaces = self.desk.surfaces
+        return not surfaces or any(getattr(s, "answers_questions", True) for s in surfaces)
 
     def withdraw(self, question_id: str) -> None:
         self.desk.withdraw(question_id)
@@ -199,12 +207,14 @@ class Desk(Preferences):
         cfg["harness"] = {**cfg.get("harness", {}), "instructions": []}
         if e.model:
             cfg["models"] = {**cfg.get("models", {}), **self.presets()}
-            chosen = {k: v for k, v in cfg["models"].get(e.model, {"provider": "offline"}).items() if k != "note"}
+            chosen, harness, roles = apart(cfg["models"].get(e.model, {"provider": "offline"}))
             base = cfg.get("model") or {}
             same = str(chosen.get("provider") or base.get("provider") or "") == str(base.get("provider") or "")
             cfg["model"] = {**base, **chosen} if same else chosen
             cfg["roles"] = {r: v for r, v in (cfg.get("roles") or {}).items()  # a role on another model is not its own
                             if isinstance(v, dict) and not {"provider", "name", "base_url", "api_key_env"} & set(v)}
+            cfg["roles"].update(roles)  # (unless the model's own entry says so)
+            cfg["harness"] = {**cfg["harness"], **harness, "instructions": []}
         permissions = main.get("permissions") or {}
         cfg["permissions"] = {"mode": "read-only" if permissions.get("mode") == "read-only" else "auto", "allow": [],
                               "deny": [*(permissions.get("deny") or []), *e.deny]}
@@ -409,8 +419,10 @@ class Desk(Preferences):
         out: dict[str, Any] = {k: v for k, v in dict(more or {}).items() if k.startswith("_")}
         out["_preferences"] = self.wishes(who)
         limit = limits_of(who, role).get("tokens_per_day", 0)
+        left = max(1, limit - self.used_today(who.id)["tokens"]) if limit else 0
+        cap = int(engine.workspace.config["harness"].get("max_total_tokens") or 0)  # the workspace's own, for any run
         # (always said, so no variant of the harness is tried on an employee: ``Engine.run``)
-        out["max_total_tokens"] = max(1, limit - self.used_today(who.id)["tokens"]) if limit else 0
+        out["max_total_tokens"] = min(left or cap, cap or left)
         if e.id == OWN:
             return out
         teaches = e.learns and role is not None and "teach" in role.rights

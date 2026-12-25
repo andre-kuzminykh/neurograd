@@ -11,7 +11,9 @@ no sampling parameters at all.
 The config's ``models`` section names models a run may choose instead of ``model`` (a chat's /model): a run's
 ``_model`` names one, which takes the place of the ``model`` section for that run, under the roles' own sections
 as ``model`` would be (a role that names its own model keeps it). An entry on another provider inherits nothing;
-``note`` says what the entry is for and is never sent. An unknown name is the default.
+``note`` says what the entry is for and is never sent. An unknown name is the default. An entry may say how work is done
+on it: ``harness``, settings that take the place of the workspace's in a run on it, and ``roles``, in place of the
+config's (a small model that does the work is no judge of it: its critic may be another one, or nobody).
 """
 from __future__ import annotations
 
@@ -34,6 +36,15 @@ PURPOSE_ROLES = {
 }
 
 OPENAI_LIKE = {"openai", "openai-compatible", "ollama", "vllm", "sglang", "lmstudio", "llamacpp"}
+
+
+def apart(entry: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """An entry of the config's ``models`` in its parts: the model, the harness of a run on it (settings, never the
+    private keys that say whose run it is), its roles."""
+    harness, roles = entry.get("harness"), entry.get("roles")
+    return ({k: v for k, v in entry.items() if k not in ("note", "harness", "roles")},
+            {k: v for k, v in harness.items() if not str(k).startswith("_")} if isinstance(harness, Mapping) else {},
+            dict(roles) if isinstance(roles, Mapping) else {})
 
 
 def role_of(purpose: str) -> str:
@@ -104,6 +115,11 @@ class Router:
         return {str(k): dict(v) for k, v in models.items() if isinstance(v, Mapping)} if isinstance(models, Mapping) \
             else {}
 
+    def harness(self, preset: Any) -> dict[str, Any]:
+        """The harness settings the config gives a run on this entry of ``models``."""
+        name = self.preset(preset)
+        return apart(self.presets()[name])[1] if name is not None and name not in self.callers else {}
+
     def for_role(self, role: str, preset: str | None = None) -> Model:
         model = self._resolve(role, self.preset(preset))
         if self.wrap is None:
@@ -140,13 +156,14 @@ class Router:
             describe = getattr(brought, "settings", None)
             return dict(describe()) if callable(describe) else {"provider": "caller", "name": brought.name}
         base = dict(self.config.get("model") or {})
-        chosen = self.presets().get(self.preset(preset) or "")
+        chosen, roles = self.presets().get(self.preset(preset) or ""), dict(self.config.get("roles") or {})
         if chosen is not None:
-            chosen.pop("note", None)
+            chosen, _, own_roles = apart(chosen)
+            roles.update(own_roles)
             own = str(chosen.get("provider") or "").strip().lower()
             same = not own or own == str(base.get("provider") or "offline").strip().lower()
             base = {**base, **chosen} if same else chosen
-        role_cfg = (self.config.get("roles") or {}).get(role)
+        role_cfg = roles.get(role)
         if isinstance(role_cfg, Mapping):
             own = str(role_cfg.get("provider") or "").strip().lower()
             if own and own != str(base.get("provider") or "offline").strip().lower():

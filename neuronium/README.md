@@ -157,14 +157,15 @@ role can also set its own `temperature`, `max_tokens`, `top_p`, `seed`, `stop`, 
 ```
 
 **Several models.** The `models` section names models a run may take instead of `model`, each a model section of
-its own with a `note` that says what it is for; a Telegram chat chooses one with `/model` (the HTTP API and the
-command line keep `model`). An entry on the same provider inherits the rest of `model`; a role that names its own
-model keeps it:
+its own with a `note` that says what it is for: an AI employee has one of its own, a Telegram chat chooses one with
+`/model`, an API caller names one in `model` (the command line keeps the config's `model`). An entry on the same
+provider inherits the rest of `model`; a role that names its own model keeps it; `harness` and `roles` in an entry say
+how work is done on it:
 
 ```bash
 neuronium config set models.fast '{"name": "<cheap model>", "note": "quick answers"}'
 neuronium config set models.strong '{"name": "<strong model>", "note": "research and long documents"}'
-neuronium config set models.reasoning '{"provider": "anthropic", "name": "<model>", "key_env": "ANTHROPIC_API_KEY", "note": "hard problems"}'
+neuronium config set models.reasoning '{"provider": "anthropic", "name": "<model>", "api_key_env": "ANTHROPIC_API_KEY", "note": "hard problems"}'
 ```
 
 A task that needs no tools is answered in one call, and the planner is asked only when the answer needs more

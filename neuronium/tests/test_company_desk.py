@@ -94,6 +94,58 @@ def test_an_employee_works_on_its_own_model(make_engine) -> None:
     c.close()
 
 
+def test_a_models_entry_says_how_work_is_done_on_it(make_engine) -> None:
+    """NG-1304: a small model asks nobody, hands nothing on and is no judge of its own answers, while the workspace and
+    everybody else in it work as before."""
+    engine, _ = make_engine({"*": "ok"}, {"models": {
+        "tiny": {"provider": "openai-compatible", "name": "tiny", "base_url": "http://127.0.0.1:9/v1",
+                 "harness": {"engine": "loop", "ask_person": False, "max_depth": 0},
+                 "roles": {"critic": {"provider": "openai-compatible", "name": "judge",
+                                      "base_url": "http://127.0.0.1:9/v1"}}},
+        "quiet": {"name": "quiet", "harness": {"verify": False, "_person": "somebody"}}}})
+    c = Company(engine)
+    employee(c, "One", model="tiny"), employee(c, "Two")
+    one, two = c.engine_of("one"), c.engine_of("two")
+    assert (one.workspace.config["harness"]["max_depth"], two.workspace.config["harness"]["max_depth"]) == (0, 1)
+    assert "harness" not in one.workspace.config["model"] and "roles" not in one.workspace.config["model"]
+    assert (one.router.settings("worker")["name"], one.router.settings("critic")["name"]) == ("tiny", "judge")
+    model = one.router.override
+    assert c.run(c.me, "one", "hi").ok and "verify" in model.purposes()
+    assert not {t.name for t in model.calls[0].tools or ()} & {"ask_person", "delegate"}
+    model.calls.clear()
+    engine.run("hi", mode="loop", model="quiet")  # the same for a run of the workspace's own agent that names it
+    assert model.purposes() == ["loop"]
+    engine.run("hi", mode="loop", model="quiet", harness={"verify": True})  # what the run itself asks for wins
+    assert "verify" in model.purposes()
+    assert engine.router.harness("quiet") == {"verify": False}  # settings only: whose run it is is not said there
+    assert engine.router.settings("critic", "tiny")["name"] == "judge" and "harness" not in engine.router.settings(
+        "worker", "tiny")
+    c.close()
+
+
+def test_a_question_goes_where_somebody_can_answer(make_company) -> None:
+    """Regression: ``employee run`` in a script, with nobody at the terminal, offered the model a question to ask; a small
+    one asked for the date, and was told that nobody answered."""
+    c, model, _ = make_company()
+    employee(c)
+
+    class Terminal:
+        answers_questions = False
+
+        def opened(self, row: Any) -> None:
+            raise AssertionError("asked")
+
+    def offered_to_ask() -> bool:
+        model.calls.clear()
+        c.run(c.me, "suppliers", "hi")
+        return "ask_person" in {t.name for t in model.calls[0].tools or ()}
+    assert offered_to_ask()  # (an answer may come from another process: the API, a bot)
+    c.surfaces.append(Terminal())
+    assert not offered_to_ask()
+    c.surfaces.append(object())
+    assert offered_to_ask()
+
+
 def test_a_model_that_is_gone_is_said_and_not_replaced(make_company, monkeypatch) -> None:
     c, model, _ = make_company()
     employee(c, model="small")
@@ -301,6 +353,11 @@ def test_tokens_of_a_day_end_a_run_and_refuse_the_next(make_company) -> None:
     r = c.run(anna, "suppliers", "count for ever")
     assert c.used_today(anna.id)["tokens"] >= 90 and len(model.calls) < 12
     assert r.status in ("failed", "ok")
+    of_the_workspace = c.engine_of("suppliers").workspace.config["harness"]
+    of_the_workspace["max_total_tokens"] = 7  # what any one run may use, whatever is left of the day
+    again = c.run(c.me, "suppliers", "count again")
+    assert c.engine_of("suppliers").runs.get(again.run_id)["harness"]["max_total_tokens"] == 7
+    of_the_workspace["max_total_tokens"] = 0
     if c.used_today(anna.id)["tokens"] >= 100:
         with pytest.raises(Refused, match="limit of 100 tokens"):
             c.run(anna, "suppliers", "more")

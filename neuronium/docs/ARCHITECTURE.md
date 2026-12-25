@@ -1280,7 +1280,10 @@ learner are the yardstick: no plug-in adapts their requests. The fast path's `di
 `_model` names one, which stands in for the `model` section under the roles' own sections, so a role that names its
 own model keeps it. An entry on `model`'s provider inherits the rest of `model`; one on another provider inherits
 nothing; `note` is shown to the person and never sent. An unknown name is the default. Sub-agents and a
-continuation keep the run's `_model`, and the router keeps a model a name and role.
+continuation keep the run's `_model`, and the router keeps a model a name and role. An entry may also say how work is
+done on it: its `harness` settings stand in for the config's in a run on it (what the run itself sets wins), and its
+`roles` for the config's. A small model that does the work well may be no judge of it: `"harness": {"verify": false}`
+checks nothing, `"roles": {"critic": {…}}` gives the check to another model.
 
 `roles` in the config gives a role its own model and its own parameters. A role on the default model's provider
 starts from the `model` section and overrides what it sets; a role on another provider inherits nothing, since

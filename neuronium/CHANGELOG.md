@@ -44,6 +44,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   employee's accepted work and corrections as training data (secrets out, personal data masked, kept or left out by
   your choice), `compare` gives the old and the new model the same accepted work, `model` switches only when the new one
   did not do worse (or by force, with a reason, in the journal), `rollback` takes it back.
+* **A model says how work is done on it** (NG-1304). An entry of the config's `models` may have `harness` settings and
+  `roles` of its own, for the runs on it: a small model can do the work without judging its own answers
+  (`"harness": {"verify": false}`), or have them judged by another (`"roles": {"critic": {…}}`).
 * **What belongs to one person, and a gate beside the permissions** (the engine's side of AI employees; NG-1307, 1311,
   1312, 1345). A run may carry whose it is (`harness._person`): its notes, episodes and cases are found only in that
   person's runs, another person's files in `people/<id>/` and another run's spilled outputs are not there for its file
