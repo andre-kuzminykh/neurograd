@@ -453,6 +453,9 @@ class Office:
                 return
             self.choose(place, named.id)
             p = {**p, "text": rest}
+        elif not theirs and self.named_closed(at, text, here):
+            self.talks.move(n, "done")
+            return
         elif said and not theirs and not p.get("plain") and not self.employee and HIRE.search(text) \
                 and self.line.private(place) and self.company.may(who, "employees"):
             self.talks.move(n, "offered", payload={**p, "plain": True})
@@ -470,6 +473,34 @@ class Office:
         else:
             self.talks.move(n, "done")
             self.tell(place, self.nobody(at))
+
+    def named_closed(self, at: At, text: str, here: list[Employee]) -> bool:
+        """Whether a message names an employee that is closed to whoever wrote it, and that is all there is to say. Who
+        manages employees is told why; anybody else reads nothing of it, and their message goes on as if the name meant
+        nothing here."""
+        e = None if self.employee else by_name(text, [(e, self.title(e, at.lang)) for e in self.company.employees()
+                                                      if e not in here])[0]
+        why = self.not_for(at, e) if e is not None else None
+        if why is None or not self.company.may(at.who, "employees"):
+            return False
+        self.tell(at.place, words.reason(at.lang, why))
+        return True
+
+    def not_for(self, at: At, e: Employee) -> Decision | None:
+        """Why somebody may not talk to an employee they named or pressed a button for: a line of the record. None: they
+        may."""
+        d = decide(at.who, e, Action("talk"), roles=self.company.roles())
+        if d.ok:
+            return None
+        self.company.record(at.who, "talk", e.id, surface=self.line.name, verdict="deny", reason=d.reason)
+        return d
+
+    def pressed(self, at: At, eid: str) -> Employee | None:
+        """The employee of a button, if it is open to whoever pressed it."""
+        e = next((x for x in self.open_to(at.who) if x.id == eid), None)
+        if e is None and (shut := self.company.employee(eid)) is not None:
+            self.not_for(at, shut)
+        return e
 
     def before_a_choice(self, n: int, at: At, here: list[Employee], p: dict[str, Any]) -> None:
         """How somebody likes answers is said to every employee at once: it is kept though none was chosen, and only what
@@ -864,7 +895,7 @@ class Office:
         if row is None or row["person"] != at.who.id:
             return self.say(at.lang, "not_yours" if row else "gone")
         place = row["chat"]
-        e = next((x for x in self.open_to(at.who) if x.id == more), None)
+        e = self.pressed(at, more)
         waiting = [m for m in self.talks.messages("choosing", place) if m["person"] == at.who.id]
         if e is None or not waiting:
             self.unbutton(press)
@@ -876,7 +907,7 @@ class Office:
         return ""
 
     def _on_e(self, at: At, ref: str, _more: str, press: Press) -> str:
-        e = next((x for x in self.open_to(at.who) if x.id == ref), None)
+        e = self.pressed(at, ref)
         if e is None or self.employee:
             return self.say(at.lang, "gone")
         self.choose(at.place, e.id, wide=True)

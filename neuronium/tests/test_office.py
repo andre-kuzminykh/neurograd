@@ -240,6 +240,23 @@ def test_an_employee_that_is_not_open_to_somebody_is_not_there_for_them(open_off
     assert "Payroll" in "\n".join(chat.say(BORIS, "employees"))
 
 
+def test_a_name_that_is_closed_to_somebody_leaves_a_line_in_the_record(open_office) -> None:
+    """Regression: a guest named an employee that was not open to them; nothing was said, nothing was kept."""
+    chat, c, model, _ = open_office()
+    employee(c, "Payroll", talk=["group:hr"])
+    assert chat.say(ANNA, "Payroll: what does Boris earn?") == ["Hello."]  # it means nothing here: the one there is answers
+    row = last(c)
+    assert (row["who"], row["action"], row["target"], row["verdict"], row["reason"]) == (
+        c.by_handle("telegram", ANNA).id, "talk", "payroll", "deny", "not_open")
+    assert "earn" not in str(row)
+    chat.say(ANNA, "Payroll: please")
+    assert last(c)["n"] == row["n"] and last(c)["times"] == 2
+    assert chat.say(BORIS, "Payroll: who is new?") == ["This employee is not open to you."]  # who manages employees knows
+    assert [w["employee"] for w in c.works()] == ["suppliers"] * 2                           # of it, and is told why
+    c.change_employee(c.me, "payroll", {"talk": ["team"], "on": False})
+    assert chat.say(BORIS, "Payroll: who is new?") == ["This employee is switched off now."]
+
+
 def test_with_no_employees_a_member_is_told_so_and_a_manager_how_to_get_one(open_office) -> None:
     chat, *_ = open_office(employees=())
     assert chat.say(ANNA, "Hello") == ["There is no employee here for you to talk to yet."]
