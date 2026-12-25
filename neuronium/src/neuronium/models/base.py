@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import random
 import re
@@ -263,7 +264,7 @@ def post_json(url: str, headers: dict[str, str], payload: dict[str, Any], *, tim
     for attempt in range(retries + 1):
         try:
             status, raw, resp_headers = send(url, hdrs, body, timeout)
-        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
+        except (OSError, http.client.HTTPException) as exc:  # the second: an answer cut off on the way
             last = f"cannot reach {host}: {exc}"
             if attempt < retries:
                 _pause(_backoff(attempt, None), sleep, cancel)

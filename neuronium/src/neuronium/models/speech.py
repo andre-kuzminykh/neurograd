@@ -7,6 +7,7 @@ ask for none). No provider: no transcription, and the caller says how to turn it
 """
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import urllib.error
@@ -69,7 +70,7 @@ def transcribe(cfg: dict[str, Any], secret: Callable[[str], str], audio: bytes, 
     send = transport or urllib_transport
     try:
         status, raw = send(f"{base}/audio/transcriptions", bytes(body), headers, float(cfg.get("timeout") or 120))
-    except OSError as exc:
+    except (OSError, http.client.HTTPException) as exc:
         raise SpeechError(f"cannot reach the speech model: {type(exc).__name__}") from None
     try:
         data = json.loads(raw or b"{}")

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import queue
@@ -380,7 +381,7 @@ class TelegramApi:
         for attempt in range(self.retries + 1):
             try:
                 status, raw = self.transport(url, body, {"Content-Type": kind}, timeout + 10)
-            except (OSError, urllib.error.URLError) as exc:
+            except (OSError, http.client.HTTPException) as exc:  # the second: an answer cut off on the way
                 if attempt < self.retries:
                     self.sleep(min(2 ** attempt, 10))
                     continue
@@ -444,7 +445,7 @@ class TelegramApi:
         for attempt in range(self.retries + 1):
             try:
                 status, raw = self.transport(url, None, {}, 120)
-            except (OSError, urllib.error.URLError) as exc:
+            except (OSError, http.client.HTTPException) as exc:  # the second: an answer cut off on the way
                 if attempt < self.retries:
                     self.sleep(min(2 ** attempt, 10))
                     continue

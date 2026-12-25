@@ -610,6 +610,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **An answer cut off on the way is asked for again.** A connection that ended in the middle of an answer was neither
+  tried again nor told as a lost connection: a model's call failed at once, and `neuronium telegram run` ended with a
+  traceback when it was Telegram's.
 * **A cancel ends the pause before a model's retry.** A provider's `Retry-After` (up to a minute, three times in
   a row) or the backoff after a failed call was slept through: a cancelled run went on waiting, and then sent the
   request again. The pause now waits on the run's cancel event (`Budget.stopped`, carried by every request as

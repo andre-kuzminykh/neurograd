@@ -13,6 +13,7 @@ import pytest
 
 from neuronium import Engine
 from neuronium.models.base import ModelError, ModelResponse, Usage, post_json
+from neuronium.models.speech import SpeechError, transcribe
 from neuronium.models.openai_compat import OpenAICompatModel
 from neuronium.tools.base import Tool, ToolRegistry, _time_limit, schema
 from neuronium.tools.builtin import builtin_tools
@@ -240,3 +241,16 @@ def test_the_provider_says_which_failures_may_pass(monkeypatch) -> None:
     with pytest.raises(ModelError) as caught:
         post_json("https://api.example/v1", {}, {}, retries=0, transport=down)
     assert caught.value.transient and caught.value.status is None
+
+
+def test_an_answer_cut_off_on_the_way_is_asked_for_again(cut_off) -> None:
+    """Regression: a connection that ended in the middle of an answer raised http.client.IncompleteRead, which is no
+    OSError: the call was not tried again, and what the run ended with was not a model's error."""
+    cut_off.whole = b'{"ok": true}'
+    assert post_json(cut_off.url, {}, {}, sleep=lambda s: None) == {"ok": True} and cut_off.asked == 2
+    cut_off.whole, cut_off.asked = b"", 0
+    with pytest.raises(ModelError, match="cannot reach 127.0.0.1") as caught:
+        post_json(cut_off.url, {}, {}, retries=2, sleep=lambda s: None)
+    assert caught.value.transient and cut_off.asked == 3
+    with pytest.raises(SpeechError, match="cannot reach the speech model"):
+        transcribe({"provider": "openai", "base_url": cut_off.url}, lambda var: "k", b"voice")
