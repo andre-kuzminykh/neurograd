@@ -64,6 +64,26 @@ def from_journal(entries: Iterable[dict[str, Any]], *, min_rating: float = 0.75,
     return {"sft": sft, "pairs": pairs, "binary": binary}
 
 
+def tool_specs(offered: Iterable[Any] | None, described: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The tools a call was offered, as a chat template reads them (JSON schemas). A trajectory names a call's tools
+    and describes each once, for all of its calls (``tools``: name → description and parameters); a tool it does not
+    describe is left out, since a name alone would teach the model a list it never sees when it is served.
+
+    Regression: the names were handed on as they are; ``apply_chat_template`` refuses a tool that is not a schema, so
+    training on any run that was offered tools stopped there."""
+    out = []
+    for tool in offered or []:
+        if isinstance(tool, dict):
+            out.append(tool)
+            continue
+        spec = (described or {}).get(str(tool))
+        if isinstance(spec, dict):
+            out.append({"type": "function", "function": {
+                "name": str(tool), "description": str(spec.get("description") or ""),
+                "parameters": spec.get("parameters") or {"type": "object", "properties": {}}}})
+    return out
+
+
 def from_trajectories(trajectories: Iterable[dict[str, Any]], entries: Iterable[dict[str, Any]], *,
                       min_rating: float = 0.75) -> dict[str, list[dict[str, Any]]]:
     """Model calls of the runs people accepted → supervised examples per Work Model: ``{"cortex": [...],
@@ -88,7 +108,7 @@ def from_trajectories(trajectories: Iterable[dict[str, Any]], entries: Iterable[
             answer: dict[str, Any] = {"role": "assistant", "content": str(response or "")}
             if tool_calls:
                 answer["tool_calls"] = tool_calls
-            out[role].append(_example(messages, answer, role=role, tools=call.get("tools"),
+            out[role].append(_example(messages, answer, role=role, tools=tool_specs(call.get("tools"), t.get("tools")),
                                       source={"entry": verdict["id"], "run": t.get("id"), "call": i,
                                               "purpose": call.get("purpose"), "task_type": t.get("task_type")}))
     return out

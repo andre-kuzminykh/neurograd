@@ -312,6 +312,22 @@ def test_trajectories_count_only_runs_people_accepted(entry: Any) -> None:
     assert all(x["messages"][-1].get("content") != "score 0.9" for x in t["reflex"])
 
 
+def test_a_call_keeps_the_schemas_of_the_tools_it_was_offered(entry: Any) -> None:
+    """Regression: a trajectory names the tools of a call and describes them once, beside the calls; the names alone
+    reached the chat template, which takes schemas only, and training stopped."""
+    refund = {"description": "Refund an order.", "parameters": {"type": "object", "properties": {
+        "order": {"type": "string"}}, "required": ["order"]}}
+    run = {"id": "r1", "task": "t", "score": 1.0, "tools": {"refund": refund}, "calls": [
+        {"purpose": "loop", "messages": [{"role": "user", "content": "do it"}], "tools": ["refund", "gone"],
+         "response": "", "tool_calls": [{"name": "refund", "arguments": {"order": "A7"}}]},
+        {"purpose": "answer", "messages": [{"role": "user", "content": "say it"}], "tools": [], "response": "done"}]}
+    first, second = real.from_trajectories([run], [entry("accept", run_id="r1", task="t", output="done")])["reflex"]
+    assert first["tools"] == [{"type": "function", "function": {"name": "refund", **refund}}]
+    assert "tools" not in second
+    given = {"type": "function", "function": {"name": "x", "parameters": {}}}
+    assert real.tool_specs([given], None) == [given]  # a source that already gives schemas is left as it is
+
+
 # == build ============================================================================================================
 def _synthesis() -> dict:
     def answer(messages: list[dict], i: int) -> str:

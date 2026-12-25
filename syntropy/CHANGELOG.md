@@ -5,6 +5,12 @@ until 1.0, minor versions may change the pack's payload and the export files, an
 
 ## Unreleased
 
+### Fixed
+
+* **Runs that used tools can be trained on.** `real.from_trajectories` handed on the names of the tools a call was
+  offered, where a chat template takes their schemas: training stopped at the first such run. It now reads the
+  descriptions the trajectory carries beside its calls.
+
 ## 0.2.0 — Work Models
 
 Syntropy now trains the two models Neuronium's Work Graphs run on — **cortex** (thinks: plans, re-plans, repairs)
