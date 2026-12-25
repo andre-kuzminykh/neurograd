@@ -86,6 +86,18 @@ def test_personal_data_is_the_owners_choice_and_secrets_are_not(make_company, tm
         c.export_work(c.me, "suppliers", tmp_path / "x", personal="all")
 
 
+def test_where_the_workspace_is_stays_here(make_company, tmp_path) -> None:
+    """Regression: the prompts of an employee with tools name its folder, and with it whoever's computer it is."""
+    c, _, _ = make_company({"loop": "They are 12 each."})
+    employee(c, tools=["files.read"])
+    root = str(c.engine.workspace.project_root)
+    run = worked(c, person(c), "suppliers", [f"How much are the bolts of {root}/staff/suppliers/prices.csv?"])[0]
+    assert root in json.dumps(list(c.engine_of("suppliers").trajectories(min_score=-1e9)))
+    c.export_work(c.me, "suppliers", tmp_path / "out", hold_out=0)
+    text = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "out").iterdir())
+    assert run in text and root not in text and "/workspace/staff/suppliers/prices.csv" in text
+
+
 def test_how_a_person_likes_answers_never_leaves_with_the_work(make_company, tmp_path) -> None:
     c, model, _ = make_company()
     anna, boris = person(c), person(c, "Boris")

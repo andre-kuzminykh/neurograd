@@ -38,6 +38,7 @@ AT_LEAST = 5  # accepted answers below which a comparison of two models says not
 CASES = 20  # accepted answers a comparison takes unless told otherwise
 HOLD_OUT = 0.2  # the share of the accepted answers an export keeps back to compare on
 MAIN = "main"  # the workspace's own model, where a model is named
+PLACE = "/workspace"  # what an export writes for the folder the company's workspace is in on this computer
 FIXED = {"id", "run", "run_id", "ts", "format", "kind", "action", "origin", "purpose", "role", "task_type", "level", "node",
          "tool_call_id", "name", "type", "supersedes", "parameters"}  # keys whose value is structure, not somebody's words
 
@@ -54,7 +55,7 @@ class OwnModels(Desk):
                     hold_out: float = HOLD_OUT, limit: int = 5000, surface: str = "") -> dict[str, Any]:
         """Writes what people said of an employee's answers, and the work they accepted, as ``journal.jsonl`` and
         ``trajectories.jsonl`` into ``folder``: training data for this employee alone. Secrets are always taken out, and
-        so is how each person likes answers, which is theirs. ``personal``: what is done with addresses, phone and card
+        so is how each person likes answers, which is theirs, and where on this computer the workspace is. ``personal``: what is done with addresses, phone and card
         numbers and the names of the people the company knows: ``mask`` them, ``keep`` them, or ``skip`` a run that has
         any. ``plain_only``: only answers to people with no wishes of their own about their form. ``hold_out``: the share
         of the accepted answers that stays here, with what was said of them, to compare the trained model on."""
@@ -74,10 +75,17 @@ class OwnModels(Desk):
         left_out = {rid for rid in {*accepted, *judged} if _task(engine, rid) in held}
         accepted -= left_out
         env, names = self.engine.workspace.env, names_of(self.everyone())
+        root = Path(self.engine.workspace.project_root)
+        roots = sorted({str(p) for p in (root, root.resolve()) if len(p.parts) > 1}, key=len, reverse=True)
         counts = {"verdicts": 0, "runs": 0, "masked": 0, "skipped": 0, "with_wishes": 0}
 
+        def placed(text: str) -> str:
+            for place in roots:
+                text = text.replace(place, PLACE)
+            return text
+
         def clean(row: dict[str, Any]) -> dict[str, Any] | None:
-            row = words_of(row, lambda s: hide_secrets(prompts.without_preferences(s), env))
+            row = words_of(row, lambda s: hide_secrets(placed(prompts.without_preferences(s)), env))
             if personal == "keep":
                 return row
             masked = words_of(row, lambda s: mask(s, names))
