@@ -4,8 +4,11 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import re
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -236,6 +239,38 @@ def test_the_example_company_works_as_the_docs_say(cli) -> None:
     code, out, err = cli("employee", "run", "helpdesk", "How much is a seat from 20 seats?")
     assert code == 0 and "[offline model]" in out, err
     assert re.fullmatch(r"[A-Z0-9]{5}-[A-Z0-9]{5}", cli("people", "invite", "--for", "Boris")[1].strip())
+
+
+def test_the_example_letters_work_as_the_docs_say(cli) -> None:
+    """NG-1350: examples/letters.py plays the person of docs/OWN-MODELS.md: letters to an employee, a verdict on each
+    answer, the export of them, and other letters as cases of its own. The model here is the offline one: always wrong."""
+    examples = Path(__file__).resolve().parent.parent / "examples"
+    code, _, err = cli("employee", "add", "Inbox", "--does", "sorts customers' letters", "--instructions",
+                       f"@{examples / 'letters.txt'}", "--tools", "", "--mode", "read-only")
+    assert code == 0, err
+
+    env = {**os.environ, "PYTHONPATH": f"{examples.parent / 'src'}{os.pathsep}{os.environ.get('PYTHONPATH', '')}"}
+
+    def play(*args: str) -> str:
+        done = subprocess.run([sys.executable, str(examples / "letters.py"), *args], cwd=cli.root, env=env,
+                              capture_output=True, text=True, encoding="utf-8", timeout=120, stdin=subprocess.DEVNULL)
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+    assert "3 letters: the right queue in 0, the right urgency in 0, all right in 0" in play("work", "3")
+    assert "2 letters: " in play("test", "2")  # it says nothing of the answers: there is nothing to learn from them
+    made = js(cli("employee", "export", "inbox", str(cli.root / "out"), "--hold-out", "0", "--json"))
+    assert (made["runs"], made["verdicts"]) == (3, 3)
+    fixed = [json.loads(line) for line in (cli.root / "out" / "journal.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert all(re.fullmatch(r"queue: \w+\nurgency: [\w ]+\nnote: .+", e["correction"]) for e in fixed)
+    evals = cli.root / ".neuronium" / "staff" / "inbox" / "evals"
+    evals.mkdir(parents=True, exist_ok=True)
+    (evals / "letters.jsonl").write_text(play("cases", "10"), encoding="utf-8")
+    cases = [json.loads(line) for line in (evals / "letters.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len({c["task"] for c in cases}) == 10 and all(len(c["checks"]) == 3 for c in cases)
+    assert not {c["task"] for c in cases} & {e["task"] for e in fixed}  # wordings the work never had
+    assert cli("config", "set", "models.other", '{"provider": "offline"}')[0] == 0
+    report = js(cli("employee", "compare", "inbox", "--model", "other", "--json"))
+    assert (report["cases"], report["judged"], report["score"]) == (10, 10, {"old": 0.0, "new": 0.0})  # none was exported
 
 
 @pytest.mark.parametrize("data, says", [
