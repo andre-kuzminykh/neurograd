@@ -3,6 +3,8 @@ is given: who gets past the door, who answers, what a button may do, whose yes i
 from __future__ import annotations
 
 import json
+import os
+import stat
 import threading
 from pathlib import Path
 from typing import Any
@@ -932,6 +934,10 @@ def test_a_file_waits_for_the_word_on_what_to_do_with_it(open_office) -> None:
     folder = c.folder_of(c.employee("suppliers")) / "people" / c.find("Anna").id
     path = next(folder.rglob("orders.csv"))
     assert path.read_bytes() == b"order;boxes\n17;2\n"
+    if os.name == "posix":  # what people said and sent is not for the other users of this computer, nor for git
+        for private in (folder.parent, c.home_of("suppliers").parent):
+            assert stat.S_IMODE(private.stat().st_mode) & 0o077 == 0
+    assert (folder.parent / ".gitignore").read_text(encoding="utf-8") == "*\n"
     assert path.relative_to(c.folder_of(c.employee("suppliers"))).as_posix() in str(model.calls[0].messages)
     chat.say(ANNA, "And again?")
     assert "Files the person sent" not in last_of(model.calls[-2])  # it went along once
@@ -1013,17 +1019,15 @@ def test_an_employee_sends_a_file_of_its_own_into_the_chat(open_office) -> None:
 
 
 def test_files_people_sent_are_deleted_after_their_time(open_office) -> None:
-    import os
-
     chat, c, _, clock = open_office(start=False, config={"company": {"keep_days": 7}})
     folder = c.folder_of(c.employee("suppliers")) / "people" / "p_1" / "2026-01-01"
     folder.mkdir(parents=True)
-    (folder / "old.txt").write_text("x")
-    (folder / "new.txt").write_text("x")
-    os.utime(folder / "old.txt", (clock() - 8 * 86400,) * 2)
-    os.utime(folder / "new.txt", (clock() - 86400,) * 2)
+    ignore = folder.parents[1] / ".gitignore"
+    for path, age in ((folder / "old.txt", 8), (folder / "new.txt", 1), (ignore, 8)):
+        path.write_text("*\n")
+        os.utime(path, (clock() - age * 86400,) * 2)
     chat.office.start()
-    assert [p.name for p in Path(folder).iterdir()] == ["new.txt"]
+    assert [p.name for p in Path(folder).iterdir()] == ["new.txt"] and ignore.exists()  # (that one is not a person's)
 
 
 # -- the bot's own words -----------------------------------------------------------------------------------------------------------------------------

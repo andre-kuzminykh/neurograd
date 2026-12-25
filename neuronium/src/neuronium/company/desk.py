@@ -39,6 +39,7 @@ from ..util import canonical_json, clip, new_id, now
 from ..workspace import Workspace
 from . import words
 from .access import ASKER, SAFE, Action, Decision, Employee, Person, decide, limits_of, offered
+from .db import private_folder
 from .directory import Refused, _age
 from .prefs import Preferences
 from .staff import KITS, kept_form
@@ -179,6 +180,7 @@ class Desk(Preferences):
         main = self.engine
         folder = self.folder_of(e)
         folder.mkdir(parents=True, exist_ok=True)
+        private_folder(self.home_of(e.id).parent)
         cfg = self._config(e)
         ws = Workspace(self.home_of(e.id), folder, config=cfg, env=main.workspace.env)
         # an override in the environment (NEURONIUM_MODEL…) is for the workspace's own agent; it is in ``cfg`` already

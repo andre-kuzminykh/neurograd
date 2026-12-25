@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
 from .. import prompts
 from ..company import words
 from ..company.access import Action, Decision, Employee, Person, decide, limits_of, offered
+from ..company.db import private_folder
 from ..company.desk import OWN, Answered, Yes
 from ..company.directory import INVITE, INVITE_DAYS, Refused, _age
 from ..company.staff import DRAFT_KITS, KITS, kits_of, shape, unpack
@@ -254,6 +255,8 @@ class Office:
         for folder in folders + ([self._sent_to_own()] if self.own else []):
             for path in sorted(folder.rglob("*"), reverse=True) if folder.is_dir() else ():
                 try:
+                    if path == folder / ".gitignore":  # (``private_folder``)
+                        continue
                     if path.is_file() and not path.is_symlink() and path.stat().st_mtime < cut:
                         path.unlink()
                     elif path.is_dir() and not path.is_symlink() and not any(path.iterdir()):
@@ -1089,6 +1092,7 @@ class Office:
         mine = self._sent_to_own() / _safe(at.place) if e.id == OWN else self.company.folder_of(e) / PEOPLE_DIR / _safe(
             self.scope(at))
         folder = mine / time.strftime("%Y-%m-%d", time.localtime(self.clock()))
+        private_folder(self._sent_to_own() if e.id == OWN else self.company.folder_of(e) / PEOPLE_DIR, ignored=True)
         folder.mkdir(parents=True, exist_ok=True)
         name = safe_name(str(f.get("name") or "file"))
         path, n = folder / name, 1

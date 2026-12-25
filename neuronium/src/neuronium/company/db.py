@@ -98,6 +98,16 @@ def company_file(home: Path) -> Path:
     return Path(home) / FILE
 
 
+def private_folder(path: Path, *, ignored: bool = False) -> Path:
+    """A folder for what people say and send: when it is made, its owner alone can read it. ``ignored``: git leaves it out
+    (one that lies in the project, not in ``.neuronium``)."""
+    if not path.is_dir():
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if ignored:
+            (path / ".gitignore").write_text("*\n", encoding="utf-8")
+    return path
+
+
 def open_company(home: Path) -> CompanyDB:
     """The workspace's company file, made when there is none: readable by its owner alone, and kept out of git (the
     ``.gitignore`` of a workspace made before it is given the lines)."""
