@@ -5,6 +5,7 @@ import argparse
 import io
 import json
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -207,6 +208,34 @@ def test_a_company_is_loaded_from_a_file_and_written_to_one(cli) -> None:
     plain = cli("company", "export")[1]
     assert "Anna" not in plain and "112" not in plain and "suppliers" in cli("company")[1]
     assert "no work yet" in cli("company", "usage")[1]
+
+
+def test_the_example_company_works_as_the_docs_say(cli) -> None:
+    """NG-1302: examples/company.json with its handbook, step by step as in docs/COMPANY.md; nobody in it has an id of a
+    messenger, for such an id could be a real person's."""
+    examples = Path(__file__).resolve().parent.parent / "examples"
+    shutil.copytree(examples / "handbook", cli.root / "handbook")
+    data = json.loads((examples / "company.json").read_text(encoding="utf-8"))
+    assert all("handles" not in p for p in data["people"])
+    assert "2 file(s)" in cli("ingest", str(cli.root / "handbook"))[1]
+    assert cli("records", "schema", "--use", "demo")[0] == 0
+    assert cli("records", "import", str(examples / "records-demo.jsonl"))[0] == 0
+    code, out, err = cli("company", "load", str(examples / "company.json"))
+    assert code == 0 and "3 added (helpdesk, suppliers, analyst)" in out and "5 added (Olga, Sasha, Boris, Rowan, Kim)" in out, err
+    assert "3 same" in cli("company", "load", str(examples / "company.json"))[1]
+    said = {q: cli("people", "can", *q.split())[1].strip() for q in (
+        "Kim helpdesk", "Kim suppliers", "Boris suppliers fs_write letters/a.md", "Boris helpdesk fs_write a.md",
+        "Rowan analyst fs_write reports/a.md", "Rowan analyst fs_write a.md", "Sasha suppliers fs_write letters/a.md")}
+    assert said["Kim helpdesk"] == "yes" and "not open to you" in said["Kim suppliers"]
+    assert "Olga" in said["Boris suppliers fs_write letters/a.md"] and "Sasha" in said["Boris suppliers fs_write letters/a.md"]
+    assert "Boris" not in said["Boris suppliers fs_write letters/a.md"]  # a second person allows it, never who asked
+    assert "not given that tool" in said["Boris helpdesk fs_write a.md"]
+    assert said["Rowan analyst fs_write reports/a.md"] == "yes"
+    assert said["Rowan analyst fs_write a.md"].startswith("asks: Rowan")
+    assert "Olga" in said["Sasha suppliers fs_write letters/a.md"] and "Sasha" not in said["Sasha suppliers fs_write letters/a.md"]
+    code, out, err = cli("employee", "run", "helpdesk", "How much is a seat from 20 seats?")
+    assert code == 0 and "[offline model]" in out, err
+    assert re.fullmatch(r"[A-Z0-9]{5}-[A-Z0-9]{5}", cli("people", "invite", "--for", "Boris")[1].strip())
 
 
 @pytest.mark.parametrize("data, says", [
