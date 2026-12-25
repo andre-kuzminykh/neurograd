@@ -194,6 +194,39 @@ What the bot does with it:
 
 `/new`, `/settings`, `/model`, `/tools`, `/skills`, `/folder`, `/mode`, `/files`, `/status`, `/stop`, `/help`.
 
+With a company (section 8) each person's menu has what is theirs. Whoever may use the workspace's own agent keeps the
+list above and gets `/employees`, `/hire`, `/invite`, `/preferences`, `/forget_me`. A manager who may not: the employees'
+words and `/hire`, `/invite`. Everybody else: `/employees`, `/new`, `/stop`, `/status`, `/preferences`, `/forget_me`,
+`/help`.
+
+## 8. The employees of a company
+
+Built 25.12 ([COMPANY.md](COMPANY.md)). One bot serves the owner's own agent, as all the sections above say, and the
+company's employees. The rule stays: a button calls a function that exists, and each press is judged anew, by who pressed.
+Slack shows the same screens in its own marks; there the words are written without `/`.
+
+* **The door.** Somebody nobody knows gets one line with their own id, once a day, and nothing they write is kept. An
+  invitation's code, or its link, lets them in; it works in a private chat only, since in a group others would read it.
+* **Who answers.** With one employee open to a person, it answers. With several, "Who should answer?" comes with a button
+  for each, and the message waits for the press. A name chooses too: "Suppliers: where is order 17?", or the name alone.
+  The one chosen goes on answering here; `/employees` shows who that is. In a group a choice is each person's own.
+* **An answer** begins with the employee's name when there are several, and has 👍 and 👎. After 👎 the next message is what was
+  wrong; the same remark a second time is offered as a lasting wish (Yes · No).
+* **While it works**: the same status, ➕, ⏭, 🔄 and ⏹ as in sections 2 and 6.
+* **A yes** is asked of whoever may give it: "✋ Suppliers asks for a yes: work with files", who asks, and exactly what it
+  wants to do, with ✅ Allow · ✖️ Don't allow, and ✅ Always allow this for somebody who manages employees. When that is
+  somebody else, the person who asked reads whom it waits for. The first answer counts, and every copy of the question then
+  says how it ended.
+* **A wish** ("always give me prices with VAT") gets a line of its own, "📌 From now on, in every answer to you: …", with
+  ↩️ Undo. `/preferences` lists them, each with a button that removes it. `/forget_me` asks once more, then deletes what is
+  kept of the person.
+* **Hiring** (who may manage, in a private chat): `/hire someone who …`, or the wish in other words, "I need someone who
+  answers suppliers", which is offered a draft first (✅ Yes · No, just answer). The draft is a card: what it does, what it
+  can do, whether it asks, what it knows, who may talk to it and who allows its actions; ✅ Create · ✏️ Change · ✖️ No.
+  **Change** takes the change in words and shows the card again. The same card, with ⏸ Switch off · ✏️ Change · 🗑 Remove,
+  opens from the ⚙️ beside each name in a manager's `/employees`.
+* **Letting in**: `/invite` asks for the role with buttons and answers with a code and a link for one person.
+
 ## Order of work
 
 1. The keyboard at the bottom, the settings menu with ⬅️ Back, the model list and the engine's `_model`, ▶️ to
@@ -203,5 +236,6 @@ What the bot does with it:
 4. 🔁 Another model; a question's choices as buttons (built).
 5. A message while a task runs (section 6): added to the task by default, ⏭ and 🔄 under the notice, the loop's
    `human` node, a plan repaired, the check against the whole task; ⏹ with what was done and ▶️ Continue (built).
+6. The employees of a company beside the owner's own agent (section 8, built).
 
 Each step: offline tests against the fake Bot API, every suite, then a push the owner installs by its commit.
