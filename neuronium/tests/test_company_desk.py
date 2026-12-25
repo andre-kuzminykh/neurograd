@@ -446,6 +446,29 @@ def test_no_is_an_answer_and_is_kept(make_company) -> None:
     assert last(c)["action"] == "approval.no" and c.approvals() == []
 
 
+def test_an_employee_knows_whose_no_it_was_without_a_name(make_company) -> None:
+    """Regression: a buyer whose letter somebody else had refused was told "it needs your approval"."""
+    c, _, clock = make_company({"loop": acting("fs_write", path="a.txt", content="x")})
+    anna, admin = person(c), person(c, "Admin", "admin")
+    employee(c, tools=["files"], second_person=True, approvers=["role:admin"])
+    w = Watcher(c, lambda row: c.answer(admin, row["id"], yes=False))
+    r = c.run(anna, "suppliers", "write")
+    assert "a person who may allow it was asked and said no. The person who gave you this task cannot allow it" in r.output
+    assert "Admin" not in json.dumps(c.engine_of("suppliers").events.of_run(r.run_id), default=str)
+    w.answer = lambda row: clock.add(7200)
+    assert "nobody who may allow it answered in time. The person who gave" in c.run(anna, "suppliers", "write").output
+    c.change_employee(c.me, "suppliers", {"second_person": False, "approvers": ["asker"]})
+    w.answer = lambda row: c.answer(anna, row["id"], yes=False)
+    assert "said no" in (out := c.run(anna, "suppliers", "write").output) and "The person who gave" not in out
+
+    def shut(row: dict[str, Any]) -> None:  # a yes that comes when the rules are not what they were
+        c.change_employee(c.me, "suppliers", {"mode": "read-only"})
+        c.answer(anna, row["id"], yes=True)
+
+    w.answer = shut
+    assert "the rules of access changed while it waited" in c.run(anna, "suppliers", "write").output
+
+
 def test_an_answer_comes_from_another_process(make_company) -> None:
     c, _, clock = make_company({"loop": acting("fs_write", path="a.txt", content="x")})
     anna = person(c)

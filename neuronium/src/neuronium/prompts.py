@@ -1093,6 +1093,15 @@ def employee(name: str, does: str, instructions: str) -> str:
     return "\n\n".join(parts)
 
 
+def not_allowed(how: str, somebody_else: bool) -> str:
+    """Why an employee's action was not allowed, for the tool's answer: ``denied`` or ``expired``, else the rules changed
+    while it waited. ``somebody_else``: the person it works for is not one who could. Nobody is named: a run is kept
+    without names."""
+    said = {"denied": "a person who may allow it was asked and said no",
+            "expired": "nobody who may allow it answered in time"}.get(how, "the rules of access changed while it waited")
+    return said + (". The person who gave you this task cannot allow it: somebody else has to" if somebody_else else "")
+
+
 LIKES = "## How this person likes answers"
 
 

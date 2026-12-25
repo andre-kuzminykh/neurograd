@@ -29,6 +29,11 @@ SPILL_DIR = ".neuronium/spill"  # the one part of Neuronium's own folder tools m
 _spilled = itertools.count(1)
 
 
+class No(str):
+    """An approver's no that says why, in words for the model: who did not allow the call, or that nobody answered. Any
+    answer but a yes is a no; this one's words go on."""
+
+
 class ToolError(RuntimeError):
     """A tool refused or failed; the message is shown to the model and the person."""
 
@@ -212,14 +217,15 @@ class ToolRegistry:
                 if approver else False
             decision = "allow" if answer is True or (isinstance(answer, str) and answer.lower() in (
                 "y", "yes", "allow", "approve", "always")) else "deny"
+            why = str(answer) if isinstance(answer, No) else "a person did not allow it"
             if isinstance(answer, str) and answer.lower() == "always" and gated is None:
                 self.policy.allow.append(tool.name)  # (with a gate, one person's yes is no rule for the others)
         if decision == "deny":
             emit("tool.denied", tool=tool.name, risk=tool.risk, args=_preview_args(args))
             if asked and ctx is not None:
-                ctx.budget.refused.append(f"{tool.name}: a person did not allow it")
-            return ToolResult(False, error=f"{tool.name} was not allowed ({tool.risk}); "
-                                           "change permissions or approve it")
+                ctx.budget.refused.append(f"{tool.name}: {why}")
+            return ToolResult(False, error=f"{tool.name} was not allowed ({tool.risk})"
+                                           + (f": {why}" if asked else "; change permissions or approve it"))
         emit("tool.call", tool=tool.name, args=_preview_args(args))
         changes = changes_of(ctx)
         if changes is not None and tool.risk not in ("read", "internal"):

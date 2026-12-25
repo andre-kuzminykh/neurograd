@@ -30,7 +30,7 @@ from ..journal import VERDICTS
 from ..learn.memory import reward_of
 from ..models.router import apart
 from ..store import loads
-from ..tools.base import Tool, ToolCtx, schema
+from ..tools.base import No, Tool, ToolCtx, schema
 from ..tools.builtin import PEOPLE_DIR, _safe, hide_secrets
 from ..tools.mcp import tool_name
 from ..tools.policy import MODES, Policy
@@ -553,11 +553,12 @@ class Desk(Preferences):
             engine.events.emit(root, "approval.expired", req.get("node"), id=aid)
         if question:
             return row.get("answer") if row["status"] == "answered" else None
-        if row["status"] != "allowed":
-            return False
-        # it may have waited long: who asked, and what the employee is, are looked at once more
-        tool = engine.tools.get(str(req.get("tool") or ""))
-        return tool is not None and self.judge(work, tool, dict(req.get("args") or {})).verdict != "deny"
+        how = str(row["status"])
+        if how == "allowed":  # it may have waited long: who asked, and what the employee is, are looked at once more
+            tool = engine.tools.get(str(req.get("tool") or ""))
+            if tool is not None and self.judge(work, tool, dict(req.get("args") or {})).verdict != "deny":
+                return True
+        return No(prompts.not_allowed(how, work.person not in row["approvers"]))
 
     def _show(self, what: str, row: dict[str, Any]) -> None:
         for surface in list(self.surfaces):
