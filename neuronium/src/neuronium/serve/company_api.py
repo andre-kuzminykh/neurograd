@@ -7,8 +7,10 @@ runs they may read. Whoever calls acts for themselves: a request never says for 
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import math
+import sqlite3
 import tempfile
 import threading
 import time
@@ -294,8 +296,11 @@ class CompanyApi:
             try:
                 go()
             except Exception as exc:  # noqa: BLE001 - said in the run's own row where there is one, and here
-                self.api.engine.events.emit(None, "company.error", where="run", run=work.run_id,
-                                            error=hide_secrets(f"{type(exc).__name__}: {exc}", self.c.engine.workspace.env))
+                # Regression: a server stopped in the middle of a run printed a traceback of its closed store; the next
+                # start settles the run
+                with contextlib.suppress(sqlite3.ProgrammingError):
+                    self.api.engine.events.emit(None, "company.error", where="run", run=work.run_id, error=hide_secrets(
+                        f"{type(exc).__name__}: {exc}", self.c.engine.workspace.env))
             finally:
                 self.api.jobs.pop(work.run_id, None)
         thread = threading.Thread(target=run, name=f"run-{work.run_id}", daemon=True)

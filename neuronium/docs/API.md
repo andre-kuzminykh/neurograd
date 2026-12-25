@@ -519,7 +519,7 @@ suffice. `calibrated` is the stored threshold.
 | `comment` | what was wrong, or right |
 | `correction` | the right answer. It becomes an eval case, so the lesson is also a regression test |
 | `node` | the operation the feedback is about, if you know it |
-| `learn` | `true`/`false` overrides `learn.on_feedback` for this call |
+| `learn` | `true`/`false` overrides `learn.on_feedback` for this call. Without learning, a refused answer is marked as refused for the next similar tasks, and what the right one was waits for `neuronium learn` |
 | `source` | a label for where the feedback came from (default `api`) |
 | `scope` | whom the lesson is for: `personal` (default), `team` or `company`, with ids from `identity` in the config |
 

@@ -293,6 +293,27 @@ def test_the_stream_says_what_it_does_and_keeps_the_employees_instructions(make_
     assert "SECRET" not in text and "INNER TERMS" not in text and "llm." not in text
     whole = b"".join(api.dispatch("GET", out["stream"], b"", {"Authorization": f"Bearer {TOKEN}"}).stream).decode()
     assert "SECRET WAY OF WORKING" in whole and "llm.call" in whole  # the owner reads the trace
+    until(lambda: out["run_id"] not in api.jobs)
+
+
+def test_a_server_that_stops_in_the_middle_of_a_run_says_nothing_of_it(make_api, monkeypatch) -> None:
+    here, go, said = threading.Event(), threading.Event(), []
+
+    def slow(req: Any) -> Any:
+        here.set()
+        go.wait(10)
+        return "Done."
+    api, c, _ = make_api({"loop": slow})
+    employee(c)
+    rid = call(api, "POST", "/v1/employees/suppliers/runs", {"task": "Work", "wait": False})[1]["run_id"]
+    assert here.wait(10)
+    thread = api.jobs[rid]
+    monkeypatch.setattr(threading, "excepthook", said.append)
+    c.close()
+    c.engine.close()
+    go.set()
+    thread.join(10)
+    assert not thread.is_alive() and said == [] and rid not in api.jobs
 
 
 def test_words_are_added_and_a_run_is_stopped_over_the_api(make_api) -> None:
