@@ -239,7 +239,7 @@ def escape(text: str) -> str:
 
 
 _URL = r"https?://(?:[^\s<>|()\x00]|\([^\s<>|()\x00]*\))+"
-_LINK = re.compile(rf"!?\[([^\]\n]*)\]\(({_URL})(?:\s+\"[^\"\n]*\")?\)")
+_LINK = re.compile(rf"!?\[([^\[\]\n]*)\]\(({_URL})(?:\s+\"[^\"\n]*\")?\)")
 _BARE = re.compile(rf"<({_URL})>|(?<![\w/]){_URL}")
 _SITE = re.compile(r"(?:[\w-]+\.)+[^\W\d_]{2,}(?=[:/?#]|$)")  # words that look like a site's name
 _BOLD = "\x01"

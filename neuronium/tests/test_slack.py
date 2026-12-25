@@ -19,6 +19,7 @@ from test_office import DRAFT, last_of, writes_once
 from neuronium.channels.line import LineError, Press
 from neuronium.channels.slack import (SCOPES, SlackApi, SlackBot, SlackError, SlackLine, escape, manifest, message, plain,
                                       sections, to_mrkdwn)
+from neuronium.channels.telegram import to_html
 
 ANNA, BORIS, STRANGER = "UANNA", "UBORIS", "USTRANGER"
 
@@ -207,6 +208,17 @@ def test_a_file_is_sent_in_three_steps_and_its_bytes_without_the_token() -> None
     ("| A | B |\n|---|---|\n| 1 | **2** |", "*A · B*\n1 · *2*"), ("\x000\x00 and \x01", "0 and ")])
 def test_markdown_becomes_slacks_own(md: str, slack: str) -> None:
     assert to_mrkdwn(md) == slack
+
+
+def test_a_text_made_to_be_slow_is_not() -> None:
+    """Regression: an answer of forty thousand "[" kept the bot busy for thirteen seconds, in Slack and in Telegram."""
+    began = time.monotonic()
+    for text in ("[" * 100_000, "[a" * 50_000, "](" * 50_000, "*" * 100_000, "https://a(" * 10_000):
+        assert to_mrkdwn(text) or set(text) == {"*"}  # (a line of stars alone is a rule: nothing)
+    assert to_html("[" * 100_000) == "[" * 100_000
+    assert time.monotonic() - began < 20
+    assert to_mrkdwn("see [1 [the page](https://a.example)") == "see [1 <https://a.example|the page>"
+    assert to_html("see [1 [the page](https://a.example)") == 'see [1 <a href="https://a.example">the page</a>'
 
 
 def test_no_answer_can_call_everybody_or_hide_a_name() -> None:

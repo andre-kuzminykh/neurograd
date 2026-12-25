@@ -518,7 +518,7 @@ def to_html(md: str) -> str:
         text = re.sub(r"^#{1,6} +(.+)$", r"<b>\1</b>", text, flags=re.M)
         text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
         text = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"<i>\1</i>", text)
-        text = re.sub(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)",
+        text = re.sub(r"\[([^\[\]\n]+)\]\((https?://[^)\s]+)\)",
                       lambda m: f'<a href="{m.group(2).replace(chr(34), "%22")}">{m.group(1)}</a>', text)
         text = re.sub(r"\x00(\d+)\x00", lambda m: f"<code>{codes[int(m.group(1))]}</code>", text)
         out.append(text)
