@@ -70,7 +70,8 @@ people's verdicts, trajectories, reference data ──build─┴─▶ sft · p
    construction, with no teacher at all. [`examples/business_families.py`](examples/business_families.py) has
    three on one refund policy: a reflex decision, a reflex tool call, a cortex calculation.
 3. **`build` — one Work Model's training files.** People's examples (`real.from_journal`, and
-   `real.from_trajectories` for the runs people accepted, from `neuronium export trajectories`), reference data
+   `real.from_trajectories` for the runs people accepted or corrected, from `neuronium export trajectories`: a
+   correction takes the place of the answer it corrects, under the same instructions), reference data
    you vouch for, and the verified synthetic examples become `sft.jsonl`, `pairs.jsonl` (DPO), `binary.jsonl`
    (KTO), `rl.jsonl` (tasks with their verifiers, for GRPO) and `eval.jsonl` (people's examples held out), with
    `data.json` saying what is in each by origin.
@@ -98,8 +99,9 @@ people's verdicts, trajectories, reference data ──build─┴─▶ sft · p
   (see the research below). `--min-real 0` trains on verified synthetic examples alone and is recorded as
   `synthetic_only`. `rl.jsonl` is not capped: it holds tasks and verifiers, and the model learns from its own
   samples, judged by code.
-* **Measured on people's data only.** `eval.jsonl` is a share of people's examples, chosen by a hash of where each
-  came from, never synthetic. With none, there is nothing to measure on, and `data.json` says so.
+* **Measured on people's data only.** `eval.jsonl` is a share of people's examples, chosen by a hash of the run each
+  came from (all that came of one run is on one side), never synthetic. With none, there is nothing to measure on, and
+  `data.json` says so.
 * **The teacher's terms.** Some providers forbid training a model on their answers. An open-weight teacher under a
   permissive licence (a larger Qwen model served by vLLM) avoids the question.
 

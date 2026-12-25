@@ -21,8 +21,9 @@ trains on verified synthetic examples alone and is recorded as ``synthetic_only`
 lines hold tasks and verifiers, not answers, and the model learns from its own samples, judged by code.
 
 **Measured on people's data only.** ``eval`` holds a share (``eval_share``) of people's examples, chosen by a hash
-of where each came from, so the same example is held out every time; synthetic examples are never in it. With
-no people's examples there is nothing to measure on, and ``data.json`` says so.
+of the run each came from, so the same example is held out every time, and with it everything made of that run: its
+task alone, its calls, its preference pairs. Synthetic examples are never in it. With no people's examples there is
+nothing to measure on, and ``data.json`` says so.
 
 **Nothing held out is trained on.** A training record of any origin whose prompt is the prompt of a held-out
 example (``eval``, or any of ``held_out``: a team's own benchmark kept apart) is left out and counted under
@@ -63,6 +64,14 @@ def _key(record: dict[str, Any]) -> str:
     blob = json.dumps(src if src else {k: record.get(k) for k in ("messages", "prompt", "chosen", "completion")},
                       sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _origin_key(record: dict[str, Any]) -> str:
+    """What a person's record was made of: the run, or the journal entry, or else the record itself.
+    Regression: the examples of one run (its task alone, and each of its calls) were split one by one, so one of them
+    could be measured on while another, with the same answer, was trained on."""
+    src = record.get("source") or {}
+    return str(src.get("run") or src.get("entry") or _key(record))
 
 
 def prompt_key(record: dict[str, Any]) -> str:
@@ -130,16 +139,19 @@ def build(role: str, folder: str | Path, *, real: Iterable[dict[str, Any]] = (),
         raise ValueError("eval_share is a share within [0, 1)")
     files: dict[str, list[dict[str, Any]]] = {k: [] for k in FILES}
     people = {k: 0 for k in FILES}
+    overlap = {k: 0 for k in FILES if k != "eval"}
     for r in real:
         if r.get("role", role) != role:
             continue
         kind = kind_of(r)
         rec = {**r, "origin": "human"}
-        if kind == "sft" and _bucket(_key(rec), f"eval:{seed}") < eval_share:
-            files["eval"].append(rec)
-        else:
+        if _bucket(_origin_key(rec), f"eval:{seed}") >= eval_share:
             files[kind].append(rec)
             people[kind] += 1
+        elif kind == "sft":
+            files["eval"].append(rec)
+        else:
+            overlap[kind] += 1
     refs = {k: 0 for k in FILES}
     for r in reference:
         if r.get("role", role) != role:
@@ -149,7 +161,6 @@ def build(role: str, folder: str | Path, *, real: Iterable[dict[str, Any]] = (),
         refs[kind] += 1
     made = synthetic_records(synthesis, role)
     blocked = {prompt_key(r) for r in files["eval"]} | {prompt_key(r) for r in held_out}
-    overlap = {k: 0 for k in FILES if k != "eval"}
     for kind in overlap:
         for pool, counted in ((files, True), (made, False)):
             keep = []
@@ -186,7 +197,7 @@ def build(role: str, folder: str | Path, *, real: Iterable[dict[str, Any]] = (),
         warnings.append("no people's examples held out: nothing to measure the trained model on; the gate cannot "
                         "admit it by measurement")
     if any(overlap.values()):
-        warnings.append("left out as the same prompt as a held-out example: " +
+        warnings.append("left out as the same prompt as a held-out example, or of the same run: " +
                         ", ".join(f"{k} {n}" for k, n in overlap.items() if n))
     for kind in CAPPED:
         if dropped[kind] and not (people[kind] + refs[kind]):

@@ -10,6 +10,13 @@ until 1.0, minor versions may change the pack's payload and the export files, an
 * **Runs that used tools can be trained on.** `real.from_trajectories` handed on the names of the tools a call was
   offered, where a chat template takes their schemas: training stopped at the first such run. It now reads the
   descriptions the trajectory carries beside its calls.
+* **A correction is learned where it was made.** Of a run whose answer a person corrected, training got the bare task
+  and the correction, never the instructions the model works under. With its trajectory, the call that gave the answer
+  now makes an example with the correction in its place, and a preference pair. The bare task and answer are left out
+  for runs whose calls are there (`real.records`): they taught the model to answer so to everybody, and measured the
+  untrained one on what it was never told.
+* **What came of one run is on one side of the split.** Its calls were divided between training and evaluation one by
+  one, so an answer could be trained on in one record and measured in another.
 
 ## 0.2.0 — Work Models
 

@@ -312,6 +312,29 @@ def test_trajectories_count_only_runs_people_accepted(entry: Any) -> None:
     assert all(x["messages"][-1].get("content") != "score 0.9" for x in t["reflex"])
 
 
+def _run(rid: str, *calls: tuple[str, str]) -> dict:
+    return {"id": rid, "task": f"Sort {rid}", "score": 0.4, "calls": [
+        {"purpose": purpose, "messages": [{"role": "system", "content": "Say a queue."},
+                                          {"role": "user", "content": f"Sort {rid} ({purpose})"}], "response": said}
+        for purpose, said in calls]}
+
+
+def test_a_correction_is_learned_in_the_context_the_answer_was_given_in(entry: Any) -> None:
+    """Regression: of a corrected run only its bare task and the correction reached training, never the instructions the
+    model works under."""
+    entries = [entry("edit", run_id="r1", task="Sort r1", output="queue:  sales\n", correction="queue: billing"),
+               entry("edit", run_id="r2", task="Sort r2", output="put together", correction="queue: access")]
+    runs = [_run("r1", ("loop", "queue: product"), ("refine", "queue: sales"), ("verify", "queue: sales")),
+            _run("r2", ("loop", "queue: product"))]
+    pair, example = real.from_trajectories(runs, entries)["reflex"]
+    assert [m["content"] for m in example["messages"]] == ["Say a queue.", "Sort r1 (refine)", "queue: billing"]
+    assert (pair["chosen"][0]["content"], pair["rejected"][0]["content"]) == ("queue: billing", "queue: sales")
+    assert pair["prompt"] == example["messages"][:-1] and pair["source"] == example["source"]
+    tasks = [r["messages"][-2]["content"] for r in real.records(entries, runs) if "messages" in r]
+    assert tasks == ["Sort r2", "Sort r1 (refine)"]  # the bare task only where no call is the answer's
+    assert [r["messages"][-2]["content"] for r in real.records(entries) if "messages" in r] == ["Sort r1", "Sort r2"]
+
+
 def test_a_call_keeps_the_schemas_of_the_tools_it_was_offered(entry: Any) -> None:
     """Regression: a trajectory names the tools of a call and describes them once, beside the calls; the names alone
     reached the chat template, which takes schemas only, and training stopped."""
@@ -402,6 +425,19 @@ def test_nothing_with_a_held_out_prompt_is_trained_on(tmp_path: Path) -> None:
     plain = build.build("reflex", tmp_path / "plain", synthesis=s, min_real=0.0)
     assert plain["held_out_overlap"] == {"sft": 0, "pairs": 0, "binary": 0, "rl": 0}
     assert plain["counts"]["rl"] == {"synthetic": 20}
+
+
+def test_all_that_came_of_a_run_is_held_out_with_it(entry: Any, tmp_path: Path) -> None:
+    """Regression: a run's calls were split one by one: one was measured on while the next, which holds its answer, was
+    trained on."""
+    entries = [entry("accept" if i % 2 else "edit", run_id=f"r{i}", task=f"Sort r{i}", output=f"queue {i}",
+                     correction=None if i % 2 else f"Queue {i}") for i in range(20)]
+    runs = [_run(f"r{i}", ("answer", "let me see"), ("loop", f"queue {i}")) for i in range(20)]
+    summary = build.build("reflex", tmp_path, real=real.records(entries, runs), eval_share=0.4, seed=1)
+    rows = {k: [r["source"]["run"] for r in _lines(tmp_path / f"{k}.jsonl")] for k in ("sft", "pairs", "binary", "eval")}
+    assert rows["eval"] and not set(rows["eval"]) & {*rows["sft"], *rows["pairs"], *rows["binary"]}
+    assert set(rows["eval"]) | set(rows["sft"]) == {f"r{i}" for i in range(20)}
+    assert summary["held_out_overlap"]["pairs"] and any("of the same run" in w for w in summary["warnings"])
 
 
 # == evaluate =========================================================================================================
