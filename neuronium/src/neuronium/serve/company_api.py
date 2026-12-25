@@ -18,6 +18,7 @@ from ..channels.common import phrase
 from ..company import Company, book, has_company, words
 from ..company.access import RIGHTS, Action, Employee, Person, limits_of
 from ..company.desk import OWN, Answered
+from ..company.models import HOLD_OUT
 from ..company.staff import KIT_NOTES, KITS, kits_of, public
 from ..company.talks import Talks
 from ..tools.base import ToolError
@@ -231,14 +232,15 @@ class CompanyApi:
         """The three files of ``neuronium employee export``, in the answer: nothing is left on the server's disk."""
         with tempfile.TemporaryDirectory(prefix="neuronium-export-") as tmp:
             about = self.c.export_work(who, eid, tmp, personal=str(body.get("personal") or "mask"),
-                                       plain_only=body.get("plain_only") is True, surface=SURFACE)
+                                       plain_only=body.get("plain_only") is True,
+                                       hold_out=float(body.get("hold_out", HOLD_OUT)), surface=SURFACE)
             rows = {name: [json.loads(line) for line in (Path(tmp) / f"{name}.jsonl").read_text(encoding="utf-8").splitlines()]
                     for name in ("journal", "trajectories")}
         return {**{k: v for k, v in about.items() if k not in ("folder", "files")}, **rows}
 
     def employee_compare(self, who: Person, eid: str, body: dict[str, Any], **_: Any) -> Any:
         return self.c.compare_models(who, eid, str(self._need(body, "model")), limit=int(body.get("limit") or 20),
-                                     surface=SURFACE)
+                                     exported=body.get("exported") is True, surface=SURFACE)
 
     def employee_model(self, who: Person, eid: str, body: dict[str, Any], **_: Any) -> Any:
         return self.c.switch_model(who, eid, str(self._need(body, "model")), force=body.get("force") is True,

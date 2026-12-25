@@ -5,10 +5,15 @@ Training is not here. ``export_work`` writes two files in the forms Neuronium al
 trajectories); whatever trains a model reads them (Syntropy does: ``syntropy build``). A trained and served model comes
 back as an entry of the config's ``models``, like any other. Before an employee works on it, ``compare_models`` gives both
 the tasks whose answers people accepted, and ``switch_model`` lets it through only when it did not do worse there.
+
+**Nothing is measured on what was taught.** A model remembers the answers it was trained on, so on them it says nothing of
+the work to come. An export keeps a share of the accepted answers back, the company remembers which it gave out
+(``taught``), and a comparison takes only the others.
 """
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -30,6 +35,7 @@ if TYPE_CHECKING:  # pragma: no cover
 PERSONAL = ("mask", "keep", "skip")  # what is done with personal data in an export
 AT_LEAST = 5  # accepted answers below which a comparison of two models says nothing
 CASES = 20  # accepted answers a comparison takes unless told otherwise
+HOLD_OUT = 0.2  # the share of the accepted answers an export keeps back to compare on
 MAIN = "main"  # the workspace's own model, where a model is named
 FIXED = {"id", "run", "run_id", "ts", "format", "kind", "action", "origin", "purpose", "role", "task_type", "level", "node",
          "tool_call_id", "name", "type", "supersedes", "parameters"}  # keys whose value is structure, not somebody's words
@@ -44,14 +50,17 @@ CARD = re.compile(r"(?<![\w-])\d(?:[ -]?\d){12,18}(?![\w-])")
 class OwnModels(Desk):
     # -- out: an employee's accepted work --------------------------------------------------------------------------
     def export_work(self, who: Person, ref: str, folder: str | Path, *, personal: str = "mask", plain_only: bool = False,
-                    limit: int = 5000, surface: str = "") -> dict[str, Any]:
+                    hold_out: float = HOLD_OUT, limit: int = 5000, surface: str = "") -> dict[str, Any]:
         """Writes what people said of an employee's answers, and the work they accepted, as ``journal.jsonl`` and
         ``trajectories.jsonl`` into ``folder``: training data for this employee alone. Secrets are always taken out, and
         so is how each person likes answers, which is theirs. ``personal``: what is done with addresses, phone and card
         numbers and the names of the people the company knows: ``mask`` them, ``keep`` them, or ``skip`` a run that has
-        any. ``plain_only``: only answers to people with no wishes of their own about their form."""
+        any. ``plain_only``: only answers to people with no wishes of their own about their form. ``hold_out``: the share
+        of the accepted answers that stays here, with what was said of them, to compare the trained model on."""
         if personal not in PERSONAL:
             raise ValueError(f"personal is one of {', '.join(PERSONAL)}: {personal!r}")
+        if not 0 <= hold_out < 1:
+            raise ValueError(f"hold_out is a share from 0 (nothing) to below 1: {hold_out!r}")
         e = self.find_employee(ref)
         self.check(who, Action("export"), surface=surface, target=e.id)
         engine = self.engine_of(e.id)
@@ -60,6 +69,9 @@ class OwnModels(Desk):
             judged.setdefault(str(entry.get("run_id") or entry["target"].get("id")), []).append(entry)
         ours = {r["run_id"] for r in self.db.query("SELECT run_id FROM work WHERE employee=? AND kind='run'", [e.id])}
         accepted = {rid for rid in accepted_runs(engine) if rid in ours}
+        held = self._held_out(engine, e.id, accepted, hold_out)  # questions: nothing that was said of them goes out
+        left_out = {rid for rid in {*accepted, *judged} if _task(engine, rid) in held}
+        accepted -= left_out
         env, names = self.engine.workspace.env, names_of(self.everyone())
         counts = {"verdicts": 0, "runs": 0, "masked": 0, "skipped": 0, "with_wishes": 0}
 
@@ -75,7 +87,6 @@ class OwnModels(Desk):
 
         rows: list[dict[str, Any]] = []
         lines: list[dict[str, Any]] = []
-        left_out: set[str] = set()
         for run in engine.trajectories(min_score=-1e9, limit=limit) if accepted else ():
             if run["id"] not in accepted:
                 continue
@@ -100,28 +111,48 @@ class OwnModels(Desk):
         for name, items in (("journal.jsonl", lines), ("trajectories.jsonl", rows)):
             (folder / name).write_text("".join(json.dumps(x, ensure_ascii=False, default=str) + "\n" for x in items),
                                        encoding="utf-8")
-        counts.update({"verdicts": len(lines), "runs": len(rows)})
+        with self.db.transaction():  # a run whose words are out in any form is one a trained model may remember
+            for run_id in {str(r["id"]) for r in rows} | {str(x.get("run_id") or x["target"].get("id")) for x in lines}:
+                self.db.execute("INSERT OR IGNORE INTO taught (run_id, employee, ts) VALUES (?,?,?)", [run_id, e.id, now()])
+        counts.update({"verdicts": len(lines), "runs": len(rows), "held_out": len(held),
+                       "to_compare": len(self.cases_of(e, limit=10**6))})
         whole = bool((engine.workspace.config.get("trace") or {}).get("full", True))
         about = {"employee": e.id, "made": now(), "personal": personal, "plain_only": plain_only, **counts,
                  "whole_calls": whole}
         (folder / "about.json").write_text(json.dumps(about, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         self.record(who, "work.exported", e.id, surface=surface, data={
-            "personal": personal, "runs": counts["runs"], "verdicts": counts["verdicts"]})
+            "personal": personal, "runs": counts["runs"], "verdicts": counts["verdicts"], "held_out": len(held)})
         return {**about, "folder": str(folder), "files": ["journal.jsonl", "trajectories.jsonl", "about.json"]}
 
+    def _taught(self, engine: "Engine", eid: str) -> set[str]:
+        """The tasks that went out in an export, as ``_asked`` writes them: the same question is known however often it
+        was asked."""
+        return {_task(engine, r["run_id"]) for r in self.db.query("SELECT run_id FROM taught WHERE employee=?", [eid])} - {""}
+
+    def _held_out(self, engine: "Engine", eid: str, accepted: Iterable[str], share: float) -> set[str]:
+        """The tasks an export keeps back: a share of the accepted ones, of those that never went out; enough to compare
+        on, but never more than half. A hash of the task chooses, not whoever exports, and the same export made twice
+        keeps the same ones back."""
+        if not share:
+            return set()
+        tasks = {_task(engine, run_id) for run_id in accepted} - {""}
+        free = sorted(tasks - self._taught(engine, eid), key=lambda t: hashlib.sha256(t.encode("utf-8")).digest())
+        return set(free[:min(len(tasks) // 2, max(AT_LEAST, round(len(tasks) * share)))])
+
     # -- the old model and the new one, side by side ----------------------------------------------------------------
-    def cases_of(self, e: Employee, limit: int = CASES) -> list[dict[str, Any]]:
+    def cases_of(self, e: Employee, limit: int = CASES, *, exported: bool = False) -> list[dict[str, Any]]:
         """What an employee is measured by: the tasks whose answers people accepted, or gave as they should have been,
-        the newest ``limit``; and the cases a person wrote for it (``evals/*.jsonl`` of its own folder of memory)."""
+        the newest ``limit``; and the cases a person wrote for it (``evals/*.jsonl`` of its own folder of memory). What
+        went out in an export is left out, unless ``exported``: a model trained on it knows the answers."""
         engine = self.engine_of(e.id)
         ours = {r["run_id"]: r["scope"] for r in self.db.query(
             "SELECT run_id, scope FROM work WHERE employee=? AND kind='run'", [e.id])}
-        out, seen = [], set()
+        out, seen = [], set() if exported else self._taught(engine, e.id)
         for run_id, wanted in reversed(list(accepted_runs(engine).items())):
             run = engine.runs.get(run_id)
-            if run is None or run_id not in ours or len(out) >= max(1, int(limit)) or run["task"] in seen:
+            if run is None or run_id not in ours or len(out) >= max(1, int(limit)) or _asked(run["task"]) in seen:
                 continue
-            seen.add(run["task"])
+            seen.add(_asked(run["task"]))
             carried = loads(run.get("carried"), {}) or {}
             out.append({"id": run_id, "task": run["task"], "context": str(carried.get("_context") or ""),
                         "scope": ours[run_id] or "", "wanted": wanted,
@@ -131,22 +162,28 @@ class OwnModels(Desk):
                     if c.get("task") and c.get("source") not in ours]
         return out
 
-    def compare_models(self, who: Person, ref: str, new: str, *, limit: int = CASES, surface: str = "",
-                       told: Callable[[str], None] | None = None) -> dict[str, Any]:
+    def compare_models(self, who: Person, ref: str, new: str, *, limit: int = CASES, exported: bool = False,
+                       surface: str = "", told: Callable[[str], None] | None = None) -> dict[str, Any]:
         """Gives an employee's own cases to the model it works on and to ``new``, and says whether the new one did worse
         (NG-1351). Neither acts: a tool that would change something says what it would do. The answers are judged by the
         workspace's model for judging, never by the employee's; without a model to judge, by the words they share with the
-        accepted ones. ``told`` hears how far it is."""
+        accepted ones. ``exported``: also on answers that went out in an export, for a model that was not trained on them.
+        ``told`` hears how far it is."""
         e = self.find_employee(ref)
         self.check(who, Action("employees"), surface=surface, target=e.id)
         self.check(who, Action("runs"), surface=surface, target=e.id)  # it reads what people asked and were answered
         old, new = e.model, self._model_name(new)
         if old == new:
             raise ValueError(f"{e.id} works on {new or 'the main model'} already")
-        cases = self.cases_of(e, limit)
-        if not cases:
+        cases = self.cases_of(e, limit, exported=exported)
+        away = 0 if exported else len(self.cases_of(e, limit=10**6, exported=True)) - len(self.cases_of(e, limit=10**6))
+        if not cases and not away:
             raise ValueError(f"nothing to compare on: nobody accepted an answer of {e.id} yet (👍 in the chat, or "
                              "`neuronium employee rate`)")
+        if not cases:
+            raise ValueError(f"nothing to compare on: all {away} accepted answers of {e.id} went out in an export, and a "
+                             f"model trained on them knows them; accept some new ones, or, if {new or MAIN} was not trained "
+                             "on them, take those too (--exported)")
         judge = self._judge()
         engines = {"old": self.engine_of(e.id), "new": self._make(dataclasses.replace(e, model=new))}
         if judge.router.for_purpose("eval.judge").offline:
@@ -167,7 +204,11 @@ class OwnModels(Desk):
         base, cand = report_of([a for a, _ in both]), report_of([b for _, b in both])
         paired = gate.compare(base, cand)
         verdict, why = judged(paired, len(both), len(cases))
+        if verdict == "too few" and away:
+            why += (f"; {away} more went out in an export, and a model trained on them knows them (if {new or MAIN} was not, "
+                    "take those too: --exported)")
         report = {"id": new_id("trial"), "employee": e.id, "old": old or MAIN, "new": new or MAIN, "cases": len(cases),
+                  "exported": exported,
                   "judged": len(both), "score": {"old": base["score"], "new": cand["score"]},
                   "better": paired["paired"]["wins"], "worse": paired["paired"]["losses"], "p": paired["paired"]["p"],
                   "verdict": verdict, "reason": why,
@@ -249,6 +290,8 @@ class OwnModels(Desk):
                                                 for side in ("old", "new")})
             if theirs:
                 self.db.update("trials", {"id": row["id"]}, {"report": report})
+        for run_id in mine:
+            self.db.execute("DELETE FROM taught WHERE run_id=?", [run_id])
         return out
 
     # -- the switch, and back --------------------------------------------------------------------------------------------
@@ -340,6 +383,15 @@ def accepted_runs(engine: "Engine") -> dict[str, str]:
         if good and wanted and run_id:
             out[run_id] = wanted
     return out
+
+
+def _asked(task: Any) -> str:
+    """A task as it is told from others: without case and spacing."""
+    return " ".join(str(task or "").casefold().split())
+
+
+def _task(engine: "Engine", run_id: str) -> str:
+    return _asked((engine.runs.get(run_id) or {}).get("task"))
 
 
 # -- taking out what is somebody's ------------------------------------------------------------------------------------

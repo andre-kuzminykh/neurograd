@@ -43,7 +43,7 @@ def test_an_export_holds_one_employees_accepted_work(make_company, tmp_path) -> 
     fixed = worked(c, anna, "one", ["How much are nails?"], -1.0, correction="Nails are 3 each.")
     worked(c, anna, "two", ["How much is paint?"])
     c.run(anna, "one", "Nobody said a word about this one")
-    out = c.export_work(c.me, "one", tmp_path / "out")
+    out = c.export_work(c.me, "one", tmp_path / "out", hold_out=0)
     journal, runs = rows(tmp_path / "out", "journal.jsonl"), rows(tmp_path / "out", "trajectories.jsonl")
     assert {r["id"] for r in runs} == {*good, *fixed}  # what a person accepted, or gave as it should have been
     assert {e["run_id"] for e in journal} == {*good, *bad, *fixed} and all(validate(e, JOURNAL) == [] for e in journal)
@@ -70,7 +70,7 @@ def test_personal_data_is_the_owners_choice_and_secrets_are_not(make_company, tm
     c.engine_of("suppliers").router.override.handlers["loop"] = "12 each."
     clean = worked(c, person(c, "Li"), "suppliers", ["How much are nails?"])  # (Anna's runs hold what she said before)
     for choice in ("mask", "keep", "skip"):
-        out = c.export_work(c.me, "suppliers", tmp_path / choice, personal=choice)
+        out = c.export_work(c.me, "suppliers", tmp_path / choice, personal=choice, hold_out=0)
         text = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / choice).glob("*.jsonl"))
         assert "sk-abcdefghijklmnop1234" not in text and "an-odd-looking-token" not in text and "[hidden]" in text \
             or choice == "skip"
@@ -93,12 +93,49 @@ def test_how_a_person_likes_answers_never_leaves_with_the_work(make_company, tmp
     c.keep_preference(anna, "Address me as Captain")
     liked, plain = worked(c, anna, "suppliers", ["hi there"]), worked(c, boris, "suppliers", ["good morning"])
     assert any("Address me as Captain" in str(m.content) for x in model.calls for m in x.messages)
-    out = c.export_work(c.me, "suppliers", tmp_path / "all", personal="keep")
+    out = c.export_work(c.me, "suppliers", tmp_path / "all", personal="keep", hold_out=0)
     assert "Captain" not in (tmp_path / "all" / "trajectories.jsonl").read_text(encoding="utf-8")
     assert out["with_wishes"] == 1 and out["runs"] == 2
-    only = c.export_work(c.me, "suppliers", tmp_path / "plain", plain_only=True)
+    only = c.export_work(c.me, "suppliers", tmp_path / "plain", plain_only=True, hold_out=0)
     assert [r["id"] for r in rows(tmp_path / "plain", "trajectories.jsonl")] == plain and only["runs"] == 1
     assert liked[0] not in (tmp_path / "plain" / "journal.jsonl").read_text(encoding="utf-8")
+
+
+def test_an_export_keeps_questions_back_to_compare_on(make_company, tmp_path) -> None:
+    """NG-1350, NG-1351: a model is never measured on answers it was trained on. A question that stays here stays with all
+    that was said of it, however often it was asked; what was exported once is no measure any more."""
+    c, _, _ = two_models(make_company, "exact", "exact", {"exact"})
+    anna = person(c)
+    employee(c)
+    asked = tasks(12)
+    worked(c, anna, "suppliers", asked)
+    again = worked(c, anna, "suppliers", [f"  {t.upper()}" for t in asked], -1.0, comment="the same question, a bad answer")
+    out = c.export_work(c.me, "suppliers", tmp_path / "a")
+    runs, journal = rows(tmp_path / "a", "trajectories.jsonl"), rows(tmp_path / "a", "journal.jsonl")
+    given = {" ".join(r["task"].lower().split()) for r in runs}
+    assert (out["runs"], out["held_out"], out["to_compare"]) == (7, AT_LEAST, AT_LEAST) and len(given) == 7
+    assert {" ".join(e["task"].lower().split()) for e in journal} == given and any(e["run_id"] in again for e in journal)
+    r = c.compare_models(c.me, "suppliers", "tuned")
+    assert (r["verdict"], r["cases"], r["exported"]) == ("not worse", AT_LEAST, False)
+    assert not {x["task"].lower() for x in r["rows"]} & given
+    assert c.compare_models(c.me, "suppliers", "tuned", exported=True)["cases"] == 12
+
+    same = c.export_work(c.me, "suppliers", tmp_path / "again")  # made twice, it keeps the same questions back
+    assert [r["id"] for r in rows(tmp_path / "again", "trajectories.jsonl")] == [r["id"] for r in runs]
+    assert (same["held_out"], same["to_compare"]) == (AT_LEAST, AT_LEAST)
+
+    second = c.export_work(c.me, "suppliers", tmp_path / "b", hold_out=0)  # everything goes out: nothing is left to compare
+    assert second["runs"] == 12 and second["to_compare"] == 0
+    with pytest.raises(ValueError, match="all 12 accepted answers of suppliers went out in an export"):
+        c.compare_models(c.me, "suppliers", "small")
+    worked(c, anna, "suppliers", ["How much is a hammer?"])
+    r = c.compare_models(c.me, "suppliers", "small")
+    assert r["verdict"] == "too few" and "12 more went out in an export" in r["reason"]
+    for bad in (-0.1, 1.0):
+        with pytest.raises(ValueError, match="hold_out"):
+            c.export_work(c.me, "suppliers", tmp_path / "c", hold_out=bad)
+    c.forget(anna)
+    assert c.db.query("SELECT * FROM taught") == []
 
 
 def test_the_last_word_on_an_answer_counts(make_company) -> None:

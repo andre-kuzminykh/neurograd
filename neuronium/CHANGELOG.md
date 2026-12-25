@@ -43,7 +43,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 * **An employee on your own open model** (`docs/OWN-MODELS.md`; NG-1350…1353). `neuronium employee export` writes one
   employee's accepted work and corrections as training data (secrets out, personal data masked, kept or left out by
   your choice), `compare` gives the old and the new model the same accepted work, `model` switches only when the new one
-  did not do worse (or by force, with a reason, in the journal), `rollback` takes it back.
+  did not do worse (or by force, with a reason, in the journal), `rollback` takes it back. A model knows the answers it
+  was trained on, so an export keeps a fifth of the questions back (`--hold-out`), and a comparison takes only what never
+  went out.
 * **A model says how work is done on it** (NG-1304). An entry of the config's `models` may have `harness` settings and
   `roles` of its own, for the runs on it: a small model can do the work without judging its own answers
   (`"harness": {"verify": false}`), or have them judged by another (`"roles": {"critic": {…}}`).

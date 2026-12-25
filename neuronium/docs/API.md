@@ -354,8 +354,8 @@ A refusal is `403 {"error": "in words", "reason": "no_right", "about": "act"}` a
 | `POST /v1/employees/{id}` | changes the fields named and no others |
 | `POST /v1/employees/{id}/remove` | `{purge?}`. Its memory is put aside; `purge: true` deletes it |
 | `POST /v1/employees/{id}/read` | documents into its memory, for everybody who asks it: `{text, title?}`, `{path}` (inside its folder), or `{}` for the whole folder → `{files, unchanged, chunks, skipped}` |
-| `POST /v1/employees/{id}/export` | `{personal?: "mask" \| "keep" \| "skip", plain_only?}` → `{journal: […], trajectories: […], runs, verdicts, masked, …}`: [training data](OWN-MODELS.md) from the work people accepted |
-| `POST /v1/employees/{id}/compare` | `{model, limit?}` → the employee's model and another one on its own accepted cases: `{verdict, reason, score, better, worse, rows}`. It answers when the cases are done, which takes minutes |
+| `POST /v1/employees/{id}/export` | `{personal?: "mask" \| "keep" \| "skip", plain_only?, hold_out?: 0.2}` → `{journal: […], trajectories: […], runs, verdicts, held_out, masked, …}`: [training data](OWN-MODELS.md) from the work people accepted. `hold_out` is the share of it that stays here, to compare on |
+| `POST /v1/employees/{id}/compare` | `{model, limit?, exported?}` → the employee's model and another one on its own accepted cases: `{verdict, reason, score, better, worse, rows}`. What was exported is left out, for a model trained on it knows the answers; `exported: true` takes it too. It answers when the cases are done, which takes minutes |
 | `POST /v1/employees/{id}/model` | `{model, force?, reason?}`: puts it to work on another model, only after a comparison that found it not worse, or with `force` and a `reason` |
 | `POST /v1/employees/{id}/rollback` | back to the model it had before |
 

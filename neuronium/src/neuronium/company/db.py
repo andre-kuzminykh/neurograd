@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS corrections (id TEXT PRIMARY KEY, person TEXT, employ
   created TEXT, used TEXT);
 CREATE TABLE IF NOT EXISTS proposals (id TEXT PRIMARY KEY, person TEXT, kind TEXT, text TEXT, evidence TEXT,
   status TEXT, created TEXT, decided TEXT);
+CREATE TABLE IF NOT EXISTS taught (run_id TEXT PRIMARY KEY, employee TEXT, ts TEXT);
 CREATE TABLE IF NOT EXISTS trials (id TEXT PRIMARY KEY, employee TEXT, old TEXT, new TEXT, report TEXT, by TEXT,
   created TEXT);
 CREATE TABLE IF NOT EXISTS switches (n INTEGER PRIMARY KEY AUTOINCREMENT, employee TEXT, old TEXT, new TEXT, trial TEXT,

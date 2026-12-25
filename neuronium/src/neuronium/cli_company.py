@@ -64,6 +64,10 @@ def add_commands(add: Add) -> None:
                     help="export: what is done with addresses, phones, cards and people's names (default: mask)")
     sp.add_argument("--plain-only", action="store_true", dest="plain_only",
                     help="export: only answers to people with no wishes of their own about their form")
+    sp.add_argument("--hold-out", type=float, default=0.2, dest="hold_out", metavar="SHARE",
+                    help="export: the share of the accepted answers kept here to compare on (default 0.2; 0: none)")
+    sp.add_argument("--exported", action="store_true", help="compare: also on answers that were exported, for a model that "
+                                                            "was not trained on them")
     sp.add_argument("--limit", type=int, help="runs, compare: how many")
     sp.add_argument("--force", action="store_true", help="model: without a comparison that allows it (give --reason)")
     sp.add_argument("--reason", help="model, rollback: why")
@@ -435,12 +439,19 @@ def _read(app: "App", c: "Company", ref: str, paths: Sequence[str]) -> int:
 
 
 def _export(app: "App", c: "Company", ref: str, folder: str) -> int:
+    from .company.models import AT_LEAST
+
     a = app.args
-    out = c.export_work(c.me, ref, folder, personal=a.personal, plain_only=a.plain_only, surface=SURFACE)
+    out = c.export_work(c.me, ref, folder, personal=a.personal, plain_only=a.plain_only, hold_out=a.hold_out, surface=SURFACE)
     if a.json:
         _json(out)
         return 0
     _out(f"{out['runs']} accepted answer(s) and {out['verdicts']} verdict(s) of {out['employee']} → {folder}")
+    if out["held_out"]:
+        _out(f"  {out['held_out']} accepted question(s) stay here, to compare the trained model on (--hold-out 0 gives them too)")
+    if out["to_compare"] < AT_LEAST:
+        _out(f"  a comparison has {out['to_compare']} question(s) no model was trained on, and needs {AT_LEAST}: what people "
+             "accept from now on counts")
     if out["masked"] or out["skipped"]:
         _out(f"  personal data: {out['masked']} line(s) masked, {out['skipped']} left out (read the files before you share "
              "them: only what has a known shape or a known name is found)")
@@ -459,9 +470,9 @@ def _export(app: "App", c: "Company", ref: str, folder: str) -> int:
 def _compare(app: "App", c: "Company", ref: str, model: str) -> int:
     a, s = app.args, app.style
     if not model:
-        raise SystemExit("neuronium: employee compare ID --model NAME")
+        raise SystemExit("neuronium: employee compare ID --model NAME [--limit N] [--exported]")
     told = None if a.quiet or a.json else (lambda line: _err(s.dim(f"  {line}")))
-    r = c.compare_models(c.me, ref, model, limit=a.limit or 20, surface=SURFACE, told=told)
+    r = c.compare_models(c.me, ref, model, limit=a.limit or 20, exported=a.exported, surface=SURFACE, told=told)
     if a.json:
         _json(r)
     else:
