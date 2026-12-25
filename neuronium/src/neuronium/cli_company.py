@@ -54,9 +54,10 @@ def add_commands(add: Add) -> None:
     for name, text in (("second-person", "somebody else allows what a person asked for"),
                        ("learns", "it learns for everybody from those who may teach it")):
         sp.add_argument(f"--{name}", dest=name.replace("-", "_"), choices=["yes", "no"], help=text)
-    for channel in ("telegram", "slack", "slack-app"):
-        sp.add_argument(f"--{channel}-token-env", dest=f"{channel.replace('-', '_')}_token_env", metavar="VAR",
-                        help="the environment variable with the token of its own bot")
+    for channel, text in (("telegram", "a Telegram bot of its own: the environment variable with its token"),
+                          ("slack", "a Slack app of its own: the variable with its bot token (xoxb-…)"),
+                          ("slack-app", "and the one with its app-level token (xapp-…)")):
+        sp.add_argument(f"--{channel}-token-env", dest=f"{channel.replace('-', '_')}_token_env", metavar="VAR", help=text)
     sp.add_argument("--from", dest="file", metavar="FILE", help="add, set: the fields from a JSON file")
     sp.add_argument("-m", "--message", help="rate: what was wrong")
     sp.add_argument("--fix", help="rate: the answer as it should have been")
