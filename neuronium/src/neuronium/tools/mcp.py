@@ -43,6 +43,7 @@ class McpClient:
         self._pending: dict[int, queue.Queue] = {}
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()
+        self._ended = ""  # why no answer can come any more
         self.server_info: dict[str, Any] = {}
 
     # -- lifecycle --------------------------------------------------------------------------------
@@ -88,18 +89,22 @@ class McpClient:
 
     def request(self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None) -> Any:
         with self._lock:
+            if self._ended:
+                raise McpError(self._ended)
             self._next += 1
             rid = self._next
             box: queue.Queue = queue.Queue(maxsize=1)
             self._pending[rid] = box
-        self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}})
         try:
+            self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}})
             msg = box.get(timeout=timeout or self.timeout)
         except queue.Empty as exc:
             raise McpError(f"MCP server {self.name!r} did not answer {method} in time") from exc
         finally:
             with self._lock:
                 self._pending.pop(rid, None)
+        if msg is None:
+            raise McpError(self._ended)
         if "error" in msg:
             err = msg["error"] or {}
             raise McpError(f"{self.name}: {method} failed: {err.get('message', err)}")
@@ -112,13 +117,30 @@ class McpClient:
         proc = self.proc
         if not proc or not proc.stdout:
             return
-        for raw in proc.stdout:
+        try:
+            self._read(proc)
+        finally:  # Regression: a server that ended as it started was waited for, the whole timeout long
+            try:
+                code: int | None = proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                code = None
+            with self._lock:
+                self._ended = f"MCP server {self.name!r} " + (
+                    "closed its output" if code is None else f"ended (exit code {code})")
+                for box in self._pending.values():
+                    if box.empty():
+                        box.put(None)
+
+    def _read(self, proc: subprocess.Popen) -> None:
+        for raw in proc.stdout or ():
             line = raw.decode("utf-8", errors="replace").strip()
             if not line:
                 continue
             try:
                 msg = json.loads(line)
             except json.JSONDecodeError:
+                continue
+            if not isinstance(msg, dict):  # a line some server prints beside the protocol
                 continue
             if "id" in msg and ("result" in msg or "error" in msg):
                 with self._lock:

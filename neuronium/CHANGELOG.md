@@ -655,6 +655,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   (`reasoning_extraction`): it is asked for the answer alone, from then on (`thought.declined`).
 * **What a provider says went wrong is told in its words**, not as raw JSON, and a chat does not show the step's number
   and `ModelError` before it.
+* **An MCP server that has ended is not waited for.** One that stopped as it started (a wrong argument, a missing package)
+  or in the middle of a call held whoever asked for its whole timeout, 30 seconds for each server. The error comes at once
+  now, with the exit code; a line that a server prints beside the protocol no longer ends the reading.
 * **An answer full of "[" does not hold the Telegram bot up.** Looking for links in 40,000 of them took 13 seconds, in
   which the bot answered nobody.
 * **An answer cut off on the way is asked for again.** A connection that ended in the middle of an answer was neither

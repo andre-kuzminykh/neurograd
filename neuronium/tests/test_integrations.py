@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -17,7 +19,7 @@ from neuronium.skills.ir import SkillGraph
 from neuronium.tools.base import ToolCtx, ToolError
 from neuronium.tools.builtin import builtin_tools
 from neuronium.tools.http_api import api_tools
-from neuronium.tools.mcp import McpClient, risk_of, tool_name
+from neuronium.tools.mcp import McpClient, McpError, risk_of, tool_name
 
 REPO = str(Path(__file__).resolve().parents[1] / "src")
 
@@ -106,6 +108,32 @@ def test_a_broken_mcp_server_is_reported_not_fatal(tmp_path) -> None:
         assert "bad" in e.mcp_errors
     finally:
         e.close()
+
+
+def test_a_server_that_ends_is_not_waited_for(tmp_path) -> None:
+    """Regression: whoever asked a server that had ended, as it started or in the middle of a call, waited the whole
+    timeout, 30 seconds for each server; a line it prints beside the protocol ended the reading."""
+    started = time.monotonic()
+    e = Engine(tmp_path, config={"mcp_servers": {"bad": {"command": sys.executable, "args": ["-c", "raise SystemExit(3)"]}}},
+               env={})
+    try:
+        assert not any(n.startswith("mcp__bad") for n in e.tools.names())
+        assert re.search(r"ended \(exit code 3\)|closed its input", e.mcp_errors["bad"])
+    finally:
+        e.close()
+    dies = ("import json, sys\nprint('[1]', flush=True)\n"
+            "for line in sys.stdin:\n    m = json.loads(line)\n"
+            "    if m['method'] == 'initialize': print(json.dumps({'id': m['id'], 'result': {}}), flush=True)\n"
+            "    if m['method'] == 'tools/call': sys.exit(4)\n")
+    client = McpClient("dies", sys.executable, ["-c", dies]).start()
+    try:
+        with pytest.raises(McpError, match=r"ended \(exit code 4\)"):
+            client.call_tool("any", {})
+        with pytest.raises(McpError, match="ended"):  # and so does every later call
+            client.list_tools()
+    finally:
+        client.close()
+    assert time.monotonic() - started < 15
 
 
 class _Api(BaseHTTPRequestHandler):
