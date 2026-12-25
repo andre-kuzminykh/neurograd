@@ -1,12 +1,45 @@
 # Handoff: where the work stands and what comes next
 
-Last updated 2026-12-23. Written for the next agent (or person) who picks this work up. Read it whole before acting,
+Last updated 2026-12-25. Written for the next agent (or person) who picks this work up. Read it whole before acting,
 then [AGENTS.md](AGENTS.md) and [neuronium/AGENTS.md](neuronium/AGENTS.md). Nothing here overrides the owner's own
 words in the conversation.
 
-## Start here (2026-12-22, the last session's note)
+## Start here (2026-12-25, the last session's note)
 
-* **Branch now:** `claude/nifty-cori-e43hhk`: all of `claude/gallant-fermi-h2wag7` plus **a run with its caller's tools,
+* **Branch now:** `staff-work`: all of `claude/nifty-cori-e43hhk` (`7a4be31`) plus **AI employees for a company, in
+  Telegram and Slack, with access, wishes and models of their own** (NG-1301…1353). Why: the owner opens the engine to
+  developers, who will connect it to messengers, hire employees, manage access and tune open models on their own work.
+  Local commits only: not pushed, no PR. Both are the owner's to decide.
+* **Read** [`neuronium/docs/COMPANY.md`](neuronium/docs/COMPANY.md) (the handbook), then
+  [`neuronium/docs/OWN-MODELS.md`](neuronium/docs/OWN-MODELS.md), then "A company: employees, people and access" in
+  [`neuronium/docs/ARCHITECTURE.md`](neuronium/docs/ARCHITECTURE.md).
+* **Where it is.** `neuronium/src/neuronium/company/`, one class on another: `Directory` (people, roles, invitations,
+  tokens, the record) → `Staff` (employees) → `Preferences` → `Desk` (runs, approvals, limits, "forget me") →
+  `OwnModels` (export, compare, switch, roll back) → `Company`. **One pure function decides**, `access.decide`; every
+  surface asks it, and `tests/test_company_access.py` is its table. In a chat: `channels/office.py` is the same company
+  for every messenger, `line.py` is what a messenger must be able to do, `slack.py` and `telegram_office.py` do it;
+  `websocket.py` is a client on the standard library. Over HTTP: `serve/company_api.py`. In the terminal:
+  `cli_company.py`. The engine itself got three small things: a run may belong to one person, a gate beside the
+  permissions (`ToolRegistry.gate`), and a model's entry that says how work is done on it.
+* **Tests** need no network: `tests/slack_server.py` is a training Slack (the Web API and Socket Mode over a real
+  WebSocket on 127.0.0.1). At `3adc1d8`: Neuronium 1687 passed, 6 skipped (no PostgreSQL test database) on Python 3.13
+  and 3.10; Syntropy 102 passed, 1 skipped (108 passed where its trainer is installed); Pygmalion 168; `integration/` 23;
+  `benchmarks/tests` 96.
+* **Seen live** with a real model: an employee hired in words, two people with different wishes asking the same thing (the
+  same facts, another form), a yes and a no pressed by somebody else, a guest refused. Slack was the training one: **nothing
+  has been tried against the real Slack**, whose documentation this session could not reach; what it expects was read from
+  Slack's own packages. Qwen3-0.6B was tuned on an employee's work on a CPU; the numbers are in OWN-MODELS.md.
+* **Run `integration/` after any change to prompts, purposes or memory.** It holds what the three frameworks promise each
+  other: here it caught a correction that reached the planner, and Syntropy's copy of the purposes left behind.
+* **Next, in this order:** try `neuronium setup slack` in a real workspace; read "What it does not do" in COMPANY.md and
+  decide what a company needs first (a sandbox for employees with commands is the largest gap); measure
+  `"harness": {"strategy": "direct"}` as the default for models that think by themselves. The default prompt asks for
+  step-by-step reasoning, which a provider of such a model may decline; the engine now asks once more for the answer
+  alone, at the price of a call.
+
+## Before that (2026-12-22, the session before)
+
+* **Branch then:** `claude/nifty-cori-e43hhk`: all of `claude/gallant-fermi-h2wag7` plus **a run with its caller's tools,
   instructions and model** (NG-1201…1206, `neuronium/src/neuronium/caller.py`, `tests/test_caller.py`,
   `docs/API.md` "Your tools and your model"). Why: the owner's product runs its agents on this engine, and its data,
   rights, approvals, budgets and model keys must stay in the product. The engine asks for each tool call and each
