@@ -75,8 +75,8 @@ class Talks:
         return {**row, "payload": loads(row["payload"], {}) or {}} if row else None
 
     def move(self, number: int, status: str, *, was: str = "", payload: dict[str, Any] | None = None) -> bool:
-        """A message goes from one state (``was``) to another: waiting, choosing (an employee), steered (into the task that
-        runs), done. True for whoever moved it."""
+        """A message goes from one state (``was``) to another: waiting, choosing (an employee), offered (a draft of a new
+        one), steered (into the task that runs), done. True for whoever moved it."""
         sets, params = ["status=?"], [status]
         if payload is not None:
             sets.append("payload=?")
@@ -171,7 +171,8 @@ class Talks:
         if days <= 0:
             return
         cut = self.company.clock() - days * 86400
-        self.db.execute("DELETE FROM inbox WHERE line=? AND created < ? AND status IN ('done', 'choosing')", [self.line, cut])
+        self.db.execute("DELETE FROM inbox WHERE line=? AND created < ? AND status IN ('done', 'choosing', 'offered')",
+                        [self.line, cut])
         self.db.execute("DELETE FROM outbox WHERE line=? AND created < ? AND status='sent'", [self.line, cut])
         self.db.execute("DELETE FROM turns WHERE line=? AND created < ?", [self.line, cut])
 

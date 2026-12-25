@@ -28,6 +28,7 @@ from ..company.access import Action, Decision, Employee, Person, decide, limits_
 from ..company.db import private_folder
 from ..company.desk import OWN, Answered, Yes
 from ..company.directory import INVITE, INVITE_DAYS, Refused, _age
+from ..company.prefs import a_wish
 from ..company.staff import DRAFT_KITS, KITS, kits_of, shape, unpack
 from ..company.talks import KEEP_DAYS, TOKENS, TURNS, Talks
 from ..models.speech import SpeechError, transcribe
@@ -454,7 +455,7 @@ class Office:
             p = {**p, "text": rest}
         elif said and not theirs and not p.get("plain") and not self.employee and HIRE.search(text) \
                 and self.line.private(place) and self.company.may(who, "employees"):
-            self.talks.move(n, "choosing", payload={**p, "plain": True})
+            self.talks.move(n, "offered", payload={**p, "plain": True})
             self.tell(place, self.say(at.lang, "hire.offer"), [[(words.say(at.lang, "b.yes"), f"co:n:{n}:y"),
                                                                 (words.say(at.lang, "b.answer"), f"co:n:{n}:n")]])
             return
@@ -462,10 +463,25 @@ class Office:
         if e is not None:
             self.give(n, at, e, p)
         elif here:
-            self.ask_who(n, at, here, p)
+            if said and not theirs and a_wish(text) and self.company.would(who, here[0].id).ok:
+                self.job(lambda: self.before_a_choice(n, at, here, p))
+            else:
+                self.ask_who(n, at, here, p)
         else:
             self.talks.move(n, "done")
             self.tell(place, self.nobody(at))
+
+    def before_a_choice(self, n: int, at: At, here: list[Employee], p: dict[str, Any]) -> None:
+        """How somebody likes answers is said to every employee at once: it is kept though none was chosen, and only what
+        else they ask waits for the choice."""
+        alone = False
+        try:
+            alone = self.wish(at, self.company.engine, str(p["text"]))
+        finally:
+            if alone:
+                self.talks.move(n, "done")
+            else:
+                self.ask_who(n, at, here, {**p, "wished": True})
 
     def open_to(self, who: Person) -> list[Employee]:
         """The employees this person can reach here. One that is not open to them is never named."""
@@ -500,7 +516,8 @@ class Office:
             self.talks.put(base, "employee", eid)
 
     def ask_who(self, n: int, at: At, here: list[Employee], p: dict[str, Any]) -> None:
-        asked = any(m["person"] == at.who.id for m in self.talks.messages("choosing", at.place))
+        asked = any(m["person"] == at.who.id and self.clock() - m["created"] <= ASIDE  # an old question is asked again
+                    for m in self.talks.messages("choosing", at.place))
         self.talks.move(n, "choosing", payload=p)
         if asked:  # the buttons are there; this message goes to whoever is chosen, after the one before it
             return
@@ -726,7 +743,7 @@ class Office:
         """After "Shall I draft a new employee for this?"."""
         row = self.talks.message(int(ref)) if ref.isdigit() else None
         if row is None or row["person"] != at.who.id or not self.talks.move(row["id"], "done" if more == "y" else "new",
-                                                                            was="choosing"):
+                                                                            was="offered"):
             return self.say(at.lang, "gone")
         self.unbutton(press)
         if more == "y":

@@ -208,7 +208,7 @@ class Preferences(Staff):
         """The standing wish a message holds, or None. A message with no word of one costs nothing; else a model reads
         it (one short call), and without a model, or when it does not answer in JSON, plain rules do."""
         text = " ".join(str(message or "").split())
-        if not text or len(text) > READ or not CUE.search(text):
+        if not a_wish(text):
             return None
         have = self.preferences(who)
         answer = self.small_ask(engine, who, "preference", *prompts.wish(text, [p["text"] for p in have]))
@@ -303,6 +303,12 @@ class Preferences(Staff):
                     data={"kind": row["kind"]})
         return self.keep_preference(who, row["text"], kind=row["kind"], origin="proposed", surface=surface,
                                     said="; ".join(e["text"] for e in row["evidence"])) if yes else None
+
+
+def a_wish(message: str) -> bool:
+    """Whether a message may hold a standing wish at all, by its words. Free: it only says what is worth reading for one."""
+    text = " ".join(str(message or "").split())
+    return bool(text) and len(text) <= READ and bool(CUE.search(text))
 
 
 def by_rules(text: str) -> Wish | None:

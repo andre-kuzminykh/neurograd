@@ -183,6 +183,17 @@ def test_with_several_employees_the_person_picks_one_by_a_button(open_office) ->
     assert c.works()[0]["employee"] == "reports"  # the choice stays
 
 
+def test_an_old_question_who_answers_is_asked_again(open_office) -> None:
+    """Regression: while "Who should answer?" stood unanswered, every later message met silence, days on too."""
+    chat, c, _, clock = open_office(employees=("Suppliers", "Reports"))
+    chat.say(ANNA, "Hello")
+    assert chat.say(ANNA, "Where is order 17?") == []  # the buttons are right above
+    clock.add(3600)
+    assert chat.say(ANNA, "Anybody there?") == ["Who should answer?"]
+    chat.press(ANNA, "Suppliers")
+    assert len(c.works()) == 3  # and nothing that was said is lost
+
+
 def test_an_employee_is_picked_by_name(open_office) -> None:
     chat, c, model, _ = open_office(employees=("Suppliers", "Supply Reports"))
     chat.say(ANNA, "Supply Reports: how many orders came in May?")
@@ -716,6 +727,24 @@ def test_a_lasting_wish_is_kept_with_a_line_and_a_way_back(open_office) -> None:
     assert c.wishes(anna) == [] and "↩️ Taken back: “Answer shorter”" in chat.standing()
 
 
+def test_a_wish_waits_for_no_choice_of_an_employee(open_office) -> None:
+    """Regression: a wish said before anybody was chosen got "Who should answer?", and was lost."""
+    chat, c, model, _ = open_office({"preference": [SHORT, {**SHORT, "only": False}, {**SHORT, "lasting": False}]},
+                                    employees=("Suppliers", "Reports"))
+    anna, boris = c.find("Anna"), c.find("Boris")
+    assert chat.say(ANNA, "Always answer me shorter") == ["📌 From now on, in every answer to you: “Answer shorter”"]
+    assert c.wishes(anna) == ["Answer shorter"] and c.works() == []
+    said = chat.say(BORIS, "Always answer me shorter. Where is order 17?")
+    assert said == ["📌 From now on, in every answer to you: “Answer shorter”", "Who should answer?"]
+    chat.press(BORIS, "Reports")
+    assert c.wishes(boris) == ["Answer shorter"] and model.purposes().count("preference") == 2  # it is read once
+    assert [w["employee"] for w in c.works()] == ["reports"]
+    c.set_role(c.me, "member", limits={"runs_per_day": 1})
+    c.begin(anna, "reports")
+    assert chat.say(ANNA, "Always give me tables") == ["Who should answer?"]  # over a limit, not even a small question
+    assert model.purposes().count("preference") == 2
+
+
 def test_a_wish_with_a_task_does_both(open_office) -> None:
     chat, c, _, _ = open_office({"preference": {**SHORT, "only": False}})
     said = chat.say(ANNA, "Always answer me shorter. Where is order 17?")
@@ -858,6 +887,17 @@ def test_a_draft_is_changed_in_words_or_let_go(open_office) -> None:
     assert chat.push(BORIS, data, message["place"], message["mid"]).startswith("This draft is gone")  # the old button
     chat.press(BORIS, "✖️ No")
     assert c.employees() == [] and chat.last["text"] == "All right, nothing was made."
+
+
+def test_an_offer_to_hire_that_nobody_answered_holds_up_nothing(open_office) -> None:
+    """Regression: the next message met silence, and whoever was chosen for it got the words of the offer too."""
+    chat, c, model, _ = open_office({"employee.draft": DRAFT}, employees=("Reports", "Sales"))
+    assert chat.say(BORIS, "I need someone who answers suppliers") == ["Shall I draft a new employee for this?"]
+    assert chat.say(BORIS, "Where is order 17?") == ["Who should answer?"]
+    chat.press(BORIS, "Reports")
+    assert len(c.works()) == 1 and "answers suppliers" not in str(model.calls)
+    chat.press(BORIS, "Yes")  # the offer still stands
+    assert "A draft of a new employee" in chat.last["text"]
 
 
 def test_a_need_said_in_other_words_is_offered_a_draft(open_office) -> None:
