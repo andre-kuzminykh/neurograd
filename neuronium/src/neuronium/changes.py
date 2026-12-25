@@ -84,6 +84,9 @@ class Changes:
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     limit: int = MAX_FILES
     before: Snapshot | None = None
+    # whose run it is, in an AI employee's folder: what is under ``people/`` for somebody else is not in the summary
+    # (NG-1307; another person's run may change it at the same time)
+    person: str = ""
 
     def __post_init__(self) -> None:
         self.root = Path(self.root)
@@ -120,7 +123,8 @@ class Changes:
         rows: list[dict[str, Any]] = []
         for path in sorted(set(start.files) | set(after.files)):
             old, new = start.files.get(path), after.files.get(path)
-            if old == new:
+            if old == new or (self.person and path.startswith("people/")
+                              and not path.startswith(f"people/{self.person}/")):
                 continue
             if old is None or new is None:
                 if not complete:  # past the walk's end on one side: not a change it can tell

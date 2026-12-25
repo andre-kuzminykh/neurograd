@@ -194,13 +194,16 @@ class Playbook:
 class Cases:
     def __init__(self, store: Store) -> None:
         self.store = store
+        store.ensure_columns("cases", {"person": "TEXT"})
 
     def add(self, run_id: str, task: str, task_type: str, *, summary: str, outcome: str,
-            score: float | None = None) -> str:
+            score: float | None = None, person: str = "") -> str:
+        """``person``: whose run it was, when an AI employee did it for somebody: it is a case for them alone
+        (NG-1307), since it holds their words."""
         cid = new_id("case")
         self.store.insert("cases", {"id": cid, "run_id": run_id, "task": clip(task, 2000), "task_type": task_type,
                                     "summary": clip(summary, 1500), "outcome": outcome, "score": score,
-                                    "created": now()})
+                                    "created": now(), "person": person or None})
         return cid
 
     def get(self, run_id: str) -> dict[str, Any] | None:
@@ -218,9 +221,10 @@ class Cases:
         if values:
             self.store.update("cases", {"run_id": run_id}, values)
 
-    def similar(self, task: str, k: int = 3, *, exclude: str | None = None, limit: int = 5000
+    def similar(self, task: str, k: int = 3, *, exclude: str | None = None, limit: int = 5000, person: str = ""
                 ) -> list[dict[str, Any]]:
-        rows = self.store.query("SELECT * FROM cases ORDER BY created DESC LIMIT ?", [limit])
+        rows = self.store.query("SELECT * FROM cases WHERE person IS NULL OR person=? ORDER BY created DESC LIMIT ?",
+                                [person, limit])
         scored = []
         for r in rows:
             if exclude and r["run_id"] == exclude:

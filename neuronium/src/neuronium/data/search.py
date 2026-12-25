@@ -23,6 +23,7 @@ import threading
 from collections import Counter, defaultdict
 from typing import Any, Iterable
 
+from ..store import loads
 from ..util import _stem, tokenize
 from .graph import DataGraph
 
@@ -51,11 +52,12 @@ class Search:
         with self._lock:
             if self._index and self._index["version"] == version:
                 return self._index
-            rows = self.graph.store.query("SELECT id, type, name, text FROM kg_nodes")
+            rows = self.graph.store.query("SELECT id, type, name, text, attrs FROM kg_nodes")
             parts: dict[str, dict[str, Any]] = {}  # per node type: its postings, its count, its total length
             lengths: list[int] = []
             ids: list[str] = []
             types: dict[str, str] = {}
+            people: dict[str, str] = {}  # the notes and episodes that are one person's alone → whose
             for i, r in enumerate(rows):
                 name = r["name"] or ""
                 text = r["text"] or ""
@@ -69,15 +71,23 @@ class Search:
                 lengths.append(len(terms))
                 ids.append(r["id"])
                 types[r["id"]] = r["type"]
+                if r["type"] in ("note", "episode") and '"person"' in (r["attrs"] or ""):
+                    whose = str((loads(r["attrs"], {}) or {}).get("person") or "")
+                    if whose:
+                        people[r["id"]] = whose
             for part in parts.values():
                 part["postings"] = dict(part["postings"])
                 part["avgdl"] = (part["total"] / part["n"]) or 1.0
             self._index = {"version": version, "parts": parts, "lengths": lengths, "ids": ids, "types": types,
-                           "n": len(ids)}
+                           "people": people, "n": len(ids)}
             return self._index
 
-    def bm25(self, query: str, k: int = 20, types: Iterable[str] | None = None) -> list[tuple[str, float]]:
+    def bm25(self, query: str, k: int = 20, types: Iterable[str] | None = None, *, person: str = ""
+             ) -> list[tuple[str, float]]:
+        """``person``: whose question it is. What is one person's alone is found for them only; asked by nobody in
+        particular, it is not found at all (NG-1307)."""
         idx = self._bm25_index()
+        people, node_ids = idx["people"], idx["ids"]
         parts = idx["parts"]
         wanted = [t for t in dict.fromkeys(types or parts) if t in parts]
         terms = set(stems(query))
@@ -94,7 +104,8 @@ class Search:
                 for doc, tf in plist:
                     norm = 1 - self.b + self.b * lengths[doc] / avgdl
                     scores[doc] += idf * tf * (self.k1 + 1) / (tf + self.k1 * norm)
-        ranked = sorted(((idx["ids"][doc], s) for doc, s in scores.items()), key=lambda x: (-x[1], x[0]))
+        ranked = sorted(((node_ids[doc], s) for doc, s in scores.items()
+                         if people.get(node_ids[doc], person) == person), key=lambda x: (-x[1], x[0]))
         return ranked[:k]
 
     def idf(self, terms: Iterable[str], type: str = "chunk") -> dict[str, float]:
@@ -107,7 +118,8 @@ class Search:
                 for t in set(terms)}
 
     # -- vectors -----------------------------------------------------------------------------------------
-    def vector(self, query: str, k: int = 20, types: Iterable[str] | None = None) -> list[tuple[str, float]]:
+    def vector(self, query: str, k: int = 20, types: Iterable[str] | None = None, *, person: str = ""
+               ) -> list[tuple[str, float]]:
         if self.embedder is None:
             return []
         self.graph.embed_missing()
@@ -121,10 +133,13 @@ class Search:
         # on 384 of them (0.3 s against 1.1 s a query over 80,000 vectors)
         dense = _sumprod is not None and 4 * len(nonzero) > len(q)
         wanted = set(types or [])
-        node_types = self._bm25_index()["types"] if wanted else {}
+        idx = self._bm25_index()
+        node_types, people = idx["types"], idx["people"]
         scored = []
         for nid, v, vn in zip(ids, vecs, norms):
             if wanted and node_types.get(nid) not in wanted:
+                continue
+            if people.get(nid, person) != person:
                 continue
             if len(v) != len(q):
                 continue
@@ -135,12 +150,13 @@ class Search:
 
     # -- fusion ------------------------------------------------------------------------------------------
     def hybrid(self, query: str, k: int = 10, types: Iterable[str] | None = None, *, rrf_k: int = 60,
-               within: str | None = None) -> list[dict[str, Any]]:
+               within: str | None = None, person: str = "") -> list[dict[str, Any]]:
         """The ``k`` best nodes; with ``within`` (a folder of the project), the documents and passages of files
-        in that folder only (see :func:`in_scope`): each signal looks deeper, so the scope still fills ``k``."""
+        in that folder only (see :func:`in_scope`): each signal looks deeper, so the scope still fills ``k``.
+        ``person``: whose question it is (``bm25``)."""
         types = list(types or [])
         deep = k * (12 if within else 3)
-        lexical, vector = self.bm25(query, deep, types), self.vector(query, deep, types)
+        lexical, vector = self.bm25(query, deep, types, person=person), self.vector(query, deep, types, person=person)
         if within:
             lexical, vector = ([(nid, s) for nid, s in ranking if in_scope(self.graph.node(nid), within)]
                                for ranking in (lexical, vector))
@@ -181,6 +197,12 @@ def in_scope(node: dict[str, Any] | None, within: str | None) -> bool:
     folder = within.strip("/")
     source = str(node.get("source") or "").replace("\\", "/")
     return not folder or source == folder or source.startswith(folder + "/")
+
+
+def hidden(node: dict[str, Any] | None, person: str = "") -> bool:
+    """Whether a node is another person's alone (a note or an episode of a run an AI employee did for them)."""
+    whose = str(((node or {}).get("attrs") or {}).get("person") or "")
+    return bool(whose) and whose != person
 
 
 def hit(node: dict[str, Any], score: float, via: str) -> dict[str, Any]:

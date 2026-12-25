@@ -2,7 +2,8 @@
 
 Accepting, rejecting, editing, redoing, approving and rolling back all write one append-only entry in the
 ``neurograd.journal/1`` format (``contracts/journal-1.schema.json``): who decided, what about, why, by which
-checklist and among which candidates. Nothing edits or deletes an entry. A later decision on the same target
+checklist and among which candidates. Nothing deletes an entry, and nothing edits one but a person's own request to be
+forgotten (``forget``): their words go out of it, the decision stays. A later decision on the same target
 *supersedes* the earlier one by naming it, so the history stays whole and the effective verdict is the last.
 
 The journal is the one format every framework of the Neurograd family reads: Syntropy compiles adaptations
@@ -105,6 +106,24 @@ class Journal:
         t = old["target"]
         return self.write("revoke", t["kind"], t.get("id"), version=t.get("version"), actor=actor,
                           scope=old.get("scope"), run_id=old.get("run_id"), reason=reason, supersedes=entry_id)
+
+    def forget(self, actor_id: str, run_ids: Iterable[str] = ()) -> int:
+        """A person asked to be forgotten (NG-1345): the words of the entries they made, and of those about their runs,
+        go; what was decided, by which opaque id, about what and when, stays. Returns how many entries it changed."""
+        rows = {r["id"]: r for r in self.store.query(
+            "SELECT id, entry FROM journal WHERE actor_kind='person' AND actor_id=?", [actor_id])}
+        for run_id in run_ids:
+            rows.update({r["id"]: r for r in self.store.query("SELECT id, entry FROM journal WHERE run_id=?", [run_id])})
+        n = 0
+        for row in rows.values():
+            entry = loads(row["entry"], {}) or {}
+            kept = {**entry, "task": None, "output": None, "correction": None, "reason": None, "checklist": None,
+                    "candidates": [], "data": {k: v for k, v in (entry.get("data") or {}).items()
+                                               if isinstance(v, (int, float, bool))}}
+            if kept != entry:
+                self.store.update("journal", {"id": row["id"]}, {"entry": kept})
+                n += 1
+        return n
 
     # -- reading ------------------------------------------------------------------------------------------
     def get(self, entry_id: str) -> dict[str, Any] | None:

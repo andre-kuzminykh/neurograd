@@ -29,6 +29,7 @@ from .changes import Changes
 from .checklist import Checker, Checklist, better, issues_of, journal_form, meets, regressed, render
 from .data import DataGraph, GraphRAG, Ingestor, Search
 from .data.graph import TEXT_TYPES
+from .data.search import hidden
 from .data.passages import Passages, open_passages
 from .desktop.adapter import STOP_FILE, desktop_tools
 from .events import Budget, BudgetExceeded, Events, Listener, Runs
@@ -199,7 +200,8 @@ class Engine:
             harness = harness or {}
             h = {**self.workspace.config["harness"], **harness}
             budget = budget or Budget(max_llm_calls=int(h.get("max_llm_calls", 80)),
-                                      max_ops=int(h.get("max_total_ops", 60)), max_seconds=float(h.get("max_seconds", 900)))
+                                      max_ops=int(h.get("max_total_ops", 60)), max_seconds=float(h.get("max_seconds", 900)),
+                                      max_tokens=int(h.get("max_total_tokens", 0) or 0))
             record = True if record is None else record
         # a root run names its process and the time by which its budget ends: a run still "running" with neither
         # alive is one whose process died (transcript.sweep)
@@ -346,7 +348,7 @@ class Engine:
             if found:  # content that addresses the agent: the run goes on, nothing is learned from it by itself
                 ctx.emit("integrity.suspect", source="context", findings=found[:3])
         if merged.get("changes", True) and not merged.get("_shadow"):
-            ctx.changes = Changes(self.tools.root)  # what the run changes in the folder (NG-306)
+            ctx.changes = Changes(self.tools.root, person=str(merged.get("_person") or ""))  # NG-306: in the folder
         if graph is not None:
             return self._conclude(ctx, task_type, lambda: self.agent.run_graph(task, graph, ctx, inputs=inputs))
         return self._conclude(ctx, task_type, lambda: self.agent.solve(task, ctx, inputs=inputs, skill=skill,
@@ -472,7 +474,8 @@ class Engine:
             raise ResumeRefused(f"run {rid} worked with its caller's " + " and ".join(k for k in ("tools", "model") if had.get(
                 k)) + ": give them again to continue it")
         budget = Budget(max_llm_calls=int(harness.get("max_llm_calls", 80)),
-                        max_ops=int(harness.get("max_total_ops", 60)), max_seconds=float(harness.get("max_seconds", 900)))
+                        max_ops=int(harness.get("max_total_ops", 60)), max_seconds=float(harness.get("max_seconds", 900)),
+                        max_tokens=int(harness.get("max_total_tokens", 0) or 0))
         resumes = int(run.get("resumes") or 0) + 1
         taken = self.store.execute(
             "UPDATE runs SET status='running', error=NULL, ended=NULL, owner=?, lease_until=?, resumes=?, settled=0 "
@@ -484,7 +487,7 @@ class Engine:
         self._bring(ctx, own, model, exchange)
         ctx.emit("run.resumed", resumes=resumes, auto=auto, was=run["status"], messages=len(messages))
         if harness.get("changes", True):
-            ctx.changes = Changes(self.tools.root)
+            ctx.changes = Changes(self.tools.root, person=str(harness.get("_person") or ""))
         task_type = run.get("task_type") or "general"
         return lambda: self._conclude(ctx, task_type, lambda: self.agent.resume(run["task"], ctx, transcript,
                                                                                 messages))
@@ -569,16 +572,18 @@ class Engine:
         res["run_id"] = ctx.run_id
         return res
 
-    def remember(self, text: str, *, source: str = "user", ctx: Ctx | None = None, title: str | None = None) -> str:
-        return self.ingestor.add_note(text, source=source, ctx=ctx, title=title)
+    def remember(self, text: str, *, source: str = "user", ctx: Ctx | None = None, title: str | None = None,
+                 person: str = "") -> str:
+        """A note in memory. ``person``: it is that person's alone (NG-1307), found in their own runs only."""
+        return self.ingestor.add_note(text, source=source, ctx=ctx, title=title, person=person)
 
-    def remember_episode(self, task: str, result: Result) -> None:
+    def remember_episode(self, task: str, result: Result, person: str = "") -> None:
         score = f", score {result.score:.2f}" if result.score is not None else ""
         answer = re.sub(r"\[\d{1,3}\]", "", clip(result.text(), 800))  # citations point into another context
         text = f"Task: {task}\nOutcome: {result.status}{score}\nResult: {answer}"
         try:
             self.ingestor.add_note(text, source=f"run:{result.run_id}", type="episode", title=clip(task, 60),
-                                   attrs={"run_id": result.run_id, "score": result.score})
+                                   attrs={"run_id": result.run_id, "score": result.score}, person=person)
         except Exception:  # memory is best effort; the run already succeeded or failed on its own
             pass
 
@@ -592,11 +597,12 @@ class Engine:
         return self._memory_size > 0
 
     def memory_snippets(self, task: str, k: int = 4, types: tuple[str, ...] = TEXT_TYPES, *,
-                        within: str | None = None) -> str:
-        """What memory says about a task, a line a hit; ``within`` keeps documents to one folder's files."""
+                        within: str | None = None, person: str = "") -> str:
+        """What memory says about a task, a line a hit; ``within`` keeps documents to one folder's files; ``person``:
+        whose run it is, so their own notes and episodes are found too (another person's never are)."""
         if not self.has_memory():
             return ""
-        hits = self.search.hybrid(task, k=k, types=types, within=within)
+        hits = self.search.hybrid(task, k=k, types=types, within=within, person=person)
         if getattr(self.embedder, "offline", False):
             hits = [h for h in hits if "bm25" in h["via"]]
         return "\n".join(f"- [{h.get('source') or h['type']}] {clip(' '.join(h['text'].split()), 300)}" for h in hits)
@@ -615,18 +621,20 @@ class Engine:
 
     def feedback(self, run_ref: str, rating: Any = None, *, comment: str = "", correction: str = "",
                  node: str | None = None, source: str = "user", learn: bool | None = None,
-                 scope: str | None = None, checklist: dict[str, Any] | None = None) -> dict[str, Any]:
+                 scope: str | None = None, checklist: dict[str, Any] | None = None,
+                 actor: str = "") -> dict[str, Any]:
         """Rate a run (``+``/``-``, -1…1 or 1…5), say why, give the right answer; learning follows.
 
         The verdict is also a decision-journal entry (accept, reject, edit or rate), which supersedes the same
-        person's earlier verdict on the run. ``scope`` (personal, team, company) says whom the lesson is for."""
+        person's earlier verdict on the run. ``scope`` (personal, team, company) says whom the lesson is for;
+        ``actor``: the opaque id of the person it is of, where several use the workspace (a company's, NG-1317)."""
         run = self.runs.resolve(run_ref)
         if run is None:
             raise KeyError(f"no run {run_ref!r}")
         self.scope_of(scope)  # a bad scope is refused before anything is stored, not after the rating
         fb = self.feedbacks.add(run["id"], rating=rating, comment=comment, correction=correction, node=node,
                                 source=source)
-        entry = self.journal_verdict(run, fb, scope=scope, checklist=checklist)
+        entry = self.journal_verdict(run, fb, scope=scope, checklist=checklist, actor=actor)
         if entry["origin"] == "human" and entry["action"] in ("accept", "reject", "edit"):
             self.alarms.settle_run(run["id"], accepted=entry["action"] == "accept")
         auto = str(self.workspace.config["learn"].get("on_feedback", "auto")) == "auto"
@@ -867,13 +875,15 @@ class Engine:
         return summarize(items)
 
     def journal_verdict(self, run: dict[str, Any], fb: dict[str, Any], *, scope: str | None = None,
-                        checklist: dict[str, Any] | None = None) -> dict[str, Any]:
+                        checklist: dict[str, Any] | None = None, actor: str = "") -> dict[str, Any]:
         reward = float(fb["rating"] if fb["rating"] is not None else 0.5)
         action = "edit" if fb.get("correction") else ("accept" if reward >= 0.75 else "reject" if reward <= 0.25
                                                        else "rate")
         origin = "agent" if fb.get("source") in ("agent", "system", "check") else "human"
-        who = self.journal.actor if origin == "human" else {"kind": "agent", "id": str(fb.get("source"))}
-        return self.journal.verdict(action, run["id"], actor=who, origin=origin, scope=self.scope_of(scope),
+        person = {"kind": "person", "id": actor} if actor else self.journal.actor
+        who = person if origin == "human" else {"kind": "agent", "id": str(fb.get("source"))}
+        of = {"level": "personal", "id": actor} if actor and scope in (None, "", "personal") else self.scope_of(scope)
+        return self.journal.verdict(action, run["id"], actor=who, origin=origin, scope=of,
                                     task=run.get("task"), task_type=run.get("task_type"), output=run.get("output"),
                                     correction=fb.get("correction") or None, reason=fb.get("comment") or None,
                                     rating=reward, checklist=checklist,
@@ -1120,9 +1130,12 @@ class Engine:
         def within(t: ToolCtx) -> str | None:  # the folder a chat chose: its documents are the ones searched
             return str((t.ctx.harness.get("_within") if t.ctx is not None else "") or "") or None
 
+        def person(t: ToolCtx) -> str:  # whose run it is, for an AI employee's (NG-1307)
+            return str((t.ctx.harness.get("_person") if t.ctx is not None else "") or "")
+
         def memory_search(args: dict[str, Any], t: ToolCtx) -> str:
             hits = self.search.hybrid(str(args["query"]), k=int(args.get("k") or 6), types=TEXT_TYPES,
-                                      within=within(t))
+                                      within=within(t), person=person(t))
             if not hits:
                 return "nothing found in memory"
             return "\n\n".join(f"[{i + 1}] ({h.get('source') or h['type']}) {clip(h['text'], 700)}"
@@ -1130,25 +1143,27 @@ class Engine:
 
         def memory_ask(args: dict[str, Any], t: ToolCtx) -> str:
             question = str(args["question"])
-            res = self.rag.ask(question, t.ctx, within=within(t)) if t.ctx is not None else self.ask(question)
+            res = self.rag.ask(question, t.ctx, within=within(t), person=person(t)) if t.ctx is not None else \
+                self.ask(question)
             sources = "\n".join(f"[{e['n']}] {e.get('source') or e['type']}: {clip(e['text'], 200)}"
                                 for e in res.get("evidence") or [])
             return f"{res['answer']}\n\nSources:\n{sources}" if sources else res["answer"]
 
         def memory_entity(args: dict[str, Any], t: ToolCtx) -> str:
-            nodes = self.graph.find(str(args["name"]), limit=3)
+            nodes = [n for n in self.graph.find(str(args["name"]), limit=20) if not hidden(n, person(t))][:3]
             if not nodes:
                 raise ToolError(f"no entity like {args['name']!r} in memory")
             lines = []
             for n in nodes:
                 lines.append(f"{n['name']} ({n['type']}): {clip(n.get('text') or '', 300)}")
-                for nb in self.graph.neighbors(n["id"], limit=12):
+                for nb in [x for x in self.graph.neighbors(n["id"], limit=12) if not hidden(x["node"], person(t))]:
                     arrow = "→" if nb["dir"] == "out" else "←"
                     lines.append(f"  {arrow} {nb['edge']} {nb['node']['name']} ({nb['node']['type']})")
             return "\n".join(lines)
 
         def remember(args: dict[str, Any], t: ToolCtx) -> str:
-            nid = self.remember(str(args["text"]), source="agent", ctx=t.ctx, title=args.get("title"))
+            nid = self.remember(str(args["text"]), source="agent", ctx=t.ctx, title=args.get("title"),
+                                person=person(t))
             return f"remembered as {nid}"
 
         def records_ask(args: dict[str, Any], t: ToolCtx) -> str:

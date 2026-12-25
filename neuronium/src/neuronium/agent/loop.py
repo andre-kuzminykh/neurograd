@@ -83,10 +83,12 @@ RESERVE_CALLS = 3  # model calls a loop keeps when it stops: its final answer an
 STEP_RETRIES = 5  # times a loop step whose model call failed in a passing way is asked again (harness.step_retries)
 TIME_EVERY = 3600.0  # seconds of a run between reminders of the time (NG-408), with harness.environment on
 STOPPED = {"turns": "The turn limit is reached.", "llm_calls": "The run's budget of model calls is nearly spent.",
+           "tokens": "The day's limit of tokens is nearly spent.",
            "ops": "The run's budget of tool calls is spent.", "seconds": "The run's time is nearly up.",
            "stuck": "You keep repeating the same call.",
            "cut": "Your calls are longer than your output limit allows, so they were not made."}
 WHY = {"turns": "its turn limit was reached", "llm_calls": "the model-call budget was nearly spent",
+       "tokens": "the day's limit of tokens was nearly spent",
        "ops": "the tool-call budget was spent", "seconds": "the time budget was nearly spent",
        "stuck": "it kept repeating the same call", "cut": "its calls were longer than its output limit"}
 STUCK_TURNS = 3  # turns that repeat a call a third time before the loop stops asking
@@ -372,8 +374,10 @@ class ToolLoop:
         """The project's instruction files for the system message (NG-407), read once a run: the names
         ``harness.instructions`` lists (``AGENTS.md``, ``NEURONIUM.md``; none: off) from the repository's root down
         to the project's folder, within ``harness.instructions_chars``. ``context.instructions`` names the files.
-        What the run's caller instructs (NG-1203) comes last."""
+        What the run's caller instructs (NG-1203) comes after them, and last how the person likes answers."""
         told = prompts.caller_instructions(str(ctx.harness.get("_instructions") or ""))
+        wishes = prompts.person_preferences(ctx.harness.get("_preferences") or ())  # NG-1341: after every rule
+        told = "\n\n".join(p for p in (told, wishes) if p)
         names = ctx.h("instructions", list(project.INSTRUCTIONS))
         names = [names] if isinstance(names, str) else [str(n) for n in names or []]
         if not names:
@@ -475,6 +479,8 @@ class ToolLoop:
             return "llm_calls"
         if left["ops"] <= 0:
             return "ops"
+        if left["tokens"] < 0.1 * ctx.budget.max_tokens:  # the answer still has to be written
+            return "tokens"
         if left["seconds"] < max(30.0, 0.1 * ctx.budget.max_seconds):
             return "seconds"
         return ""

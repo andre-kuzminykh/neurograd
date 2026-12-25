@@ -32,7 +32,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
                    "min_similarity": None},
     "harness": {
         "engine": "auto", "strategy": "cot", "k": 3, "verify": True, "max_depth": 1, "max_ops": 12,
-        "max_total_ops": 60, "max_llm_calls": 80, "max_seconds": 900, "max_replans": 1,
+        "max_total_ops": 60, "max_llm_calls": 80, "max_seconds": 900, "max_total_tokens": 0, "max_replans": 1,
         "max_edits": 3, "max_turns": 0, "parallel": 4, "tool_top_k": 12, "tool_show_all": 24,
         "use_memory": True, "use_cases": True, "use_playbook": True, "skill_threshold": 0.55, "context_tokens": 0,
         "max_foreach": 20, "refine": True,
@@ -147,6 +147,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
                               "approval_timeout": 300,
                               "deny_reply": True, "engine": "auto", "language": "en", "status_every": 3,
                               "api_url": "https://api.telegram.org"}},
+    # AI employees and the people who use them (``neuronium.company``, docs/COMPANY.md): who they are is kept in the
+    # workspace's company.db, not here; approval_timeout: seconds an employee's action waits for a person's yes
+    "company": {"approval_timeout": 1800},
     # who decides in this workspace: opaque ids only (never a name or an e-mail address)
     "identity": {"person": "local", "team": "", "company": ""},
     # Computer Use (neuronium.desktop): off unless enabled. backend "mock" (a fixture desktop, fixture its JSON) or a
@@ -266,7 +269,7 @@ class Workspace:
         ignore = home / ".gitignore"
         if not ignore.exists():
             ignore.write_text("# the memory database holds what you paste — keep it out of git\n"
-                              f"neuronium.db*\n{SECRETS_FILE}\n", encoding="utf-8")
+                              f"neuronium.db*\ncompany.db*\nstaff/\n{SECRETS_FILE}\n", encoding="utf-8")
         return cls(home, root, env=env)
 
     def save_secret(self, name: str, value: str) -> Path:

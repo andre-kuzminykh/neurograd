@@ -7,6 +7,13 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **What belongs to one person, and a gate beside the permissions** (the engine's side of AI employees; NG-1307, 1311,
+  1312, 1345). A run may carry whose it is (`harness._person`): its notes, episodes and cases are found only in that
+  person's runs, another person's files in `people/<id>/` and another run's spilled outputs are not there for its file
+  tools, and its feedback stands in the journal under their opaque id (`feedback(actor=)`). `ToolRegistry.gate` is
+  asked about every call before the permissions: it may deny a call or turn it into a question to named people, never
+  loosen the permissions. `harness.max_total_tokens` ends a run at a number of tokens, with an answer from what it
+  has. `Journal.forget` blanks a forgotten person's words in the journal and keeps the decision.
 * **A run may work with its caller's tools, instructions and model** (`docs/API.md`, "Your tools and your model";
   NG-1201…1206). A product that embeds the engine gives `POST /v1/runs` (or `engine.run`) the descriptions of its own
   `tools`, and answers their calls while the run goes on: `tool.request` and `model.request` on the stream, `GET` and
@@ -176,6 +183,13 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Security
 
+* **A pattern or a link no longer leads the file tools out of the workspace's folder.** `fs_read` kept to the folder,
+  but `fs_list` and `fs_grep` with `..` in the pattern, or through a link inside it, listed and read the files of the
+  folder beside it.
+* **A permission rule about a subject reads the argument the tool has.** `http_get:https://docs.example/*` is matched
+  against the call's address, but any argument of the right name decided it: a call with an allowed address in `path`,
+  which `http_get` does not have, opened any `url`. Arguments a tool does not declare no longer count (a tool that
+  declares none, as some MCP servers' do, keeps them all).
 * **Tools no longer read or change Neuronium's own folder.** `fs_read` read `.neuronium/secrets.env`, and
   `fs_write` could rewrite the config's permissions: a prompt injection had the keys and a way to allow itself
   anything. The file tools and a coding agent's `folder` now refuse `.neuronium`, but for the run's spilled

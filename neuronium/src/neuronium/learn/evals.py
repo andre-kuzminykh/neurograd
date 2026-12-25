@@ -17,7 +17,7 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Iterable
 
 from .. import prompts
 from .._version import __version__
@@ -73,6 +73,24 @@ class Evals:
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(case, ensure_ascii=False) + "\n")
         return case
+
+    def forget(self, run_ids: Iterable[str]) -> int:
+        """Removes the cases learned from these runs (their ``source``): they hold the words of whoever asked, who asked
+        to be forgotten (NG-1345). Returns how many."""
+        gone, n = set(run_ids), 0
+        for suite in self.suites() if gone else ():
+            path, kept = self._path(suite), []
+            for line in path.read_text(encoding="utf-8").splitlines():
+                try:
+                    source = json.loads(line).get("source")
+                except (ValueError, AttributeError):
+                    source = None
+                if source in gone:
+                    n += 1
+                else:
+                    kept.append(line)
+            path.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+        return n
 
     def cases_for(self, *, skill: str | None = None, task_type: str | None = None,
                   exclude_source: str | None = None) -> list[dict[str, Any]]:
@@ -162,7 +180,7 @@ class Evals:
 
     def run_cases(self, cases: list[dict[str, Any]], *, graph: "SkillGraph | None" = None,
                   skill: str | None = None, doc: str | None = None) -> dict[str, Any]:
-        return _report([self.run_case(c, graph=graph, skill=skill, doc=doc) for c in cases])
+        return report_of([self.run_case(c, graph=graph, skill=skill, doc=doc) for c in cases])
 
     def baseline(self, cases: list[dict[str, Any]], *, graph: "SkillGraph", doc: str | None = None
                  ) -> dict[str, Any]:
@@ -194,7 +212,7 @@ class Evals:
             if (e.runs.get(res["run_id"]) or {}).get("status") == "ok":
                 e.store.set_meta(key, canonical_json({"at": time.time(), "result": res}))
             results.append(res)
-        return _report(results)
+        return report_of(results)
 
     def stamp(self, graph: "SkillGraph", doc: str | None) -> str | None:
         """What a graph's result on a case depends on, hashed: the graph, its documentation, the skills it calls
@@ -224,7 +242,7 @@ class Evals:
     def run_cases_with(self, cases: list[dict[str, Any]], extra: dict[str, Any]) -> dict[str, Any]:
         """Run cases as they come (their own skill or none) with extra harness settings on every run."""
         results = [self.run_case(c, extra=extra) for c in cases]
-        return _report(results)
+        return report_of(results)
 
     def run_suite(self, suite: str) -> dict[str, Any]:
         report = self.run_cases(self.load(suite))
@@ -236,7 +254,7 @@ class Evals:
         return self.folder / (name if name.endswith(".jsonl") else name + ".jsonl")
 
 
-def _report(results: list[dict[str, Any]]) -> dict[str, Any]:
+def report_of(results: list[dict[str, Any]]) -> dict[str, Any]:
     scored = [r["score"] for r in results if r["score"] is not None]
     covered = [r["coverage"] for r in results if r["coverage"] is not None]
     return {"cases": len(results), "scored": len(scored),

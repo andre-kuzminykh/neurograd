@@ -98,6 +98,10 @@ class ToolRegistry:
         self._tools: dict[str, Tool] = {}
         self._lock = threading.RLock()
         self._loaders: list[Callable[["ToolRegistry"], None]] = []
+        # who may cause this call (an AI employee's rights and its asker's, NG-1312), asked beside the policy: the
+        # stricter of the two holds. ``(tool, args, ctx)`` → an object with ``verdict`` (allow, ask, deny), ``by``
+        # (the ids of those who may say yes) and ``why`` (what the model reads of a refusal)
+        self.gate: Callable[[Tool, dict[str, Any], "Ctx | None"], Any] | None = None
 
     # -- contents ---------------------------------------------------------------------------------
     def add(self, tool: Tool) -> Tool:
@@ -177,6 +181,13 @@ class ToolRegistry:
         missing = [k for k in (tool.parameters or {}).get("required") or [] if k not in args]
         if missing:
             return ToolResult(False, error=f"{name}: missing argument(s) {', '.join(missing)}")
+        known = declared(tool, args)  # what the rules are read against
+        gated = self.gate(tool, known, ctx) if self.gate is not None else None
+        if gated is not None and gated.verdict == "deny":
+            emit("tool.denied", tool=tool.name, risk=tool.risk, args=_preview_args(args), reason=gated.reason)
+            if ctx is not None:
+                ctx.budget.refused.append(f"{tool.name}: {gated.why}")
+            return ToolResult(False, error=f"{tool.name} was not allowed: {gated.why}")
         if ctx is not None and ctx.harness.get("_shadow") and tool.risk != "read":
             # a shadow run (and an injection probe) never acts and never asks a person: it says what it would do
             emit("tool.dry_run", tool=tool.name, risk=tool.risk, args=_preview_args(args, 2000))
@@ -186,7 +197,9 @@ class ToolRegistry:
         if refused:
             emit("tool.refused", tool=tool.name, error=refused)
             return ToolResult(False, error=refused)
-        decision = self.policy.check(tool.name, tool.risk, args)
+        decision = self.policy.check(tool.name, tool.risk, known)
+        if gated is not None and gated.verdict == "ask" and decision == "allow":
+            decision = "ask"
         if decision == "ask" and tool.meta.get("caller"):
             decision = "allow"  # NG-1201: the run's caller makes this call and asks its own people
         if ask and decision == "allow":
@@ -194,12 +207,13 @@ class ToolRegistry:
         asked = decision == "ask" and approver is not None
         if decision == "ask":
             answer = approver({"kind": "tool", "tool": tool.name, "risk": tool.risk, "args": args,
-                               "run_id": ctx.run_id if ctx else None, "node": ctx.node if ctx else None}) \
+                               "run_id": ctx.run_id if ctx else None, "node": ctx.node if ctx else None,
+                               **({"by": list(gated.by)} if gated is not None else {})}) \
                 if approver else False
             decision = "allow" if answer is True or (isinstance(answer, str) and answer.lower() in (
                 "y", "yes", "allow", "approve", "always")) else "deny"
-            if isinstance(answer, str) and answer.lower() == "always":
-                self.policy.allow.append(tool.name)
+            if isinstance(answer, str) and answer.lower() == "always" and gated is None:
+                self.policy.allow.append(tool.name)  # (with a gate, one person's yes is no rule for the others)
         if decision == "deny":
             emit("tool.denied", tool=tool.name, risk=tool.risk, args=_preview_args(args))
             if asked and ctx is not None:
@@ -330,6 +344,14 @@ def _bounded(tool: Tool, args: dict[str, Any], tctx: ToolCtx, limit: float | Non
     if "exc" in box:
         raise box["exc"]
     return box.get("out")
+
+
+def declared(tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
+    """The arguments a tool has: what a rule about its subject (``http_get:https://prices.example/*``) is read
+    against. Regression: an argument the tool does not know decided the rule: a call of ``http_get`` with an allowed
+    address in ``path`` was let through whatever its ``url`` was."""
+    props = (tool.parameters or {}).get("properties") or {}
+    return {k: v for k, v in args.items() if k in props} if props else args
 
 
 def _preview_args(args: dict[str, Any], limit: int = 160) -> dict[str, Any]:

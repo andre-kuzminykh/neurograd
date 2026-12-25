@@ -283,6 +283,7 @@ class RunTools(ToolRegistry):
 
     def __init__(self, base: ToolRegistry, own: Iterable[Tool]) -> None:
         super().__init__(base.policy, base.root)
+        self.gate = base.gate
         self.base = base
         self.own = {t.name: t for t in own}
 

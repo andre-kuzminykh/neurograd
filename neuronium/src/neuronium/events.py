@@ -169,6 +169,7 @@ class Budget:
     max_llm_calls: int = 80
     max_ops: int = 60
     max_seconds: float = 900.0
+    max_tokens: int = 0  # tokens the tree may use (``harness.max_total_tokens``: a day's limit, NG-1311); 0: no limit
     llm_calls: int = 0
     ops: int = 0
     tokens: int = 0
@@ -234,6 +235,8 @@ class Budget:
             self.tokens += int(tokens)
             if self.llm_calls > self.max_llm_calls:
                 raise BudgetExceeded(f"model-call budget of {self.max_llm_calls} calls used up")
+            if self.max_tokens and self.tokens >= self.max_tokens:
+                raise BudgetExceeded(f"token budget of {self.max_tokens} tokens used up")
         self._check_time()
 
     def add_tokens(self, tokens: int) -> None:
@@ -266,9 +269,10 @@ class Budget:
                 self.started = min(time.monotonic(), self.started + float(seconds))
 
     def left(self) -> dict[str, float]:
-        """What the tree may still spend: model calls, operations and seconds."""
+        """What the tree may still spend: model calls, operations, seconds and tokens."""
         return {"llm_calls": self.max_llm_calls - self.llm_calls, "ops": self.max_ops - self.ops,
-                "seconds": self.max_seconds - (time.monotonic() - self.started)}
+                "seconds": self.max_seconds - (time.monotonic() - self.started),
+                "tokens": self.max_tokens - self.tokens if self.max_tokens else float("inf")}
 
     def _check_time(self) -> None:
         if self.cancelled:

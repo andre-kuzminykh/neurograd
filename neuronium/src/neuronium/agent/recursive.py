@@ -462,7 +462,8 @@ class Agent:
         # the planner's experience. Regression: asked what it can do, it gave the same general answer each time,
         # copied from its first one in memory, and never named the tools it has.
         blocks = dict(used.get("blocks") or {}, memory=self.engine.memory_snippets(
-            task, k=4, types=FACT_TYPES, within=self.within(ctx)) if self.recalls(ctx) else "")
+            task, k=4, types=FACT_TYPES, within=self.within(ctx),
+            person=str(ctx.harness.get("_person") or "")) if self.recalls(ctx) else "")
         context = self.told(self.context_text(blocks, ctx, without=("skills", "cases")), ctx)
         text = ctx.text("direct", *prompts.direct(task, context, self.tool_names(ctx), self.abilities(ctx)))
         if escalates(text):
@@ -511,12 +512,13 @@ class Agent:
         e = self.engine
         pb = e.playbook.select(task, k=6, min_relevance=float(e.workspace.config["learn"].get(
             "lesson_min_relevance", 0.15))) if ctx.h("use_playbook", True) else []
-        cases = e.cases.similar(task, k=3, exclude=ctx.run_id) if ctx.h("use_cases", True) else []
+        person = str(ctx.harness.get("_person") or "")
+        cases = e.cases.similar(task, k=3, exclude=ctx.run_id, person=person) if ctx.h("use_cases", True) else []
         matches = e.skills.match(task, k=5, exclude=self.skipped_skills(ctx), model=e.model_name())
         # the planner sees a bundle from the skill graph: fused seeds, what they need, what goes with them
         listed, listing = e.skill_rag.bundle(task, budget=int(ctx.h("skill_tokens", 1200)), exclude=self.skipped_skills(ctx),
                                              model=e.model_name())
-        memory = e.memory_snippets(task, k=4, within=self.within(ctx)) if self.recalls(ctx) else ""
+        memory = e.memory_snippets(task, k=4, within=self.within(ctx), person=person) if self.recalls(ctx) else ""
         records = self.records_note(task) if e.has_records() else ""
         playbook_text = e.playbook.render(pb)
         ctx.harness["_playbook"] = playbook_text
@@ -544,7 +546,8 @@ class Agent:
     def told(context: str, ctx: "Ctx") -> str:
         """The context with what the run's caller instructs (NG-1203) before it, for a call whose system message is
         the engine's own: the responder's, the planner's and the check's. The loop has them in its system message."""
-        text = prompts.caller_instructions(str(ctx.harness.get("_instructions") or ""))
+        text = "\n\n".join(p for p in (prompts.caller_instructions(str(ctx.harness.get("_instructions") or "")),
+                                      prompts.person_preferences(ctx.harness.get("_preferences") or ())) if p)
         return f"{text}\n\n{context}" if text else context
 
     @staticmethod
@@ -584,6 +587,9 @@ class Agent:
         request = str(ctx.harness.get("_request") or task)  # a channel gives the person's own words
         if request.strip():
             parts.append(prompts.person_language(request, ctx.harness.get("_earlier") or ()) + self.today(ctx))
+        wishes = prompts.person_preferences(ctx.harness.get("_preferences") or ())  # after the rule on language: a
+        if wishes:                                                                  # wish for one language wins
+            parts.append(wishes)
         if given:  # the same for every step of a run: a provider's cache serves it from the second step on
             can = self.abilities(ctx)
             if can:  # a step calls no tools itself, but may be the one asked what the agent can do
@@ -677,7 +683,7 @@ class Agent:
         e = self.engine
         max_depth = int(ctx.h("max_depth", 1))
         if ctx.offline("plan"):
-            graph = self.offline_plan(task)
+            graph = self.offline_plan(task, str(ctx.harness.get("_person") or ""))
             ctx.emit("plan", source="offline", ops=len(graph.ops), graph=graph.to_dict())
             return graph
         tools = self.tools_for(task, ctx)
@@ -856,10 +862,10 @@ class Agent:
                 lines.append(f"{head} [skipped: {st.note}]")
         return "\n".join(lines) or "(nothing yet)"
 
-    def offline_plan(self, task: str) -> SkillGraph:
+    def offline_plan(self, task: str, person: str = "") -> SkillGraph:
         """Without a model: answer from memory when memory knows something, else one honest offline step."""
         e = self.engine
-        if e.has_memory() and e.search.bm25(task, k=1, types=tuple(e.rag.types)):  # what memory_ask would find
+        if e.has_memory() and e.search.bm25(task, k=1, types=tuple(e.rag.types), person=person):  # what memory_ask finds
             return SkillGraph([Op("s1", "tool", name="recall from memory", tool="memory_ask",
                                   args={"question": "{{task}}"})], [], "s1")
         return SkillGraph.single("{{task}}")
@@ -1068,6 +1074,9 @@ class Agent:
         a checklist the person gave is always judged."""
         given = bool(ctx.harness.get("_checklist"))
         skip = self.unchecked(outcome, ctx) if outcome is not None and not given else ""
+        spent = ctx.budget.max_tokens and ctx.budget.tokens >= ctx.budget.max_tokens
+        if spent and not given and not ctx.budget.cancelled:  # NG-1311: written with the last of the day's tokens
+            skip = "the limit of tokens is used up"  # an answer nobody checked is worth more than none
         if skip:
             ctx.emit("verify.skipped", reason=skip)
             return None, [], output, None
@@ -1130,6 +1139,9 @@ class Agent:
         budget = ctx.context_tokens()
         told = prompts.caller_instructions(str(ctx.harness.get("_instructions") or ""))  # NG-1203: what the answer
         parts = [head_tail(told, budget * 2)] if told else []                            # was told to be is no issue
+        wishes = prompts.person_preferences(ctx.harness.get("_preferences") or ())  # nor is the form they like
+        if wishes:
+            parts.append(wishes)
         given = str(ctx.harness.get("_context") or "").strip()
         if given:  # bounded as the run's own context is (engine.run): the check reads what the run read
             parts.append("## Context given with the task\n" + head_tail(given, budget * 2))
@@ -1496,8 +1508,9 @@ class Agent:
                replaced: str | None = None) -> None:
         e = self.engine
         ok = result.passed
+        person = str(ctx.harness.get("_person") or "")  # whose words the case and the episode hold
         e.cases.add(ctx.run_id, task, result.task_type, summary=summarize(outcome),
-                    outcome="ok" if ok else "failed", score=result.score)
+                    outcome="ok" if ok else "failed", score=result.score, person=person)
         # a must nobody could decide is no evidence either way: the skill and the harness arm are not credited
         # (a person's later verdict counts afresh)
         undecided = bool(result.checklist and result.checklist.get("status") == "blocked")
@@ -1508,7 +1521,7 @@ class Agent:
             chosen_counted = chosen
         if chosen_counted is not None:
             change = e.skills.record(chosen.name, chosen.version, ok=ok, score=result.score, model=e.model_name(),
-                                     task=task)
+                                     task=None if person else task)  # a skill's examples are shown to everybody
             if change:
                 ctx.emit(f"skill.{change}", skill=chosen.name)
         run = e.runs.get(ctx.run_id) or {}
@@ -1523,11 +1536,12 @@ class Agent:
                  arm=run.get("arm") if reward is not None else None,
                  reward=reward, playbook=None)
         learn = e.workspace.config["learn"]
-        if (chosen is None and ok and learn.get("auto_skills", True) and result.score is not None
+        teaches = ctx.harness.get("_learns", True)  # False: whoever asked may not teach an employee for everybody
+        if (chosen is None and ok and learn.get("auto_skills", True) and teaches and result.score is not None
                 and result.score >= float(learn.get("crystallize_min_score", 0.7))):
             result.created_skill = self.crystallize(task, ctx, result, outcome, replaces=replaced)
         if ctx.depth == 0 and e.workspace.config.get("memory", {}).get("episodes", True):
-            e.remember_episode(task, result)
+            e.remember_episode(task, result, person)
 
     def crystallize(self, task: str, ctx: "Ctx", result: Result, outcome: Outcome, *,
                     replaces: str | None = None) -> str | None:
@@ -1562,6 +1576,11 @@ class Agent:
                 info = ctx.ask_json("distill", *prompts.distill(task, template.summary(), clip(result.text(), 3000)))
             except ValueError:
                 info = {}
+            except BudgetExceeded:
+                if ctx.budget.cancelled:
+                    raise
+                ctx.emit("learn.skipped", reason="the budget is spent")  # a checked answer is not lost over a skill
+                return None
         name = e.skills.unique_name(str(info.get("name") or task))
         description = str(info.get("description") or clip(task, 200))
         doc = str(info.get("doc") or f"Learned from run {ctx.run_id}.\n\n```\n{template.summary()}\n```")
@@ -1639,7 +1658,9 @@ def escalates(text: str) -> bool:
 EVIDENCE_STEP, EVIDENCE_ARGS = 1500, 2000
 
 # private settings a sub-run keeps: a gate's trial covers the whole tree, and so does a caller's grant of tools
-INHERITED = ("_artifacts", "_tools", "_tools_off", "_skills_off", "_within", "_model", "_instructions")
+# (``_person``: whose run it is, NG-1307; how they like answers is for the answer, so it stays with the top run)
+INHERITED = ("_artifacts", "_tools", "_tools_off", "_skills_off", "_within", "_model", "_instructions", "_person",
+             "_learns")
 
 
 def step_line(op: Op) -> str:

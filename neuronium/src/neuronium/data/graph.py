@@ -204,8 +204,16 @@ class DataGraph:
 
     def delete_notes(self, source: str) -> int:
         """Remove the notes and episodes of a source (a run that is forgotten: ``run:<id>``), with their links."""
-        ids = [r["id"] for r in self.store.query("SELECT id FROM kg_nodes WHERE source=? AND type IN "
-                                                  "('note','episode')", [source])]
+        return self._delete([r["id"] for r in self.store.query(
+            "SELECT id FROM kg_nodes WHERE source=? AND type IN ('note','episode')", [source])])
+
+    def delete_of(self, person: str) -> int:
+        """Remove the notes and episodes that are one person's alone (``attrs.person``, NG-1345)."""
+        rows = self.store.query("SELECT id, attrs FROM kg_nodes WHERE type IN ('note','episode') AND attrs LIKE "
+                                "'%\"person\"%'")
+        return self._delete([r["id"] for r in rows if person and (loads(r["attrs"], {}) or {}).get("person") == person])
+
+    def _delete(self, ids: list[str]) -> int:
         if not ids:
             return 0
         with self.store.transaction() as db:
