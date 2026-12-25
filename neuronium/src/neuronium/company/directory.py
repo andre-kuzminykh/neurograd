@@ -426,6 +426,10 @@ class Directory:
                         data=data)
         return d
 
+    def may(self, who: Person | None, right: str) -> bool:
+        """Whether a person has a right; it leaves no line in the record."""
+        return decide(who, None, Action(right), roles=self.roles()).ok
+
     def refuse(self, who: Person | None, action: str, decision: Decision, *, surface: str = "", target: str = "",
                data: Mapping[str, Any] | None = None) -> None:
         self.record(who, action, target, surface=surface, verdict="deny", reason=decision.reason,

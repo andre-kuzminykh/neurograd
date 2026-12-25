@@ -17,7 +17,7 @@ from neuronium.channels.office import by_name, command
 from neuronium.company.access import Employee
 from neuronium.company.desk import OWN
 
-ANNA, BORIS, STRANGER, GROUP = "111", "222", "999", "C1"
+ANNA, BORIS, OLGA, STRANGER, GROUP = "111", "222", "444", "999", "C1"
 WRITE = {"tool_calls": [{"name": "fs_write", "arguments": {"path": "note.txt", "content": "done"}}]}
 
 
@@ -887,6 +887,28 @@ def test_a_draft_is_changed_in_words_or_let_go(open_office) -> None:
     assert chat.push(BORIS, data, message["place"], message["mid"]).startswith("This draft is gone")  # the old button
     chat.press(BORIS, "✖️ No")
     assert c.employees() == [] and chat.last["text"] == "All right, nothing was made."
+
+
+def test_a_manager_shares_the_records_in_words_and_a_yes(open_office) -> None:
+    chat, c, model, _ = open_office({"employee.draft": [{**DRAFT, "tools": ["files.read", "records"], "reads": ["records"]},
+                                                        {**DRAFT, "tools": ["files.read"], "reads": []}]})
+    c.change_employee(c.me, "suppliers", {"tools": ["files.read", "records"], "reads": ["company:docs"]})
+    person(c, "Olga", role="owner", handles={"telegram": OLGA})
+    chat.say(OLGA, "employees")
+    chat.press(OLGA, "⚙️")
+    assert "Not shared with it yet (an owner can do that): the company's records" in chat.last["text"]
+    chat.press(OLGA, "Change")
+    chat.say(OLGA, "Let it read our records")
+    assert "the company's documents in docs, the company's records" in chat.last["text"]
+    assert c.employee("suppliers").reads == ("company:docs",)  # not before the yes
+    chat.press(OLGA, "Save")
+    assert c.employee("suppliers").reads == ("company:docs", "records")
+    chat.say(OLGA, "employees")
+    chat.press(OLGA, "⚙️")
+    chat.press(OLGA, "Change")
+    chat.say(OLGA, "It must not look into the records any more")
+    chat.press(OLGA, "Save")
+    assert c.employee("suppliers").reads == ("company:docs",)  # what was given by hand stays
 
 
 def test_an_offer_to_hire_that_nobody_answered_holds_up_nothing(open_office) -> None:

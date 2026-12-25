@@ -312,9 +312,6 @@ class Desk(Preferences):
         roles = self.roles()
         return [e for e in self.employees() if decide(who, e, Action("talk"), roles=roles).ok]
 
-    def may(self, who: Person | None, right: str) -> bool:
-        return decide(who, None, Action(right), roles=self.roles()).ok
-
     def would(self, who: Person | None, ref: str, tool: str = "", args: Mapping[str, Any] | None = None) -> Decision:
         """What would be decided if ``who`` gave this employee a task now, or if it called ``tool`` for them. It does
         nothing and leaves no line in the record: whoever manages access can look before somebody meets a no."""

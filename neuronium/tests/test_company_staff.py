@@ -171,6 +171,24 @@ def test_a_draft_is_changed_in_words(make_company) -> None:
     assert "answers suppliers" in str(model.calls[-1].messages)  # it saw the draft before
 
 
+def test_a_draft_shares_only_what_the_managers_words_name(make_company) -> None:
+    c, model, _ = make_company({"employee.draft": [
+        {**DRAFT, "tools": ["files.read", "records"], "reads": ["records", "company:../..", "employee:x", 7]},
+        {**DRAFT, "tools": ["files.read", "records", "company"], "reads": ["company", "records"]},
+        {**DRAFT, "tools": ["files.read", "company"], "reads": "company"}]})
+    first = c.draft_employee(c.me, "it answers suppliers and may look into our records")
+    assert first["reads"] == ["records"]  # nothing narrower, wider or stranger than a manager can say in a word
+    by_hand = {**first, "reads": ["company:handbook/purchasing", "records"]}
+    second = c.draft_employee(c.me, "and into our documents", previous=by_hand)
+    assert second["reads"] == ["company:handbook/purchasing", "company", "records"]
+    assert "company:handbook/purchasing" in str(model.calls[-1].messages)
+    assert c.draft_employee(c.me, "it is too long", previous=by_hand)["reads"] == by_hand["reads"]  # not said: as it was
+    model.handlers["employee.draft"] = {**DRAFT, "tools": ["records"], "reads": ["records"]}
+    admin = person(c, "Admin", "admin")  # may hire, and may not share what is the workspace's own
+    assert "reads" not in c.draft_employee(admin, "it may look into our records")
+    assert c.draft_employee(admin, "shorter", previous=by_hand)["reads"] == by_hand["reads"]
+
+
 def test_a_draft_without_a_model_is_the_persons_own_words(make_engine) -> None:
     from neuronium.company import Company
 
@@ -194,6 +212,21 @@ def test_a_draft_that_is_no_json_still_gives_a_card(make_company) -> None:
 
 
 # -- shown -------------------------------------------------------------------------------------------------------------------
+def test_a_card_says_what_is_not_shared_with_it_yet(make_company) -> None:
+    """Regression: an employee with the records kit and nothing shared was said to work with the records."""
+    c, _, _ = make_company()
+    e = employee(c, tools=["files.read", "records", "company"])
+    for full in (False, True):
+        text = "\n".join(c.card(e, "en", full=full))
+        assert "Can: read files\nNot shared with it yet (an owner can do that): the company's documents, the company's " \
+               "records\n" in text
+    e = c.change_employee(c.me, e.id, {"reads": ["records"]})
+    assert "work with the records\nNot shared with it yet (an owner can do that): the company's documents\n" in \
+        "\n".join(c.card(e))
+    assert c.unshared(c.change_employee(c.me, e.id, {"reads": ["records", "company:docs"]})) == []
+    assert c.unshared(employee(c, "Talker", tools=["calc"])) == []
+
+
 def test_a_card_says_it_in_plain_words(make_company) -> None:
     c, _, _ = make_company()
     anna = person(c)

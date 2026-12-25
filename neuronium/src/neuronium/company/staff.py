@@ -50,6 +50,7 @@ KIT_NOTES = {
 ORDER = {t: i for i, t in enumerate(dict.fromkeys(t for tools in KITS.values() for t in tools))}
 DEFAULT_KITS = ("files.read", "memory", "company", "skills", "calc", "send")
 DRAFT_KITS = ("files.read", "files", "send", "web", "memory", "company", "records", "calc")  # never the unsandboxed
+SHARED = ("company", "records")  # kits that read what ``reads`` shares: without it an employee has them in name only
 MODES = ("ask", "auto", "read-only")
 ID = re.compile(r"[a-z][a-z0-9-]{1,31}")
 RESERVED = {"main", "own", "me", "all", "company", "people", "everyone", "new", "none"}
@@ -303,14 +304,15 @@ class Staff(Directory):
     def draft_employee(self, who: Person, words_: str, *, previous: Mapping[str, Any] | None = None,
                        language: str = "", surface: str = "") -> dict[str, Any]:
         """An employee drafted from what a manager says they need, as ``add_employee`` takes it; nothing is made. The
-        model chooses the words and among harmless kits; what costs more (commands, acting without asking, who may use
-        it) is left for the person to say. Without a model: the words themselves, and an employee that only reads."""
+        model chooses the words and among harmless kits, and shares the company's documents or records only where an
+        owner's words name them; what costs more (commands, acting without asking, who may use it) is left for the person
+        to say. Without a model: the words themselves, and an employee that only reads."""
         self.check(who, Action("employees"), surface=surface, target="draft")
         said = clip(" ".join(str(words_ or "").split()), 4000)
         if not said:
             raise ValueError("say in a few words what the employee is for")
         kits = [f"{k}: {KIT_NOTES[k]}" for k in DRAFT_KITS]
-        before = {k: previous[k] for k in ("name", "does", "instructions", "tools", "mode") if k in previous} \
+        before = {k: previous[k] for k in ("name", "does", "instructions", "tools", "reads", "mode") if k in previous} \
             if previous else {}
         ctx = self.engine.open_run("draft an employee", kind="learn", record=False)
         made: Any = None
@@ -333,6 +335,11 @@ class Staff(Directory):
                                  MAX["instructions"]),
             "tools": named or (list(before.get("tools") or []) if before else ["files.read", "memory", "calc"]),
             "mode": "ask" if made.get("mode") == "ask" else "read-only" if made else before.get("mode", "read-only")}
+        reads = had = [str(r) for r in before.get("reads") or [] if isinstance(before.get("reads"), list)]
+        if isinstance(made.get("reads"), list) and self.may(who, "workspace"):  # its documents are its owner's to share
+            reads = [r for r in had if r not in SHARED] + [r for r in SHARED if r in made["reads"]]
+        if reads:  # (one folder of them was given by hand, and stays)
+            draft["reads"] = reads
         if previous and previous.get("id"):
             draft["id"] = previous["id"]
         else:
@@ -363,6 +370,12 @@ class Staff(Directory):
         names += [words.say(language, "tools.other", name=t) for t in left if not any(t in m for m in KITS.values())]
         return ", ".join(dict.fromkeys(names))
 
+    @staticmethod
+    def unshared(e: Employee) -> list[str]:
+        """The kits of ``SHARED`` an employee was given with nothing to read by them: it does not have their tools."""
+        has = {"company": any(r != "records" for r in e.reads), "records": "records" in e.reads}
+        return [kit for kit in SHARED if not has[kit] and set(KITS[kit]) & set(e.tools)]
+
     def not_here(self, e: Employee) -> list[str]:
         """The tools an employee names that there are none of: a typo, or an MCP server's that is not connected."""
         known = {t.name for t in self.engine.tools.list()} | set(ORDER)
@@ -375,9 +388,12 @@ class Staff(Directory):
         def say(key: str, **kw: Any) -> str:
             return words.say(language, key, **kw)
 
-        can = self.can_words(e.tools, language)
+        bare = self.unshared(e)  # Regression: a card said "can work with the records" of an employee that has none
+        can = self.can_words([t for t in e.tools if not any(t in KITS[kit] for kit in bare)], language)
         lines = [say("card.does", does=e.does)] if e.does else []
-        lines += [say("card.tools", tools=can) if can else say("card.tools.none"), say(f"mode.{e.mode}")]
+        lines += [say("card.tools", tools=can) if can else say("card.tools.none"),
+                  *([say("card.unshared", what=", ".join(say(f"reads.{kit}") for kit in bare))] if bare else []),
+                  say(f"mode.{e.mode}")]
         if full:
             reads = [say("reads.folder", folder=e.folder or f"staff/{e.id}")]
             for r in e.reads:

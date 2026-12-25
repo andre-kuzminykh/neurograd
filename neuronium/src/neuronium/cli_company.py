@@ -335,6 +335,8 @@ def _shown(app: "App", c: "Company", e: Any, done: str = "") -> int:
     if done == "added":
         _err(app.style.dim(f"  try it: `neuronium employee run {e.id} \"your question\"`; let people in: `neuronium people "
                            "invite`"))
+        if bare := c.unshared(e):
+            _err(app.style.dim(f"  share with it: `neuronium employee set {e.id} --reads {','.join([*e.reads, *bare])}`"))
     return 0
 
 

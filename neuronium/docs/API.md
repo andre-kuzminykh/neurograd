@@ -349,7 +349,7 @@ A refusal is `403 {"error": "in words", "reason": "no_right", "about": "act"}` a
 |---|---|
 | `GET /v1/employees` | `{employees: […]}`: those open to the caller, each `{id, name, does, tools, mode}`. For who may manage employees: all of them, whole, with the `kits` of tools and the `models` one can be given |
 | `POST /v1/employees` | makes one from `{name, does?, instructions?, tools?, deny?, model?, mode?, talk?, …}` ([the fields](COMPANY.md#an-employee)) |
-| `POST /v1/employees/draft` | `{words, previous?, language?}` → `{draft}`: an employee drafted by the model from "I need someone who answers suppliers". Nothing is made: show it, and `POST /v1/employees` it on a yes |
+| `POST /v1/employees/draft` | `{words, previous?, language?}` → `{draft}`: an employee drafted by the model from "I need someone who answers suppliers". Nothing is made: show it, and `POST /v1/employees` it on a yes. The company's documents or records are among its `reads` only when the words name them |
 | `GET /v1/employees/{id}` | one of them, by id or name |
 | `POST /v1/employees/{id}` | changes the fields named and no others |
 | `POST /v1/employees/{id}/remove` | `{purge?}`. Its memory is put aside; `purge: true` deletes it |

@@ -788,6 +788,8 @@ class Office:
         if sorted(made.get("tools") or ()) != sorted(k for k in kits_of(e.tools)[0] if k in DRAFT_KITS):
             harmless = unpack(DRAFT_KITS)
             out["tools"] = [*unpack(made.get("tools") or ()), *(t for t in e.tools if t not in harmless)]
+        if sorted(made.get("reads") or ()) != sorted(e.reads):
+            out["reads"] = list(made.get("reads") or ())
         if e.mode != "auto" and made.get("mode") in ("ask", "read-only"):
             out["mode"] = made["mode"]
         return out
@@ -924,7 +926,7 @@ class Office:
             if e is None:
                 return False
             before = {"id": e.id, "name": e.name, "does": e.does, "instructions": e.instructions, "mode": e.mode,
-                      "tools": [k for k in kits_of(e.tools)[0] if k in DRAFT_KITS]}
+                      "tools": [k for k in kits_of(e.tools)[0] if k in DRAFT_KITS], "reads": list(e.reads)}
             self.job(lambda: self.draft(at, text, previous=before, edit=e.id))
         return True
 
