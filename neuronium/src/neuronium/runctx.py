@@ -21,6 +21,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 
 CONTEXT_TOKENS = 24000  # tokens a context is kept to when harness.context_tokens is not set
+RESULT_CHARS = 12_000  # characters of a result its judge is shown at the least, however small its window
 
 
 @dataclass
@@ -51,19 +52,40 @@ class Ctx:
     # the transcript a run of the tool loop writes before each request, and its calls that act
     # (transcript.Transcript, NG-501…504); None outside the loop or when it is not kept
     transcript: Any = None
+    # the tools this run tree sees when its caller brought its own (caller.RunTools, NG-1201), shared by every
+    # run in the tree; None: the workspace's
+    registry: Any = None
+    # whether what is written here is the run's answer, for the person who reads it, and not a step on the way to it
+    # (``wishes``, NG-1341)
+    final: bool = True
+    # what the tool loop's own check said of its last answer (agent.recursive.Judged, NG-1207): the run is judged by
+    # it, and the answer is not checked twice; None when the loop checked nothing (``harness.check_rounds`` 0)
+    judged: Any = None
+
+    @property
+    def tools(self) -> Any:
+        """The tools of this run: the workspace's, or, where its caller brought its own, those over them."""
+        return self.registry if self.registry is not None else self.engine.tools
 
     # -- tracing ---------------------------------------------------------------------------------
     def emit(self, type: str, **data: Any) -> dict[str, Any]:
         data.setdefault("depth", self.depth)
         return self.engine.events.emit(self.run_id, type, self.node, **data)
 
-    def with_node(self, node: str | None) -> "Ctx":
-        return dataclasses.replace(self, node=node)
+    def with_node(self, node: str | None, *, final: bool = True) -> "Ctx":
+        return dataclasses.replace(self, node=node, final=self.final and final)
 
     def child(self, run_id: str, depth: int | None = None, harness: dict[str, Any] | None = None) -> "Ctx":
         return dataclasses.replace(self, run_id=run_id, depth=self.depth if depth is None else depth,
                                    node=None, harness=harness if harness is not None else self.harness,
                                    vision=False)  # a run's own loop says whether its model sees
+
+    @property
+    def wishes(self) -> list[str]:
+        """How the person who reads the answer likes answers (``harness._preferences``, NG-1341), where the answer is
+        written, planned or checked; nothing for a step on the way to it: what that writes (a letter it is to save, say)
+        may be for somebody else."""
+        return [str(w) for w in self.harness.get("_preferences") or ()] if self.final else []
 
     def h(self, key: str, default: Any = None) -> Any:
         """A harness setting for this run (the run's arm over the workspace defaults)."""
@@ -76,6 +98,23 @@ class Ctx:
         a check and the context given with a task are kept to. The tool loop's transcript reads the model's window
         when this is not set (``ToolLoop._context_limit``)."""
         return int(self.h("context_tokens", 0) or CONTEXT_TOKENS)
+
+    def window(self, purpose: str) -> int:
+        """The context window, in tokens, of the model that serves ``purpose`` (``context_window`` in its model or
+        role section); 0 when it is not said."""
+        try:
+            return max(0, int(self.engine.router.settings(self.role_for(purpose), self.preset).get("context_window")
+                              or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def result_chars(self, purpose: str) -> int:
+        """How many characters of a result its judge (``purpose``) is shown at once (NG-1210): a third of its
+        model's window at 2.5 characters a token, the task and the evidence fill the rest; with the window not
+        said, or ``harness.context_tokens`` set, what the context given with a task may fill (twice
+        ``context_tokens``). Never less than ``RESULT_CHARS``."""
+        window = 0 if self.h("context_tokens", 0) else self.window(purpose)
+        return max(RESULT_CHARS, window * 5 // 6 if window else 2 * self.context_tokens())
 
     # -- models ------------------------------------------------------------------------------------
     def offline(self, purpose: str = "answer") -> bool:
@@ -139,7 +178,7 @@ class Ctx:
                 if getattr(request, k) is not None}
         if sent:  # the parameters this call carries (the role's, or what the code gave): none means the provider's
             call_data["params"] = sent
-        tools_reg = getattr(self.engine, "tools", None)
+        tools_reg = self.registry if self.registry is not None else getattr(self.engine, "tools", None)
         hide = (lambda m: m.role == "tool" and tools_reg.sensitive(m.name)) if tools_reg is not None else \
             (lambda m: False)
         if msgs and hide(msgs[-1]):

@@ -169,6 +169,7 @@ class Budget:
     max_llm_calls: int = 80
     max_ops: int = 60
     max_seconds: float = 900.0
+    max_tokens: int = 0  # tokens the tree may use (``harness.max_total_tokens``: a day's limit, NG-1311); 0: no limit
     llm_calls: int = 0
     ops: int = 0
     tokens: int = 0
@@ -185,6 +186,9 @@ class Budget:
     heard: set[int] = field(default_factory=set)
     withdrawn: set[int] = field(default_factory=set)
     planned: int = 0  # what was said before the top plan was made: the task it was made for has it
+    # the calls a person did not allow anywhere in the tree, in words: the check is told, and nothing is sent back to
+    # work over them (a person's no is final, NG-1209)
+    refused: list[str] = field(default_factory=list)
 
     def cancel(self, reason: str = "cancelled by a person") -> None:
         """Stop the whole tree at its next model call or operation, and end a wait before a retry at once."""
@@ -231,6 +235,8 @@ class Budget:
             self.tokens += int(tokens)
             if self.llm_calls > self.max_llm_calls:
                 raise BudgetExceeded(f"model-call budget of {self.max_llm_calls} calls used up")
+            if self.max_tokens and self.tokens >= self.max_tokens:
+                raise BudgetExceeded(f"token budget of {self.max_tokens} tokens used up")
         self._check_time()
 
     def add_tokens(self, tokens: int) -> None:
@@ -255,10 +261,18 @@ class Budget:
             self.ops += 1
             return True
 
+    def give_back(self, seconds: float) -> None:
+        """Time that was not the run's: its caller waited for a person before it could answer a call (NG-1202). The
+        time budget goes on from there; calls that waited side by side never give back more than has passed."""
+        if seconds > 0:
+            with self._lock:
+                self.started = min(time.monotonic(), self.started + float(seconds))
+
     def left(self) -> dict[str, float]:
-        """What the tree may still spend: model calls, operations and seconds."""
+        """What the tree may still spend: model calls, operations, seconds and tokens."""
         return {"llm_calls": self.max_llm_calls - self.llm_calls, "ops": self.max_ops - self.ops,
-                "seconds": self.max_seconds - (time.monotonic() - self.started)}
+                "seconds": self.max_seconds - (time.monotonic() - self.started),
+                "tokens": self.max_tokens - self.tokens if self.max_tokens else float("inf")}
 
     def _check_time(self) -> None:
         if self.cancelled:

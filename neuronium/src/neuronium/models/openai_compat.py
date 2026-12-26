@@ -10,7 +10,7 @@ import json
 import re
 from typing import Any
 
-from .base import (Image, Message, Model, ModelRequest, ModelResponse, ToolCall, Transport, Usage, merge_extra,
+from .base import (Declined, Image, Message, Model, ModelRequest, ModelResponse, ToolCall, Transport, Usage, merge_extra,
                    post_json, strip_think)
 
 DEFAULT_BASE_URLS = {
@@ -127,6 +127,8 @@ def parse_response(data: dict[str, Any], model: str) -> ModelResponse:
         return ModelResponse(text="", model=model, finish="empty")
     choice = choices[0]
     msg = choice.get("message") or {}
+    if choice.get("finish_reason") == "content_filter" and not msg.get("content") and not msg.get("tool_calls"):
+        raise Declined("the provider's safeguard declined this request (content_filter)")
     calls = []
     for i, tc in enumerate(msg.get("tool_calls") or []):
         fn = tc.get("function") or {}

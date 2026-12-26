@@ -10,7 +10,9 @@ Strategies (pick per operation, or let the self-harness pick per task type):
 * ``heavy``  — k parallel trajectories, then a deliberate merge instead of a vote (HeavySkill).
 
 Every non-trivial strategy stores its thought graph with the run, so a person (or the learner) can see how
-an answer was reached, not just what it was. Offline, every strategy is ``direct``: no fake deliberation.
+an answer was reached, not just what it was. Offline, every strategy is ``direct``: no fake deliberation. And so it
+is with a model whose provider declines to have it write out its reasoning: it is asked for the answer alone from
+then on.
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Callable
 
 from .. import prompts
+from ..models.base import Declined
 from ..util import clip
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -63,14 +66,29 @@ class ThoughtGraph:
 
 
 class Reasoner:
+    def __init__(self) -> None:
+        self.declined: set[str] = set()  # models that are not asked for their reasoning again
+
     def solve(self, problem: str, ctx: "Ctx", strategy: str = "cot", k: int = 3, *, system: str | None = None
               ) -> tuple[str, dict[str, Any]]:
         strategy = strategy if strategy in STRATEGIES else "cot"
-        if ctx.offline("thought.direct"):
+        model = ctx.engine.router.for_purpose("thought." + strategy, ctx.preset).name
+        if ctx.offline("thought.direct") or model in self.declined:
             strategy = "direct"
         k = max(1, min(int(k or 3), 8))
         g = ThoughtGraph(strategy, problem)
-        answer = getattr(self, "_" + strategy)(problem, ctx, g, k, system)
+        try:
+            answer = getattr(self, "_" + strategy)(problem, ctx, g, k, system)
+        except Declined as exc:
+            if strategy == "direct":
+                raise
+            # every other strategy has the model write out how it reasons, which its provider will not have: the
+            # answer alone is what the step needs (Regression: the step failed, and with it the task)
+            self.declined.add(model)
+            ctx.emit("thought.declined", strategy=strategy, model=model, error=clip(str(exc), 300))
+            strategy = "direct"
+            g = ThoughtGraph(strategy, problem)
+            answer = self._direct(problem, ctx, g, k, system)
         g.answer = answer
         if strategy != "direct":
             ctx.engine.runs.save_thoughts(ctx.run_id, ctx.node, g.to_dict())

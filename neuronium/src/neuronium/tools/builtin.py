@@ -9,25 +9,31 @@ import ast
 import contextlib
 import hashlib
 import html
+import http.client
+import ipaddress
 import math
 import operator
 import os
 import re
 import secrets
 import signal
+import socket
+import ssl
 import stat
 import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
+from fnmatch import fnmatch
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterable, Mapping
 
 from ..changes import changes_of
 from ..models.base import MAX_IMAGE_BYTES, image_of
 from ..util import clip, head_tail
-from .base import SPILL_DIR, Shown, Tool, ToolCtx, ToolError, schema, spill
+from .base import SPILL_DIR, Shown, Tool, ToolCtx, ToolError, _safe, schema, spill
 from .documents import decode_text, is_binary, kind_of, read_document
 
 SKIP_DIRS = {".git", ".neuronium", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache",
@@ -48,6 +54,48 @@ def confine(root: Path, path: str) -> Path:
         raise ToolError(f"{path!r} is in Neuronium's own folder (its settings, keys and records), which tools do "
                         "not read or change")
     return target
+
+
+PEOPLE_DIR = "people"  # in an AI employee's folder: people/<id>/ holds what that person sent it
+
+
+def reach(t: ToolCtx, path: str) -> Path:
+    """``confine``, and, in a run an AI employee does for a person, not what another person sent it (NG-1307)."""
+    target = confine(t.root, path)
+    if theirs(t)(target):
+        raise ToolError(f"no such file: {path}")  # not even that it is there
+    return target
+
+
+def theirs(t: ToolCtx) -> Callable[[Path], bool]:
+    """Whether a path is another person's part of an AI employee's folder, or what another run set aside there
+    (``spill``), as a test for many paths. The folders of all of them count as theirs too: their names say who writes
+    to the employee."""
+    person = str((getattr(t.ctx, "harness", None) or {}).get("_person") or "")
+    if not person or t.ctx is None:
+        return lambda path: False
+    root = t.root.resolve()
+    run = (t.ctx.engine.runs.get(t.ctx.run_id) or {}).get("root_id") or t.ctx.run_id
+    closed = [(root / PEOPLE_DIR, root / PEOPLE_DIR / _safe(person)),
+              (root / SPILL_DIR, root / SPILL_DIR / _safe(str(run)))]
+
+    def inside(path: Path) -> bool:
+        real = path.resolve()
+        return any((real == every or every in real.parents) and not (real == own or own in real.parents)
+                   for every, own in closed)
+    return inside
+
+
+def out_of_reach(t: ToolCtx) -> Callable[[Path], bool]:
+    """Which of the paths a walk finds it must pass over: another person's (``theirs``), and any outside the
+    workspace. Regression: a pattern with ``..`` in it, or a link, took ``fs_list`` and ``fs_grep`` out of the folder
+    that ``fs_read`` keeps to."""
+    root, closed = t.root.resolve(), theirs(t)
+
+    def out(path: Path) -> bool:
+        real = path.resolve()
+        return (real != root and root not in real.parents) or closed(real)
+    return out
 
 
 class FileLedger:
@@ -108,7 +156,7 @@ def edit_check(args: dict[str, Any], t: ToolCtx) -> None:
     ledger = _ledger(t)
     if ledger is None or (args.get("mode") or "overwrite") == "append":
         return
-    path = confine(t.root, str(args.get("path") or ""))
+    path = reach(t, str(args.get("path") or ""))
     if path.is_file():
         ledger.check(path, str(args.get("path")))
 
@@ -118,7 +166,7 @@ def fs_read(args: dict[str, Any], t: ToolCtx) -> str | Shown:
     (``documents``). A picture (PNG, JPEG, WebP, GIF) is shown to a tool loop whose model sees pictures (NG-905).
     Any other binary file, and a picture for a model that does not see, is refused with what it is, rather than
     read as noise."""
-    path = confine(t.root, args["path"])
+    path = reach(t, args["path"])
     if not path.is_file():
         raise ToolError(f"no such file: {args['path']}")
     text, data = read_document(path), None
@@ -166,15 +214,15 @@ def _picture(image: Any, size: int, t: ToolCtx) -> Shown:
 
 
 def fs_list(args: dict[str, Any], t: ToolCtx) -> str:
-    base = confine(t.root, args.get("path") or ".")
+    base = reach(t, args.get("path") or ".")
     if not base.is_dir():
         raise ToolError(f"not a folder: {args.get('path')}")
     pattern = args.get("pattern") or "*"
     recursive = bool(args.get("recursive"))
-    out = []
+    out, skip = [], out_of_reach(t)
     walker = base.rglob(pattern) if recursive else base.glob(pattern)
     for p in sorted(walker):
-        if any(part in SKIP_DIRS for part in p.relative_to(base).parts):
+        if any(part in SKIP_DIRS for part in p.relative_to(base).parts) or skip(p):
             continue
         rel = p.relative_to(t.root.resolve())
         out.append(f"{rel}/" if p.is_dir() else f"{rel} ({p.stat().st_size} B)")
@@ -187,7 +235,7 @@ def fs_list(args: dict[str, Any], t: ToolCtx) -> str:
 def fs_write(args: dict[str, Any], t: ToolCtx) -> str:
     """Write a file whole, or append to it. In the tool loop a file that exists is written over only when the run
     has read it and it has not changed since (``edit_check``); what the run wrote counts as read."""
-    path = confine(t.root, args["path"])
+    path = reach(t, args["path"])
     content = str(args.get("content", ""))
     append = (args.get("mode") or "overwrite") == "append"
     ledger = _ledger(t)
@@ -246,7 +294,7 @@ def fs_edit(args: dict[str, Any], t: ToolCtx) -> str:
     with them, though the model writes LF as ``fs_read`` shows it. The answer is the lines around the change,
     numbered, three before and three after. In the tool loop the file must have been read, and not changed since."""
     shown = str(args["path"])
-    path = confine(t.root, shown)
+    path = reach(t, shown)
     if not path.is_file():
         raise ToolError(f"no such file: {shown} (fs_edit changes a file that exists; fs_write makes a new one)")
     old, new = str(args["old"]), str(args.get("new") or "")
@@ -336,12 +384,12 @@ def fs_grep(args: dict[str, Any], t: ToolCtx) -> str:
         rx = re.compile(args["pattern"], re.I)
     except re.error as exc:
         raise ToolError(f"bad pattern: {exc}") from exc
-    base = confine(t.root, args.get("path") or ".")
+    base = reach(t, args.get("path") or ".")
     glob = args.get("glob") or "*"
     files = [base] if base.is_file() else sorted(base.rglob(glob))
-    hits = []
+    hits, skip = [], out_of_reach(t)
     for f in files:
-        if not f.is_file() or (f != base and any(part in SKIP_DIRS for part in f.relative_to(base).parts)):
+        if not f.is_file() or (f != base and any(part in SKIP_DIRS for part in f.relative_to(base).parts)) or skip(f):
             continue
         try:
             if f.stat().st_size > 2_000_000:
@@ -407,11 +455,15 @@ def http_get(args: dict[str, Any], t: ToolCtx) -> str:
     url = str(args["url"])
     if not url.startswith(("http://", "https://")):
         raise ToolError("only http(s) URLs")
+    may_open(url, t)
     req = urllib.request.Request(url, headers={"User-Agent": "neuronium/0.1"})
     try:
-        with urllib.request.urlopen(req, timeout=float(args.get("timeout") or 20)) as resp:
+        opener = urllib.request.build_opener(_Hops(lambda to: may_open(to, t, hop=True)), *_near(t))
+        with opener.open(req, timeout=float(args.get("timeout") or 20)) as resp:
             raw = resp.read(3_000_000).decode("utf-8", errors="replace")
             ctype = resp.headers.get("Content-Type", "")
+    except ToolError:
+        raise
     except Exception as exc:
         raise ToolError(f"cannot fetch {url}: {exc}") from exc
     if "html" in ctype or raw.lstrip().lower().startswith("<!doctype html") or "<html" in raw[:500].lower():
@@ -420,8 +472,108 @@ def http_get(args: dict[str, Any], t: ToolCtx) -> str:
     return spill(raw.strip(), t, "http_get", int(args.get("max_chars") or 20_000))
 
 
+class _Hops(urllib.request.HTTPRedirectHandler):
+    """Asks before each address a page sends the reader on to."""
+
+    def __init__(self, check: Callable[[str], None]) -> None:
+        self.check = check
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        self.check(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _near(t: ToolCtx) -> list[Any]:
+    """The connections of a run that must stay out of the network it is in (``may_open``): each looks at the address it
+    reached, before it sends anything. A name that led elsewhere when it was looked up a moment ago does not get past.
+    Through a proxy there is nothing to look at: the proxy connects, by its own rules."""
+    sites = (getattr(t.ctx, "harness", None) or {}).get("_sites")
+    if sites is None:
+        return []
+
+    def checked(base: Any, req: urllib.request.Request) -> Any:
+        host = (urllib.parse.urlsplit(req.full_url).hostname or "").lower()
+        if req.has_proxy() or getattr(req, "_tunnel_host", None) or any(host in str(p).lower() for p in sites):
+            return base
+
+        class Checked(base):  # type: ignore[misc, valid-type]
+            def connect(self) -> None:
+                super().connect()
+                if not ipaddress.ip_address(str(self.sock.getpeername()[0]).partition("%")[0]).is_global:
+                    self.close()
+                    raise ToolError(f"{host} is inside the network this runs in")
+        return Checked
+
+    class Plain(urllib.request.HTTPHandler):
+        def http_open(self, req: urllib.request.Request) -> Any:
+            return self.do_open(checked(http.client.HTTPConnection, req), req)
+
+    class Tls(urllib.request.HTTPSHandler):
+        def https_open(self, req: urllib.request.Request) -> Any:
+            return self.do_open(checked(http.client.HTTPSConnection, req), req, context=ssl.create_default_context())
+    return [Plain(), Tls()]
+
+
+def may_open(url: str, t: ToolCtx, *, hop: bool = False) -> None:
+    """In a run an AI employee does for somebody (NG-1312): not a machine of the network the engine is in, unless the
+    employee's tools name it (``http_get:http://wiki.lan/*``), and on a redirect (``hop``) nothing its rules refuse. A
+    person who may only ask a question must not reach through the employee what they cannot reach themselves."""
+    harness = getattr(t.ctx, "harness", None) or {}
+    if "_sites" not in harness:
+        return
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    named = any(host and host in str(p).lower() and fnmatch(url, str(p)) for p in harness["_sites"] or ())
+    if not named and inside_network(host):
+        raise ToolError(f"{host or url} is inside the network this runs in: an employee opens such an address only "
+                        "when its tools name it")
+    gate = t.ctx.engine.tools.gate if hop and t.ctx is not None else None
+    if gate is not None:
+        judged = gate(t.ctx.engine.tools.get("http_get"), {"url": url}, t.ctx)
+        if judged is not None and judged.verdict == "deny":
+            raise ToolError(f"the page sends on to {url}, which was not allowed: {judged.why}")
+
+
+def inside_network(host: str) -> bool:
+    """Whether a host is this computer or one of the network around it: by its address, or by a name that only such
+    machines have. A name this computer cannot look up is left to the proxy that opens it."""
+    host = host.strip("[]").rstrip(".")
+    if not host or "." not in host and ":" not in host or host.endswith((".local", ".localhost", ".internal", ".lan",
+                                                                         ".home.arpa", ".intranet")):
+        return True
+    try:
+        found = [host] if _is_address(host) else [str(a[4][0]) for a in socket.getaddrinfo(host, None)]
+    except OSError:
+        return False
+    return any(not ipaddress.ip_address(a.partition("%")[0]).is_global for a in found)
+
+
+def _is_address(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.partition("%")[0])
+        return True
+    except ValueError:
+        return False
+
+
 SAFE_ENV = {"PATH", "HOME", "LANG", "LANGUAGE", "TZ", "TMPDIR", "TERM", "USER", "LOGNAME", "SHELL"}
 SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSW|CREDENTIAL|COOKIE|AUTH", re.I)
+HIDDEN = "[hidden]"  # what stands in a text for a secret's value
+# keys as the services people use write them: found in a text by their shape, whoever's they are
+SECRET_SHAPE = re.compile(
+    r"\b(?:sk|pk|rk|ghp|gho|ghu|ghs|github_pat|xox[abeprs]|xapp|glpat|hf|nrn)[-_][A-Za-z0-9_\-]{16,}"
+    r"|\bAKIA[0-9A-Z]{16}\b|\b\d{8,12}:[A-Za-z0-9_\-]{30,}\b|\beyJ[\w\-]{10,}\.[\w\-]{10,}\.[\w\-]{10,}"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S)
+
+
+def hide_secrets(text: str, env: Mapping[str, str], more: Iterable[str] = ()) -> str:
+    """``text`` with the values of the environment's secrets (and ``more``) as [hidden]: what goes to a chat, a card or
+    a file never carries a key a tool happened to print."""
+    values = [v for k, v in env.items() if SECRET_NAME.search(k) and isinstance(v, str) and len(v) >= 8]
+    for value in sorted({*values, *(m for m in more if m)}, key=len, reverse=True):
+        text = text.replace(value, HIDDEN)
+    return SECRET_SHAPE.sub(HIDDEN, text)
+
+
 LEFT = "\n[note] processes the command left running in the background were stopped"
 
 

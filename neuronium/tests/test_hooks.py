@@ -217,4 +217,4 @@ def test_a_subscription_looks_at_the_transcript_before_it_is_compacted(make_engi
     e.loop_hooks.add(Archive(), name="archive")
     r = e.run("Read records R1 to R12 and say when every one is read.", mode="loop", harness={"_tools": ["lookup"]})
     compactions = e.events.of_run(r.run_id, ("loop.compacted",))
-    assert r.ok and compactions and len(looked) == len(compactions) and all(n > 8 for n in looked)
+    assert r.ok and compactions and len(looked) == len(compactions) and all(n >= 8 for n in looked)

@@ -10,7 +10,7 @@ import html
 import re
 import zipfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from .. import prompts
 from ..util import _STOP, clip, short_hash
@@ -233,12 +233,16 @@ class Ingestor:
             return False
         return self._llm_used < self.max_llm_chunks
 
-    def ingest_path(self, path: str | Path, ctx: "Ctx | None" = None, *, base: Path | None = None) -> dict[str, Any]:
+    def ingest_path(self, path: str | Path, ctx: "Ctx | None" = None, *, base: Path | None = None,
+                    leave_out: Callable[[Path], bool] | None = None) -> dict[str, Any]:
+        """A file, or every file of a folder; ``leave_out``: which of the files found are passed over."""
         root = Path(path)
         report: dict[str, Any] = {"files": 0, "skipped": [], "unchanged": 0, "chunks": 0, "entities": 0}
         if not root.exists():
             raise FileNotFoundError(f"no such file or folder: {path}")
         for file in walk(root):
+            if leave_out is not None and leave_out(file):
+                continue
             text, note = read_file(file, self.max_bytes)
             rel = str(file.relative_to(base)) if base and base in file.resolve().parents else str(file)
             if text is None:
@@ -293,11 +297,15 @@ class Ingestor:
         return {"doc": doc, "chunks": len(chunks), "entities": len(entity_ids), "unchanged": False}
 
     def add_note(self, text: str, *, source: str = "agent", ctx: "Ctx | None" = None, type: str = "note",
-                 title: str | None = None, attrs: dict[str, Any] | None = None) -> str:
-        """A fact or an episode an agent wants to remember, linked to the entities it mentions."""
-        nid = self.graph.upsert(type, title or clip(text, 60), key=f"{type}:{short_hash(text, 20)}", text=text,
-                                source=source, attrs=attrs)
-        self.link_entities(nid, text, ctx)
+                 title: str | None = None, attrs: dict[str, Any] | None = None, person: str = "") -> str:
+        """A fact or an episode an agent wants to remember, linked to the entities it mentions. ``person``: it is
+        that person's alone (NG-1307): it says so (``attrs.person``), it is theirs whoever else wrote the same words,
+        and the names in it are not put into the graph everybody's questions walk."""
+        nid = self.graph.upsert(type, title or clip(text, 60), text=text, source=source,
+                                key=f"{type}:{short_hash(person + chr(0) + text if person else text, 20)}",
+                                attrs={**(attrs or {}), "person": person} if person else attrs)
+        if not person:
+            self.link_entities(nid, text, ctx)
         self.graph.embed_missing()
         self.graph.flush()
         return nid

@@ -124,6 +124,7 @@ class Store:
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self.closed = False
         self.db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         if self.path != ":memory:":
@@ -243,6 +244,7 @@ class Store:
 
     def close(self) -> None:
         with self._lock:
+            self.closed = True
             self.db.close()
 
 

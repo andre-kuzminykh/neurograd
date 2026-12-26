@@ -1,0 +1,66 @@
+{
+  "format": "neuronium.company/1",
+  "about": "An invented company, Lumen Works, that sells analytics software (the one of records-demo.jsonl). `neuronium company load company.json` makes these roles, people and employees in your workspace. Nobody here has an id in a messenger yet: `neuronium people invite --for Boris` gives each their own code. docs/COMPANY.md explains every field.",
+  "roles": {
+    "buyer": {
+      "rights": ["talk", "act", "approve_own"],
+      "limits": {"runs_per_day": 60, "tokens_per_day": 600000},
+      "note": "writes to suppliers"
+    }
+  },
+  "people": [
+    {"name": "Olga", "role": "owner"},
+    {"name": "Sasha", "role": "admin", "groups": ["sales"]},
+    {"name": "Boris", "role": "buyer", "groups": ["purchasing"]},
+    {"name": "Rowan", "role": "member", "groups": ["sales"]},
+    {"name": "Kim", "role": "guest", "limits": {"runs_per_day": 20}}
+  ],
+  "employees": [
+    {
+      "id": "helpdesk",
+      "name": "Helpdesk",
+      "does": "answers customers' questions about plans, prices and access",
+      "instructions": [
+        "Answer from the handbook. Look it up with company_search before you answer, also when you think you know.",
+        "Name the document an answer comes from.",
+        "When the handbook does not say it, say so, and name who to ask: help@lumenworks.example.",
+        "Never promise a discount or a date that is not in the handbook."
+      ],
+      "tools": ["company", "calc"],
+      "mode": "read-only",
+      "reads": ["company:handbook/customers"],
+      "talk": ["everyone"]
+    },
+    {
+      "id": "suppliers",
+      "name": "Suppliers",
+      "does": "writes to suppliers about orders, deliveries and bills",
+      "instructions": [
+        "Draft each letter as a file in letters/, named by the date and the supplier.",
+        "Follow the purchasing rules of the handbook. An order above the limit there needs the approval they name: say so.",
+        "State the order number, the amounts and the dates in every letter. Never make one up: ask."
+      ],
+      "tools": ["files", "company", "memory", "calc", "send"],
+      "mode": "ask",
+      "reads": ["company:handbook/purchasing"],
+      "talk": ["role:owner", "role:admin", "group:purchasing"],
+      "approvers": ["role:owner", "role:admin"],
+      "second_person": true
+    },
+    {
+      "id": "analyst",
+      "name": "Analyst",
+      "does": "answers questions about contracts, invoices and payments from the records",
+      "instructions": [
+        "Take every figure from the records and name the record it comes from.",
+        "Say as of which date the answer holds.",
+        "Put a table of more than ten rows into a file."
+      ],
+      "tools": ["records", "calc", "files", "send"],
+      "mode": "ask",
+      "no_ask": ["fs_write:reports/*"],
+      "reads": ["records"],
+      "talk": ["role:owner", "role:admin", "group:sales"]
+    }
+  ]
+}

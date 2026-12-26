@@ -18,7 +18,7 @@ from .. import prompts
 from ..util import _stem, clip, similarity, stems, tokenize
 from .graph import TEXT_TYPES, DataGraph, norm
 from .links import TitleIndex, bridges
-from .search import Search, hit, in_scope, rrf
+from .search import Search, hidden, hit, in_scope, rrf
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..runctx import Ctx
@@ -53,10 +53,10 @@ class GraphRAG:
         self.titles = TitleIndex(graph)
 
     # -- one retrieval step -----------------------------------------------------------------------------
-    def retrieve(self, query: str, *, k: int = 8, within: str | None = None) -> list[dict[str, Any]]:
+    def retrieve(self, query: str, *, k: int = 8, within: str | None = None, person: str = "") -> list[dict[str, Any]]:
         """One step: the hits, the walk and the names, fused. With ``within`` (a folder of the project), only that
         folder's documents and passages are found, walked to or followed by name (``search.in_scope``)."""
-        hits = self.search.hybrid(query, k=k, within=within)
+        hits = self.search.hybrid(query, k=k, within=within, person=person)
         seeds: dict[str, float] = {}
         for rank, h in enumerate(hits):
             w = 1.0 / (rank + 1)
@@ -77,7 +77,7 @@ class GraphRAG:
             text_ids = [nid for nid, _ in sorted(rank.items(), key=lambda x: -x[1])]
             for nid in text_ids:
                 node = self.graph.node(nid)
-                if node and node["type"] in self.types and in_scope(node, within):
+                if node and node["type"] in self.types and in_scope(node, within) and not hidden(node, person):
                     walked.append(nid)
                 if len(walked) >= k:
                     break
@@ -149,7 +149,7 @@ class GraphRAG:
 
     # -- the agentic loop ----------------------------------------------------------------------------------
     def ask(self, question: str, ctx: "Ctx", *, k: int = 8, max_rounds: int | None = None,
-            within: str | None = None) -> dict[str, Any]:
+            within: str | None = None, person: str = "") -> dict[str, Any]:
         online = not ctx.offline("rag.answer")
         rounds = max_rounds or (3 if online else 2)
         queries = [question]
@@ -175,7 +175,7 @@ class GraphRAG:
             for q in todo:
                 asked.append(q)
                 ids = []
-                for h in self.retrieve(q, k=k, within=within):
+                for h in self.retrieve(q, k=k, within=within, person=person):
                     if h["id"] not in evidence:
                         evidence[h["id"]] = h
                         new += 1

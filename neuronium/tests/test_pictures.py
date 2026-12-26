@@ -212,17 +212,23 @@ def test_a_subscription_that_rewrites_a_result_takes_its_pictures_out(make_engin
 
 # -- shortened transcripts ------------------------------------------------------------------------------------------
 def test_old_pictures_give_way_to_a_line_that_names_them(make_engine) -> None:
-    """Pictures of old turns are taken out with the old outputs (elision), each for a line; recent ones stay."""
-    reads = [_read(f"p{i}.png") for i in range(1, 12)]
-    e, model = make_engine({"loop": reads + ["Eleven pictures."], "verify": PASS}, SEES)
-    for i in range(1, 12):
-        (e.workspace.project_root / f"p{i}.png").write_bytes(PIXEL)
-    assert _loop(e, "Look at p1.png to p11.png").ok
-    last = [m for m in _of(model, "loop")[-1].messages if m.role == "tool"]
+    """Pictures of old turns are taken out with the old outputs (elision), each for a line, once the transcript nears
+    its limit; recent ones stay, and so do all of them while there is room (NG-1212)."""
+    def shown(limit: int) -> list[Message]:
+        reads = [_read(f"p{i}.png") for i in range(1, 12)]
+        e, model = make_engine({"loop": reads + ["Eleven pictures."], "verify": PASS},
+                               {**SEES, "harness": {"context_tokens": limit}})
+        for i in range(1, 12):
+            (e.workspace.project_root / f"p{i}.png").write_bytes(png(1920, 1080))
+        assert _loop(e, "Look at p1.png to p11.png").ok
+        return [m for m in _of(model, "loop")[-1].messages if m.role == "tool"]
+
+    last = shown(24_000)  # eleven pictures are 17,600 tokens: over 0.6 of it
     assert len(last) == 11 and all(m.images for m in last[-6:])  # the recent results keep theirs
     gone = [m for m in last if not m.images]
     assert gone and all(m.content.endswith(prompts.picture_left_out(m.content.split(" is a ")[0]))
                         for m in gone)
+    assert all(m.images for m in shown(60_000))
 
 
 def _counted(answer: Any):

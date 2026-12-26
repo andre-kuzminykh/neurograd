@@ -329,6 +329,48 @@ def test_which_runs_are_not_tried_again(shop, engine) -> None:
     assert engine.ways.refusal(r.run_id).why == "offline"
 
 
+def test_a_run_that_is_somebody_elses_is_not_tried_again(shop) -> None:
+    """Regression: once a run could belong to one person (an AI employee's) or work with its caller's tools and model,
+    a search for other ways of it ran as the workspace's own: what that person had asked was then in everybody's
+    memory, and the product's instructions, tools and model were not there."""
+    e, _m, _first = shop()
+    theirs = e.run(TASK, harness={"_person": "p1"})
+    e.runs.set(theirs.run_id, carried={"_person": "p1"})  # as the company's desk keeps it (company/desk.py)
+    assert e.ways.refusal(theirs.run_id).why == "theirs"
+    lent = e.run(TASK, tools=[{"name": "stock", "description": "What is in stock", "risk": "read",
+                               "parameters": schema({"name": "string"})}], call=lambda name, args: "none")
+    assert e.ways.refusal(lent.run_id).why == "caller"
+    with pytest.raises(WaysRefused, match="only its caller can do it again"):
+        e.ways.run(lent.run_id)
+
+
+def test_a_look_hides_what_a_caller_brought_to_act_with(shop) -> None:
+    """Regression: a run that only looks took the acting tools of the workspace out of its offer, not its caller's."""
+    from neuronium.caller import CallerTools
+
+    e, _m, _first = shop()
+    own = CallerTools([{"name": n, "description": n, "risk": r, "parameters": schema({})}
+                       for n, r in (("stock", "read"), ("order", "write"))], call=lambda name, args: "")
+    ctx = e.open_run("look", harness={"_shadow": LOOK})
+    ctx.registry = own.registry(e.tools)
+    assert "order" in e.agent.off(ctx) and "stock" not in e.agent.off(ctx)
+    assert "order" not in e.agent.tool_names(ctx) and "stock" in e.agent.tool_names(ctx)
+
+
+def test_a_search_goes_on_from_what_the_run_kept(shop) -> None:
+    """The conversation given with a task, and what was switched off for it, hold for its other ways too, whoever asks
+    for them (the terminal for a chat's run)."""
+    e, m, first = shop()
+    e.runs.set(first.run_id, carried={"_context": "The person lives in Riga.", "_context_title": "Conversation",
+                                      "_tools_off": ["calc"], "_preferences": ["Prices with VAT"]})
+    e.ways.run(first.run_id)
+    asked = [c for c in m.calls if c.purpose == "plan" and tries_of(c)]
+    assert len(asked) == 2
+    for c in asked:
+        assert "The person lives in Riga." in c.messages[-1].content and "- calc(" not in c.messages[-1].content
+    assert "Prices with VAT" in prompt(m, "ways.choose")  # whoever compares the answers knows what they were to be
+
+
 def test_a_second_search_knows_what_the_first_one_tried(shop) -> None:
     e, m, first = shop()
     got = e.ways.run(first.run_id)

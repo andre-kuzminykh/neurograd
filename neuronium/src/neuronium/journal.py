@@ -2,7 +2,8 @@
 
 Accepting, rejecting, editing, redoing, approving and rolling back all write one append-only entry in the
 ``neurograd.journal/1`` format (``contracts/journal-1.schema.json``): who decided, what about, why, by which
-checklist and among which candidates. Nothing edits or deletes an entry. A later decision on the same target
+checklist and among which candidates. Nothing deletes an entry, and nothing edits one but a person's own request to be
+forgotten (``forget``): their words go out of it, the decision stays. A later decision on the same target
 *supersedes* the earlier one by naming it, so the history stays whole and the effective verdict is the last.
 
 The journal is the one format every framework of the Neurograd family reads: Syntropy compiles adaptations
@@ -17,8 +18,10 @@ train synthetic.
 """
 from __future__ import annotations
 
+import contextlib
 import json
-from typing import IO, Any, Iterable
+from contextvars import ContextVar
+from typing import IO, Any, Iterable, Iterator
 
 from .contracts import JOURNAL, schema, validate
 from .store import Store, loads
@@ -26,6 +29,18 @@ from .util import clip, new_id, now
 
 VERDICTS = ("accept", "reject", "edit", "rate")
 ORIGIN_OF = {"person": "human", "agent": "agent", "system": "agent", "plugin": "simulated"}
+_ACTING: ContextVar[str] = ContextVar("neuronium_acting", default="")  # who acts in this thread, when it is said
+
+
+@contextlib.contextmanager
+def acting(person: str) -> Iterator[None]:
+    """While it lasts, what is written in this thread without an actor of its own is the decision of ``person`` (an opaque
+    id): several people may use one workspace, each through a token or a messenger of their own (NG-1318)."""
+    token = _ACTING.set(str(person or ""))
+    try:
+        yield
+    finally:
+        _ACTING.reset(token)
 
 
 def _enum(path: list[str]) -> tuple[str, ...]:
@@ -47,8 +62,19 @@ class Journal:
     def __init__(self, store: Store, *, actor: dict[str, Any] | None = None,
                  scope: dict[str, Any] | None = None) -> None:
         self.store = store
-        self.actor = actor or {"kind": "person", "id": "local"}
-        self.scope = scope or {"level": "personal", "id": self.actor.get("id", "local")}
+        self._actor = actor or {"kind": "person", "id": "local"}
+        self._scope = scope or {"level": "personal", "id": self._actor.get("id", "local")}
+
+    @property
+    def actor(self) -> dict[str, Any]:
+        """Who decides, unless an entry says: whoever is ``acting`` in this thread, else the workspace's person."""
+        who = _ACTING.get()
+        return {"kind": "person", "id": who} if who else self._actor
+
+    @property
+    def scope(self) -> dict[str, Any]:
+        who = _ACTING.get()
+        return {**self._scope, "id": who} if who and self._scope.get("level") == "personal" else self._scope
 
     # -- writing ------------------------------------------------------------------------------------------
     def write(self, action: str, target_kind: str, target_id: str | None = None, *, version: Any = None,
@@ -105,6 +131,24 @@ class Journal:
         t = old["target"]
         return self.write("revoke", t["kind"], t.get("id"), version=t.get("version"), actor=actor,
                           scope=old.get("scope"), run_id=old.get("run_id"), reason=reason, supersedes=entry_id)
+
+    def forget(self, actor_id: str, run_ids: Iterable[str] = ()) -> int:
+        """A person asked to be forgotten (NG-1345): the words of the entries they made, and of those about their runs,
+        go; what was decided, by which opaque id, about what and when, stays. Returns how many entries it changed."""
+        rows = {r["id"]: r for r in self.store.query(
+            "SELECT id, entry FROM journal WHERE actor_kind='person' AND actor_id=?", [actor_id])}
+        for run_id in run_ids:
+            rows.update({r["id"]: r for r in self.store.query("SELECT id, entry FROM journal WHERE run_id=?", [run_id])})
+        n = 0
+        for row in rows.values():
+            entry = loads(row["entry"], {}) or {}
+            kept = {**entry, "task": None, "output": None, "correction": None, "reason": None, "checklist": None,
+                    "candidates": [], "data": {k: v for k, v in (entry.get("data") or {}).items()
+                                               if isinstance(v, (int, float, bool))}}
+            if kept != entry:
+                self.store.update("journal", {"id": row["id"]}, {"entry": kept})
+                n += 1
+        return n
 
     # -- reading ------------------------------------------------------------------------------------------
     def get(self, entry_id: str) -> dict[str, Any] | None:

@@ -72,6 +72,7 @@ HOST_PURPOSE_ROLES = {
     "gradient": "learner", "update": "learner", "reflect": "learner", "distill": "learner", "diagnose": "learner",
     "ways": "learner", "ways.choose": "critic",
     "extract": "extractor", "compact": "summarizer", "direct": "worker",
+    "employee.draft": "planner", "preference": "extractor", "preference.propose": "learner",
 }
 
 

@@ -101,6 +101,21 @@ def test_async_run_stream_replays_and_ends(api) -> None:
     assert kinds[0] == "run.start" and "run.end" in kinds and kinds[-1] == "end"
 
 
+def test_the_stream_of_a_run_that_ends_just_now_has_its_end(api, engine) -> None:
+    """Regression: a run's row says it is over a moment before its last event is written, and a stream opened between the
+    two closed without ``run.end``."""
+    rid = engine.runs.start("Write a haiku", kind="agent")
+    engine.store.update("runs", {"id": rid}, {"status": "ok"})  # the first half of Runs.end
+    frames = call(api, "GET", f"/v1/runs/{rid}/stream")[2].stream
+    assert b"event: run.start" in next(frames)
+    late = threading.Timer(0.1, lambda: engine.events.emit(rid, "run.end", status="ok"))
+    late.start()
+    kinds = [line[7:] for line in b"".join(frames).decode().splitlines() if line.startswith("event: ")]
+    assert kinds == ["run.end", "end"]
+    seen = engine.events.of_run(rid)[-1]["id"]  # and whoever has read it all gets an end, not a wait for ever
+    assert b"".join(call(api, "GET", f"/v1/runs/{rid}/stream?after={seen}")[2].stream) == b"event: end\ndata: {}\n\n"
+
+
 def test_graph_run_with_an_approval_over_the_api(api, engine) -> None:
     graph = {"steps": [{"id": "w", "kind": "tool", "tool": "fs_write", "args": {"path": "out.txt", "content": "hi"}}],
              "output": "w"}
@@ -232,6 +247,18 @@ def test_server_binding_rules(engine) -> None:
         build_server(engine, host="0.0.0.0", port=0)
     with pytest.raises(ValueError, match="token"):
         build_server(engine, host="0.0.0.0", port=0, allow_remote=True)
+
+
+def test_a_port_that_is_taken_is_said_in_words(engine) -> None:
+    """Regression: `neuronium serve` on a port of another program ended with a traceback."""
+    import socket
+
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        port = other.getsockname()[1]
+        with pytest.raises(ValueError, match=f"cannot listen on 127.0.0.1:{port} .*--port"):
+            build_server(engine, host="127.0.0.1", port=port)
 
 
 def test_over_a_real_socket(engine, monkeypatch) -> None:

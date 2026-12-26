@@ -32,7 +32,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
                    "min_similarity": None},
     "harness": {
         "engine": "auto", "strategy": "cot", "k": 3, "verify": True, "max_depth": 1, "max_ops": 12,
-        "max_total_ops": 60, "max_llm_calls": 80, "max_seconds": 900, "max_replans": 1,
+        "max_total_ops": 60, "max_llm_calls": 80, "max_seconds": 900, "max_total_tokens": 0, "max_replans": 1,
         "max_edits": 3, "max_turns": 0, "parallel": 4, "tool_top_k": 12, "tool_show_all": 24,
         "use_memory": True, "use_cases": True, "use_playbook": True, "skill_threshold": 0.55, "context_tokens": 0,
         "max_foreach": 20, "refine": True,
@@ -63,6 +63,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # which results the check after a run judges: "any", "tools" (the run called a tool), "writes" (it called
         # one that acts: one the guard names, else one whose risk is not "read")
         "verify_after": "any",
+        # in the tool loop, how many times an answer its check fails goes back to work, with the tools and what the
+        # check found (NG-1207), before the answer is taken as it is; 0: it is only rewritten, once, as text (refine)
+        "check_rounds": 0,
         # a loop turn whose calls change something is asked again of the ``writer`` role's model (roles.writer),
         # and its answer is the turn: the stronger model where an error costs most, the cheaper one elsewhere
         "write_model": False,
@@ -139,11 +142,21 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # summary); engine: "auto", "plan" or "loop" (as `neuronium run --engine`); language: "en" or "ru";
     # api_url: Telegram's Bot API, or a Bot API server of your own; status_every: seconds between updates of the
     # message that says what a task is doing (0: none, "typing…" alone)
+    # slack (`neuronium slack`): the same over Socket Mode. token_env: the bot's token (xoxb-…), app_token_env: the
+    # app's (xapp-…, with connections:write); allow_users: "T…:U…", a workspace and a user in it; language: "auto"
+    # answers in the one a person writes in; api_url: Slack's own, or a test's server on this computer
     "channels": {"telegram": {"token_env": "TELEGRAM_BOT_TOKEN", "allow_users": [], "admins": [], "mode": "ask",
                               "history": 20, "context_tokens": 6000, "max_runs_per_hour": 30,
                               "approval_timeout": 300,
                               "deny_reply": True, "engine": "auto", "language": "en", "status_every": 3,
-                              "api_url": "https://api.telegram.org"}},
+                              "api_url": "https://api.telegram.org"},
+                 "slack": {"token_env": "SLACK_BOT_TOKEN", "app_token_env": "SLACK_APP_TOKEN", "allow_users": [],
+                           "admins": [], "history": 20, "context_tokens": 6000, "deny_reply": True, "engine": "auto",
+                           "language": "auto", "status_every": 5, "api_url": "https://slack.com/api"}},
+    # AI employees and the people who use them (``neuronium.company``, docs/COMPANY.md): who they are is kept in the
+    # workspace's company.db, not here; approval_timeout: seconds an employee's action waits for a person's yes;
+    # keep_days: what was said to them, and the files sent, are deleted after so many days (0: never)
+    "company": {"approval_timeout": 1800, "keep_days": 30},
     # who decides in this workspace: opaque ids only (never a name or an e-mail address)
     "identity": {"person": "local", "team": "", "company": ""},
     # Computer Use (neuronium.desktop): off unless enabled. backend "mock" (a fixture desktop, fixture its JSON) or a
@@ -263,7 +276,7 @@ class Workspace:
         ignore = home / ".gitignore"
         if not ignore.exists():
             ignore.write_text("# the memory database holds what you paste — keep it out of git\n"
-                              f"neuronium.db*\n{SECRETS_FILE}\n", encoding="utf-8")
+                              f"neuronium.db*\ncompany.db*\nstaff/\n{SECRETS_FILE}\n", encoding="utf-8")
         return cls(home, root, env=env)
 
     def save_secret(self, name: str, value: str) -> Path:

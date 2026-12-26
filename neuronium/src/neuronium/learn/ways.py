@@ -39,6 +39,7 @@ from ..events import Budget, BudgetExceeded
 from ..models.base import ModelError
 from ..security import scan
 from ..skills.ir import SkillGraph
+from ..store import loads
 from ..tools.base import LOOK, LOOKS
 from ..util import as_text, canonical_json, clip, head_tail, share, short_hash
 from .backward import _children_by_op, feedback_text
@@ -62,7 +63,8 @@ MOST_STEPS = 60  # steps of a run's record shown
 
 
 class WaysRefused(ValueError):
-    """Why a run is not tried in other ways: ``why`` is "missing", "running", "part", "offline" or "acted"."""
+    """Why a run is not tried in other ways: ``why`` is "missing", "running", "part", "caller", "theirs", "offline" or
+    "acted"."""
 
     def __init__(self, why: str, text: str) -> None:
         super().__init__(text)
@@ -105,6 +107,13 @@ class Ways:
             return WaysRefused("running", f"run {run['id']} is still running")
         if run.get("parent_id"):
             return WaysRefused("part", f"run {run['id']} is a part of run {run.get('root_id')}: name that one")
+        kept = self._carried(run["id"])
+        if kept.get("_caller") or e.events.of_run(run["id"], ("caller",)):  # NG-1201: both are gone with the run
+            return WaysRefused("caller", f"run {run['id']} worked with its caller's own tools or model: only its caller "
+                                         "can do it again")
+        if kept.get("_person"):  # NG-1307: what one person asked an employee is not there for a run of somebody else
+            return WaysRefused("theirs", f"run {run['id']} was done by an AI employee for one person: ask the employee "
+                                         "again")
         if e.router.offline:
             return WaysRefused("offline", "trying other ways needs a model: none is configured")
         acted = self.acted(run["id"])
@@ -120,6 +129,11 @@ class Ways:
                  for ev in self.engine.events.of_run(rid, ("tool.call",))}
         return sorted(n for n in names if n and self._risk(n) not in (*LOOKS, "internal"))
 
+    def _carried(self, run_id: str) -> dict[str, Any]:
+        """The private settings a run kept: whose it is, the conversation given with it, what was switched off."""
+        kept = loads((self.engine.runs.get(run_id) or {}).get("carried"), {})
+        return dict(kept) if isinstance(kept, dict) else {}
+
     def report(self, run_id: str) -> dict[str, Any] | None:
         """What a search for other ways came to (its ``ways.done``); None for a run that is not one."""
         found = self.engine.events.of_run(run_id, ("ways.done",))
@@ -131,7 +145,8 @@ class Ways:
             inputs: dict[str, Any] | None = None, mode: str | None = None) -> "Result":
         """Do a finished run's task in other ways and answer with the best result, as a run of its own whose tries
         are its sub-runs. ``task``, ``context``, ``harness``, ``skill``, ``inputs`` and ``mode`` are what a channel
-        gives a run (a conversation, the tools switched off); without them the first run's task and settings hold.
+        gives a run (a conversation, the tools switched off); without them the first run's task and settings hold, its
+        conversation, its model and what was switched off too, where the run kept them (``transcript.CARRIED``).
         The first run stays as it is. Raises ``WaysRefused`` when the run cannot be tried again."""
         e = self.engine
         refused = self.refusal(run_ref)
@@ -140,15 +155,22 @@ class Ways:
         found = e.runs.resolve(run_ref) or {}
         base = e.runs.get(found["id"]) or {}
         task = (task or base["task"] or "").strip()
-        merged = {**e.workspace.config["harness"], **(base.get("harness") or {}), **(harness or {})}
+        kept = self._carried(base["id"])
+        asked = kept.pop("_checklist", None)
+        model = (harness or {}).get("_model")  # another model than the first run's brings its own settings (NG-1304)
+        merged = {**e.workspace.config["harness"], **(base.get("harness") or {}), **kept,
+                  **(e.router.harness(model) if model != kept.get("_model") else {}), **(harness or {})}
         limit = e.give(merged, context)
         judged = e.checker.of_run(base["id"])
         if judged and judged["checklist"].get("items"):  # every answer is judged by the criteria the first one was
             merged.setdefault("_checklist", judged["checklist"]["items"])
+        elif asked:
+            merged.setdefault("_checklist", asked)
         merged["_again"] = [base["id"]]
         budget = Budget(max_llm_calls=RUNS * int(merged.get("max_llm_calls", 80)) + 10,
                         max_ops=RUNS * int(merged.get("max_total_ops", 60)),
-                        max_seconds=RUNS * float(merged.get("max_seconds", 900)))
+                        max_seconds=RUNS * float(merged.get("max_seconds", 900)),
+                        max_tokens=RUNS * int(merged.get("max_total_tokens", 0) or 0))
         ctx = e.open_run(task, kind="agent", task_type=base.get("task_type") or e.harness.classify(task),
                          harness=merged, record=True, run_id=run_id, budget=budget)
         e.note_context(ctx, context, limit)
@@ -393,7 +415,8 @@ class Ways:
 
         room = 2 * ctx.context_tokens() // len(order)
         shown = "\n\n".join(self._blind(x, t, room) for x, t in letters.items())
-        got = self._ask("ways.choose", prompts.ways_choose(task, shown, letters), read, ctx)
+        got = self._ask("ways.choose", prompts.ways_choose(task, shown, letters, likes=prompts.person_preferences(
+            ctx.wishes)), read, ctx)
         if got is None:  # nobody compared them: the first answer if there is one, else the last way made
             pick = first if first in pool else pool[-1]
             ctx.emit("ways.chosen", id=pick.id, blind=False, of=len(pool))

@@ -3,8 +3,11 @@ configured machine can never turn a test into a paid API call."""
 from __future__ import annotations
 
 import copy
+import socket
 import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -60,6 +63,24 @@ def make_engine(tmp_path: Path):
         e.close()
 
 
+@pytest.fixture
+def make_company(make_engine):
+    """``make_company(handlers, config=None, **kw)`` → (the company, its scripted model, its clock): ``company.build``,
+    closed after the test."""
+    from company import build
+
+    made = []
+
+    def make(handlers: dict[str, Any] | None = None, config: dict[str, Any] | None = None, **kw: Any):
+        out = build(make_engine, handlers, config, **kw)
+        made.append(out[0])
+        return out
+
+    yield make
+    for c in made:
+        c.close()
+
+
 class FakeCtx:
     """Just enough of a run context for the graph runtime."""
 
@@ -78,7 +99,9 @@ class FakeCtx:
     def emit(self, type: str, **data: Any) -> None:
         self.events.append((self.node, type, data))
 
-    def with_node(self, node: str | None) -> "FakeCtx":
+    wishes: tuple[str, ...] = ()  # nobody's: the runtime alone
+
+    def with_node(self, node: str | None, *, final: bool = True) -> "FakeCtx":
         c = copy.copy(self)
         c.node = node
         return c
@@ -90,3 +113,33 @@ class FakeCtx:
 @pytest.fixture
 def fake_ctx():
     return FakeCtx
+
+
+@pytest.fixture
+def cut_off():
+    """A server on this computer whose connections end in the middle of an answer: the first one, then ``whole`` is sent
+    (every one while ``whole`` is empty). ``asked`` counts them."""
+    listening = socket.create_server(("127.0.0.1", 0))
+    server = SimpleNamespace(url=f"http://127.0.0.1:{listening.getsockname()[1]}", whole=b"", asked=0)
+
+    def serve() -> None:
+        while True:
+            try:
+                conn, _ = listening.accept()
+            except OSError:
+                return
+            with conn, conn.makefile("rb") as read:
+                size = 0
+                while (line := read.readline().strip().lower()):
+                    size = int(line.partition(b":")[2]) if line.startswith(b"content-length") else size
+                read.read(size)
+                server.asked += 1
+                body = server.whole if server.whole and server.asked > 1 else b'{"ok": tr'
+                length = len(body) if body == server.whole else 500
+                conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s" % (length, body))
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    yield server
+    listening.shutdown(socket.SHUT_RDWR)
+    listening.close()
+    thread.join(5)

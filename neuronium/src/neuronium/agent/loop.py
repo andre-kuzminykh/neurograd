@@ -3,8 +3,8 @@
 Good for exploratory work — code, files, systems — where the next step depends on what the last one
 found. Every call still goes through the registry (policy, approvals, trace), independent read-only calls
 run in parallel, ``delegate`` spawns a sub-agent, matching skills appear as tools, and the transcript is
-kept small: old tool outputs are elided by rule first, then the middle is summarized by a model only when
-it is still too long. "Too long" is ``harness.context_tokens`` when set, else a threshold from the model's window
+kept within its limit: near it, old tool outputs are elided by rule first, then the middle is summarized by a model
+only when it is still too long. "Too long" is ``harness.context_tokens`` when set, else a threshold from the model's window
 (``context_window`` of the loop's model or role: ``context_threshold``), else 24,000 tokens; the transcript's size
 is the provider's count of the last prompt plus an estimate of what came after it (``TokenMeter``). The summary
 is asked of the loop's own model with the same messages and tools, so the provider's prompt cache serves them, and
@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from .. import prompts
 from ..events import BudgetExceeded
-from ..models.base import ContextOverflow, Image, Message, ModelError, ModelResponse, ToolCall, ToolSpec
+from ..models.base import CallCut, ContextOverflow, Image, Message, ModelError, ModelResponse, ToolCall, ToolSpec
 from ..runctx import CONTEXT_TOKENS
 from ..skills.ir import Edge, Op, SkillGraph
 from ..skills.runtime import OpState, Outcome
@@ -52,7 +52,10 @@ DELEGATE = ToolSpec(
     "complex independent parts, never for the whole task unchanged.",
     {"type": "object", "properties": {
         "task": {"type": "string", "description": "the sub-task, self-contained"},
-        "context": {"type": "string", "description": "only what the sub-agent needs to know"}},
+        "context": {"type": "string", "description": "only what the sub-agent needs to know"},
+        "read_only": {"type": "boolean", "description": "true when it only has to look things up and report: it gets "
+                                                        "only the tools that read, and several such calls in one "
+                                                        "turn run at the same time"}},
      "required": ["task"]})
 ASK_PERSON = ToolSpec(
     "ask_person",
@@ -70,18 +73,26 @@ ASK_PERSON = ToolSpec(
      "required": ["question"]})
 
 KEEP_RECENT_TOOL_RESULTS = 6
-ELIDE_ABOVE = 1500
+ELIDE_FROM = 0.6  # of the transcript's limit: under it every tool result stays whole (NG-1212)
+ELIDE_FROM_TOKENS = 60_000  # and under this, however large the window: a request this long is dear at every turn
+ELIDE_KEEP = 5000  # characters an old, long result keeps, its head and tail, at the most (a sixth of the limit)
+ELIDE_LEAST = 600  # and at the least; all it keeps after the provider refused the request as too long
+ELIDE_SPARE = 900  # a result is shortened when that takes at least this much off it
 ELIDE_BATCH = 4  # old outputs are shortened four at a time: every rewrite of earlier text costs the prompt cache
 RESERVE_CALLS = 3  # model calls a loop keeps when it stops: its final answer and the check after it
 STEP_RETRIES = 5  # times a loop step whose model call failed in a passing way is asked again (harness.step_retries)
 TIME_EVERY = 3600.0  # seconds of a run between reminders of the time (NG-408), with harness.environment on
 STOPPED = {"turns": "The turn limit is reached.", "llm_calls": "The run's budget of model calls is nearly spent.",
+           "tokens": "The day's limit of tokens is nearly spent.",
            "ops": "The run's budget of tool calls is spent.", "seconds": "The run's time is nearly up.",
-           "stuck": "You keep repeating the same call."}
+           "stuck": "You keep repeating the same call.",
+           "cut": "Your calls are longer than your output limit allows, so they were not made."}
 WHY = {"turns": "its turn limit was reached", "llm_calls": "the model-call budget was nearly spent",
+       "tokens": "the day's limit of tokens was nearly spent",
        "ops": "the tool-call budget was spent", "seconds": "the time budget was nearly spent",
-       "stuck": "it kept repeating the same call"}
+       "stuck": "it kept repeating the same call", "cut": "its calls were longer than its output limit"}
 STUCK_TURNS = 3  # turns that repeat a call a third time before the loop stops asking
+MAX_CUTS = 3  # turns in a row cut in the middle of a call before the loop stops asking (NG-1211)
 # what a local server's tool parser leaves in the text when it misses a call the model meant to make (Hermes and
 # Qwen, Mistral, Llama, Functionary, gpt-oss, DeepSeek, Kimi and Granite formats, InternLM)
 WRITTEN_CALL = ("<tool_call>", "</tool_call>", "[TOOL_CALLS]", "<|python_tag|>", "<function=", "to=functions.",
@@ -136,9 +147,14 @@ class TokenMeter:
         self.base = self.upto = 0
 
     def anchor(self, messages: list[Message], prompt_tokens: int) -> None:
-        """Call right after a request, before its answer is added: ``messages`` as they were sent."""
-        if prompt_tokens > 0:
+        """Call right after a request, before its answer is added: ``messages`` as they were sent. A count under
+        half of the estimate is no count of the whole prompt, and the estimate stays.
+        Regression: a server that reports only what its cache did not hold made a long transcript look short, and
+        nothing shortened it before the provider refused it."""
+        if prompt_tokens > 0 and 2 * prompt_tokens >= sum(message_tokens(m) for m in messages):
             self.base, self.upto = int(prompt_tokens), len(messages)
+        else:
+            self.reset()
 
     def reset(self) -> None:
         self.base = self.upto = 0
@@ -147,6 +163,11 @@ class TokenMeter:
         if self.upto and len(messages) >= self.upto:
             return self.base + sum(message_tokens(m) for m in messages[self.upto:])
         return sum(message_tokens(m) for m in messages)
+
+
+def looks_only(call: ToolCall) -> bool:
+    """Whether a ``delegate`` call asks for a sub-agent that may only read (NG-1208)."""
+    return isinstance(call.arguments, dict) and call.arguments.get("read_only") is True
 
 
 class ToolLoop:
@@ -179,7 +200,7 @@ class ToolLoop:
         with store.transaction():  # a loop that runs again under the same run id starts its transcript afresh
             store.execute("DELETE FROM transcript WHERE run_id=?", [ctx.run_id])
             store.execute("DELETE FROM tool_calls WHERE run_id=?", [ctx.run_id])
-        t = Transcript(store, ctx.run_id, hide=ctx.engine.tools.sensitive)
+        t = Transcript(store, ctx.run_id, hide=ctx.tools.sensitive)
         if ctx.depth == 0:
             t.carry(ctx.harness)
         return t
@@ -231,8 +252,9 @@ class ToolLoop:
         states: dict[str, OpState] = {}
         last_sig, streak, streak_turn = "", 0, 0  # the same call made turn after turn, with no other between
         prev: str | None = None
-        turns, cap, repeats = 0, int(ctx.h("max_turns", 0) or 0), 0
+        turns, cap, repeats, cuts = 0, int(ctx.h("max_turns", 0) or 0), 0, 0
         hooks, continues = e.loop_hooks, 0
+        checks, rounds = int(ctx.h("check_rounds", 0) or 0), 0  # NG-1207: times a failed check sends it back to work
         limit, meter = self._context_limit(ctx), TokenMeter()
         told = monotonic()  # when the run was last told the time: its first turn states the date
         # NG-302: the files this loop has read, and so may change; what it knows is what its own transcript holds
@@ -246,8 +268,8 @@ class ToolLoop:
         else:
             messages = [Message("system", prompts.loop_system(ctx.depth, max_depth, delegate=delegate,
                                                               confirm=confirm or None, compute=compute,
-                                                              instructions=self._instructions(ctx))),
-                        Message("user", prompts.loop_task(task, context, self._environment(ctx)))]
+                                                              instructions=self._instructions(ctx), tools=bool(specs))),
+                        Message("user", prompts.loop_task(task, context, self._environment(ctx) if specs else ""))]
         # where this loop reads on in what the person said while the task ran (Budget.said): the top loop from what
         # its task does not have yet (a plan that found nothing hands it the task with what was added before)
         base = heard = ctx.budget.planned if ctx.depth == 0 else 0
@@ -260,8 +282,23 @@ class ToolLoop:
                 meter.reset()
             if self._compact(messages, specs, ctx, limit, meter):
                 meter.reset()
-            first = self._ask(messages, specs, ctx, limit, meter)
-            resp, who = self._stronger(first, messages, specs, ctx, writer=writer, cascade=cascade)
+            try:
+                first = self._ask(messages, specs, ctx, limit, meter)
+                resp, who = self._stronger(first, messages, specs, ctx, writer=writer, cascade=cascade)
+            except CallCut:
+                resp, who = ModelResponse(finish="length"), "loop"
+                lost: str | None = ""
+            else:  # the last call of a turn cut at the limit is not whole, whatever it looks like
+                lost = resp.tool_calls[-1].name if resp.cut_off and resp.tool_calls else None
+            if lost is not None:  # NG-1211: asked for again smaller, never made as half of itself
+                cuts += 1
+                ctx.emit("loop.cut", tool=lost, n=cuts, of=MAX_CUTS)
+                if cuts >= MAX_CUTS:
+                    why = "cut"
+                    break
+                messages.append(Message("user", prompts.call_cut(lost, ctx.max_tokens_for(who))))
+                continue
+            cuts = 0
             if not resp.tool_calls:  # an answer cut off at the output limit is asked to go on (Ctx.continued)
                 more = {} if who == "loop" else {"role": who}  # a stronger model's words go on on its model
                 answer = ctx.continued(who, messages, resp, **more).strip()
@@ -277,6 +314,13 @@ class ToolLoop:
                     continues += 1
                     ctx.emit("hook.continued", hook=by, n=continues, message=clip(again, 300))
                     messages += [Message("assistant", answer), Message("user", again)]
+                    continue
+                lacks = self.agent.sent_back(task, answer, Outcome("running", None, graph, states), ctx,
+                                             rounds) if checks > 0 else []
+                if lacks and rounds < checks and not self._stop_reason(ctx, turns, cap):
+                    rounds += 1
+                    ctx.emit("loop.sent_back", n=rounds, of=checks, issues=lacks[:4])
+                    messages += [Message("assistant", answer), Message("user", prompts.sent_back(lacks))]
                     continue
                 self._settle(ctx)
                 return self._finish(graph, states, prev, answer, "final answer")
@@ -294,7 +338,7 @@ class ToolLoop:
                 graph.ops.append(_op(oid, call, skill_tools))
                 if prev:
                     graph.edges.append(Edge(prev, oid))
-                if e.tools.sensitive(call.name):  # the model read the screen; the run's records keep the status
+                if ctx.tools.sensitive(call.name):  # the model read the screen; the run's records keep the status
                     text = kept(text)
                 states[oid] = OpState("done" if ok else "failed", text if ok else None, "" if ok else text,
                                       attempts=1)
@@ -329,18 +373,22 @@ class ToolLoop:
     def _instructions(ctx: "Ctx") -> str:
         """The project's instruction files for the system message (NG-407), read once a run: the names
         ``harness.instructions`` lists (``AGENTS.md``, ``NEURONIUM.md``; none: off) from the repository's root down
-        to the project's folder, within ``harness.instructions_chars``. ``context.instructions`` names the files."""
+        to the project's folder, within ``harness.instructions_chars``. ``context.instructions`` names the files.
+        What the run's caller instructs (NG-1203) comes after them, and last how the person likes answers."""
+        told = prompts.caller_instructions(str(ctx.harness.get("_instructions") or ""))
+        wishes = prompts.person_preferences(ctx.wishes)  # NG-1341: after every rule
+        told = "\n\n".join(p for p in (told, wishes) if p)
         names = ctx.h("instructions", list(project.INSTRUCTIONS))
         names = [names] if isinstance(names, str) else [str(n) for n in names or []]
         if not names:
-            return ""
+            return told
         found = project.read_instructions(ctx.engine.tools.root, names,
                                           int(ctx.h("instructions_chars", project.INSTRUCTIONS_CHARS) or 0))
         if found.files or found.left_out:
             ctx.emit("context.instructions", files=found.names(), chars=sum(len(t) for _, t in found.files),
                      **({"cut": found.cut} if found.cut else {}),
                      **({"left_out": found.left_out} if found.left_out else {}))
-        return prompts.project_instructions(found.files, found.cut, found.left_out)
+        return "\n\n".join(p for p in (prompts.project_instructions(found.files, found.cut, found.left_out), told) if p)
 
     @staticmethod
     def _environment(ctx: "Ctx") -> str:
@@ -349,7 +397,7 @@ class ToolLoop:
         ``_permission_mode``). ``harness.environment`` false: none."""
         if not ctx.h("environment", True):
             return ""
-        tools = ctx.engine.tools
+        tools = ctx.tools
         mode = str(ctx.harness.get("_permission_mode") or tools.policy.mode)
         return prompts.environment(project.environment(tools.root, mode))
 
@@ -431,6 +479,8 @@ class ToolLoop:
             return "llm_calls"
         if left["ops"] <= 0:
             return "ops"
+        if left["tokens"] < 0.1 * ctx.budget.max_tokens:  # the answer still has to be written
+            return "tokens"
         if left["seconds"] < max(30.0, 0.1 * ctx.budget.max_seconds):
             return "seconds"
         return ""
@@ -447,13 +497,28 @@ class ToolLoop:
 
     def _call_all(self, calls: list[ToolCall], ctx: "Ctx", skill_tools: dict[str, str], task: str = "",
                   steps: "Callable[[], str] | None" = None) -> list[tuple[str, bool]]:
-        e = self.agent.engine
-        reads = all((e.tools.get(c.name) is not None and e.tools.get(c.name).risk == "read") for c in calls)  # type: ignore[union-attr]
-        if reads and len(calls) > 1:
-            with ThreadPoolExecutor(max_workers=min(8, len(calls))) as pool:
-                return [f.result() for f in [pool.submit(self._call, c, ctx, skill_tools, task, steps)
-                                             for c in calls]]
-        return [self._call(c, ctx, skill_tools, task, steps) for c in calls]
+        """The calls of one turn, in order; neighbours that cannot change anything at the same time: tools that
+        read, and sub-agents that may only read (NG-1208). One that may act runs alone, after those before it.
+        Regression: one call that acts among several that read made every one of them wait its turn."""
+        def reads(c: ToolCall) -> bool:
+            return looks_only(c) if c.name == "delegate" else (
+                (t := ctx.tools.get(c.name)) is not None and t.risk == "read")
+
+        groups: list[list[ToolCall]] = []
+        for call in calls:
+            if groups and reads(call) and reads(groups[-1][-1]):
+                groups[-1].append(call)
+            else:
+                groups.append([call])
+        done: list[tuple[str, bool]] = []
+        for group in groups:
+            if len(group) == 1:
+                done.append(self._call(group[0], ctx, skill_tools, task, steps))
+                continue
+            with ThreadPoolExecutor(max_workers=min(8, len(group))) as pool:
+                done += [f.result() for f in [pool.submit(self._call, c, ctx, skill_tools, task, steps)
+                                              for c in group]]
+        return done
 
     def _call(self, call: ToolCall, ctx: "Ctx", skill_tools: dict[str, str], task: str = "",
               steps: "Callable[[], str] | None" = None) -> tuple[str, bool]:
@@ -478,10 +543,10 @@ class ToolLoop:
             args = verdict.args if verdict.args is not None else args
             asked = verdict.action == "ask"
         # NG-502: a call that may act is written as started, on the disk, before it runs, and what it returned after
-        journal = ctx.transcript if ctx.transcript is not None and self._risk(call.name, skill_tools) != "read" \
+        journal = ctx.transcript if ctx.transcript is not None and self._risk(call, skill_tools, ctx) != "read" \
             else None
         if journal is not None:
-            journal.started(call, self._risk(call.name, skill_tools), args)
+            journal.started(call, self._risk(call, skill_tools, ctx), args)
         text, ok = self._dispatch(call, args, ctx, skill_tools, task, steps, asked)
         if len(hooks):
             shown = pictures(text)
@@ -493,15 +558,17 @@ class ToolLoop:
             journal.finished(call, str(text), ok)
         return text, ok
 
-    def _risk(self, name: str, skill_tools: dict[str, str]) -> str:
+    def _risk(self, call: ToolCall, skill_tools: dict[str, str], ctx: "Ctx") -> str:
         """A call's risk for the journal: a registered tool's own; a sub-agent's or a skill's ``exec`` (they may
-        act, and so does a skill this run no longer finds); a question to the person ``read`` (asking again changes
-        nothing); a name no tool has ``read`` (it only fails)."""
-        if name == "ask_person":
+        act, and so does a skill this run no longer finds), but ``read`` for a sub-agent that may only read; a
+        question to the person ``read`` (asking again changes nothing); a name no tool has ``read`` (it only
+        fails)."""
+        name = call.name
+        if name == "ask_person" or (name == "delegate" and looks_only(call)):
             return "read"
         if name == "delegate" or name in skill_tools or name.startswith("skill__"):
             return "exec"
-        tool = self.agent.engine.tools.get(name)
+        tool = ctx.tools.get(name)
         return str(tool.risk) if tool is not None else "read"
 
     @staticmethod
@@ -529,7 +596,7 @@ class ToolLoop:
                 row = written.get(n)
                 if row and row.get("status") == "finished":
                     text, kind = str(row.get("result") or ""), "restored"
-                elif self._risk(call.name, skill_tools) == "read":
+                elif self._risk(call, skill_tools, ctx) == "read":
                     text, kind = self._call(call, ctx, skill_tools, task)[0], "again"
                 elif row:
                     text, kind = prompts.tool_outcome_unknown(call.name), "unknown"
@@ -552,7 +619,7 @@ class ToolLoop:
         begins with ``ERROR`` or one of the markers of ``_close_tail`` counts as failed); returns the last step and
         the turns made."""
         prev, turns = None, 0
-        sensitive = self.agent.engine.tools.sensitive
+        sensitive = ctx.tools.sensitive
         for i, m in enumerate(messages):
             if m.role != "assistant":
                 continue
@@ -585,19 +652,21 @@ class ToolLoop:
             if asked and (call.name == "delegate" or call.name in skill_tools) and not self._yes(call.name, args,
                                                                                                  ctx):
                 ctx.emit("tool.denied", tool=call.name, reason="a person did not allow it")
+                ctx.budget.refused.append(f"{call.name}: a person did not allow it")
                 return f"ERROR: {call.name} was not allowed: a person was asked and did not say yes", False
             if call.name == "ask_person":
                 return self._ask_person(args, ctx)
             if call.name == "delegate":
                 if ctx.depth >= int(ctx.h("max_depth", 1)):
                     return "ERROR: delegation is not available at this depth; do the work yourself", False
-                result = self.agent.run_child(str(args.get("task") or ""), ctx, context=str(args.get("context") or ""))
+                result = self.agent.run_child(str(args.get("task") or ""), ctx, context=str(args.get("context") or ""),
+                                              read_only=args.get("read_only") is True)
                 return (result.text(), True) if result.ok else (f"ERROR: sub-agent failed: {result.error}", False)
             if call.name in skill_tools:
                 out = self.agent.call_skill(skill_tools[call.name], {"task": str(args.get("task") or "")}, ctx)
                 return as_text(out), True
             if self.agent.guarded(call.name, ctx):
-                refused = "" if ctx.harness.get("_shadow") else e.tools.precheck(call.name, args, ctx)
+                refused = "" if ctx.harness.get("_shadow") else ctx.tools.precheck(call.name, args, ctx)
                 if refused:  # a call that cannot go ahead is not worth the check's model call
                     ctx.emit("tool.refused", tool=call.name, error=refused)
                     return f"ERROR: {refused}", False
@@ -605,7 +674,7 @@ class ToolLoop:
                 if held:
                     return prompts.guard_blocked(call.name, held, instead), False
             # ``ask`` only when a subscription asked: code that wraps the registry's call keeps working
-            res = e.tools.call(call.name, args, ctx=ctx, approver=e.approver, **({"ask": True} if asked else {}))
+            res = ctx.tools.call(call.name, args, ctx=ctx, approver=e.approver, **({"ask": True} if asked else {}))
             return (Pictured(res.text(), res.images) if res.ok and res.images else res.text()), res.ok
         except BudgetExceeded:
             raise
@@ -709,11 +778,7 @@ class ToolLoop:
         explicit = ctx.h("context_tokens", 0)
         if explicit:
             return int(explicit), "context_tokens"
-        window = ctx.engine.router.settings(ctx.role_for("loop"), ctx.preset).get("context_window")
-        try:
-            window = int(window or 0)
-        except (TypeError, ValueError):
-            window = 0
+        window = ctx.window("loop")
         if window > 0:
             return context_threshold(window, ctx.max_tokens_for("loop")), "context_window"
         return DEFAULT_CONTEXT, "default"
@@ -775,23 +840,29 @@ class ToolLoop:
 
     def _elide(self, messages: list[Message], limit: "tuple[int, str] | int", meter: TokenMeter | None = None, *,
                hard: bool = False) -> bool:
-        """Rule-based elision first: old, long tool outputs keep only their head and tail. Shortening one rewrites
-        earlier text, and a provider's prompt cache serves a prefix only up to the first change, so they are
-        shortened in batches (or at once when the transcript is over the context budget). ``hard`` (after the
-        provider refused the request as too long): every long output, the recent ones too. True when it changed
-        anything."""
+        """Rule-based elision first: old, long tool outputs keep only their head and tail, once the transcript nears
+        its limit (NG-1212). Shortening one rewrites earlier text, and a provider's prompt cache serves a prefix
+        only up to the first change, so they are shortened in batches (or at once when the transcript is over the
+        limit). ``hard`` (after the provider refused the request as too long): every long output, the recent ones
+        too, to ``ELIDE_LEAST``. True when it changed anything.
+        Regression: old outputs were cut to 600 characters four at a time however much room was left, so an agent
+        that had read a document could not see it six calls later, and answered without it or read it again."""
+        most = limit[0] if isinstance(limit, tuple) else int(limit)
+        size = 0 if hard else (meter or TokenMeter()).count(messages)
+        if not hard and size <= min(most * ELIDE_FROM, ELIDE_FROM_TOKENS):
+            return False
+        room = ELIDE_LEAST if hard else max(ELIDE_LEAST, min(ELIDE_KEEP, most // 6))
         tool_idx = [i for i, m in enumerate(messages) if m.role == "tool"]
         old = tool_idx if hard else tool_idx[:-KEEP_RECENT_TOOL_RESULTS]
-        due = [i for i in old if len(messages[i].content) > ELIDE_ABOVE and not messages[i].content.endswith("[elided]")]
+        due = [i for i in old if len(messages[i].content) > room + ELIDE_SPARE and (
+            hard or not messages[i].content.endswith("[elided]"))]
         # NG-905: the pictures of old turns go the same way, each for a line that names it (the task's stay)
         recent = len(messages) if hard else tool_idx[len(old)] if old else 0
         shown = [i for i in range(2, recent) if messages[i].images]
-        most = limit[0] if isinstance(limit, tuple) else int(limit)
-        if not (due or shown) or (not hard and len(due) + len(shown) < ELIDE_BATCH
-                                  and (meter or TokenMeter()).count(messages) <= most):
+        if not (due or shown) or (not hard and len(due) + len(shown) < ELIDE_BATCH and size <= most):
             return False
         for i in due:
-            messages[i].content = head_tail(messages[i].content, 600) + "\n[elided]"
+            messages[i].content = head_tail(messages[i].content, room) + "\n[elided]"
         for i in shown:
             m = messages[i]
             m.content = "\n".join([m.content, *(prompts.picture_left_out(p.name) for p in m.images)]).strip()
@@ -819,7 +890,7 @@ class ToolLoop:
         summary, how = ("", "transcript") if hard else (self._summary(messages[:cut], specs, ctx), "cache")
         if not summary:
             how = "transcript"
-            hidden = ctx.engine.tools.sensitive  # a summary is a record too: of the screen, the status only
+            hidden = ctx.tools.sensitive  # a summary is a record too: of the screen, the status only
             transcript = "\n".join(
                 f"{m.role}: {kept(m.content) if m.role == 'tool' and hidden(m.name) else clip(m.content, 2000)}"
                 + (f" [calls: {', '.join(c.name for c in m.tool_calls)}]" if m.tool_calls else "")
