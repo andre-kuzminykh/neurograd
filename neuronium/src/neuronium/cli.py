@@ -16,6 +16,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -167,7 +168,8 @@ class Printer:
                     pass
         elif t == "plan.invalid":
             where = f"part {d['part']} of the plan" if d.get("part") else "plan"
-            then = " — running the task as one step" if d.get("fallback") else ""
+            then = {"loop": " — the tool loop takes the task", "one step": " — running the task as one step"}.get(
+                str(d.get("fallback") or ""), "")
             self.write(s.yellow(f"{g('warn')} {where} invalid: {_one_line(d.get('problems'))}{then}"), level)
         elif t == "plan.extended":
             if d.get("ops"):
@@ -176,6 +178,16 @@ class Printer:
                            level)
             else:
                 self.write(s.dim(f"{g('dot')} plan complete after part {int(d.get('part') or 1) - 1}"), level)
+        elif t == "plan.revised":
+            names = [_one_line(o.get("name") or o.get("id"), 40) for o in d.get("steps") or [] if isinstance(o, dict)]
+            gone = f"−{len(d.get('dropped') or [])} " if d.get("dropped") else ""
+            self.write(s.yellow(f"{g('repair')} plan rebuilt after your words: {gone}+{len(names)}")
+                       + s.dim(f" {', '.join(names)}" if names else ""), level)
+        elif t in ("plan.sent_back", "loop.sent_back"):
+            self.write(s.yellow(f"{g('repair')} the check sends the work back ({d.get('n')} of {d.get('of')}): "
+                                f"{_one_line('; '.join(map(str, d.get('issues') or [])), 110)}"), level)
+        elif t == "person.heard":
+            self.write(s.cyan(f"{g('add')} you: {_one_line(d.get('text'), 110)}"), level)
         elif t == "plan.extend_failed":
             self.write(s.red(f"{g('fail')} part {d.get('part')} of the plan not planned: "
                              f"{_one_line(d.get('error'), 120)}"), level)
@@ -193,6 +205,9 @@ class Printer:
         elif t == "output.retried":
             self.write(s.yellow(f"{g('repair')} {d.get('purpose')}: cut off at {d.get('max_tokens')} tokens, "
                                 f"asking again with {d.get('retry')}"), level)
+        elif t == "output.empty":
+            self.write(s.yellow(f"{g('repair')} {d.get('purpose')}: an empty object came back, asking again without "
+                                f"JSON mode"), level)
         elif t == "output.continued":
             self.write(s.dim(f"{g('repair')} {d.get('purpose')}: continued {d.get('continues')}× past the "
                              f"output limit"), level)
@@ -1717,6 +1732,12 @@ def cmd_export(app: App) -> int:
     return 0
 
 
+# a setting that would hold a secret itself (``model.api_key``, ``channels.telegram.token``), not one that counts tokens
+# (``model.max_tokens``), and a value that only names the variable it is in (``${GITHUB_TOKEN}``, ``Bearer ${KEY}``)
+SECRET_KEY = re.compile(r"(?:^|[._-])(?:api_?key|token|secret|password)(?:$|[._-])", re.I)
+REFERENCE = re.compile(r"(?:\w+ )?\$\{\w+\}")
+
+
 def cmd_config(app: App) -> int:
     from .workspace import Workspace
 
@@ -1736,7 +1757,7 @@ def cmd_config(app: App) -> int:
         if len(a.args) < 2:
             raise SystemExit("neuronium: config set KEY VALUE")
         key, value = a.args[0], _parse_value(" ".join(a.args[1:]))
-        if any(word in key.lower() for word in ("api_key", "token", "secret", "password")) and not key.endswith("_env"):
+        if SECRET_KEY.search(key) and not key.endswith("_env") and not REFERENCE.fullmatch(str(value)):
             raise SystemExit("neuronium: secrets stay in environment variables; set the *_env key to the "
                              "variable's NAME instead")
         ws.set(key, value)

@@ -312,6 +312,8 @@ def test_what_an_event_says_a_task_is_doing() -> None:
     assert said("tool.call", tool="crm_lookup", args={}) == ("st_tool", {"what": "crm_lookup"})
     assert said("llm.call", purpose="verify") == ("st_checking", {})
     assert said("plan", ops=4) == ("st_planned", {"n": 4})
+    assert said("plan.sent_back", n=1, of=1, issues=["no price for the third phone"]) == \
+        ("st_back", {"what": "no price for the third phone"})
     assert said("llm.result", tokens=10) is None
 
 

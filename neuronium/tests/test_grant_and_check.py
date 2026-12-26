@@ -124,7 +124,7 @@ def test_a_refined_answer_is_written_from_the_same_evidence(make_engine) -> None
     e, model = make_engine({"loop": [look, "Found you."], "verify": verdicts,
                             "refine": "Ann, you are gold tier."}, NO_EXPLORE)
     _lookup(e, [])
-    r = e.run("what tier am I, c7?", mode="loop", harness={"_tools": ["lookup"]})
+    r = e.run("what tier am I, c7?", mode="loop", harness={"_tools": ["lookup"], "check_rounds": 0})
     assert r.ok and r.text() == "Ann, you are gold tier."
     [refine] = [c for c in model.calls if c.purpose == "refine"]
     asked = refine.messages[-1].content
@@ -211,7 +211,8 @@ def test_a_reply_that_turns_down_what_the_rules_allow_is_rewritten(make_engine) 
     e, model = make_engine({"loop": [look, no], "verify": [issue, PASS], "refine": fixed}, NO_EXPLORE)
     _lookup(e, [])
     policy = "Basic economy flights cannot be changed. Any reservation, basic economy included, can change cabin."
-    r = e.run("upgrade my ticket, I am c7", mode="loop", context=policy, harness={"_tools": ["lookup"]})
+    r = e.run("upgrade my ticket, I am c7", mode="loop", context=policy,
+              harness={"_tools": ["lookup"], "check_rounds": 0})
     assert r.ok and r.output == fixed
     first, second = [c for c in model.calls if c.purpose == "verify"]
     assert no in first.messages[-1].content and fixed in second.messages[-1].content

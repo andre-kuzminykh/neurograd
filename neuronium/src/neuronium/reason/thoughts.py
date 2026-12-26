@@ -30,6 +30,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 STRATEGIES = ("direct", "cot", "sc", "tot", "got", "heavy")
 _ANSWER = re.compile(r"ANSWER\s*:\s*", re.I)
+SHOWN = 40  # thoughts of one step whose shape its event tells
 
 
 def answer_of(text: str) -> str:
@@ -54,6 +55,11 @@ class ThoughtGraph:
     def to_dict(self) -> dict[str, Any]:
         return {"strategy": self.strategy, "problem": clip(self.problem, 2000), "nodes": self.nodes,
                 "answer": clip(self.answer, 6000)}
+
+    def shape(self) -> list[dict[str, Any]]:
+        """The thoughts as their event tells them: what each is, what it came from, its score, its first words."""
+        return [{"id": n["id"], "kind": n["kind"], "parents": n["parents"], "text": clip(" ".join(n["text"].split()), 160),
+                 **({} if n["score"] is None else {"score": n["score"]})} for n in self.nodes[:SHOWN]]
 
     def mermaid(self) -> str:
         lines = ["graph TD"]
@@ -92,7 +98,7 @@ class Reasoner:
         g.answer = answer
         if strategy != "direct":
             ctx.engine.runs.save_thoughts(ctx.run_id, ctx.node, g.to_dict())
-        ctx.emit("thought.done", strategy=strategy, thoughts=len(g.nodes))
+        ctx.emit("thought.done", strategy=strategy, thoughts=len(g.nodes), shape=g.shape())
         return answer, g.to_dict()
 
     # -- strategies -----------------------------------------------------------------------------------------

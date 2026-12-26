@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .store import Store, loads
-from .util import as_text, clip, new_id, now
+from .util import as_text, clip, new_id, now, now_ms
 
 Listener = Callable[[dict[str, Any]], None]
 
@@ -36,7 +36,7 @@ class Events:
         return unsubscribe
 
     def emit(self, run_id: str | None, type: str, node: str | None = None, **data: Any) -> dict[str, Any]:
-        event = {"run_id": run_id, "ts": now(), "type": type, "node": node, "data": data}
+        event = {"run_id": run_id, "ts": now_ms(), "type": type, "node": node, "data": data}
         event["id"] = self.store.insert("events", {"run_id": run_id, "ts": event["ts"], "type": type, "node": node,
                                                    "data": data})
         with self._lock:

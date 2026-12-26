@@ -57,6 +57,45 @@ def test_from_plan_builds_edges_and_spec() -> None:
     assert "graph TD" in g.mermaid() and "error" in g.mermaid()
 
 
+STRAY = {"steps": [{"id": "s1", "kind": "tool", "name": "read a", "tool": "fs_read", "args": {"path": "a.txt"}}, "after"],
+         "s2": {"id": "s2", "kind": "tool", "name": "read b", "tool": "fs_read", "args": {"path": "b.txt"}},
+         "s3": {"kind": "llm", "name": "compare", "prompt": "Compare {{s1}} and {{s2}}"},
+         "s4": {"id": "s4", "kind": "tool", "name": "save", "tool": "fs_write", "args": {"path": "c.txt", "content": "ok"}},
+         "after": ["s3"], "output": "s4", "more": False}
+
+
+def test_steps_written_beside_the_list_are_not_lost() -> None:
+    """Regression (Qwen3-4B, a live run): a planner closed "steps" after the first step and wrote the other five beside
+    it. The plan ran as that one step, and nothing said that five were lost."""
+    g = SkillGraph.from_plan(STRAY)
+    assert g.ids() == ["s1", "s2", "s3", "s4"] and g.output == "s4"
+    edges = {(e.src, e.dst) for e in g.edges}
+    assert ("s1", "s2") in edges and ("s3", "s4") in edges  # what each waited for was lost: it follows the one before
+    assert ("s1", "s3") in edges and ("s2", "s3") in edges  # and what it reads says the rest
+    assert any("s2, s3, s4: written beside" in d for d in g.doubts) and any("'after'" in d for d in g.doubts)
+    keyed = SkillGraph.from_plan({"steps": {"a": {"kind": "llm", "prompt": "p"}, "b": {"kind": "llm", "prompt": "{{a}}"}}})
+    assert keyed.ids() == ["a", "b"] and keyed.doubts == []
+    assert "doubts" not in g.to_dict() and SkillGraph.from_plan(PLAN).doubts == []
+
+
+def test_a_plan_that_names_steps_it_does_not_have_is_doubted() -> None:
+    g = SkillGraph.from_plan({"steps": [{"id": "s1", "kind": "llm", "prompt": "p", "after": ["none", "task", "s0"]}],
+                              "output": "s9"})
+    assert g.output == "s1" and g.edges == []
+    assert g.doubts == ["s1 waits for 's0', which is not a step", "\"output\" names 's9', which is not a step"]
+    assert SkillGraph.from_plan({"steps": [{"id": "s5", "kind": "llm", "prompt": "q", "after": ["s2"]}]},
+                                known=["s2"]).doubts == []
+
+
+def test_the_shape_of_a_graph_says_each_operation_in_a_line() -> None:
+    shape = SkillGraph.from_plan(PLAN).shape()
+    ops = {o["id"]: o for o in shape["ops"]}
+    assert shape["output"] == "c" and ["a", "b"] in shape["edges"]
+    assert [e for e in shape["edges"] if len(e) > 2] == [["c", "h", "error", ""]]
+    assert ops["d"]["kind"] == "agent" and ops["d"]["what"] == "check {{c}}"
+    assert all("\n" not in str(v) for o in shape["ops"] for v in o.values())
+
+
 def test_validate_names_every_problem() -> None:
     g = SkillGraph.from_plan(PLAN)
     assert g.validate(tools=["calc"], skills=[], code=["text.split"]) == []

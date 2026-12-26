@@ -7,6 +7,13 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **A plan goes back to work after a failed check** (`agent/recursive.py`, `skills/runtime.py`; NG-1401). An answer that
+  fails its check was only reworded, with no tool to call, unless the tool loop had written it: asked for a figure that
+  no step had looked up, the rewording made one up. Now the planner reads the plan that ran, its results and what the
+  check found wanting (`plan.amend`), and adds the steps that are missing; they join the same graph, and the new answer
+  is checked anew. `harness.check_rounds` is 1 by default (it was 0) and counts for plans and for the tool loop; with 0
+  a failed answer is reworded, as before. A step that wrote a file or sent something is not done again, and a skill made
+  of such a run keeps the steps that acted.
 * **Other ways: the same task done again, each time differently, and the best answer kept** (`learn/ways.py`,
   `Engine.ways`; after Harness², [arXiv 2610.14224](https://arxiv.org/abs/2610.14224)). From the record of a finished
   run: one change of the method and one of the knowledge, each citing a step of the record (`ways.propose`); each
@@ -650,6 +657,20 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **A plan whose steps a small model wrote beside the list keeps them** (`skills/ir.py`). Asked for `{"steps": […]}`, an
+  open model of 4 billion parameters returned one step in the list and five beside it; the plan ran as one step and
+  nobody was told. The steps are gathered in the order they were written, and what still looks wrong with a plan (a
+  reference to a step it lacks, an output nothing makes) is given to the planner once to correct (`SkillGraph.doubts`).
+* **An empty object is asked for once more** (`runctx.py`). Held to JSON by its server, a small model closed the object
+  at once (`{}`) for the plan, for the corrected plan and for a skill's name. The call is made once more without the
+  provider's JSON mode (`output.empty`).
+* **A task in another script is answered in its own language** (`prompts.loop_task`). A task in Russian was answered in
+  English by a small model in the tool loop: what the prompt says of the language stood far before the task. For a task
+  that is not in Latin letters the line now stands right after it.
+* **`neuronium config set model.max_tokens 1500` works** (`cli.py`). The word "tokens" in the key was taken for a secret,
+  and the command refused to write it.
+* **An answer written with the run's last tokens is kept** (`agent/recursive.py`). When its check found the budget
+  spent, the run failed and the answer was lost. It is returned unchecked, and the notes say so.
 * **A shadow run's sub-agents and skills do not act either.** A process's shadow version and an injection probe
   promise not to act, but `_shadow` was not passed on to sub-runs: a shadow run's sub-agent wrote the file it was
   asked for. It is now among the settings a sub-run inherits.

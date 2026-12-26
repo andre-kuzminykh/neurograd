@@ -10,7 +10,12 @@ at least one of them completed (a join after an if/else runs on the branch that 
 A plan made in parts (``graph.more``) grows while it runs: once nothing is left to run and its last part reached
 its output, the extender (the agent's planner) plans the next part from what the earlier ones produced, and the
 next part's steps may read any earlier step. A run that stops while its plan is still open has failed, and says
-what was left — a long task is never reported done after its first part.
+what was left — a long task is never reported done after its first part. A plan that reached its output may be
+reviewed (``review``): what the check of its answer finds missing is planned as more steps, and the plan goes on.
+
+Every change of the graph is told with its whole new shape (``SkillGraph.shape``), every operation that did not run
+with why (``op.skip``), and every item of a map as it ends (``op.item``): the picture of the run (``opgraph``) is
+drawn from the trace alone.
 
 The runtime only schedules. What an operation *does* is the executor's business (the agent supplies it), so
 the same runtime runs plans, skills, sub-skills and replays.
@@ -79,6 +84,8 @@ Repairer = Callable[[SkillGraph, Op, str, dict[str, OpState], "Ctx", int, int], 
 Extender = Callable[[SkillGraph, dict[str, OpState], "Ctx", int], "SkillGraph | None"]
 # (graph of the steps done, states, ctx, what the person added, number of the revision) -> the rest, or None
 Reviser = Callable[[SkillGraph, dict[str, OpState], "Ctx", list[str], int], "SkillGraph | None"]
+# (graph that reached its output, states, ctx, number of the review) -> the steps still needed, or None when it is done
+Reviewer = Callable[[SkillGraph, dict[str, OpState], "Ctx", int], "SkillGraph | None"]
 UNSTARTED = ("pending", "dormant", "fallback")
 
 
@@ -91,7 +98,7 @@ class Runtime:
         self.revise = revise
 
     def run(self, graph: SkillGraph, ctx: "Ctx", *, inputs: dict[str, Any] | None = None,
-            parallel: int | None = None) -> Outcome:
+            parallel: int | None = None, review: Reviewer | None = None) -> Outcome:
         g = graph.copy().normalize()
         inputs = dict(inputs or {})
         states = {op.id: OpState("dormant" if g.dormant(op.id) else "pending") for op in g.ops}
@@ -100,11 +107,12 @@ class Runtime:
         edits: list[dict[str, Any]] = []
         budget = {"edits": int(ctx.h("max_edits", 3)), "replans": int(ctx.h("max_replans", 1)), "n": 0}
         workers = max(1, int(parallel or ctx.h("parallel", 4)))
-        parts = 1
+        parts, reviews = 1, 0
+        told: set[str] = set()  # the operations whose end without a run was said
         # where the top plan reads on in what the person said while it ran (a plan made from the task as it stands
         # already has what was said before)
         heard, revisions = ctx.budget.planned if ctx.depth == 0 else 0, 0
-        ctx.emit("graph.start", ops=len(g.ops), output=g.output, **({"more": True} if g.more else {}))
+        ctx.emit("graph.start", ops=len(g.ops), output=g.output, shape=g.shape(), **({"more": True} if g.more else {}))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             while True:
                 if ctx.depth == 0:  # between steps, never during one: a step running finishes first
@@ -117,9 +125,13 @@ class Runtime:
                             ctx.emit("graph.end", status="failed", error=str(exc))
                             raise
                 ready = self._ready(g, states, base)
+                self._unrun(g, states, ctx, told)
                 if not ready:
                     try:
                         extended = self._extend(g, states, ctx, parts + 1)
+                        if not extended and review is not None:
+                            reviews += 1
+                            extended = self._reviewed(g, states, ctx, parts + 1, review, reviews)
                     except BudgetExceeded as exc:
                         ctx.emit("graph.end", status="failed", error=str(exc))
                         raise
@@ -156,6 +168,7 @@ class Runtime:
             st = states[op.id]
             if st.status in ("pending", "dormant", "fallback"):
                 st.status, st.note = "skipped", st.note or ("not needed" if st.status == "dormant" else "not reached")
+        self._unrun(g, states, ctx, told)
         out_id = g.output
         out_state = states.get(out_id)
         no_branch = False
@@ -227,7 +240,7 @@ class Runtime:
                 edit.update(dropped=unstarted, added=added)
                 named = {o.id: o.name for o in g.ops}
                 ctx.emit("plan.revised", dropped=[{"id": i, "name": names[i]} for i in unstarted], ops=added,
-                         steps=[{"id": i, "name": named.get(i) or i} for i in added], output=g.output,
+                         steps=[{"id": i, "name": named.get(i) or i} for i in added], output=g.output, shape=g.shape(),
                          **({"more": True} if g.more else {}))
             elif window is not None or self.revise is None:
                 ctx.emit("plan.revise_failed", error="no new steps were planned: the plan goes on as it was")
@@ -263,17 +276,43 @@ class Runtime:
                 ctx.emit("plan.extend_failed", part=part, error="the next part had no steps but more was left")
                 return False
             g.more, g.remaining = False, ""
-            ctx.emit("plan.extended", part=part, ops=[], more=False)
+            ctx.emit("plan.extended", part=part, ops=[], more=False, output=g.output, shape=g.shape())
             answer = g.op(g.output)
             if ctx.wishes and answer is not None and answer.kind == "llm":
                 last.status = "pending"  # written as a step on the way, it is the answer: once more, for its reader
                 return True
             return False
-        added = join_part(g, window, states, prefix=f"w{part}_")
+        self._joined(g, window, states, ctx, part, f"w{part}_")
+        return True
+
+    @staticmethod
+    def _joined(g: SkillGraph, window: SkillGraph, states: dict[str, OpState], ctx: "Ctx", part: int, prefix: str,
+                **why: Any) -> None:
+        """Join a part to the plan and say so."""
+        added = join_part(g, window, states, prefix=prefix)
         named = {o.id: o.name for o in g.ops}
         ctx.emit("plan.extended", part=part, ops=added, more=g.more, output=g.output,
-                 steps=[{"id": i, "name": named.get(i) or i} for i in added],
-                 **({"remaining": clip(g.remaining, 300)} if g.more else {}))
+                 steps=[{"id": i, "name": named.get(i) or i} for i in added], shape=g.shape(),
+                 **({"remaining": clip(g.remaining, 300)} if g.more else {}), **why)
+
+    def _reviewed(self, g: SkillGraph, states: dict[str, OpState], ctx: "Ctx", part: int, review: Reviewer,
+                  n: int) -> bool:
+        """The plan has run to its end and reached its output: the reviewer (the agent's check of the answer) says
+        what is still needed, and those steps join the plan as one more part, which may read every step before it.
+        A review that fails leaves the plan as it ended."""
+        last = states.get(g.output)
+        if g.more or last is None or last.status != "done":
+            return False
+        try:
+            window = review(g, states, ctx, n)
+        except BudgetExceeded:
+            raise
+        except Exception as exc:  # the answer stands, and the run's own check still judges it
+            ctx.emit("plan.extend_failed", part=part, why="check", error=clip(str(exc), 300))
+            return False
+        if window is None or not window.ops:
+            return False
+        self._joined(g, window, states, ctx, part, f"c{n}_", why="check")
         return True
 
     # -- scheduling ---------------------------------------------------------------------------------------
@@ -309,6 +348,20 @@ class Runtime:
                     continue
             ready.append(op)
         return ready
+
+    @staticmethod
+    def _unrun(g: SkillGraph, states: dict[str, OpState], ctx: "Ctx", told: set[str]) -> None:
+        """Say of every operation that ended without running why it did: skipped (a branch not taken, a condition
+        that is false, a source that failed, a fallback nobody needed), or failed on its own condition."""
+        for op in g.ops:
+            st = states[op.id]
+            if op.id in told or st.attempts or st.status not in ("skipped", "failed"):
+                continue
+            told.add(op.id)
+            if st.status == "skipped":
+                ctx.with_node(op.id).emit("op.skip", kind=op.kind, note=st.note)
+            else:
+                ctx.with_node(op.id).emit("op.end", kind=op.kind, status="failed", error=clip(st.error, 400), seconds=0)
 
     def _skip(self, g: SkillGraph, states: dict[str, OpState], op_id: str, note: str) -> None:
         states[op_id].status, states[op_id].note = "skipped", note
@@ -348,7 +401,7 @@ class Runtime:
             return
         if self.repair is not None and budget["edits"] > 0:
             try:
-                patch = self.repair(g, op, error, states, ctx, budget["edits"], budget["replans"])
+                patch = self.repair(g, op, error, states, ctx.with_node(op.id), budget["edits"], budget["replans"])
             except BudgetExceeded:
                 raise
             except Exception as exc:  # a failed repair is reported, the op stays failed
@@ -406,7 +459,7 @@ class Runtime:
         if action == "replan":
             edit["ops"] = [o.id for o in patch["graph"].ops]
         edits.append(edit)
-        ctx.with_node(op.id).emit("repair", **edit)
+        ctx.with_node(op.id).emit("repair", **edit, shape=g.shape())
         return True
 
     # -- running one operation ---------------------------------------------------------------------------------
@@ -440,9 +493,10 @@ class Runtime:
                 items = _items(render(op.foreach, env))[: int(octx.h("max_foreach", 20))]
                 outputs: list[Any] = [None] * len(items)
                 errors: list[str] = []
+                octx.emit("op.items", items=[clip(" ".join(as_text(it).split()), 80) for it in items])
                 if items:
                     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(items)))) as pool:
-                        futures = [pool.submit(self._loop, op, {**env, "item": it, "index": i}, octx)
+                        futures = [pool.submit(self._item, op, {**env, "item": it, "index": i}, octx)
                                    for i, it in enumerate(items)]
                         for i, f in enumerate(futures):
                             try:
@@ -471,6 +525,16 @@ class Runtime:
             msg = str(exc) if isinstance(exc, (OpError, ExprError)) else f"{type(exc).__name__}: {exc}"
             octx.emit("op.end", kind=op.kind, status="failed", error=clip(msg, 400), seconds=round(secs, 3))
             return None, msg, max(attempts, 1), secs, None
+
+    def _item(self, op: Op, env: dict[str, Any], ctx: "Ctx") -> tuple[Any, int]:
+        """One item of a map, its end said when it ends (they run side by side)."""
+        t0, ok = time.monotonic(), False
+        try:
+            out = self._loop(op, env, ctx)
+            ok = True
+            return out
+        finally:
+            ctx.emit("op.item", index=env["index"], ok=ok, seconds=round(time.monotonic() - t0, 3))
 
     def _loop(self, op: Op, env: dict[str, Any], ctx: "Ctx") -> tuple[Any, int]:
         prev: Any = None

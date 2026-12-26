@@ -27,7 +27,7 @@ import random
 import re
 from concurrent.futures import ThreadPoolExecutor
 from time import monotonic
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 from .. import prompts
 from ..events import BudgetExceeded
@@ -251,7 +251,7 @@ class ToolLoop:
         graph = SkillGraph([], [], "")
         states: dict[str, OpState] = {}
         last_sig, streak, streak_turn = "", 0, 0  # the same call made turn after turn, with no other between
-        prev: str | None = None
+        last: list[str] = []  # the steps of the turn before: what the model had read when it made the next ones
         turns, cap, repeats, cuts = 0, int(ctx.h("max_turns", 0) or 0), 0, 0
         hooks, continues = e.loop_hooks, 0
         checks, rounds = int(ctx.h("check_rounds", 0) or 0), 0  # NG-1207: times a failed check sends it back to work
@@ -263,7 +263,7 @@ class ToolLoop:
         ctx.vision = e.router.vision(ctx.role_for("loop"), ctx.preset)  # NG-905: fs_read shows a picture to a model that sees
         if resume is not None:  # NG-503: the conversation of a run that stopped, every call of it answered
             messages = self._close_tail(list(resume), ctx, skill_tools, task)
-            prev, turns = self._replay(messages, graph, states, skill_tools, ctx)
+            last, turns = self._replay(messages, graph, states, skill_tools, ctx)
             told -= TIME_EVERY  # it may go on a day later: its first turn is told the time
         else:
             messages = [Message("system", prompts.loop_system(ctx.depth, max_depth, delegate=delegate,
@@ -276,7 +276,7 @@ class ToolLoop:
         while not (why := self._stop_reason(ctx, turns, cap)):
             turns += 1
             self._late(messages, ctx)  # a person's answer that came after its question's wait
-            heard, prev = self._heard(messages, graph, states, prev, ctx, task, heard, base)  # and what they added
+            heard, last = self._heard(messages, graph, states, last, ctx, task, heard, base)  # and what they added
             told = self._clock(messages, ctx, told)
             if self._elide(messages, limit, meter):
                 meter.reset()
@@ -323,32 +323,31 @@ class ToolLoop:
                     messages += [Message("assistant", answer), Message("user", prompts.sent_back(lacks))]
                     continue
                 self._settle(ctx)
-                return self._finish(graph, states, prev, answer, "final answer")
+                return self._finish(graph, states, last, answer, "final answer")
             messages.append(Message("assistant", resp.text, tool_calls=resp.tool_calls))
             if ctx.transcript is not None:  # NG-502: the calls are written before any of them runs
                 ctx.transcript.sync(messages)
                 ctx.transcript.acting(len(messages) - 1, resp.tool_calls)
+            made = [_op(f"t{len(graph.ops) + n}", call, skill_tools) for n, call in enumerate(resp.tool_calls, 1)]
+            ctx.emit("loop.turn", n=turns, ops=[op.brief() for op in made], after=list(last))
             results = self._call_all(resp.tool_calls, ctx, skill_tools, task,
-                                     lambda: self.agent.evidence(Outcome("running", None, graph, states), ctx))
+                                     lambda: self.agent.evidence(Outcome("running", None, graph, states), ctx),
+                                     [op.id for op in made])
             stuck = False
-            for call, (text, ok) in zip(resp.tool_calls, results):
+            for call, op, (text, ok) in zip(resp.tool_calls, made, results):
                 messages.append(Message("tool", str(text), tool_call_id=call.id, name=call.name,
                                         images=pictures(text)))
-                oid = f"t{len(graph.ops) + 1}"
-                graph.ops.append(_op(oid, call, skill_tools))
-                if prev:
-                    graph.edges.append(Edge(prev, oid))
                 if ctx.tools.sensitive(call.name):  # the model read the screen; the run's records keep the status
                     text = kept(text)
-                states[oid] = OpState("done" if ok else "failed", text if ok else None, "" if ok else text,
-                                      attempts=1)
-                prev = oid
+                states[op.id] = OpState("done" if ok else "failed", text if ok else None, "" if ok else text,
+                                        attempts=1)
                 sig = call.name + canonical_json(call.arguments)
                 if sig != last_sig:
                     last_sig, streak, streak_turn = sig, 1, turns
                 elif streak_turn != turns:  # identical calls in one batch count once
                     streak, streak_turn = streak + 1, turns
                 stuck = stuck or streak >= 3
+            last = _after(graph, last, made)
             self._settle(ctx)
             if stuck:
                 ctx.emit("loop.stuck")
@@ -365,7 +364,7 @@ class ToolLoop:
                                         "say plainly what is unfinished."))
         resp = self._ask(messages, None, ctx, limit, meter)
         self._settle(ctx)
-        return self._finish(graph, states, prev, ctx.continued("loop", messages, resp).strip(),
+        return self._finish(graph, states, last, ctx.continued("loop", messages, resp).strip(),
                             "answer at the turn limit")
 
     # -- helpers ---------------------------------------------------------------------------------------------
@@ -485,40 +484,55 @@ class ToolLoop:
             return "seconds"
         return ""
 
-    def _finish(self, graph: SkillGraph, states: dict[str, OpState], prev: str | None, text: str, name: str
+    def _finish(self, graph: SkillGraph, states: dict[str, OpState], last: list[str], text: str, name: str
                 ) -> Outcome:
         oid = f"t{len(graph.ops) + 1}"
-        graph.ops.append(Op(oid, "llm", name=name, prompt="(the loop's final answer)"))
-        if prev:
-            graph.edges.append(Edge(prev, oid))
+        _after(graph, last, [Op(oid, "llm", name=name, prompt="(the loop's final answer)")])
         states[oid] = OpState("done", text, attempts=1)
         graph.output = oid
         return Outcome("ok", text, graph, states)
 
     def _call_all(self, calls: list[ToolCall], ctx: "Ctx", skill_tools: dict[str, str], task: str = "",
-                  steps: "Callable[[], str] | None" = None) -> list[tuple[str, bool]]:
+                  steps: "Callable[[], str] | None" = None, ids: "Sequence[str]" = ()) -> list[tuple[str, bool]]:
         """The calls of one turn, in order; neighbours that cannot change anything at the same time: tools that
         read, and sub-agents that may only read (NG-1208). One that may act runs alone, after those before it.
+        ``ids``: their steps in the run's graph; what each does (its tool's events, its sub-agent's run, a question
+        to the person) is traced under its own (``_step``).
         Regression: one call that acts among several that read made every one of them wait its turn."""
         def reads(c: ToolCall) -> bool:
             return looks_only(c) if c.name == "delegate" else (
                 (t := ctx.tools.get(c.name)) is not None and t.risk == "read")
 
-        groups: list[list[ToolCall]] = []
-        for call in calls:
-            if groups and reads(call) and reads(groups[-1][-1]):
-                groups[-1].append(call)
+        groups: list[list[tuple[ToolCall, str | None]]] = []
+        for call, oid in zip(calls, [*ids, *[None] * (len(calls) - len(ids))]):
+            if groups and reads(call) and reads(groups[-1][-1][0]):
+                groups[-1].append((call, oid))
             else:
-                groups.append([call])
+                groups.append([(call, oid)])
         done: list[tuple[str, bool]] = []
         for group in groups:
             if len(group) == 1:
-                done.append(self._call(group[0], ctx, skill_tools, task, steps))
+                done.append(self._step(*group[0], ctx, skill_tools, task, steps))
                 continue
             with ThreadPoolExecutor(max_workers=min(8, len(group))) as pool:
-                done += [f.result() for f in [pool.submit(self._call, c, ctx, skill_tools, task, steps)
-                                              for c in group]]
+                done += [f.result() for f in [pool.submit(self._step, c, oid, ctx, skill_tools, task, steps)
+                                              for c, oid in group]]
         return done
+
+    def _step(self, call: ToolCall, oid: str | None, ctx: "Ctx", skill_tools: dict[str, str], task: str,
+              steps: "Callable[[], str] | None") -> tuple[str, bool]:
+        """One call as a step of the run's graph: when it began (one that acts waits for those before it) and how it
+        ended, traced under its id."""
+        at = ctx.with_node(oid) if oid else ctx
+        at.emit("loop.call", tool=call.name)
+        t0, text, ok = monotonic(), "", False
+        try:
+            text, ok = self._call(call, at, skill_tools, task, steps)
+            return text, ok
+        finally:
+            shown = kept(str(text)) if ctx.tools.sensitive(call.name) else clip(str(text), 240)
+            at.emit("loop.called", tool=call.name, ok=ok, seconds=round(monotonic() - t0, 3),
+                    **({"preview" if ok else "error": shown} if shown else {}))
 
     def _call(self, call: ToolCall, ctx: "Ctx", skill_tools: dict[str, str], task: str = "",
               steps: "Callable[[], str] | None" = None) -> tuple[str, bool]:
@@ -614,11 +628,12 @@ class ToolLoop:
         return messages
 
     def _replay(self, messages: list[Message], graph: SkillGraph, states: dict[str, OpState],
-                skill_tools: dict[str, str], ctx: "Ctx") -> tuple[str | None, int]:
+                skill_tools: dict[str, str], ctx: "Ctx") -> tuple[list[str], int]:
         """The realized graph of the turns a continued run had already made, from its conversation (a result that
-        begins with ``ERROR`` or one of the markers of ``_close_tail`` counts as failed); returns the last step and
-        the turns made."""
-        prev, turns = None, 0
+        begins with ``ERROR`` or one of the markers of ``_close_tail`` counts as failed); returns the steps of the
+        last turn and the turns made."""
+        last: list[str] = []
+        turns = 0
         sensitive = ctx.tools.sensitive
         for i, m in enumerate(messages):
             if m.role != "assistant":
@@ -629,19 +644,16 @@ class ToolLoop:
                 if x.role != "tool":
                     break
                 replies.setdefault(x.tool_call_id, x.content)
-            for call in m.tool_calls:
+            made = [_op(f"t{len(graph.ops) + n}", call, skill_tools) for n, call in enumerate(m.tool_calls, 1)]
+            for call, op in zip(m.tool_calls, made):
                 text = replies.get(call.id, "")
                 ok = not text.startswith(("ERROR", OUTCOME_UNKNOWN, NOT_STARTED))
-                oid = f"t{len(graph.ops) + 1}"
-                graph.ops.append(_op(oid, call, skill_tools))
-                if prev:
-                    graph.edges.append(Edge(prev, oid))
                 if sensitive(call.name):
                     text = kept(text)
-                states[oid] = OpState("done" if ok else "failed", text if ok else None, "" if ok else text,
-                                      attempts=1)
-                prev = oid
-        return prev, turns
+                states[op.id] = OpState("done" if ok else "failed", text if ok else None, "" if ok else text,
+                                        attempts=1)
+            last = _after(graph, last, made)
+        return last, turns
 
     def _dispatch(self, call: ToolCall, args: dict[str, Any], ctx: "Ctx", skill_tools: dict[str, str], task: str,
                   steps: "Callable[[], str] | None", asked: bool) -> tuple[str, bool]:
@@ -729,14 +741,14 @@ class ToolLoop:
         return monotonic()
 
     @staticmethod
-    def _heard(messages: list[Message], graph: SkillGraph, states: dict[str, OpState], prev: str | None,
-               ctx: "Ctx", task: str, since: int, base: int = 0) -> tuple[int, str | None]:
+    def _heard(messages: list[Message], graph: SkillGraph, states: dict[str, OpState], last: list[str],
+               ctx: "Ctx", task: str, since: int, base: int = 0) -> tuple[int, list[str]]:
         """What the person said while the task ran, since this loop last read it (``Engine.steer``): one message
         before the next request, with the whole task as it now stands for the top run, and a ``human`` node in the
-        run's graph after the last step, which the steps after it follow. Returns where to read on, and the node."""
+        run's graph after the last steps, which the steps after it follow. Returns where to read on, and the node."""
         news, nxt = ctx.budget.news(since)
         if not news:
-            return nxt, prev
+            return nxt, last
         ctx.budget.hear(n for n, _ in news)
         sub = ctx.depth > 0
         whole = "" if sub else prompts.task_with(task, ctx.budget.additions(base))
@@ -745,12 +757,10 @@ class ToolLoop:
         messages.append(Message("user", prompts.person_added([e for _, e in news], whole, sub=sub)))
         said = "\n".join(("(taken back) " if "takes" in e else "") + str(e.get("text") or "") for _, e in news)
         oid = f"t{len(graph.ops) + 1}"
-        graph.ops.append(Op(oid, "human", name="the person added", prompt=clip(said, 2000)))
-        if prev:
-            graph.edges.append(Edge(prev, oid))
+        last = _after(graph, last, [Op(oid, "human", name="the person added", prompt=clip(said, 2000))])
         states[oid] = OpState("done", said, "", attempts=0)
-        ctx.emit("person.heard", n=[n for n, _ in news], text=clip(said, 300), depth=ctx.depth)
-        return nxt, oid
+        ctx.with_node(oid).emit("person.heard", n=[n for n, _ in news], text=clip(said, 300), depth=ctx.depth)
+        return nxt, last
 
     @staticmethod
     def _late(messages: list[Message], ctx: "Ctx") -> bool:
@@ -765,10 +775,15 @@ class ToolLoop:
     def _yes(self, name: str, args: dict[str, Any], ctx: "Ctx") -> bool:
         """A person's yes to a sub-agent or a skill a subscription wants asked about; no one to ask is a no."""
         approver = self.agent.engine.approver
+        if approver is None:
+            return False
+        ctx.emit("approval.asked", tool=name, risk="exec")
         answer = approver({"kind": "tool", "tool": name, "risk": "exec", "args": args, "run_id": ctx.run_id,
-                           "node": ctx.node}) if approver else False
-        return answer is True or (isinstance(answer, str) and answer.lower() in ("y", "yes", "allow", "approve",
-                                                                                 "always"))
+                           "node": ctx.node})
+        yes = answer is True or (isinstance(answer, str) and answer.lower() in ("y", "yes", "allow", "approve",
+                                                                                "always"))
+        ctx.emit("approval.answered", tool=name, allowed=yes)
+        return yes
 
     @staticmethod
     def _context_limit(ctx: "Ctx") -> tuple[int, str]:
@@ -1018,6 +1033,15 @@ def _kind_of(value: Any) -> str:
         if _is(value, kind):
             return kind
     return type(value).__name__
+
+
+def _after(graph: SkillGraph, last: list[str], made: list[Op]) -> list[str]:
+    """Add a turn's steps to the realized graph, each after every step of the turn before it: the model had read them
+    all, and the calls of one turn do not read each other. Returns their ids, or the turn before's when there are
+    none."""
+    graph.ops += made
+    graph.edges += [Edge(src, op.id) for op in made for src in last]
+    return [op.id for op in made] or last
 
 
 def _op(oid: str, call: ToolCall, skill_tools: dict[str, str]) -> Op:

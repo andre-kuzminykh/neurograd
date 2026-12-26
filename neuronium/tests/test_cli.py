@@ -190,6 +190,21 @@ def test_config_rejects_secrets_and_sets_values(ws, capsys) -> None:
     with pytest.raises(SystemExit, match="environment"):
         main(["-w", str(ws), "config", "set", "model.api_key", "sk-123"])
     assert cli(capsys, "-w", str(ws), "config", "set", "model.api_key_env", "MY_KEY")[0] == 0
+    for held in ("channels.telegram.token", "mcp_servers.git.env.GITHUB_TOKEN", "apis.crm.password"):
+        with pytest.raises(SystemExit, match="secrets stay in environment variables"):
+            main(["-w", str(ws), "config", "set", held, "abc-123"])
+
+
+@pytest.mark.parametrize("key, value, kept", [
+    ("model.max_tokens", "1500", 1500), ("harness.context_tokens", "24000", 24000),
+    ("harness.max_tokens_cap", "8192", 8192), ("mcp_servers.git.env.GITHUB_TOKEN", "${GITHUB_TOKEN}", "${GITHUB_TOKEN}"),
+    ("apis.crm.headers.token", "Bearer ${CRM_KEY}", "Bearer ${CRM_KEY}")])
+def test_config_sets_what_only_counts_tokens_or_names_a_variable(ws, capsys, key, value, kept) -> None:
+    """Regression: `neuronium config set model.max_tokens 1500` was refused as a secret, since "tokens" has "token" in
+    it; and so was the name of the variable a token is in."""
+    assert cli(capsys, "-w", str(ws), "config", "set", key, value)[0] == 0
+    code, out, _ = cli(capsys, "-w", str(ws), "config", "get", key)
+    assert code == 0 and (json.loads(out) if isinstance(kept, int) else out.strip()) == kept
 
 
 def test_doctor_tools_harness_export(ws, capsys) -> None:
@@ -232,6 +247,23 @@ def test_printer_shows_a_call_that_failed_outside_its_tool() -> None:
     p = Printer(buf, style=Style(buf, color=False))
     p({"type": "tool.error", "run_id": "r1", "data": {"tool": "send", "error": "ModelError: HTTP 503"}})
     assert "send: ModelError: HTTP 503" in buf.getvalue()
+
+
+def test_printer_says_when_a_plan_changes_while_it_runs() -> None:
+    """Regression: a plan rebuilt after the person's words, or sent back by the check, changed without a word in the
+    terminal: the next steps just appeared."""
+    buf = io.StringIO()
+    p = Printer(buf, style=Style(buf, color=False))
+    p({"type": "person.heard", "run_id": "r1", "data": {"text": "add the delivery"}})
+    p({"type": "plan.revised", "run_id": "r1", "data": {"dropped": ["s3"], "steps": [
+        {"id": "s4", "kind": "tool", "name": "price of delivery"}, {"id": "s5", "kind": "llm", "name": "letter"}]}})
+    p({"type": "plan.sent_back", "run_id": "r1", "data": {"n": 1, "of": 2, "issues": ["no delivery date"]}})
+    p({"type": "output.empty", "run_id": "r1", "data": {"purpose": "plan"}})
+    out = buf.getvalue()
+    assert "you: add the delivery" in out
+    assert "plan rebuilt after your words: −1 +2 price of delivery, letter" in out
+    assert "the check sends the work back (1 of 2): no delivery date" in out
+    assert "plan: an empty object came back" in out
 
 
 def test_learning_lines_name_the_step_and_count_the_gradients(engine) -> None:

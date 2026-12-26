@@ -35,6 +35,7 @@ MARKERS: list[tuple[str, str, str]] = [
     ("compact", "user", "Summarise this agent transcript"),
     ("replan", "user", "Re-plan the REMAINING work"),
     ("plan.extend", "user", "This task is planned in parts"),  # the planner's next part: same system prompt
+    ("plan.amend", "user", "This plan has run. Its steps"),  # what is still to do, after a check that failed
     ("plan", "system", "You are the PLANNER"),
     ("repair", "system", "You are the REPAIRER"),
     ("verify", "system", "You are the VERIFIER"),
@@ -66,9 +67,9 @@ MARKERS: list[tuple[str, str, str]] = [
 ]
 
 # purposes whose prompt demands a JSON answer: over the OpenAI API they must arrive in JSON mode
-JSON_PURPOSES = {"plan", "plan.extend", "replan", "repair", "verify", "diagnose", "gradient", "update", "judge", "reflect",
-                 "distill", "extract", "rag.plan", "rag.judge", "thought.expand", "thought.score", "checklist",
-                 "checklist.judge", "skill.judge"}
+JSON_PURPOSES = {"plan", "plan.extend", "plan.amend", "replan", "repair", "verify", "diagnose", "gradient", "update",
+                 "judge", "reflect", "distill", "extract", "rag.plan", "rag.judge", "thought.expand", "thought.score",
+                 "checklist", "checklist.judge", "skill.judge"}
 
 RULE = "Start the summary with 'Summary:'."  # the rule the optimizer learns from feedback
 SLOW = "slowly"  # a prompt with this word is answered after a pause (for cancellation)

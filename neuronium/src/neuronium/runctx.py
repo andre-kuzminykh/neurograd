@@ -235,25 +235,37 @@ class Ctx:
     def ask_json(self, purpose: str, system: str | None, user: str, **kw: Any) -> Any:
         """A model's JSON answer. One cut off at the output limit is asked again once with twice the limit (up to
         ``max_tokens_cap``), and raises ``Truncated`` if it is cut off again: half a JSON document is not an
-        answer. One that does not parse gets one corrective retry, then ``ValueError``."""
+        answer. One that does not parse gets one corrective retry, then ``ValueError``. An empty object, which no
+        prompt asks for, is asked for once more in plain text.
+        Regression (Qwen3-4B on llama.cpp's server, a live run): held to JSON by the server, the model closed the
+        object at once, for the plan, for the corrected plan and for the skill's name: ``{}`` each time."""
         text = self._whole(purpose, system, user, kw).text
         try:
-            return extract_json(text)
+            data = extract_json(text)
         except ValueError:
             fix = (user + "\n\nYour previous answer was not valid JSON:\n" + clip(text, 800)
                    + "\n\nReturn ONLY the JSON.")
             return extract_json(self._whole(purpose, system, fix, kw).text)
+        if data == {}:
+            self.emit("output.empty", purpose=purpose)
+            try:
+                return extract_json(self._whole(purpose, system, user, kw, held=False).text)
+            except ValueError:
+                pass
+        return data
 
-    def _whole(self, purpose: str, system: str | None, user: str, kw: dict[str, Any]) -> ModelResponse:
-        """A JSON call whose answer the output limit did not cut off."""
-        response = self.call(purpose, system=system, user=user, json=True, **kw)
+    def _whole(self, purpose: str, system: str | None, user: str, kw: dict[str, Any], *, held: bool = True
+               ) -> ModelResponse:
+        """A JSON call whose answer the output limit did not cut off. ``held``: a provider that can hold the model to
+        JSON does."""
+        response = self.call(purpose, system=system, user=user, json=held, **kw)
         if not response.cut_off:
             return response
         limit = int(kw.get("max_tokens") or self.max_tokens_for(purpose, kw.get("role")))
         larger = min(2 * limit, max(limit, int(self.h("max_tokens_cap", 8192))))
         if larger > limit:
             self.emit("output.retried", purpose=purpose, max_tokens=limit, retry=larger)
-            response = self.call(purpose, system=system, user=user, json=True, **{**kw, "max_tokens": larger})
+            response = self.call(purpose, system=system, user=user, json=held, **{**kw, "max_tokens": larger})
             if not response.cut_off:
                 return response
             limit = larger

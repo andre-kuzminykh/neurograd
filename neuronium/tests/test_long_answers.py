@@ -132,6 +132,43 @@ def test_calls_cut_again_and_again_end_in_an_answer(make_engine) -> None:
     assert stop["reason"] == "cut"
 
 
+# == a model's JSON answer that says nothing, and the language of an answer ==================================
+
+def test_an_empty_object_is_asked_for_once_more_without_json_mode(make_engine) -> None:
+    """Regression (a small open model on llama.cpp's server, a live run): held to JSON by the server, the model closed
+    the object at once: ``{}`` for the plan and again for the corrected plan, so a task that could have been planned
+    never was."""
+    plan = {"steps": [{"id": "s1", "kind": "llm", "name": "write", "prompt": "Write the answer"}], "output": "s1"}
+    e, model = make_engine({"plan": [{}, plan], "thought": "ANSWER: 42", "verify": PASS}, NO_EXPLORE)
+    r = e.run("Say the number", mode="plan", harness={"fast_path": False})
+    assert r.ok and r.text() == "42"
+    assert [c.json for c in of(model, "plan")] == [True, False]  # the second time the model is not held to JSON
+    assert [ev["data"]["purpose"] for ev in e.events.of_run(r.run_id, ("output.empty",))] == ["plan"]
+
+
+def test_an_object_that_stays_empty_is_passed_on_after_one_more_call(make_engine) -> None:
+    """The caller decides what an empty object means (here: no usable plan, so the task is one step)."""
+    for again in ({}, "I would rather not."):
+        e, model = make_engine({"plan": [{}, again], "thought": "ANSWER: 42", "verify": PASS}, NO_EXPLORE)
+        ctx = e.open_run("Say the number")
+        assert ctx.ask_json("plan", None, "Plan it") == {}
+        e.close_run(ctx, "ok")
+        assert len(of(model, "plan")) == 2
+
+
+def test_a_task_in_another_script_asks_for_its_own_language_at_its_end(make_engine) -> None:
+    """Regression (a small open model, a live run): a task in Russian was answered in English: what the prompt says of
+    the language stood at its head, far before the English of everything after it."""
+    said = {}
+    for task in ("Посчитай сумму по файлу смета.txt", "Add up the figures of estimate.txt"):
+        e, model = make_engine({"loop": ["42"], "verify": PASS}, NO_EXPLORE)
+        e.run(task, mode="loop", harness={"_tools": ["calc"]})
+        said[task] = of(model, "loop")[0].messages[1].content
+    russian, english = said.values()
+    assert russian.rstrip().endswith("write your answer in the language it is written in.)")
+    assert english.rstrip().endswith("Add up the figures of estimate.txt")  # the prompts are in English already
+
+
 # == what a tool returned stays whole while there is room ===================================================
 
 def test_what_was_read_first_is_still_whole_after_many_calls(make_engine) -> None:

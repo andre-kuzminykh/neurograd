@@ -21,7 +21,7 @@ HIDDEN = "[hidden]"  # a secret's value in what a bot sends
 
 STATUS: dict[str, dict[str, str]] = {  # what a task is doing, by the keys of ``phrase``
     "en": {
-        "st_added": "Taking into account: {what}", "st_way": "Another way: {what}",
+        "st_added": "Taking into account: {what}", "st_way": "Another way: {what}", "st_back": "Doing more: {what}",
         "st_thinking": "Thinking", "st_planning": "Planning the steps",
         "st_planned": "Planned {n} steps", "st_checking": "Checking the result", "st_rules": "Checking the rules",
         "st_search": "Searching the web: {what}", "st_open": "Opening {what}", "st_read": "Reading {what}",
@@ -35,7 +35,7 @@ STATUS: dict[str, dict[str, str]] = {  # what a task is doing, by the keys of ``
         "st_company": "Looking in the company's documents: {what}",
     },
     "ru": {
-        "st_added": "Учитываю: {what}", "st_way": "Другой способ: {what}",
+        "st_added": "Учитываю: {what}", "st_way": "Другой способ: {what}", "st_back": "Доделываю: {what}",
         "st_thinking": "Думаю", "st_planning": "Планирую шаги",
         "st_planned": "Спланировал шагов: {n}", "st_checking": "Проверяю результат", "st_rules": "Сверяюсь с правилами",
         "st_search": "Ищу в интернете: {what}", "st_open": "Открываю {what}", "st_read": "Читаю {what}",
@@ -173,7 +173,7 @@ ICONS = {"st_search": "🔎", "st_open": "🌐", "st_read": "📄", "st_write": 
          "st_code": "🐍", "st_memory": "🧠", "st_calc": "🧮", "st_send": "📎", "st_agent": "🤖", "st_tool": "🔧",
          "st_thinking": "💭", "st_planning": "🗺", "st_checking": "🔍", "st_rules": "📋", "st_wait": "⏳",
          "st_step": "▶️", "st_compact": "🗜", "st_company": "📚", "st_skill": "🧩", "st_added": "➕",
-         "st_way": "🔀"}
+         "st_way": "🔀", "st_back": "↩️"}
 # a plan step's mark by its state: done, running, failed; one not started yet is "▫️"
 STEP_MARKS = {"done": "✅", "now": "▶️", "failed": "⚠️"}
 MAX_STEPS = 12  # plan steps the status lists; the rest are counted
@@ -234,6 +234,8 @@ def phrase(event: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
         return "st_planned", {"n": data.get("ops") or 0}
     if kind == "person.heard" and data.get("text"):  # what the person added while it ran (Engine.steer)
         return "st_added", {"what": clip(str(data["text"]), 70)}
+    if kind in ("plan.sent_back", "loop.sent_back") and data.get("issues"):  # the check found the work wanting
+        return "st_back", {"what": clip(str(data["issues"][0]), 100)}
     if kind == "ways.try" and data.get("change"):
         return "st_way", {"what": clip(str(data["change"]), 100)}
     if kind == "skill.selected" and data.get("skill"):

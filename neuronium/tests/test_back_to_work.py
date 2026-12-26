@@ -1,5 +1,6 @@
-"""An answer that fails its check goes back to work with the tools (NG-1207, ``harness.check_rounds``), and sub-agents
-that may only read work at the same time (NG-1208, ``delegate`` with ``read_only``)."""
+"""An answer that fails its check goes back to work with the tools (``harness.check_rounds``): the tool loop goes on
+(NG-1207), a plan gets the steps it still needs (NG-1401). And sub-agents that may only read work at the same time
+(NG-1208, ``delegate`` with ``read_only``)."""
 from __future__ import annotations
 
 import threading
@@ -81,10 +82,10 @@ def test_no_round_is_left_when_the_run_has_to_stop(make_engine) -> None:
     assert model.purposes() == ["loop", "verify"]
 
 
-def test_without_rounds_nothing_changes(make_engine) -> None:
+def test_without_rounds_it_is_only_rewritten(make_engine) -> None:
     e, model = make_engine({"loop": ["Found you."], "verify": [fail("the tier is not stated"), PASS],
                             "refine": "You are gold tier."}, NO_EXPLORE)
-    r = e.run("What tier am I?", mode="loop", harness={"_tools": ["calc"]})
+    r = e.run("What tier am I?", mode="loop", harness={"_tools": ["calc"], "check_rounds": 0})
     assert r.ok and r.text() == "You are gold tier."
     assert model.purposes() == ["loop", "verify", "refine", "verify"]
 
@@ -94,6 +95,131 @@ def test_a_verifier_that_does_not_answer_leaves_the_answer_as_it_is(make_engine)
     r = e.run("Do it", mode="loop", harness={"_tools": ["calc"], "check_rounds": 2})
     assert r.ok and r.text() == "Done." and r.score is None
     assert "refine" not in model.purposes() and "loop.sent_back" not in kinds(e, r.run_id)
+
+
+def test_an_answer_goes_back_once_unless_told_otherwise(make_engine) -> None:
+    e, model = make_engine({"loop": ["Found you.", "You are gold tier."], "verify": [fail("the tier is not stated"), PASS],
+                            "refine": "never asked"}, NO_EXPLORE)
+    r = e.run("What tier am I?", mode="loop", harness={"_tools": ["calc"]})
+    assert r.passed and r.text() == "You are gold tier." and model.purposes() == ["loop", "verify", "loop", "verify"]
+
+
+# == a plan goes back too (NG-1401) ==========================================================================
+
+READ_ONE = {"steps": [{"id": "s1", "kind": "tool", "name": "read a.txt", "tool": "fs_read", "args": {"path": "a.txt"}}],
+            "output": "s1"}
+THE_REST = {"steps": [
+    {"id": "s2", "kind": "tool", "name": "read b.txt", "tool": "fs_read", "args": {"path": "b.txt"}},
+    {"id": "s3", "kind": "llm", "name": "compare", "prompt": "Compare {{s1}} with {{s2}}"},
+    {"id": "s4", "kind": "tool", "name": "write the result", "tool": "fs_write",
+     "args": {"path": "c.txt", "content": "{{s3}}"}}], "output": "s3"}
+
+
+def two_files(e: Any) -> None:
+    root = e.tools.root
+    (root / "a.txt").write_text("ads: 180", encoding="utf-8")
+    (root / "b.txt").write_text("ads: 200", encoding="utf-8")
+    e.approver = lambda request: True
+
+
+def compare(request: Any) -> str:
+    asked = request.messages[-1].content
+    return "ANSWER: 180 and 200" if "ads: 180" in asked and "ads: 200" in asked else "ANSWER: a file is missing"
+
+
+def test_a_plan_whose_answer_fails_its_check_gets_the_steps_it_still_needs(make_engine) -> None:
+    """Regression (a live run of Qwen3-4B): a plan read one of the two files it was asked to compare and wrote no
+    result; the check said so, and the answer was only rewritten as text, with the missing figure made up and the file
+    still not written."""
+    e, model = make_engine({"plan": READ_ONE, "plan.amend": THE_REST, "thought.cot": compare, "refine": "never asked",
+                            "verify": [fail("b.txt was not read", "c.txt was not written"), PASS]}, NO_EXPLORE)
+    two_files(e)
+    r = e.run("Compare the ads in a.txt and b.txt, save the result to c.txt", mode="plan")
+    assert r.passed and r.text() == "180 and 200" and (e.tools.root / "c.txt").read_text() == "180 and 200"
+    assert model.purposes() == ["plan", "verify", "plan.amend", "thought.cot", "verify"]  # each answer checked once
+    asked = model.calls[2].messages[-1].content
+    assert "ads: 180" in asked and "- b.txt was not read" in asked and "Its answer, {{s1}}," in asked
+    assert "with ids from s2 on" in asked
+    events = {ev["type"]: ev["data"] for ev in e.events.of_run(r.run_id)}
+    assert events["plan.sent_back"]["issues"] == ["b.txt was not read", "c.txt was not written"]
+    grown = events["plan.extended"]
+    assert (grown["why"], grown["part"], grown["ops"], grown["output"]) == ("check", 2, ["s2", "s3", "s4"], "s3")
+    assert [o["id"] for o in grown["shape"]["ops"]] == ["s1", "s2", "s3", "s4"]
+    realized = e.runs.graph(r.run_id)  # one graph, all of it done
+    assert {k: v["status"] for k, v in realized["states"].items()} == dict.fromkeys(("s1", "s2", "s3", "s4"), "done")
+    assert not any("planned in" in n for n in r.notes)  # it was not a plan made in parts …
+    assert any("sent the work back" in n for n in r.notes)  # … and the result says what happened
+
+
+def test_a_plan_with_no_step_to_add_is_reworded(make_engine) -> None:
+    e, model = make_engine({"plan": READ_ONE, "plan.amend": {"steps": [], "more": False}, "refine": "Ads cost 180.",
+                            "verify": [fail("not a sentence"), PASS]}, NO_EXPLORE)
+    two_files(e)
+    r = e.run("What do the ads in a.txt cost?", mode="plan")
+    assert r.passed and r.text() == "Ads cost 180."
+    assert model.purposes() == ["plan", "verify", "plan.amend", "refine", "verify"]  # the first answer is judged once
+    assert "not a sentence" in model.calls[3].messages[-1].content
+
+
+def test_a_plan_goes_back_as_often_as_it_may_and_no_more(make_engine) -> None:
+    more = {"steps": [{"kind": "llm", "name": "again", "prompt": "Again: {{s1}}"}]}
+    e, model = make_engine({"plan": READ_ONE, "plan.amend": more, "refine": "The end.", "verify": fail("still wrong"),
+                            "thought.cot": ["ANSWER: again", "ANSWER: and again"]}, NO_EXPLORE)
+    two_files(e)
+    r = e.run("What do the ads in a.txt cost?", mode="plan", harness={"check_rounds": 2})
+    assert not r.passed and r.issues == ["still wrong"]
+    assert model.purposes().count("plan.amend") == 2 and model.purposes()[-3:] == ["verify", "refine", "verify"]
+    assert [ev["data"]["n"] for ev in e.events.of_run(r.run_id, ("plan.sent_back",))] == [1, 2]
+    e2, model2 = make_engine({"plan": READ_ONE, "refine": "180", "verify": fail("wrong")}, NO_EXPLORE)
+    two_files(e2)
+    e2.run("What do the ads in a.txt cost?", mode="plan", harness={"check_rounds": 0})
+    assert model2.purposes() == ["plan", "verify", "refine", "verify"]
+
+
+def test_the_same_words_are_judged_anew_once_the_work_is_done(make_engine) -> None:
+    say = {"id": "s1", "kind": "llm", "name": "say", "prompt": "Say it is done"}
+    write = {"steps": [{"id": "s2", "kind": "tool", "tool": "fs_write", "args": {"path": "c.txt", "content": "x"}},
+                       {**say, "id": "s3", "after": ["s2"]}], "output": "s3"}
+    e, model = make_engine({"plan": {"steps": [say], "output": "s1"}, "plan.amend": write, "refine": "never asked",
+                            "thought.cot": "ANSWER: Done.", "verify": [fail("c.txt is not written"), PASS]}, NO_EXPLORE)
+    two_files(e)
+    r = e.run("Write x to c.txt", mode="plan")
+    assert r.passed and r.text() == "Done." and (e.tools.root / "c.txt").read_text() == "x"
+    assert model.purposes() == ["plan", "thought.cot", "verify", "plan.amend", "thought.cot", "verify"]
+
+
+def test_a_plan_does_not_go_back_over_a_persons_no(make_engine) -> None:
+    write = {"steps": [{"id": "s1", "kind": "tool", "tool": "fs_write", "args": {"path": "c.txt", "content": "x"}},
+                       {"id": "s2", "kind": "llm", "prompt": "Say what was done", "on_error": ["s1"]}], "output": "s2"}
+    e, model = make_engine({"plan": write, "thought.cot": "ANSWER: You said no, so nothing was written.",
+                            "verify": fail("c.txt is not written"), "refine": "never asked"}, NO_EXPLORE)
+    e.approver = lambda request: False
+    r = e.run("Write x to c.txt", mode="plan")
+    assert r.text() == "You said no, so nothing was written." and "plan.amend" not in model.purposes()
+
+
+def test_an_answer_written_with_the_last_tokens_is_not_lost_to_its_check(make_engine) -> None:
+    """Regression: with ``check_rounds`` on, the check of an answer written with the last of the run's tokens ended the
+    run, and the answer with it."""
+    e, model = make_engine({"loop": "A long answer. " * 20, "verify": PASS}, NO_EXPLORE)
+    r = e.run("Tell me", mode="loop", harness={"_tools": ["calc"], "max_total_tokens": 30, "check_rounds": 2})
+    assert r.ok and r.text().startswith("A long answer.") and model.purposes() == ["loop"]
+
+
+def test_a_skill_keeps_the_steps_that_act_whether_or_not_the_answer_reads_them(make_engine) -> None:
+    """Regression: a skill made from "count the words and save the count" counted and answered, and never saved: only
+    what the answer reads was kept."""
+    plan = {"steps": [{"id": "s1", "kind": "code", "name": "words", "code": "text.split",
+                       "args": {"text": "{{task}}", "sep": " "}},
+                      {"id": "s2", "kind": "tool", "name": "save", "tool": "fs_write",
+                       "args": {"path": "n.txt", "content": "{{s1}}"}},
+                      {"id": "s3", "kind": "tool", "name": "look", "tool": "fs_list", "args": {}},
+                      {"id": "s4", "kind": "llm", "name": "say", "prompt": "There are {{s1}} words"}], "output": "s4"}
+    e, _ = make_engine({"plan": plan, "thought.cot": "ANSWER: many", "verify": PASS,
+                        "distill": {"name": "count-and-save", "description": "Count and save"}}, NO_EXPLORE)
+    e.approver = lambda request: True
+    r = e.run("one two three", mode="plan")
+    assert r.created_skill and set(e.skills.get(r.created_skill).skill_graph().ids()) == {"s1", "s2", "s4"}
 
 
 # == a person's no is final ================================================================================

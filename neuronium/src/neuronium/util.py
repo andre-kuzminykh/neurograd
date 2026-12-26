@@ -29,6 +29,11 @@ def now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def now_ms() -> str:
+    """The current UTC time as ISO-8601 with milliseconds: when an event happened, so that a run can be replayed."""
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
 def canonical_json(obj: Any) -> str:
     """Stable JSON: sorted keys, no extra spaces, unicode kept."""
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)

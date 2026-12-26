@@ -214,6 +214,8 @@ class ToolRegistry:
         if ask and decision == "allow":
             decision = "ask"
         asked = decision == "ask" and approver is not None
+        if asked:  # whoever watches the run sees it wait for a person, and for how long
+            emit("approval.asked", tool=tool.name, risk=tool.risk)
         if decision == "ask":
             answer = approver({"kind": "tool", "tool": tool.name, "risk": tool.risk, "args": args,
                                "run_id": ctx.run_id if ctx else None, "node": ctx.node if ctx else None,
@@ -224,6 +226,8 @@ class ToolRegistry:
             why = str(answer) if isinstance(answer, No) else "a person did not allow it"
             if isinstance(answer, str) and answer.lower() == "always" and gated is None:
                 self.policy.allow.append(tool.name)  # (with a gate, one person's yes is no rule for the others)
+        if asked:
+            emit("approval.answered", tool=tool.name, allowed=decision == "allow")
         if decision == "deny":
             emit("tool.denied", tool=tool.name, risk=tool.risk, args=_preview_args(args))
             if asked and ctx is not None:

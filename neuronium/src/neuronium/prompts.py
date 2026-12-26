@@ -203,6 +203,27 @@ def plan_revise(task: str, *, tools: str, context: str, said: Iterable[str], don
     )
 
 
+def plan_amend(task: str, *, tools: str, context: str, issues: Iterable[str], answer: str, done: str, next_id: int,
+               max_ops: int) -> str:
+    """The steps a plan still needs after its answer failed its check (``Agent.reviewer``)."""
+    return (
+        _block("Available tools", tools)
+        + (f"\n{context}" if context.strip() else "")
+        + f"\nTask:\n{task}\n\n"
+        + "This plan has run. Its steps (a template reads any of them as {{id}} and gets its whole result; below, a "
+          "long result is shortened):\n" + done + "\n\n"
+        + f"Its answer, {{{{{answer}}}}}, was checked against the task, and the task is not done yet:\n"
+        + "\n".join(f"- {i}" for i in issues) + "\n\n"
+        + f"Plan the steps that are STILL needed: at most {max_ops} new steps, with ids from s{next_id} on; a step may "
+          "read or wait for (\"after\") any step above. Where a fact, a file or an action is missing, a tool step gets "
+          "it or does it (reads the file, runs the search, writes the file); an llm step never makes it up. Do not "
+          "run a step again whose result is good. Make \"output\" the step whose result is the whole final answer, "
+          "written again with what the new steps found. If only the wording is wrong, plan one llm step that writes "
+          "the whole answer again from the results above. An issue that is wrong, or that cannot be mended, is left "
+          "out; if nothing can be mended, return {\"steps\": [], \"more\": false}."
+    )
+
+
 def plan_in_parts(why: str, max_ops: int) -> str:
     """A planning problem whose fix is a shorter plan that continues later."""
     return (f"{why}: plan at most {max_ops} steps now with short prompts, set \"more\": true and say in "
@@ -686,10 +707,11 @@ def skill_fit(task: str, name: str, description: str, doc: str, examples: str) -
 
 def refine(task: str, output: str, issues: str, evidence: str = "") -> str:
     """A result rewritten against the issues its check found, from the same ``evidence`` the check saw."""
-    head = "Improve the result so that it fully accomplishes the task and fixes every issue."
+    head = ("Improve the result so that it fully accomplishes the task and fixes every issue. Change only the text: no "
+            "tool is called now, so state no fact, figure or action that is not in what you see below; what is missing "
+            "and cannot be written from it is said to be missing.")
     if evidence.strip():
-        head += (" Change only the text: no tool is called now, so state no fact or action that the context and the "
-                 f"steps below do not show.\n\n{evidence.strip()}")
+        head += f"\n\n{evidence.strip()}"
     return (f"{head}\n\nTask:\n{task}\n\nCurrent result:\n{output}\n\nIssues:\n{issues}\n\n"
             "Return only the improved result.")
 
@@ -1057,9 +1079,19 @@ def loop_task(task: str, context: str, environment: str = "") -> str:
     just before it acts.
     Regression: the task led, so each turn of a τ²-bench conversation broke the cached prefix just before the
     policy: 53% of Neuronium's prompt tokens came from the cache, against 91% for τ²'s own agent on the same
-    model."""
+    model.
+    Regression (Qwen3-4B, a live run): a task in Russian was answered in English: the one word on the language stood at
+    the head of the system message, far before the English of everything after it."""
     head = "\n\n".join(part for part in (context.strip() and context, environment) if part)
-    return (f"{head}\n\nTask:\n" if head else "") + task
+    return (f"{head}\n\nTask:\n" if head else "") + task + (
+        "\n\n(Unless the task says otherwise, write your answer in the language it is written in.)" if foreign(task)
+        else "")
+
+
+def foreign(text: str) -> bool:
+    """Whether a text is written mostly in letters other than Latin ones, unlike these prompts."""
+    letters = [c for c in text if c.isalpha()]
+    return sum(c > "\u024f" for c in letters) > len(letters) / 2
 
 
 PERMISSION_MODES = {

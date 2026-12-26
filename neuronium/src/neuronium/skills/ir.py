@@ -29,6 +29,8 @@ OP_KINDS = ("llm", "tool", "code", "skill", "agent", "human")
 EDGE_KINDS = ("data", "cond", "error", "fallback")
 RESERVED = {"task", "inputs", "item", "index", "iter", "prev", "error", "nodes", "output"}
 SPEC_KEYS = ("context", "tools", "role", "check", "mode")
+PLAN_KEYS = ("steps", "ops", "edges", "output", "inputs", "more", "remaining")
+NOTHING = {"", "none", "null", "start", "begin"}  # an "after" that names no step because there is none before it
 _REQUIRED = {"llm": "prompt", "tool": "tool", "code": "code", "skill": "skill", "agent": "task", "human": "prompt"}
 
 
@@ -79,6 +81,16 @@ class Op:
         extra = "".join([f" when[{self.when}]" if self.when else "", f" foreach[{self.foreach}]" if self.foreach
                          else "", f" until[{self.until}]x{self.max_iter}" if self.until else ""])
         return f"{self.id} ({self.kind}) {self.name}: {clip(str(body), 220)}{extra}"
+
+    def brief(self) -> dict[str, Any]:
+        """The operation as a picture of the graph needs it (``SkillGraph.shape``): what it is and, in one line, what
+        it does."""
+        what = {"llm": self.prompt, "tool": _args_line(self.args), "code": _args_line(self.args),
+                "skill": _args_line(self.inputs), "agent": self.task, "human": self.prompt}.get(self.kind, "")
+        d = {"id": self.id, "kind": self.kind, "name": self.name, "does": self.tool or self.code or self.skill,
+             "what": clip(" ".join(str(what).split()), 240), "strategy": self.strategy if self.kind == "llm" else "",
+             "foreach": self.foreach, "when": self.when, "until": self.until}
+        return {k: v for k, v in d.items() if v or k in ("id", "kind")}
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -133,6 +145,9 @@ class SkillGraph:
     # said was left. Only a planner's answer opens a graph (``from_plan``); a stored skill or flow never is open.
     more: bool = False
     remaining: str = ""
+    # what in a planner's answer does not add up, though the graph read from it may run (``from_plan``): steps written
+    # beside the list of steps, a step that waits for one that is not there. The planner is asked once more with it.
+    doubts: list[str] = field(default_factory=list, compare=False, repr=False)
 
     # -- access ----------------------------------------------------------------------------------------
     def op(self, op_id: str) -> Op | None:
@@ -272,6 +287,13 @@ class SkillGraph:
         return problems
 
     # -- (de)serialization -----------------------------------------------------------------------------
+    def shape(self) -> dict[str, Any]:
+        """The graph as its trace tells it whenever it starts or changes (``graph.start``, ``plan.extended``,
+        ``plan.revised``, ``repair``): every operation in one line, the edges and the output. The picture of a run is
+        drawn from these (``opgraph``), so each says the whole graph as it now stands, not what changed in it."""
+        return {"ops": [o.brief() for o in self.ops], "output": self.output,
+                "edges": [[e.src, e.dst] if e.kind == "data" else [e.src, e.dst, e.kind, e.label] for e in self.edges]}
+
     def to_dict(self) -> dict[str, Any]:
         d = {"ops": [o.to_dict() for o in self.ops], "edges": [e.to_dict() for e in self.edges],
              "output": self.output, "inputs": list(self.inputs)}
@@ -300,10 +322,8 @@ class SkillGraph:
         if "ops" in plan and "steps" not in plan:
             return cls.from_dict(plan)
         ops, edges = [], []
-        for i, step in enumerate(plan.get("steps") or []):
-            if not isinstance(step, dict):
-                continue
-            step = dict(step)
+        steps, doubts = _steps(plan)
+        for i, step in enumerate(steps):
             step.setdefault("id", f"s{i + 1}")
             op = Op.from_dict(step)
             for key in SPEC_KEYS:  # a sub-agent's spec: curated context, tool grant, model role, postcondition
@@ -322,6 +342,11 @@ class SkillGraph:
         graph = cls(ops, edges, str(plan.get("output") or ""),
                     [str(n) for n in declared] if isinstance(declared, (list, tuple, dict)) and declared else ["task"])
         ids = set(graph.ids()) | set(known)
+        doubts += [f"{e.dst} waits for {e.src!r}, which is not a step" for e in graph.edges
+                   if e.src not in ids and e.src.lower() not in RESERVED | NOTHING]
+        if graph.output and graph.output not in ids:
+            doubts.append(f"\"output\" names {graph.output!r}, which is not a step")
+        graph.doubts = doubts
         graph.edges = [e for e in graph.edges if e.src in ids]
         graph.more = plan.get("more") is True or str(plan.get("more")).strip().lower() == "true"
         graph.remaining = str(plan.get("remaining") or "").strip() if graph.more else ""
@@ -360,6 +385,39 @@ class SkillGraph:
             else:
                 lines.append(f"  {e.src} {arrows.get(e.kind, '-->')} {e.dst}")
         return "\n".join(lines)
+
+
+def _args_line(args: dict[str, Any]) -> str:
+    """Arguments in one short line: the value alone when there is one."""
+    if len(args) == 1:
+        return str(next(iter(args.values())))
+    return ", ".join(f"{k}: {clip(' '.join(str(v).split()), 80)}" for k, v in args.items())
+
+
+def _steps(plan: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+    """The steps of a planner's answer, in its order, and what about them is not as it should be. A step written beside
+    the list of steps (``{"steps": [{…}], "s2": {…}}``) is one of them: it comes after the step before it unless it
+    says otherwise, since what it waited for was lost with its place.
+    Regression: a small model closed the list after its first step and wrote the other five beside it; the plan ran as
+    one step, the read of the first file, and nothing said that five were lost."""
+    given = plan.get("steps")
+    if isinstance(given, dict):  # {"s1": {…}, "s2": {…}}: each by its id
+        given = [{"id": k, **v} if isinstance(v, dict) else v for k, v in given.items()]
+    items = given if isinstance(given, (list, tuple)) else []
+    steps, doubts = [dict(s) for s in items if isinstance(s, dict)], []
+    strange = [s for s in items if not isinstance(s, dict)]
+    if strange:
+        doubts.append(f"\"steps\" holds {clip(', '.join(repr(s) for s in strange), 120)}, which is not a step")
+    beside = [(k, v) for k, v in plan.items() if k not in PLAN_KEYS and isinstance(v, dict) and v.get("kind")]
+    for key, value in beside:
+        step = {"id": key, **value}
+        if not step.get("after") and steps and not set().union(*[refs(v) for v in step.values()]):
+            step["after"] = [str(steps[-1].get("id") or f"s{len(steps)}")]
+        steps.append(step)
+    if beside:
+        doubts.append(f"{', '.join(k for k, _ in beside)}: written beside \"steps\", not in it; put every step in the "
+                      "\"steps\" list, each with its own \"after\"")
+    return steps, doubts
 
 
 def _status_of(state: Any) -> str:
