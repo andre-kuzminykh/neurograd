@@ -1239,6 +1239,9 @@ class Agent:
         missed = self.unopened(ctx) if check else []  # nothing for the check before an action (``guard``)
         if missed:
             parts.append(prompts.not_opened(missed))
+        undone = ctx.steps.left() if check and ctx.steps else []
+        if undone:
+            parts.append(prompts.steps_left(undone))
         return "\n\n".join(parts)
 
     def verify(self, task: str, output: Any, ctx: "Ctx", *, checks: str = "", evidence: str = "",

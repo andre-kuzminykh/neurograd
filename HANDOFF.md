@@ -12,7 +12,7 @@ what it leaves out: branches, commands, facts of the code, history.
 
 **In one line:** the engine is whole and on one branch; a task is a live graph of operations in the browser, in the
 terminal and in Telegram, beside a living map of the files it reads. What is left first: **the owner's word on the
-page, then the gaps beside other harnesses** (a list of steps in the tool loop, a sandbox).
+page, then the gaps beside other harnesses** (results of operations saved as they come, a sandbox).
 
 ### A. Repositories and branches
 
@@ -86,7 +86,7 @@ company, a real Telegram or Slack with 🕸.
    a plan's `code` step with Python in it could become a call of the `python` tool, when it is allowed, instead of a
    refused plan; a file tool given a list could go over it; an answer that only says "it is in the file" could be judged
    together with that file.
-3. **Then the plan of [NEXT-AGENT.md](NEXT-AGENT.md), section 4, in its order:** the list of steps, results of operations saved
+3. **Then the plan of [NEXT-AGENT.md](NEXT-AGENT.md), section 4, in its order** (1.1, the list of steps, is done): results of operations saved
    as they come, long waits, going back to a step; the harness beside Claude Code and Codex; the business layer; the proof.
 4. **The owner's live test in Telegram** (commands in E): write while a task runs (➕ ⏭ 🔄); ⏹ then ▶️; 👎, say what is
    missing, 🔀; and 🕸. Then read `neuronium trace last --events`.

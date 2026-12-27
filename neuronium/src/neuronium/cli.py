@@ -185,6 +185,15 @@ class Printer:
             gone = f"−{len(d.get('dropped') or [])} " if d.get("dropped") else ""
             self.write(s.yellow(f"{g('repair')} plan rebuilt after your words: {gone}+{len(names)}")
                        + s.dim(f" {', '.join(names)}" if names else ""), level)
+        elif t == "loop.steps":
+            steps = [i for i in d.get("steps") or [] if isinstance(i, dict) and i.get("state") != "dropped"]
+            at = next((n for n, i in enumerate(steps, 1) if i.get("state") == "now"), 0)
+            if d.get("added") or d.get("dropped"):
+                self.write(s.yellow(f"{g('repair')} the list of steps changed: +{len(d.get('added') or [])} "
+                                    f"−{len(d.get('dropped') or [])}")
+                           + s.dim(f" {_one_line(d.get('why') or 'no reason given')}"), level)
+            self.write(s.cyan(f"{g('dot')} step {at} of {len(steps)}: {_one_line(steps[at - 1].get('what'), 100)}" if at else
+                              f"{g('dot')} steps: {d.get('done')} of {d.get('of')} done"), level)
         elif t in ("plan.sent_back", "loop.sent_back"):
             self.write(s.yellow(f"{g('repair')} the check sends the work back ({d.get('n')} of {d.get('of')}): "
                                 f"{_one_line('; '.join(map(str, d.get('issues') or [])), 110)}"), level)

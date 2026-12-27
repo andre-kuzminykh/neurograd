@@ -331,11 +331,11 @@ patches in order has the graph at that moment; one that stops earlier has it as 
 | | |
 |---|---|
 | `run` | `{id, run, kind, task, depth, up, in, status, …}`: a run of the tree; `in` is the node it is drawn inside |
-| `node` | what is new about an operation, merged by `id`: `run`, `kind` (`task`, `plan`, `llm`, `think`, `tool`, `code`, `agent`, `skill`, `human`, `check`, `recall`, `way`, `learn`, `answer`), `code` (the stage, for one no step of the plan made), `name`, `does` (the tool), `what`, `status` (`waiting`, `running`, `asking`, `done`, `failed`, `skipped`), `t0`, `t1`, `out`, `error`, `score`, `issues`, `model`, `calls`, `tin`, `tout`, `tries`, `items` and `ticks`, `thoughts`, `ask` (a question that waits, with its `approval`), `gone` (dropped from the graph) |
+| `node` | what is new about an operation, merged by `id`: `run`, `kind` (`task`, `plan`, `llm`, `think`, `tool`, `code`, `agent`, `skill`, `human`, `check`, `recall`, `way`, `learn`, `step`, `answer`), `code` (the stage, for one no step of the plan made), `name`, `does` (the tool), `what`, `status` (`waiting`, `running`, `asking`, `done`, `failed`, `skipped`), `t0`, `t1`, `out`, `error`, `score`, `issues`, `model`, `calls`, `tin`, `tout`, `tries`, `items` and `ticks`, `thoughts`, `ask` (a question that waits, with its `approval`), `gone` (dropped from the graph); of a `step` (one of the tool loop's own list) `num` and `of`, its place in the list; of what was done for it `step`, its node |
 | `edge` | `{id, src, dst, kind, label}`: `flow`, `data`, `repair`, `again`, `words`, `error`, `fallback`, `aside` |
 | `cut` | the id of an edge that is no more |
 | `line` | one more line of a node's log: `{node, code, text, …}` |
-| `change` | the graph was rebuilt: `{n, run, kind, why, add, drop, at}`; `kind` is `part`, `person`, `check`, `retry`, `replace`, `replan`, `loop`, `method`, `deeper`, `search`, `fallback`, `resumed` or `together` |
+| `change` | the graph was rebuilt: `{n, run, kind, why, add, drop, at}`; `kind` is `part`, `person`, `check`, `retry`, `replace`, `replan`, `loop`, `method`, `deeper`, `search`, `fallback`, `steps`, `resumed` or `together` |
 | `file` | a file of the project or a page of the web a step went through, merged by `id` (its path from the project's folder, or its address): `kind` (`file`, `page`); how many times it was `found` (by a search), `read`, `wrote`, `sent` or `missed` (the call failed); `now`, what a call is doing with it at this moment; `by` and `at`, the node that touched it last and when; `change`, `added`, `removed`, what the run changed in it |
 
 To go on after a lost connection, pass the largest `e` you have as `after`.

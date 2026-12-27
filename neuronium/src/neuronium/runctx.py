@@ -52,6 +52,9 @@ class Ctx:
     # the transcript a run of the tool loop writes before each request, and its calls that act
     # (transcript.Transcript, NG-501…504); None outside the loop or when it is not kept
     transcript: Any = None
+    # the list of steps this run's tool loop keeps (agent.steps.StepList, NG-704), left here after the loop for the
+    # check of its answer; None in a run whose loop is not offered one
+    steps: Any = None
     # the tools this run tree sees when its caller brought its own (caller.RunTools, NG-1201), shared by every
     # run in the tree; None: the workspace's
     registry: Any = None
@@ -78,7 +81,7 @@ class Ctx:
     def child(self, run_id: str, depth: int | None = None, harness: dict[str, Any] | None = None) -> "Ctx":
         return dataclasses.replace(self, run_id=run_id, depth=self.depth if depth is None else depth,
                                    node=None, harness=harness if harness is not None else self.harness,
-                                   vision=False)  # a run's own loop says whether its model sees
+                                   vision=False, steps=None)  # a run's own loop says whether its model sees
 
     @property
     def wishes(self) -> list[str]:

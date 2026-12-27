@@ -55,7 +55,8 @@ the command when it is exactly that text.
   🔁 A step was added: one shop has two addresses (+1)
   ```
 
-  Without a plan the calls made are listed instead, those that go on at the same time each on its own line. Sub-agents
+  A task done without a plan shows the list of steps the model keeps, headed *Step 3 of 7*, with the calls it makes now
+  under the step it is at. With no list either, the calls made are listed instead, those that go on at the same time each on its own line. Sub-agents
   stand under their step, each at what it does (of more than four, how many are done and those that work). A rebuild
   says what changed and why. It has one button, **⏹ Stop** (`/stop`); every redraw sends the button again, since an
   edit without it takes it away. A task continued with ▶️ starts with the steps it had.

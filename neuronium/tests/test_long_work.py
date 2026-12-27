@@ -352,7 +352,7 @@ def test_a_small_tool_set_is_shown_whole_even_to_a_short_message(make_engine) ->
     assert "book_flight" in e.tools.names()
 
     def shown() -> set[str]:
-        return {t.name for t in _calls(model, "loop")[-1].tools if t.name != "delegate" and "__" not in t.name}
+        return {t.name for t in _calls(model, "loop")[-1].tools if t.name not in ("delegate", "steps") and "__" not in t.name}
 
     e.run("yes, go ahead", mode="loop")
     assert shown() == set(e.tools.names()) and len(shown()) == 24

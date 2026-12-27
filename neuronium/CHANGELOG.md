@@ -7,6 +7,12 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **The tool loop keeps a list of its steps** (`agent/steps.py`; NG-704). Without a plan a person saw only what was
+  already done. Now the model writes the steps of a long task with the tool `steps`, beside its first call: the page,
+  the terminal and Telegram show what is ahead before it begins, each call stands in its step, the status says *Step 3
+  of 7*, and an added or dropped step is a rebuild with its reason. The list outlives a summary of the conversation and
+  a continued run; the check is told of steps never begun. `harness.steps` false turns it off. Tested with scripted
+  models only.
 * **The page of the graphs in a new look, with a second view: files** (`web/`, `docs/WATCH-UI.md`; NG-1405). The graph of
   operations is read as a text: chapters for the preparation, the work, the check and every rebuild, named by its reason;
   a light runs round what works and along the way it came. *Files* shows the project's folder as a living map: what the

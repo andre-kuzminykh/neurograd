@@ -73,6 +73,9 @@ class _Flow:
     held: list[str] = field(default_factory=list)  # sub-runs whose place is not said yet
     issues: list[str] = field(default_factory=list)  # what the last check found missing
     left: str = ""  # what a plan made in parts still has to plan
+    listed: dict[str, str] = field(default_factory=dict)  # the tool loop's own list: a step's id → its node (NG-704)
+    doing: str = ""  # the node of the listed step the loop is at: what it does now is that step's
+    ahead: set[tuple[str, str]] = field(default_factory=set)  # the edges to the listed steps not begun
     n: int = 0
 
 
@@ -128,6 +131,11 @@ class OpGraph:
         """The operations of a run's own graph as it now is, in its order: those it dropped are not among them."""
         flow = next((f for f in self._flows.values() if f.key == key), None)
         return [self.nodes[n] for n in flow.ops.values()] if flow else []
+
+    def listed(self, key: str) -> list[dict[str, Any]]:
+        """The steps of the list a run's tool loop keeps (NG-704), in their order, without those it dropped."""
+        flow = next((f for f in self._flows.values() if f.key == key), None)
+        return [self.nodes[n] for n in flow.listed.values() if not self.nodes[n].get("gone")] if flow else []
 
     def step(self, run: Any, op: Any) -> dict[str, Any] | None:
         """The operation of a run's graph that an event is about, if it is about one."""
@@ -199,6 +207,8 @@ class OpGraph:
         while key in self.nodes:
             n += 1
             key = f"{flow.key}.{slug}~{n}"
+        if flow.doing and (values.get("op") or values.get("code") in ("turn", "words", "compact")):
+            values["step"] = flow.doing
         self._put("node", key, run=flow.key, kind=kind, **{"status": "waiting", **values})
         for src in after:
             self._wire(src, key, edge)
@@ -291,7 +301,10 @@ class OpGraph:
         ok = status == "ok"
         for node in [n for n in self.nodes.values() if n["run"] == flow.key and n["status"] in OPEN]:
             self._end(node["id"], "done" if ok else "failed", ask=None)
-        flow.graph = False
+        for node in self.listed(flow.key) if ok else []:  # the run is over and its list never said this one began
+            if node["status"] == "waiting":
+                self._put("node", node["id"], status="skipped", why="unmarked")
+        flow.graph, flow.doing = False, "" if ok else flow.doing  # (one that is continued goes on where it was)
         self._put("run", flow.key, status=status, t1=self._at, score=d.get("score"), error=line_of(d.get("error"), 400))
         at = run.get("in")
         if at and self.nodes[at]["kind"] == "way":
@@ -571,6 +584,71 @@ class OpGraph:
         if made:
             flow.stage, flow.tail = "", made
 
+    def _on_loop_steps(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
+        """The loop's own list of steps, written or changed (NG-704). A step not begun waits after the one before it; one
+        that begins comes after what was done last, and what the loop does from then on is its own (``step``)."""
+        steps = [s for s in d.get("steps") or [] if isinstance(s, dict)]
+        first, after = not flow.listed, self._after(flow)
+        nodes: dict[str, str] = {}
+        added, dropped, live = [], [], 0
+        for s in steps:
+            key, gone = str(s.get("id")), s.get("state") == "dropped"
+            live += not gone
+            place = {} if gone else {"num": live, "of": d.get("of")}
+            if key in flow.listed:
+                nodes[key] = flow.listed[key]
+                self._put("node", nodes[key], **place)
+            else:
+                nodes[key] = self._node(flow, f"step{key}", "step", name=line_of(s.get("what"), 200), **place)
+                if not gone:
+                    added.append(nodes[key])
+        flow.listed = nodes
+        if flow.stage and self.nodes[flow.stage].get("code") == "turn":  # the turn that wrote it is over
+            flow.stage, flow.tail = "", [flow.stage]
+        doing = ""
+        for s in sorted(steps, key=lambda s: s.get("state") == "now"):  # what ended first, then what begins
+            node, state = nodes[str(s.get("id"))], s.get("state")
+            now = self.nodes[node]
+            if state == "dropped":
+                if not now.get("gone"):
+                    dropped.append(node)
+                    self._drop(node)
+                continue
+            if now.get("gone"):  # taken up again: it hangs where it now belongs
+                for src in [e["src"] for e in self.edges.values() if e["dst"] == node and now.get("t0") is None]:
+                    self._cut(src, node)
+                self._put("node", node, gone=False, status="waiting")
+            if state == "next":
+                if now["status"] != "waiting":
+                    self._put("node", node, status="waiting", t1=None)
+                continue
+            if now.get("t0") is None:
+                for src in after:
+                    self._wire(src, node)
+                flow.ahead = {pair for pair in flow.ahead if pair not in {(src, node) for src in after}}
+                flow.stage, flow.tail = "", [node]
+                after = [node]
+            if state == "now":
+                doing = node
+                if now["status"] != "running":
+                    self._start(node)
+            elif now["status"] != "done":
+                self._end(node, "done")
+        flow.doing = doing
+        wires, last = set(), [doing] if doing else after[:1]
+        for node in nodes.values():
+            if self.nodes[node]["status"] == "waiting" and self.nodes[node].get("t0") is None:
+                wires |= {(src, node) for src in last}
+                last = [node]
+        for pair in flow.ahead - wires:
+            if not self.nodes[pair[1]].get("gone"):  # a step that was dropped still shows where it hung
+                self._cut(*pair)
+        for pair in sorted(wires - flow.ahead):
+            self._wire(*pair)
+        flow.ahead = wires
+        if not first and (added or dropped):
+            self._change(flow, "steps", d.get("why") or "unsaid", added, dropped, at=doing or next(iter(after), ""))
+
     def _on_loop_call(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         if op in flow.ops:
             self._start(flow.ops[op])
@@ -583,6 +661,7 @@ class OpGraph:
 
     def _on_loop_sent_back(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         self._on_plan_sent_back(flow, op, d)
+        flow.doing = ""  # what follows is what the check asked for, until the list says otherwise
         self._change(flow, "check", "; ".join(flow.issues[:3]), at=flow.stage)
 
     def _on_loop_compacted(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
@@ -590,6 +669,8 @@ class OpGraph:
 
     def _on_loop_resumed(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         self._line(self._where(flow, ""), "resumed")
+        if flow.doing:  # it was ended with the run that stopped
+            self._start(flow.doing)
 
     def _on_loop_cut(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         self._line(self._where(flow, ""), "cut", d.get("tool"))

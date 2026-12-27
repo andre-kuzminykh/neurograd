@@ -488,6 +488,23 @@ def not_opened(files: list[str]) -> str:
             "leaves out something that may be there, it does not pass: the issue is which file was not read.")
 
 
+def steps_noted(text: str) -> str:
+    """The result of the tool ``steps``: the list as it is kept."""
+    return f"The list as it stands:\n{text}"
+
+
+def steps_kept(text: str) -> str:
+    """After a summary of the earlier work: the run's own list of steps, word for word (NG-704)."""
+    return f"\n\nYour list of steps as it stands (the tool 'steps' changes it):\n{text}"
+
+
+def steps_left(steps: list[str]) -> str:
+    """For the check: the steps of the run's own list that it never marked as begun (NG-704)."""
+    return ("## Steps of the run's own list that it did not mark as begun or done\n" + "\n".join(f"- {s}" for s in steps) +
+            "\nThe run may have done one and not said so: look in the steps it took and in the result. One that the task "
+            "asks for and that was not done is an issue.")
+
+
 # How the check and the reader of the rules count what already ran (``guard``, ``rules_checklist``).
 COUNTS = ("A call that failed (its result is an error) changed nothing: it is not done, and it does not count "
           "toward a limit on how often an action may run. A limit on how often actions may run counts each action "
