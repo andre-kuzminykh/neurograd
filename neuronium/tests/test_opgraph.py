@@ -18,9 +18,9 @@ PASS = {"pass": True, "score": 0.9, "issues": []}
 
 def fold(patches: list[dict[str, Any]]) -> dict[str, Any]:
     """The scene a page has after applying the patches in order, as the page does it."""
-    scene: dict[str, Any] = {"run": {}, "node": {}, "edge": {}, "change": []}
+    scene: dict[str, Any] = {"run": {}, "node": {}, "edge": {}, "file": {}, "change": []}
     for p in patches:
-        for what in ("run", "node", "edge"):
+        for what in ("run", "node", "edge", "file"):
             if what in p:
                 scene[what].setdefault(p[what]["id"], {}).update(p[what])
         if "cut" in p:
@@ -42,6 +42,7 @@ def drawn(e: Any, run_id: str, *, own: bool = True) -> OpGraph:
     scene, page = g.scene(), fold(patches)
     assert [*page["run"].values()] == scene["runs"] and [*page["node"].values()] == scene["nodes"]
     assert [*page["edge"].values()] == scene["edges"] and page["change"] == scene["changes"]
+    assert [*page["file"].values()] == scene["files"] and not [f["id"] for f in scene["files"] if f.get("now")]
     assert [p["t"] for p in patches] == sorted(p["t"] for p in patches) and g.ended
     assert all(x["src"] in g.nodes and x["dst"] in g.nodes for x in scene["edges"])
     assert not [n["id"] for n in scene["nodes"] if n["status"] in ("running", "asking")]

@@ -50,7 +50,7 @@ def search_tools(cfg: dict[str, Any], secret: Callable[[str], str], transport: T
     if provider == "searxng" and not base:
         raise ValueError("the searxng search provider needs search.base_url (your SearXNG server)")
 
-    def run(args: dict[str, Any], _t: ToolCtx) -> str:
+    def run(args: dict[str, Any], t: ToolCtx) -> str:
         query = " ".join(str(args.get("query") or "").split())
         if not query:
             raise ToolError("web_search: an empty query")
@@ -87,6 +87,7 @@ def search_tools(cfg: dict[str, Any], secret: Callable[[str], str], transport: T
         items = [i for i in items if i.get("url")][:k]
         if not items:
             return f"no results for: {query}"
+        t.found += [i["url"] for i in items]
         lines = [f"{n}. {_text(i['title']) or i['url']}\n   {i['url']}\n   {_text(i['snippet'])[:500]}"
                  for n, i in enumerate(items, 1)]
         return f"results for: {query}\n\n" + "\n\n".join(lines) + \

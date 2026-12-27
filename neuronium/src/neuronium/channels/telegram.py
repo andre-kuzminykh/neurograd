@@ -1939,7 +1939,7 @@ class TelegramBot:
             return f"sent {path.name} ({human(size)}) to the chat"
         return Tool("send_file", "Send a file of the project to the person in this chat (a report, a table, an "
                                  "image you made), with an optional caption.",
-                    schema({"path": "string", "caption": "string"}, ["path"]), run, "internal", source="telegram")
+                    schema({"path": "string", "caption": "string"}, ["path"]), run, "internal", source="telegram", meta={"how": "sent"})
 
     def on_event(self, event: dict[str, Any]) -> None:
         """An event of a run a chat started moves that chat's status message on."""

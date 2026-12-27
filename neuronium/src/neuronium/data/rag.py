@@ -15,6 +15,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from .. import prompts
+from ..files import places
 from ..util import _stem, clip, similarity, stems, tokenize
 from .graph import TEXT_TYPES, DataGraph, norm
 from .links import TitleIndex, bridges
@@ -170,7 +171,7 @@ class GraphRAG:
             todo = [q for q in dict.fromkeys(queries) if q not in asked]
             if not todo:
                 break
-            new = 0
+            new, had = 0, len(evidence)
             found: list[list[str]] = []  # each query's hits, best first
             for q in todo:
                 asked.append(q)
@@ -181,7 +182,8 @@ class GraphRAG:
                         new += 1
                     ids.append(h["id"])
                 found.append(ids)
-            ctx.emit("rag.round", round=r + 1, queries=todo, new=new, total=len(evidence))
+            ctx.emit("rag.round", round=r + 1, queries=todo, new=new, total=len(evidence),
+                     **_files(ctx, list(evidence.values())[had:], "found"))
             if not evidence:
                 break
             if online:
@@ -222,7 +224,7 @@ class GraphRAG:
         found = not said_not_found(answer)
         if not found:
             check["grounded"] = 1.0  # nothing is claimed
-        ctx.emit("rag.answer", evidence=len(final), grounded=check["grounded"], mode=mode)
+        ctx.emit("rag.answer", evidence=len(final), grounded=check["grounded"], mode=mode, **_files(ctx, final, "read"))
         return {"answer": answer, "mode": mode, "found": found, "sufficient": sufficient, "missing": missing, "queries": asked,
                 "evidence": [{"n": i + 1, **{k2: h[k2] for k2 in ("id", "type", "name", "source", "via")},
                               "text": clip(h["text"], 700)} for i, h in enumerate(final)],
@@ -352,6 +354,13 @@ def ground(answer: str, n_evidence: int) -> tuple[str, dict[str, Any]]:
     grounded = round(len(cited) / len(sentences), 3) if sentences else 1.0
     uncited = [clip(s.strip(), 160) for s in sentences if not _CITE.search(s)][:5]
     return answer.strip(), {"grounded": grounded, "uncited": uncited, "invalid_citations": invalid}
+
+
+def _files(ctx: "Ctx", hits: list[dict[str, Any]], how: str) -> dict[str, Any]:
+    """The files and pages passages are from, for the graph of the run (NG-1404)."""
+    root = getattr(getattr(getattr(ctx, "engine", None), "tools", None), "root", None)
+    found = places(root, (h.get("source") for h in hits), how) if root is not None else []
+    return {"files": found} if found else {}
 
 
 def _candidate_names(text: str) -> list[str]:

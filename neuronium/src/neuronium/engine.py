@@ -1199,6 +1199,7 @@ class Engine:
                                unseen=str((t.ctx.harness.get("_unseen") if t.ctx is not None else "") or ""))
             if not hits:
                 return "nothing found in memory"
+            t.found += [h.get("source") for h in hits]
             return "\n\n".join(f"[{i + 1}] ({h.get('source') or h['type']}) {clip(h['text'], 700)}"
                                for i, h in enumerate(hits))
 

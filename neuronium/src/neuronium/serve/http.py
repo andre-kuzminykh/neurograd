@@ -40,6 +40,7 @@ from .._version import __version__
 from ..caller import check_tools
 from ..company.access import Person
 from ..company.directory import Refused
+from ..files import LISTED, Folder
 from ..journal import acting
 from ..opgraph import Reader
 from ..skills.ir import MissingInputs
@@ -190,6 +191,7 @@ class Api:
         self.routes: list[tuple[str, re.Pattern[str], Handler, str]] = []
         self.rights: dict[tuple[str, str], str] = {}  # (method, pattern) → what a caller must hold
         self.company = CompanyApi(self)
+        self.folder = Folder(engine.workspace.project_root)
         r = self.route
         r("GET", "/v1", self.index, "this list of routes", right=KNOWN)
         r("GET", "/v1/health", self.health, "liveness (no token needed)", right=OPEN)
@@ -211,6 +213,8 @@ class Api:
         r("GET", "/v1/runs/(?P<rid>[^/]+)/thoughts", self.run_thoughts, "the reasoning graphs of the tree")
         r("GET", "/v1/runs/(?P<rid>[^/]+)/changes", self.run_changes,
           "what the run changed in the working folder: files added, modified, deleted, with lines")
+        r("GET", "/v1/files", self.files, "the project's files and which of them name which: ?limit=")
+        r("GET", "/v1/files/content", self.file_content, "one file of the project to read: ?path=")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/feedback", self.run_feedback,
           "rate a run: {rating, comment?, correction?, node?, learn?}")
         r("GET", "/v1/runs/(?P<rid>[^/]+)/calls", self.run_calls,
@@ -620,6 +624,17 @@ class Api:
         root = run.get("root_id") or run["id"]
         found = self.engine.events.of_run(root, ("workspace.changes",))
         return {"run_id": root, "running": root in self.engine.live, "changes": found[-1]["data"] if found else None}
+
+    def files(self, query: dict[str, str], **_: Any) -> Any:
+        return self.folder.listing(self._int(query, "limit", LISTED, LISTED))
+
+    def file_content(self, query: dict[str, str], **_: Any) -> Any:
+        if not query.get("path", "").strip():
+            raise HttpError(400, "'path' is required")
+        try:
+            return self.folder.read(query["path"])
+        except FileNotFoundError as exc:
+            raise HttpError(404, str(exc)) from exc
 
     def run_thoughts(self, rid: str, **_: Any) -> Any:
         run = self._run(rid)

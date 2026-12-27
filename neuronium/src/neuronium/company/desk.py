@@ -258,6 +258,7 @@ class Desk(Preferences):
                     hits += [{**h, "from": source} for h in there.search.hybrid(
                         str(args["query"]), k=k, types=("chunk",), within=value or None if kind == "company" else None)]
             hits = sorted(hits, key=lambda h: -float(h.get("score") or 0))[:k]
+            t.found += [h.get("source") for h in hits]
             return "\n\n".join(f"[{i + 1}] ({h.get('source') or h['type']}) {clip(h['text'], 900)}"
                                for i, h in enumerate(hits)) or "nothing found in the company's documents"
         return Tool("company_search", "Search the company's documents that this employee may read; returns numbered "

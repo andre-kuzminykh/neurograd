@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from ..changes import changes_of
+from ..files import about, places
 from ..models.base import Image, ToolSpec
 from ..util import as_text, bm25, clip, head_tail, kept, stems
 from .policy import Policy
@@ -46,6 +47,8 @@ class ToolCtx:
     ctx: "Ctx | None" = None
     # set when the run stops waiting for the call (its time limit passed): a tool that works in steps may check it
     cancel: threading.Event = field(default_factory=threading.Event, repr=False)
+    # the files and pages a search came to (paths, addresses), for whoever watches the work (NG-1404)
+    found: list[Any] = field(default_factory=list, repr=False)
 
 
 @dataclass
@@ -234,19 +237,21 @@ class ToolRegistry:
                 ctx.budget.refused.append(f"{tool.name}: {why}")
             return ToolResult(False, error=f"{tool.name} was not allowed ({tool.risk})"
                                            + (f": {why}" if asked else "; change permissions or approve it"))
-        emit("tool.call", tool=tool.name, args=_preview_args(args))
+        touched, tctx = about(tool, known, self.root), ToolCtx(self.root, ctx)
+        emit("tool.call", tool=tool.name, args=_preview_args(args), **({"files": touched} if touched else {}))
         changes = changes_of(ctx)
         if changes is not None and tool.risk not in ("read", "internal"):
             changes.prepare()  # the folder as it was before the run's first call that may change it (NG-306)
         try:
-            out = _bounded(tool, args, ToolCtx(self.root, ctx), _time_limit(tool, ctx), emit)
+            out = _bounded(tool, args, tctx, _time_limit(tool, ctx), emit)
         except ToolError as exc:
-            emit("tool.result", tool=tool.name, ok=False, error=kept(str(exc)) if sensitive else str(exc))
+            emit("tool.result", tool=tool.name, ok=False, error=kept(str(exc)) if sensitive else str(exc),
+                 **({"files": touched} if touched else {}))
             return ToolResult(False, error=str(exc))
         except Exception as exc:  # a tool bug is reported, not raised
             # a sensitive tool's own words may quote the screen or the text it typed: only the kind of fault is kept
             said = type(exc).__name__ if sensitive else f"{type(exc).__name__}: {exc}"
-            emit("tool.result", tool=tool.name, ok=False, error=said)
+            emit("tool.result", tool=tool.name, ok=False, error=said, **({"files": touched} if touched else {}))
             return ToolResult(False, error=f"{tool.name} failed: {said}")
         images: list[Image] = []
         if isinstance(out, Shown):
@@ -256,8 +261,9 @@ class ToolRegistry:
             # what a screen shows is never written to a file: the model gets its head and tail
             text = head_tail(text, SPILL_AT // 2) if sensitive else spill(text, ToolCtx(self.root, ctx), tool.name,
                                                                           SPILL_AT // 2)
-        emit("tool.result", tool=tool.name, ok=True, chars=len(text),
-             preview=kept(text) if sensitive else clip(text, 240))
+        touched = [*touched, *([] if sensitive else places(self.root, tctx.found))]
+        emit("tool.result", tool=tool.name, ok=True, chars=len(text), preview=kept(text) if sensitive else clip(text, 240),
+             **({"files": touched} if touched else {}))
         if ctx is not None and ctx.h("guard_code", False) and len(text) <= READ_LIMIT and not sensitive:
             ctx.reads.append({"tool": tool.name, "args": args, "result": out})  # what a rule's test may read
             del ctx.reads[:-READS_KEPT]

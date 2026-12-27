@@ -100,6 +100,7 @@ flowchart TB
 | `store.py` | The SQLite store: WAL, one write lock, JSON columns. The tables are listed under [Storage](#storage). |
 | `events.py` | The append-only event log with live listeners (the CLI printer, SSE); the runs table and its queries; `Budget` and `BudgetExceeded`. |
 | `opgraph.py` | A run's events as one graph of operations that is rebuilt as the work goes (see [The graph of operations](#the-graph-of-operations)). |
+| `files.py` | Which files and pages a call is about, and the project's folder as a graph: its files, the links between them, one file read for a person. |
 | `web/` | The page that draws that graph, live or as a recording; the same graph in lines of text; the words of both, in English and in Russian. |
 | `transcript.py` | What a run of the tool loop needs to go on after its process died: its transcript, its calls that act, its owner and lease, and the sweep that finds runs whose process is gone (see [Going on after a crash](#going-on-after-a-crash)). |
 | `caller.py` | The tools and the model a run's caller brings, and the calls that wait for the caller's answer (see [A run with its caller's tools and model](#a-run-with-its-callers-tools-and-model)). |
@@ -1571,6 +1572,15 @@ Nothing that ran is taken away: a step dropped by a plan stays where it was, mar
 `tests/test_opgraph.py` checks for every way a task can go: the patches add up to the scene; nothing runs in a run that
 ended; no step comes after itself, except by an edge that says *again*; every step of the realized graph is there and
 ended as it did.
+
+**What the work goes through.** `tool.call` and `tool.result` carry `files`: each file of the project (`path`) and page
+of the web (`url`) the call is about, and `how`: `read`, `wrote`, `sent` or `found` (a search came to it).
+`files.about` takes them from a tool's arguments; a tool that searches appends what it came to to `ToolCtx.found`; what
+a command changed comes from `workspace.changes`. The reducer turns them into `file` patches: `now` while a call is at
+it, counts of each `how`, `by` the node that touched it last, `missed` when it was not there. `files.Folder` is the
+other half: the project's own files with the links between them, for `GET /v1/files`, so that a page can draw the whole
+folder and light up in it what the task reads. A path is told only when it lies inside the project and nothing in it
+begins with a dot; a run kept before this has only what its commands changed.
 
 **The page** (`web/graph.html`, `graph.css`, `graph.js`) is one file without a library, a font or a request to another
 host. It lays the graph out in rows like lines of text, a sub-agent's graph inside its step, and draws what changed in

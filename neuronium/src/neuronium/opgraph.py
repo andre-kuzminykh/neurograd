@@ -13,7 +13,10 @@ the same scene, and no model is asked for anything.
 
 A patch is ``{"t": milliseconds since the run began, "e": the event's id, …}`` and one of ``run``, ``node``, ``edge``
 (what is new about it, by ``id``), ``cut`` (the id of an edge that is no more), ``line`` (one more line of a node's
-own log, ``{"node", "code", "text"}``) or ``change`` (the graph was rebuilt: ``kind``, ``why``, ``add``, ``drop``).
+own log, ``{"node", "code", "text"}``), ``change`` (the graph was rebuilt: ``kind``, ``why``, ``add``, ``drop``) or
+``file``: a file of the project or a page of the web a step goes through (NG-1404), by its path or address (``id``): how
+many times it was ``found``, ``read``, ``wrote``, ``sent`` or ``missed`` (the call failed), what is done with it at this
+moment (``now``), and the step that touched it last (``by``, ``at``).
 """
 from __future__ import annotations
 
@@ -40,6 +43,7 @@ STAGES = {
     "ways": ("plan", "ways"), "ways.compose": ("check", "compare"), "ways.choose": ("check", "choose"),
 }
 LINES = 120  # lines of a node's log that are kept
+FILES = 600  # files and pages of a run tree that are kept
 SHOWN = 600  # characters of a text a patch carries
 OPEN = ("running", "asking")
 YES = {True: "yes", False: "no"}
@@ -73,12 +77,14 @@ class _Flow:
 
 
 class OpGraph:
-    """The scene of one run tree. ``take`` reads an event; ``runs``, ``nodes``, ``edges`` and ``changes`` hold it."""
+    """The scene of one run tree. ``take`` reads an event; ``runs``, ``nodes``, ``edges``, ``files`` and ``changes`` hold
+    it."""
 
     def __init__(self) -> None:
         self.runs: dict[str, dict[str, Any]] = {}
         self.nodes: dict[str, dict[str, Any]] = {}
         self.edges: dict[str, dict[str, Any]] = {}
+        self.files: dict[str, dict[str, Any]] = {}
         self.changes: list[dict[str, Any]] = []
         self.began = ""  # when the tree's first event happened
         self.ended = False
@@ -110,7 +116,8 @@ class OpGraph:
     def scene(self) -> dict[str, Any]:
         """The scene as it is now, whole: what the patches so far add up to."""
         return {"began": self.began, "at": self._at, "runs": list(self.runs.values()),
-                "nodes": list(self.nodes.values()), "edges": list(self.edges.values()), "changes": self.changes}
+                "nodes": list(self.nodes.values()), "edges": list(self.edges.values()),
+                "files": list(self.files.values()), "changes": self.changes}
 
     def key(self, run: Any) -> str:
         """A run's key in the scene; "" for one that is not in it."""
@@ -142,8 +149,8 @@ class OpGraph:
 
     # == writing the scene ======================================================================================
     def _put(self, what: str, key: str, /, **values: Any) -> dict[str, Any]:
-        """Write what is new about a run, a node or an edge, and say it in a patch."""
-        items = {"run": self.runs, "node": self.nodes, "edge": self.edges}[what]
+        """Write what is new about a run, a node, an edge or a file, and say it in a patch."""
+        items = {"run": self.runs, "node": self.nodes, "edge": self.edges, "file": self.files}[what]
         new = key not in items
         item = items.setdefault(key, {"id": key})
         news = {k: v for k, v in values.items() if item.get(k) != v and not (new and v in (None, "", [], {}))}
@@ -161,6 +168,21 @@ class OpGraph:
             line = {"t": self._at, "code": code, "text": clip(as_text(text), SHOWN), **more}
             log.append(line)
             self._out.append({"t": self._at, "e": self._event, "line": {"node": node, **line}})
+
+    def _touch(self, node: str, files: Any, ok: bool | None = None) -> None:
+        """The files and pages a step goes through: a call about one begins (``ok`` None), then ends, well or not; those
+        its search found come with its end."""
+        for f in files if isinstance(files, list) else []:
+            key = str(f.get("path") or f.get("url") or "") if isinstance(f, dict) else ""
+            if not key or not node or (key not in self.files and len(self.files) >= FILES):
+                continue
+            how = str(f.get("how") or "read")
+            had = self.files.get(key) or {}
+            did = {"now": how} if ok is None else {"now": None}
+            if ok is not None:
+                what = how if ok else "missed"
+                did[what] = int(had.get(what) or 0) + 1
+            self._put("file", key, kind="file" if f.get("path") else "page", **did, by=node, at=self._at)
 
     def _change(self, flow: _Flow, kind: str, why: Any = "", add: Iterable[str] = (), drop: Iterable[str] = (),
                 at: str = "") -> None:
@@ -304,6 +326,11 @@ class OpGraph:
                  for f in d.get("files") or [] if isinstance(f, dict)]
         if files:
             self._put("run", flow.key, files=files[:20])
+        for f in files:  # those a command changed were not known till now
+            had = self.files.get(str(f.get("path"))) or {}
+            if had or len(self.files) < FILES:
+                self._put("file", str(f.get("path")), kind="file", at=had.get("at", self._at),
+                          wrote=max(1, int(had.get("wrote") or 0)), **{k: f.get(k) for k in ("change", "added", "removed")})
 
     # == choosing how ===========================================================================================
     def _on_context(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
@@ -634,6 +661,7 @@ class OpGraph:
         tool, args = str(d.get("tool") or ""), d.get("args")
         node = flow.ops.get(op) or self._loose(flow, "tool", name=tool, does=tool, what=line_of(args, 240))
         self._line(node, "called", as_text(args), tool=tool)
+        self._touch(node, d.get("files"))
 
     def _on_tool_result(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         tool, ok = str(d.get("tool") or ""), bool(d.get("ok"))
@@ -643,6 +671,7 @@ class OpGraph:
                          and self.nodes[n].get("loose")), "")
             if node:
                 self._end(node, "done" if ok else "failed", out=d.get("preview"), error=line_of(d.get("error"), 400))
+        self._touch(node, d.get("files"), ok)
         self._line(node, "returned" if ok else "error", d.get("preview") if ok else d.get("error"), tool=tool)
 
     def _loose(self, flow: _Flow, kind: str, /, **values: Any) -> str:
@@ -694,6 +723,10 @@ class OpGraph:
         node = flow.ops.get(op) or self._done(flow, "recall", "search", name=line_of(said, 160), found=d.get("total"),
                                               t0=self._at)
         self._line(node, "searched", said, found=d.get("total"))
+        self._touch(node, d.get("files"), True)
+
+    def _on_rag_answer(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
+        self._touch(self._where(flow, op), d.get("files"), True)
 
     def _on_hook_denied(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         self._line(self._where(flow, op), "denied", d.get("reason"), tool=d.get("tool"))

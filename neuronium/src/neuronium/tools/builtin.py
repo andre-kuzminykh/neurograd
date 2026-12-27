@@ -399,7 +399,9 @@ def fs_grep(args: dict[str, Any], t: ToolCtx) -> str:
                 continue
             for n, line in enumerate(decode_text(data).splitlines(), 1):
                 if rx.search(line):
-                    hits.append(f"{f.relative_to(t.root.resolve())}:{n}: {clip(line.strip(), 200)}")
+                    where = f.relative_to(t.root.resolve())
+                    hits.append(f"{where}:{n}: {clip(line.strip(), 200)}")
+                    t.found.append(where)
                     if len(hits) >= int(args.get("limit") or 60):
                         return "\n".join(hits) + "\n… (limit reached)"
         except OSError:

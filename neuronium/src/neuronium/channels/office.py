@@ -1612,7 +1612,7 @@ def send_file(company: "Company") -> Tool:
         return f"sent {path.name} ({human(size)}) to the chat"
     return Tool("send_file", "Send a file of the project to the person in this chat (a report, a table, an image you made), "
                              "with an optional caption.",
-                schema({"path": "string", "caption": "string"}, ["path"]), run, "internal", source="chat")
+                schema({"path": "string", "caption": "string"}, ["path"]), run, "internal", source="chat", meta={"how": "sent"})
 
 
 # == words in a message ======================================================================================================

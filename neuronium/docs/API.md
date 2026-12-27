@@ -336,8 +336,18 @@ patches in order has the graph at that moment; one that stops earlier has it as 
 | `cut` | the id of an edge that is no more |
 | `line` | one more line of a node's log: `{node, code, text, …}` |
 | `change` | the graph was rebuilt: `{n, run, kind, why, add, drop, at}`; `kind` is `part`, `person`, `check`, `retry`, `replace`, `replan`, `loop`, `method`, `deeper`, `search`, `fallback`, `resumed` or `together` |
+| `file` | a file of the project or a page of the web a step went through, merged by `id` (its path from the project's folder, or its address): `kind` (`file`, `page`); how many times it was `found` (by a search), `read`, `wrote`, `sent` or `missed` (the call failed); `now`, what a call is doing with it at this moment; `by` and `at`, the node that touched it last and when; `change`, `added`, `removed`, what the run changed in it |
 
 To go on after a lost connection, pass the largest `e` you have as `after`.
+
+**The project's files.** The page draws them as a graph beside the operations, and lights the ones the work goes through.
+
+| | |
+|---|---|
+| `GET /v1/files` | `{files: [{path, size, modified}], links: [[path, path]], total, complete}`: the project's files, the ones changed last (`?limit=`, at most 2000), by name. A link joins two files when one names the other: a link or a `[[name]]` in a document, a file's name in a text, an import in Python or JavaScript. Names that begin with a dot, dependencies and build output are not listed, and links that lead outside the folder are not followed |
+| `GET /v1/files/content?path=` | one file to read: `{path, size, modified, kind}`; `kind` is `text` (with `text`; a workbook, a document, slides and a PDF come as text too, and `cut` says it is only the beginning), `picture` (`type`, `data` in base64, `width`, `height`) or `other` (`what` it is). The values of secrets in the server's environment are `[hidden]`. 404 for a file that is not there or that the listing does not show |
+
+Both are the owner's: a token with a role in a company does not open them.
 
 ## Approvals
 

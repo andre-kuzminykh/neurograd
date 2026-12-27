@@ -7,6 +7,14 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **The files and pages a task goes through** (`files.py`, `opgraph.py`, `tools/base.py`; NG-1404). Every call now says
+  which files of the project and which pages of the web it reads, writes, sends or found: a file tool by its arguments,
+  a search (in files, in memory, in the company's knowledge, on the web) by what it came to, a command by what it
+  changed. The graph of operations keeps them (`file` patches): what is being read at a moment, by which step, how
+  often, what was not there. `GET /v1/files` gives the project's folder as a graph (its files and the links between
+  them: a name in a text, a Markdown or wiki link, an import), and `GET /v1/files/content` reads one: a text, a
+  picture, or what the file is. Both are the owner's only; what begins with a dot, folders of dependencies and
+  anything outside the project are never shown, and secrets in a text are masked.
 * **The work as a live graph of operations** (`opgraph.py`, `web/`, `cli_watch.py`; NG-1402, NG-1403). Everything the
   engine does for a task is an operation of one graph, whichever way the task is done: what it recalled, the plan and
   its steps, each turn of the tool loop and its calls, sub-agents with graphs of their own inside their steps, the check,
