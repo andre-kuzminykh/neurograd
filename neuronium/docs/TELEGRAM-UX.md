@@ -214,7 +214,7 @@ What the bot does with it:
   skill made of it is for it (named for the original task). The turn in the chat keeps the additions, as it keeps
   the answers to a run's questions. 🔄 leaves no turn of its own: the task asked again carries everything.
 * **⏹ Stop keeps the progress**: "⏹ Stopped. Done so far: …" (the steps the status listed), with **▶️ Continue**,
-  which goes on with the same run from its conversation (`Engine.resume`), when it was the tool loop, and
+  which goes on with the same run from where it was (`Engine.resume`), once it had something done, and
   🔁 Try again. What was added and not yet read when it stopped goes on with ▶️; a message written after ⏹ is a
   task of its own. The continued answer takes the stopped one's place in the conversation.
 

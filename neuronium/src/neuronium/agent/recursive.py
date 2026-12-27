@@ -131,7 +131,7 @@ class Agent:
         at, saved = (log.at, log.saved) if log is not None else ({}, None)
         run = e.runs.get(ctx.run_id) or {}
         task_type = run.get("task_type") or "general"
-        context, used = self.context(task, ctx)
+        context, used = self.context(task, ctx, told=saved is not None)
 
         chosen: Skill | None = None
         why: dict[str, Any] = {}
@@ -567,7 +567,8 @@ class Agent:
         return ""
 
     # == context ================================================================================================
-    def context(self, task: str, ctx: "Ctx") -> tuple[str, dict[str, Any]]:
+    def context(self, task: str, ctx: "Ctx", *, told: bool = False) -> tuple[str, dict[str, Any]]:
+        """What a run knows as it begins, and what of it was used (``told``: its trace has said so already)."""
         e = self.engine
         pb = e.playbook.select(task, k=6, min_relevance=float(e.workspace.config["learn"].get(
             "lesson_min_relevance", 0.15))) if ctx.h("use_playbook", True) else []
@@ -594,8 +595,9 @@ class Agent:
         used = {"playbook": [p["id"] for p in pb], "cases": [c["id"] for c in cases],
                 "skills": [(s.name, rank) for s, rank, _ in matches], "matches": matches,
                 "listed": [h.skill.name for h in listed], "blocks": blocks}
-        ctx.emit("context", playbook=used["playbook"], cases=used["cases"], skills=used["skills"],
-                 listed=used["listed"], memory=bool(memory))
+        if not told:
+            ctx.emit("context", playbook=used["playbook"], cases=used["cases"], skills=used["skills"],
+                     listed=used["listed"], memory=bool(memory))
         return self.context_text(blocks, ctx), used
 
     def context_text(self, blocks: dict[str, str], ctx: "Ctx", *, without: tuple[str, ...] = ()) -> str:

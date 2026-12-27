@@ -12,7 +12,7 @@ what it leaves out: branches, commands, facts of the code, history.
 
 **In one line:** the engine is whole and on one branch; a task is a live graph of operations in the browser, in the
 terminal and in Telegram, beside a living map of the files it reads. What is left first: **the owner's word on the
-page, then the gaps beside other harnesses** (results of operations saved as they come, a sandbox).
+page, then the gaps beside other harnesses** (waiting for days, a sandbox).
 
 ### A. Repositories and branches
 
@@ -856,9 +856,8 @@ The owner's backlog of 79 items, NG-001 to NG-1112, about 165 person-days, read 
 Wave 1 of the backlog is complete. Not done in it, by choice: Neuronium's own checks as subscriptions (NG-102), and
 plan mode reading `AGENTS.md`.
 
-Resume after a crash (NG-501…504) is done offline; what it does not cover yet: a run of a plan or a skill (no
-transcript; only the tool loop's runs go on), a sub-agent's own loop (its root goes on; the sub-agent's call reads
-as of unknown outcome), the Telegram channel (it does not sweep or continue; `neuronium resume` does), and a live
+Resume after a crash (NG-501…504, and NG-1501 for plans, skills, processes and the helpers inside any run:
+`oplog.py`, tests in `tests/test_resume_steps.py`) is done offline; what it does not cover yet: the Telegram channel (it does not sweep or continue; `neuronium resume` does), and a live
 crash on a paid model (never run).
 
 **Take next, in this order:**

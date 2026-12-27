@@ -405,6 +405,56 @@ def test_a_plan_that_failed_is_tried_again_from_the_step_that_failed(tmp_path) -
         e.close()
 
 
+def test_a_run_that_stopped_in_its_check_is_checked_and_not_done_again(tmp_path) -> None:
+    dead = [True]
+
+    def verify(req: Any) -> dict[str, Any]:
+        if dead:
+            dead.clear()
+            raise KeyboardInterrupt
+        return PASS
+    e = engine(tmp_path, {"plan": FIVE, "verify": verify})
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            e.run("Count the jars", mode="plan")
+        [run] = e.runs.list(1)
+        e.live.clear()
+        e.runs.set(run["id"], status="interrupted")
+        r = e.resume(run["id"])
+        assert r.ok and r.score == 1.0 and calls(tmp_path) == [1, 2, 3, 4, 5]
+    finally:
+        e.close()
+
+
+def test_what_a_person_added_goes_on_with_the_run(tmp_path) -> None:
+    """The plan as it stood when the run stopped, rebuilt for what a person added: the rebuilt steps go on, and the task
+    the answer is checked against still has the addition."""
+    rest = {"steps": [{**step(1), "id": "n1", "args": {"n": 8}}, {**step(1), "id": "n2", "args": {"n": 9}, "after": ["n1"]}],
+            "output": "n2"}
+    e = engine(tmp_path, {"plan": FIVE, "plan.revise": rest})
+    look, dead = e.tools.get("look").fn, [True]
+
+    def adds(a: dict[str, Any], t: Any) -> str:
+        if a["n"] == 2:
+            e.steer(t.ctx.run_id, "and count the lids")
+        if a["n"] == 9 and dead:
+            dead.clear()
+            raise KeyboardInterrupt
+        return look(a, t)
+    e.tools.get("look").fn = adds
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            e.run("Count the jars", mode="plan")
+        [run] = e.runs.list(1)
+        e.live.clear()
+        e.runs.set(run["id"], status="interrupted")
+        assert e.resume(run["id"]).ok and calls(tmp_path) == [1, 2, 8, 9]
+        assert "count the lids" in e.runs.get(run["id"])["task"]
+        assert len(e.events.of_run(run["id"], ("person.heard",))) == 1  # heard once, not again
+    finally:
+        e.close()
+
+
 def test_a_plan_a_person_stopped_goes_on(tmp_path) -> None:
     e = engine(tmp_path, {"plan": FIVE})
     look = e.tools.get("look").fn
