@@ -692,6 +692,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **A list written out in a step is gone over item by item** (`skills/ir.py`, `skills/runtime.py`). `"foreach": ["A", "B"]`
+  used to become one item, so one sub-agent got the whole list and did a part of it. JSON, Python's quotes and references
+  inside the list all work, and a prompt written as a list of lines stays lines.
 * **A secret cut in the middle is hidden too** (`tools/builtin.py`, `without`). A key a tool had printed was looked for
   whole in what a bot sends, so where a text had been cut inside it, the status showed how the key begins ("sk-ver…").
   What is left of a secret beside the mark of a cut, or at an end of the text, is `[hidden]` now, in Telegram, in Slack

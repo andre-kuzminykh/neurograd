@@ -151,6 +151,22 @@ def test_foreach_and_until(fake_ctx) -> None:
     assert out.states["n"].output == 3 and ctx.types().count("op.iterate") == 2
 
 
+@pytest.mark.parametrize("written", [["А", "Б"], '["А", "Б"]', "['А', 'Б']", "А\nБ", ["{{s.v}}"], ["{{s.v.0}}", "Б"]])
+def test_a_list_written_out_in_a_step_is_gone_over_item_by_item(fake_ctx, written) -> None:
+    """Regression: a plan with ``"foreach": ["А", "Б"]`` became the text ``['А', 'Б']``, so one sub-agent got the whole list.
+    A live run with a small local model showed it: the parts of the work ran as one, and only the first was done."""
+    g = SkillGraph.from_dict({"name": "each", "ops": [
+        {"id": "s", "kind": "tool", "tool": "echo", "args": {"v": ["А", "Б"]}},
+        {"id": "m", "kind": "llm", "prompt": "<{{item}}>", "foreach": written}], "edges": [{"src": "s", "dst": "m"}], "output": "m"})
+    out, _ = run(SkillGraph.from_dict(g.to_dict()), fake_ctx)  # and it is the same after it was kept as a skill
+    assert out.output == ["<А>", "<Б>"]
+
+
+def test_lines_of_a_prompt_written_as_a_list_stay_lines() -> None:
+    op = SkillGraph.from_dict({"ops": [{"id": "a", "kind": "llm", "prompt": ["Compare:", "{{x}}"], "when": True}], "edges": []}).ops[0]
+    assert op.prompt == "Compare:\n{{x}}" and op.when == "True"
+
+
 def test_retries(fake_ctx) -> None:
     g = SkillGraph([Op("f", "tool", tool="flaky", args={"fails": 2}, retries=2)], [], "f")
     out, ctx = run(g, fake_ctx)

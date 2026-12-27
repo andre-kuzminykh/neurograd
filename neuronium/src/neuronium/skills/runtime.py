@@ -22,6 +22,8 @@ the same runtime runs plans, skills, sub-skills and replays.
 """
 from __future__ import annotations
 
+import ast
+import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -490,7 +492,7 @@ class Runtime:
         attempts = 0
         try:
             if op.foreach:
-                items = _items(render(op.foreach, env))[: int(octx.h("max_foreach", 20))]
+                items = _each(op.foreach, env)[: int(octx.h("max_foreach", 20))]
                 outputs: list[Any] = [None] * len(items)
                 errors: list[str] = []
                 octx.emit("op.items", items=[clip(" ".join(as_text(it).split()), 80) for it in items])
@@ -563,6 +565,26 @@ class Runtime:
         return prev, attempts
 
 
+def _each(foreach: str, env: dict[str, Any]) -> list[Any]:
+    """What a step goes over: what a reference gives, or a list written out in the step, whose parts may be references."""
+    written = _written_list(foreach)
+    return _items(render(foreach, env)) if written is None else render(written, env)
+
+
+def _written_list(text: str) -> list[Any] | None:
+    """The list a text is, in JSON or in Python's quotes (small models write both)."""
+    text = text.strip()
+    if text.startswith("[") and text.endswith("]"):
+        for read in (json.loads, ast.literal_eval):
+            try:
+                value = read(text)
+            except (ValueError, SyntaxError, RecursionError, MemoryError):
+                continue
+            if isinstance(value, list):
+                return value
+    return None
+
+
 def _items(value: Any) -> list[Any]:
     if isinstance(value, list):
         return value
@@ -577,6 +599,9 @@ def _items(value: Any) -> list[Any]:
             return parsed
     except ValueError:
         pass
+    written = _written_list(text)
+    if written is not None:
+        return written
     return [line.strip("-• ").strip() for line in text.splitlines() if line.strip()]
 
 

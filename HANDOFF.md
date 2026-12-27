@@ -42,7 +42,7 @@ written there, not checked, not committed). That is its work: do not touch it.
 | `fca0e85` | **NG-1401** a plan goes back to work after a failed check, with new steps; a damaged plan never loses steps silently; the answer is in the person's language. **NG-1402** every step of a run is an event, `opgraph.py` folds them into one graph | `agent/`, `opgraph.py` |
 | `bd989ce` | **NG-1403** the page: `neuronium watch`, live or as one file, a time line to any moment, a yes given in its node, words added | `web/`, `cli_watch.py`, `serve/http.py` |
 | `d4b7d1e` | The same graph in the status of Telegram and Slack, and the button 🕸 that sends the recording; a secret cut in the middle is masked too | `channels/` |
-| after `4aac023` | **NG-1405** the page in the look the owner chose, with a second view: the graph of files, the tree, a file as a paper | `web/`, `docs/WATCH-UI.md`, `tests/page/` |
+| `1a58d2a` | **NG-1405** the page in the look the owner chose, with a second view: the graph of files, the tree, a file as a paper | `web/`, `docs/WATCH-UI.md`, `tests/page/` |
 | `76efbd7` | **NG-1404** every call says which files and pages it reads, writes, sends or found; `GET /v1/files` gives the project's folder as a graph | `files.py`, `opgraph.py`, `tools/base.py` |
 
 Checked here: the engine's suite passes on every commit; at `d4b7d1e` its e2e tests and integration too. With a **real
@@ -66,8 +66,7 @@ and as a recording, wide and on a phone, dark and light. **Never tried:** a real
    cd neuronium && node tests/page/live.js http://127.0.0.1:8791/watch /tmp/live 390 844 light
    ```
 2. **A live run with a real small model** in plan mode on the new code, then a sub-agent, *Other ways*, the example
-   company, the page: section 3 says how to have a free model. Each defect: a fix and a regression test. One is known: a
-   literal list in the `foreach` of an agent step makes **one** sub-agent with the whole list as `{{item}}`.
+   company, the page: section 3 says how to have a free model. Each defect: a fix and a regression test.
 3. **The harness beside Harness², Claude Code and Codex** (the owner wants it on a par). Known gaps, the largest first:
    a sandbox for `shell` and `python` (NG-201…205, section 9); a list of steps the tool loop keeps and ticks for the
    person; going back to a chosen step and running on from there; editing a long draft in place; a recorded run replayed

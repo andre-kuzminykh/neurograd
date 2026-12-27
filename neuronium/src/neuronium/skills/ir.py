@@ -22,8 +22,8 @@ import copy
 from dataclasses import asdict, dataclass, field
 from typing import Any, Iterable
 
-from ..util import clip
-from .expr import refs
+from ..util import as_text, clip
+from .expr import REF, refs
 
 OP_KINDS = ("llm", "tool", "code", "skill", "agent", "human")
 EDGE_KINDS = ("data", "cond", "error", "fallback")
@@ -47,6 +47,16 @@ def needs_inputs(what: str, missing: list[str]) -> str:
     many = len(missing) > 1
     return f"{what} needs the input{'s' if many else ''} {', '.join(missing)}, which {'were' if many else 'was'} " \
            "not given"
+
+
+def _as_field(key: str, value: Any) -> str:
+    """A text field of an op that a model wrote as something else: a list to go over stays a list, lines stay lines."""
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        if key == "foreach" and len(value) == 1 and REF.fullmatch(value[0].strip()):
+            return value[0].strip()  # ["{{s1}}"]: over what s1 gave
+        if key in ("prompt", "task"):
+            return "\n".join(value)
+    return as_text(value) if isinstance(value, (list, dict)) else str(value)
 
 
 @dataclass
@@ -110,7 +120,7 @@ class Op:
             if key in data and data[key] is None:
                 data[key] = ""
             elif key in data and not isinstance(data[key], str):
-                data[key] = str(data[key])
+                data[key] = _as_field(key, data[key])
         try:
             data["max_iter"] = max(1, int(data.get("max_iter") or 1))
             data["retries"] = max(0, min(5, int(data.get("retries") or 0)))
