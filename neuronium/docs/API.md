@@ -160,7 +160,7 @@ Read the call, make it, and post the answer to the same address:
 | Route | Returns |
 |---|---|
 | `GET /v1/runs?limit=20&all=false&kind=agent` | `{runs: [...]}` — root runs by default (`all=true` includes sub-runs). `kind` is one of `agent`, `ask`, `ingest`, `learn`, `think`, `skill`, `eval` … |
-| `GET /v1/runs/{id}` | `{run, graph, children, feedback, running, approvals}` — the run with its realized graph, its direct sub-runs, its feedback, whether it is live, and its pending approvals |
+| `GET /v1/runs/{id}` | `{run, graph, steps, children, feedback, running, approvals}` — the run with its realized graph, its direct sub-runs, its feedback, whether it is live, and its pending approvals. `steps` is the list the tool loop works by, as it now stands: `{n, of, steps: [{id, what, state}]}`, `state` one of `next`, `now`, `done`, `dropped`, and "step `n` of `of`" the one it is at; `null` for a run that keeps no list |
 | `GET /v1/runs/{id}/events?after=0&limit=2000` | `{events: [...], last}` — the events of the whole run tree after an event id |
 | `GET /v1/runs/{id}/stream?after=0` | Server-Sent Events of the run tree (below) |
 | `GET /v1/runs/{id}/graph` | `{graph, states, mermaid}` — the realized graph: ops, edges, per-op status, output, error and attempts |
@@ -331,11 +331,11 @@ patches in order has the graph at that moment; one that stops earlier has it as 
 | | |
 |---|---|
 | `run` | `{id, run, kind, task, depth, up, in, status, …}`: a run of the tree; `in` is the node it is drawn inside |
-| `node` | what is new about an operation, merged by `id`: `run`, `kind` (`task`, `plan`, `llm`, `think`, `tool`, `code`, `agent`, `skill`, `human`, `check`, `recall`, `way`, `learn`, `answer`), `code` (the stage, for one no step of the plan made), `name`, `does` (the tool), `what`, `status` (`waiting`, `running`, `asking`, `done`, `failed`, `skipped`), `t0`, `t1`, `out`, `error`, `score`, `issues`, `model`, `calls`, `tin`, `tout`, `tries`, `items` and `ticks`, `thoughts`, `ask` (a question that waits, with its `approval`), `gone` (dropped from the graph) |
+| `node` | what is new about an operation, merged by `id`: `run`, `kind` (`task`, `plan`, `llm`, `think`, `tool`, `code`, `agent`, `skill`, `human`, `check`, `recall`, `way`, `learn`, `answer`), `code` (the stage, for one no step of the plan made), `name`, `does` (the tool), `what`, `status` (`waiting`, `running`, `asking`, `done`, `failed`, `skipped`), `t0`, `t1`, `out`, `error`, `score`, `issues`, `model`, `calls`, `tin`, `tout`, `tries`, `items` and `ticks`, `thoughts`, `ask` (a question that waits, with its `approval`), `gone` (dropped from the graph). A step of the list the tool loop works by is a `plan` node with the code `step`, `no` and `of` ("step 2 of 5"); what is done for it carries its id in `step` |
 | `edge` | `{id, src, dst, kind, label}`: `flow`, `data`, `repair`, `again`, `words`, `error`, `fallback`, `aside` |
 | `cut` | the id of an edge that is no more |
 | `line` | one more line of a node's log: `{node, code, text, …}` |
-| `change` | the graph was rebuilt: `{n, run, kind, why, add, drop, at}`; `kind` is `part`, `person`, `check`, `retry`, `replace`, `replan`, `loop`, `method`, `deeper`, `search`, `fallback`, `resumed` or `together` |
+| `change` | the graph was rebuilt: `{n, run, kind, why, add, drop, at}`; `kind` is `part`, `person`, `check`, `retry`, `replace`, `replan`, `loop`, `steps` (the tool loop's list of steps changed), `method`, `deeper`, `search`, `fallback`, `resumed` or `together` |
 | `file` | a file of the project or a page of the web a step went through, merged by `id` (its path from the project's folder, or its address): `kind` (`file`, `page`); how many times it was `found` (by a search), `read`, `wrote`, `sent` or `missed` (the call failed); `now`, what a call is doing with it at this moment; `by` and `at`, the node that touched it last and when; `change`, `added`, `removed`, what the run changed in it |
 
 To go on after a lost connection, pass the largest `e` you have as `after`.
@@ -445,7 +445,7 @@ Its instructions, model and tools are its own: a request that names them gets 40
 |---|---|
 | `GET /v1/employees/{id}/runs?limit=50` | `{runs: […]}`: the caller's. With the right `runs`, everybody's (`?person=`), and looking is written in the record |
 | `GET /v1/employees/{id}/runs/{run}` | `{run_id, person, status, task, output, score, tokens, running, feedback, approvals, …}` |
-| `GET /v1/employees/{id}/runs/{run}/stream` | what it is doing, as [Server-Sent Events](#streaming-server-sent-events). A caller without `workspace` gets the steps and the names of the tools, and never a prompt, the employee's instructions or what a tool returned |
+| `GET /v1/employees/{id}/runs/{run}/stream` | what it is doing, as [Server-Sent Events](#streaming-server-sent-events). A caller without `workspace` gets the steps (a plan's, or those of the tool loop's list: `loop.steps`) and the names of the tools, and never a prompt, the employee's instructions, what a tool returned or why a list changed |
 | `POST /v1/employees/{id}/runs/{run}/say` | `{text}`: words to a task that runs, from the person who gave it |
 | `POST /v1/employees/{id}/runs/{run}/cancel` | stops it |
 | `POST /v1/employees/{id}/runs/{run}/feedback` | `{rating, comment?, correction?, language?}` → `{noted, proposal}`. `proposal` is a wish the person's remarks point to together: ask them, and `POST /v1/me/proposals/{id}` |

@@ -235,6 +235,123 @@ def test_the_loops_turns_and_calls_are_steps_with_a_sub_agent_inside_its_own(mak
     assert g.nodes["r1.turn~3"]["out"] == "All done."
 
 
+# -- the list of steps the tool loop works by (NG-704) ----------------------------------------------------------------
+
+def told(*items: str, why: str = "") -> dict[str, Any]:
+    """A call of ``steps``: "done Look in the hall", "now …", "next …"."""
+    rows = [{"state": state, "what": what} for state, _, what in (i.partition(" ") for i in items)]
+    return {"name": "steps", "arguments": {"steps": rows, **({"why": why} if why else {})}}
+
+
+def look(at: str) -> dict[str, Any]:
+    return {"name": "look", "arguments": {"at": at}}
+
+
+def looks(e: Any) -> None:
+    e.tools.add(Tool("look", "Look at a place.", schema({"at": "string"}), lambda a, t: f"3 jars in {a.get('at')}", "read"))
+
+
+def listed(g: OpGraph) -> list[tuple[Any, ...]]:
+    return [(n["no"], n["name"], n["status"]) for n in g.listed("r1")]
+
+
+HALL, CELLAR, SAY = "Look in the hall", "Look in the cellar", "Say how many"
+
+
+def test_the_steps_of_a_list_stand_on_the_way_with_those_ahead_after_them(make_engine) -> None:
+    """NG-704: a step still ahead is seen before it begins; what the model does for a step comes after that step."""
+    script = [{"text": "I start with the hall.", "tool_calls": [told(f"now {HALL}", f"next {CELLAR}", f"next {SAY}"), look("the hall")]},
+              {"tool_calls": [told(f"done {HALL}", f"now {CELLAR}", f"next {SAY}"), look("the cellar"), look("the shelf")]},
+              {"tool_calls": [told(f"done {HALL}", f"done {CELLAR}", f"now {SAY}")]}, "Nine jars."]
+    e, _ = make_engine({"loop": script, "verify": PASS}, NO_EXPLORE)
+    looks(e)
+    live, seen = OpGraph(), []
+    e.events.subscribe(live.take)
+    e.events.subscribe(lambda ev: seen.append((listed(live), {n["id"] for n in live.nodes.values() if n["status"] == "waiting"}))
+                       if ev["type"] == "loop.call" else None)
+    g = drawn(e, e.run("Count the jars", mode="loop").run_id)
+    assert seen[0][0] == [(1, HALL, "running"), (2, CELLAR, "waiting"), (3, SAY, "waiting")]
+    assert seen[1][0] == [(1, HALL, "done"), (2, CELLAR, "running"), (3, SAY, "waiting")]
+    assert listed(g) == [(1, HALL, "done"), (2, CELLAR, "done"), (3, SAY, "done")]
+    assert before(g, "r1.step1") == {"turn"} and before(g, "r1.t1") == {"step1"} and before(g, "r1.turn~2") == {"t1"}
+    assert before(g, "r1.step2") == {"turn~2"} and before(g, "r1.t2") == before(g, "r1.t3") == {"step2"}
+    assert before(g, "r1.step3") == {"turn~3"} and before(g, "r1.turn~4") == {"step3"}
+    # the turn that decided to go on is still of the step it was made in; the check is of the whole
+    assert {n["id"]: n.get("step") for n in g.nodes.values() if n.get("step")} == {
+        "r1.t1": "r1.step1", "r1.turn~2": "r1.step1", "r1.t2": "r1.step2", "r1.t3": "r1.step2", "r1.turn~3": "r1.step2",
+        "r1.turn~4": "r1.step3"}
+    assert g.changes == [] and g.nodes["r1.step2"]["of"] == 3
+
+
+def test_a_changed_list_is_a_rebuild_with_its_reason(make_engine) -> None:
+    attic = "Look in the attic"
+    script = [{"tool_calls": [told(f"now {HALL}", f"next {CELLAR}", f"next {SAY}"), look("the hall")]},
+              {"tool_calls": [told(f"done {HALL}", f"now {attic}", f"next {SAY}", why="The cellar is locked"), look("the attic")]},
+              {"tool_calls": [told(f"done {HALL}", f"done {attic}", "now Ask for the key", f"next {SAY}"), look("the key")]},
+              "Six jars."]
+    e, _ = make_engine({"loop": script, "verify": PASS}, NO_EXPLORE)
+    looks(e)
+    g = drawn(e, e.run("Count the jars", mode="loop").run_id)
+    first, second = g.changes
+    assert (first["kind"], first["why"], first["add"], first["drop"]) == (
+        "steps", "The cellar is locked", ["r1.step4"], ["r1.step2"])
+    assert (second["why"], second["add"], second["drop"]) == ("+ Ask for the key", ["r1.step5"], [])  # it gave no reason
+    gone = g.nodes["r1.step2"]
+    assert gone["gone"] and gone["status"] == "skipped" and before(g, "r1.step2") == {"step1"}  # it shows where it hung
+    # the answer came with one step the model never marked: it is not called done, nor failed
+    assert listed(g) == [(1, HALL, "done"), (2, attic, "done"), (3, "Ask for the key", "done"), (4, SAY, "skipped")]
+    assert g.nodes["r1.step3"]["why"] == "unmarked"
+    assert before(g, "r1.step3") == {"step5"}  # what is ahead always hangs on the step the work is at
+
+
+def test_a_step_put_off_or_opened_again_is_worked_on_where_the_work_is(make_engine) -> None:
+    script = [{"tool_calls": [told(f"now {HALL}", f"next {CELLAR}", f"next {SAY}"), look("the hall")]},
+              {"tool_calls": [told(f"next {HALL}", f"now {CELLAR}", f"next {SAY}"), look("the cellar")]},
+              {"tool_calls": [told(f"now {HALL}", f"done {CELLAR}", f"next {SAY}"), look("the hall")]},
+              {"tool_calls": [told(f"done {HALL}", f"now {CELLAR}", f"next {SAY}"), look("the cellar")]}, "Six jars."]
+    e, _ = make_engine({"loop": script, "verify": PASS}, NO_EXPLORE)
+    looks(e)
+    g = drawn(e, e.run("Count the jars", mode="loop").run_id)
+    put_off, again = g.nodes["r1.step1"], g.nodes["r1.step1~2"]
+    assert (put_off["status"], put_off["why"]) == ("skipped", "later") and again["status"] == "done" and again["tries"] == 2
+    assert before(g, "r1.step2") == {"turn~2"} and before(g, "r1.step1~2") == {"turn~3"}
+    assert g.nodes["r1.step2"]["status"] == "done" and before(g, "r1.step2~2") == {"turn~4"}
+    assert [c["add"] for c in g.changes] == [["r1.step2~2"]]  # the one done before and opened again; an order is no rebuild
+
+
+def test_a_run_that_stopped_goes_on_in_the_step_it_was_at(make_engine) -> None:
+    from neuronium.models.base import ModelError
+
+    def refused(_req: Any) -> Any:
+        raise ModelError("the key was refused", status=401)
+    e, model = make_engine({"loop": [{"tool_calls": [told(f"now {HALL}", f"next {CELLAR}"), look("the hall")]}, refused],
+                            "verify": PASS}, NO_EXPLORE)
+    looks(e)
+    rid = e.run("Count the jars", mode="loop").run_id
+    g = drawn(e, rid)
+    assert [s for *_, s in listed(g)] == ["failed", "skipped"]
+    model.handlers["loop"] = [{"tool_calls": [told(f"done {HALL}", f"now {CELLAR}"), look("the cellar")]}, "Six jars."]
+    g = drawn(e, e.resume(rid).run_id)
+    assert listed(g) == [(1, HALL, "done"), (2, CELLAR, "done")] and "why" not in {
+        k for n in g.listed("r1") for k, v in n.items() if v}
+    assert [c["kind"] for c in g.changes] == ["resumed"]  # its list did not change
+
+
+def test_what_a_check_sends_back_is_no_part_of_a_step_till_the_list_says_so(make_engine) -> None:
+    script = [{"tool_calls": [told(f"now {HALL}", f"next {SAY}"), look("the hall")]}, "Three jars.",
+              {"tool_calls": [look("the cellar")]},
+              {"tool_calls": [told(f"done {HALL}", f"done {SAY}", "now Look in the attic", why="It was asked for"),
+                              look("the attic")]}, "Nine jars."]
+    e, _ = make_engine({"loop": script, "verify": [{"pass": False, "score": 0.2, "issues": ["the cellar is missing"]}, PASS]},
+                       NO_EXPLORE)
+    looks(e)
+    g = drawn(e, e.run("Count the jars", mode="loop").run_id)
+    assert [c["kind"] for c in g.changes] == ["check", "steps"]
+    assert g.nodes["r1.t1"]["step"] == "r1.step1" and "step" not in g.nodes["r1.t2"] and g.nodes["r1.t3"]["step"] == "r1.step3"
+    # a step done meanwhile, while it was still ahead, is passed on the way
+    assert before(g, "r1.step2") == {"turn~4"} and before(g, "r1.step3") == {"step2"}
+
+
 def test_a_step_that_waits_for_a_person_says_what_it_asks(make_engine) -> None:
     plan = {"steps": [{"id": "s1", "kind": "tool", "tool": "fs_write", "args": {"path": "a.txt", "content": "x"}}],
             "output": "s1"}

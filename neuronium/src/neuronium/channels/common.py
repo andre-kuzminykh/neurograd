@@ -30,7 +30,7 @@ STATUS: dict[str, dict[str, str]] = {  # what a task is doing, by the keys of ``
         "st_code": "Running code", "st_memory": "Searching memory", "st_calc": "Calculating",
         "st_send": "Sending a file", "st_agent": "{what} is working on the code", "st_tool": "Using {what}",
         "st_skill": "Using the skill «{what}»",
-        "st_wait": "Waiting for your answer below", "st_plan": "Plan",
+        "st_wait": "Waiting for your answer below", "st_plan": "Plan", "st_steps": "Step {n} of {of}",
         "st_more": "… and {n} more",
         "st_compact": "Compressing the conversation",
         "st_company": "Looking in the company's documents: {what}",
@@ -43,7 +43,7 @@ STATUS: dict[str, dict[str, str]] = {  # what a task is doing, by the keys of ``
         "st_code": "Запускаю код", "st_memory": "Ищу в памяти", "st_calc": "Считаю",
         "st_send": "Отправляю файл", "st_agent": "{what} работает над кодом", "st_tool": "Использую {what}",
         "st_skill": "Применяю навык «{what}»",
-        "st_wait": "Жду вашего ответа ниже", "st_plan": "План",
+        "st_wait": "Жду вашего ответа ниже", "st_plan": "План", "st_steps": "Шаг {n} из {of}",
         "st_more": "… и ещё {n}",
         "st_compact": "Сжимаю разговор",
         "st_company": "Ищу в документах компании: {what}",
@@ -254,9 +254,9 @@ def apart(texts: list[str]) -> list[str]:
 
 class Progress:
     """What a task is doing now and what it did, in a few lines: its graph of operations (``opgraph``), the one the page
-    draws. A plan's steps are listed by number, each marked done, running or to come; without a plan, the calls it makes
-    are. Under a step that works stands what it is at, or what each sub-agent in it is at, and below them why the graph
-    was last rebuilt.
+    draws. A plan's steps, or those of the list the tool loop works by, are listed by number, each marked done, running
+    or to come; with neither, the calls it makes are. Under a step that works stands what it is at, or what each
+    sub-agent in it is at, and below them why the graph was last rebuilt.
 
     ``say``: a text of a key; ``hide``: what a person must not read, taken out; ``whys``: whether a rebuild's reason is
     said (it may quote what a tool returned)."""
@@ -317,8 +317,13 @@ class Progress:
         return "r1"
 
     def _steps(self) -> tuple[str, list[dict[str, Any]]]:
-        """What is listed, and over what name: the plan's steps, the ways tried, or, under no name, the calls made."""
+        """What is listed, and over what name: the steps of the tool loop's list (the name says at which it is), the
+        plan's, the ways tried, or, under no name, the calls made."""
         main = self._main()
+        listed = self.graph.listed(main)
+        if listed:
+            at = next((n["no"] for n in listed if n["status"] in ("running", "asking")), sum(n["status"] == "done" for n in listed))
+            return self.say("st_steps", {"n": at, "of": len(listed)}), listed
         steps = self.graph.steps(main)
         if any("turn" in n for n in steps):  # the tool loop: its calls, and not what a person added between them
             return "", [n for n in steps if "turn" in n]
@@ -336,7 +341,13 @@ class Progress:
         return "🤖" if step["kind"] == "agent" else "🔧", self.hide(clip(" ".join(name.split()), 80))
 
     def _inside(self, step: dict[str, Any], italic: Callable[[str], str], escape: Callable[[str], str]) -> list[str]:
-        """What a step that works is at: each sub-agent in it, else the tool it uses."""
+        """What a step that works is at: each sub-agent in it, else the tool it uses; of a step of the loop's list, the
+        calls made for it that go on."""
+        if step.get("code") == "step":
+            return [line for n in self.graph.nodes.values() if n.get("step") == step["id"] and "turn" in n
+                    and n["status"] in ("running", "asking") for icon, title in [self._title(n)]
+                    for line in (f"{INSIDE}{icon} {italic(escape(title))}",
+                                 *(f"   {inner}" for inner in self._inside(n, italic, escape)))]
         lines, runs = [], self.graph.inside(step["id"])
         working = [r for r in runs if r["status"] == "running"]
         names = dict(zip((r["id"] for r in runs), apart([" ".join(str(r.get("task") or "").split()) for r in runs])))

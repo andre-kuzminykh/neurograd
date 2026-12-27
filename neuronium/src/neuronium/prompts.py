@@ -1127,6 +1127,46 @@ def time_now(facts: dict[str, str]) -> str:
     return f"The time now: {facts['weekday']}, {facts['date']}, {facts['time']} (time zone {facts['zone']})."
 
 
+# -- the list of steps the loop's model works by (NG-704, agent/steps.py) --
+
+def steps_noted(n: int, of: int, what: str, *, alone: bool = False) -> str:
+    """What the ``steps`` call answers: short, since the model has the list in its own call. ``what``: the step it is
+    at, "" when all are done. ``alone``: the turn did nothing but send the list, which costs a request of its own."""
+    if not what:
+        return ("Every step is done. Give the final answer now, whole: the person reads only that answer, not your "
+                "steps and not the words beside a call.")
+    return f"Noted: step {n} of {of} now, «{what}»." + (
+        " Go on with it: call the tools it needs. Next time send the list together with the calls of the step, not in "
+        "a turn of its own." if alone else "")
+
+
+def steps_missing() -> str:
+    return ("\"steps\" must be the whole list, each step {\"what\": \"…\", \"state\": \"next\", \"now\", \"done\" or "
+            "\"dropped\"}. The list was not changed.")
+
+
+def steps_two_now(busy: list[str]) -> str:
+    return (f"one step can be \"now\", and {len(busy)} are: " + "; ".join(f"«{b}»" for b in busy[:4]) +
+            ". Mark the one you work on, and the others \"next\" or \"done\". The list was not changed.")
+
+
+def steps_kept(steps: str) -> str:
+    """The list, after a summary took the place of the calls that held it: a part of a task that was only in the list
+    would be lost with them."""
+    return f"Your steps as they stand; go on from the one that is now, and send the list with `steps` when it changes:\n{steps}"
+
+
+def steps_may_change() -> str:
+    """Beside what may change the list of a loop that has one: a person's words, a check that failed."""
+    return ("If this changes your steps, send the whole changed list with `steps`, and why, in the same turn as your "
+            "next call.")
+
+
+def steps_idle() -> str:
+    return ("You sent the list of steps several times and did nothing from it. Do the step that is now with the tools, "
+            "or give the final answer.")
+
+
 def project_instructions(files: list[tuple[str, str]], cut: Iterable[str] = (), left_out: Iterable[str] = ()) -> str:
     """The project's instruction files (``AGENTS.md``, ``NEURONIUM.md``) as the last section of the loop's system
     message, the folder at the repository's root first (NG-407): the same for every task of a project, so they stay

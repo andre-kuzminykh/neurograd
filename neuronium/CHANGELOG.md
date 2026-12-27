@@ -7,6 +7,16 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **The tool loop works by a list of steps, and what is ahead is seen before it begins** (`agent/steps.py`,
+  `agent/loop.py`, `opgraph.py`, `web/`, `channels/common.py`; NG-704). A plan shows its steps; the tool loop decided one
+  turn at a time, so only what it had done was seen, and in a long task its model lost parts of it. With the `steps` call
+  its model keeps the list: what is done, what it does now, what is ahead, and why the list changed. The page draws every
+  step as a chapter with what was done for it, "Step 2 of 5", with those ahead after it; a changed list is a rebuild with
+  its reason, and a dropped step stays where it stood, struck through. The status in Telegram and Slack says "Step 3 of
+  7" and lists the steps, the terminal names the one it is at, `GET /v1/runs/{id}` has the list. The list outlives a
+  summary of the history and a crash. It is read as it was meant (JSON as text, plain lines, other words for the
+  states), a step that was done stays done, and two worked on at once are refused. Sent with a tool's call, it costs no
+  request; `harness.steps` false leaves it out.
 * **The page of the graphs in a new look, with a second view: files** (`web/`, `docs/WATCH-UI.md`; NG-1405). The graph of
   operations is read as a text: chapters for the preparation, the work, the check and every rebuild, named by its reason;
   a light runs round what works and along the way it came. *Files* shows the project's folder as a living map: what the
@@ -692,6 +702,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **On the page, work after a person's words stands in the frame named after them** (`web/graph.js`): the tool loop's
+  turns went back into the frame *Work* above it. And a summary of the history made in the middle of the work stood in
+  *Preparation*, at the beginning; now it stands where the work was.
 * **The runs of a process are in the page's list** (`web/graph.js`): one could be opened by its id only.
 * **The check knows which files the work saw and did not open** (`agent/recursive.py`, `prompts.py`; NG-1406). Asked to
   read all the notes, a small model listed three, read two and made up what the third says, and the check passed it with

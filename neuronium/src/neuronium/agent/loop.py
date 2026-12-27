@@ -11,6 +11,9 @@ is asked of the loop's own model with the same messages and tools, so the provid
 a request the provider refuses as over the window is compacted hard once and asked again. The loop's trajectory is recorded as a realized graph, like a plan's, so learning and
 skill crystallization treat both modes the same way.
 
+For a task of several steps the model keeps a list of them with the ``steps`` call (NG-704, ``agent/steps.py``): sent
+together with the calls of a step, it costs no request, is no step of the graph and charges nothing.
+
 The loop runs until the model answers or the run's budget (model calls, operations, time) is nearly spent; it
 then asks for the best answer from what it has, keeping ``RESERVE_CALLS`` model calls for that answer and the
 check after it. ``max_turns`` caps it further when set (0, the default: no cap of its own).
@@ -41,6 +44,7 @@ from ..util import as_text, canonical_json, clip, estimate_tokens, head_tail, ke
 from . import project
 from .hooks import HOOK_CONTINUES, Call, Result
 from .questions import Questions
+from .steps import STEPS, Steps
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..runctx import Ctx
@@ -182,12 +186,14 @@ class ToolLoop:
         before, ctx.questions = ctx.questions, Questions()
         # NG-501: what the loop's model sees is written first
         outer, ctx.transcript = ctx.transcript, resume[0] if resume else self._transcript(ctx)
+        above, ctx.steps = ctx.steps, None  # NG-704: the list is this loop's own
         try:
             return self._run(task, context, ctx, resume[1] if resume else None)
         finally:
             ctx.questions.close(ctx)
             ctx.questions = before
             ctx.transcript = outer
+            ctx.steps = above
 
     @staticmethod
     def _transcript(ctx: "Ctx") -> "Transcript | None":
@@ -212,13 +218,17 @@ class ToolLoop:
         allowed = self.agent.granted(ctx)  # a caller's exact grant: delegation only when named, no skills
         delegate = ctx.depth < max_depth and (allowed is None or "delegate" in allowed)
         # the tools render first in a request: the stable ones lead, in name order, and what is chosen for this
-        # task (delegation, a person to ask, matching skills) follows, so a provider's prompt cache keeps serving
-        # the prefix
+        # task (delegation, a person to ask, its list of steps, matching skills) follows, so a provider's prompt cache
+        # keeps serving the prefix
         specs = [t.spec() for t in tools]
         if delegate:
             specs.append(DELEGATE)
+        listed = bool(specs) and self._keeps_steps(ctx, allowed)  # with nothing to do it by, a list is only words
         if self._can_ask(ctx, allowed):
             specs.append(ASK_PERSON)
+        if listed:
+            ctx.steps = Steps()
+            specs.append(STEPS)
         skill_tools: dict[str, str] = {}
         skill_specs: list[ToolSpec] = []
         hits = e.skill_rag.search(task, k=4, exclude=self.agent.skipped_skills(ctx), model=e.model_name()) \
@@ -262,6 +272,7 @@ class ToolLoop:
         ctx.files = FileLedger() if ctx.h("read_before_edit", True) else None
         ctx.vision = e.router.vision(ctx.role_for("loop"), ctx.preset)  # NG-905: fs_read shows a picture to a model that sees
         if resume is not None:  # NG-503: the conversation of a run that stopped, every call of it answered
+            self._steps_back(ctx)
             messages = self._close_tail(list(resume), ctx, skill_tools, task)
             last, turns = self._replay(messages, graph, states, skill_tools, ctx)
             told -= TIME_EVERY  # it may go on a day later: its first turn is told the time
@@ -315,33 +326,45 @@ class ToolLoop:
                     ctx.emit("hook.continued", hook=by, n=continues, message=clip(again, 300))
                     messages += [Message("assistant", answer), Message("user", again)]
                     continue
+                self._steps_end(ctx)
                 lacks = self.agent.sent_back(task, answer, Outcome("running", None, graph, states), ctx,
                                              rounds) if checks > 0 else []
                 if lacks and rounds < checks and not self._stop_reason(ctx, turns, cap):
                     rounds += 1
                     ctx.emit("loop.sent_back", n=rounds, of=checks, issues=lacks[:4])
-                    messages += [Message("assistant", answer), Message("user", prompts.sent_back(lacks))]
+                    messages += [Message("assistant", answer),
+                                 Message("user", self._with_steps(prompts.sent_back(lacks), ctx))]
                     continue
+                self._steps_end(ctx, over=True)
                 self._settle(ctx)
                 return self._finish(graph, states, last, answer, "final answer")
             messages.append(Message("assistant", resp.text, tool_calls=resp.tool_calls))
             if ctx.transcript is not None:  # NG-502: the calls are written before any of them runs
                 ctx.transcript.sync(messages)
                 ctx.transcript.acting(len(messages) - 1, resp.tool_calls)
-            made = [_op(f"t{len(graph.ops) + n}", call, skill_tools) for n, call in enumerate(resp.tool_calls, 1)]
-            ctx.emit("loop.turn", n=turns, ops=[op.brief() for op in made], after=list(last))
-            results = self._call_all(resp.tool_calls, ctx, skill_tools, task,
+            calls = [c for c in resp.tool_calls if not self._lists(c, ctx)]  # what the turn does; its list is no step
+            noted = {n: self._note(c, ctx, resp.text, alone=not calls) for n, c in enumerate(resp.tool_calls)
+                     if self._lists(c, ctx)}
+            made = [_op(f"t{len(graph.ops) + n}", call, skill_tools) for n, call in enumerate(calls, 1)]
+            if made:
+                ctx.emit("loop.turn", n=turns, ops=[op.brief() for op in made], after=list(last))
+            results = self._call_all(calls, ctx, skill_tools, task,
                                      lambda: self.agent.evidence(Outcome("running", None, graph, states), ctx, check=False),
                                      [op.id for op in made])
-            stuck = False
-            for call, op, (text, ok) in zip(resp.tool_calls, made, results):
+            did = zip(made, results)
+            for n, call in enumerate(resp.tool_calls):
+                if n in noted:
+                    messages.append(Message("tool", noted[n], tool_call_id=call.id, name=call.name))
+                    continue
+                op, (text, ok) = next(did)
                 messages.append(Message("tool", str(text), tool_call_id=call.id, name=call.name,
                                         images=pictures(text)))
                 if ctx.tools.sensitive(call.name):  # the model read the screen; the run's records keep the status
                     text = kept(text)
                 states[op.id] = OpState("done" if ok else "failed", text if ok else None, "" if ok else text,
                                         attempts=1)
-                sig = call.name + canonical_json(call.arguments)
+            stuck = False
+            for sig in [c.name + canonical_json(c.arguments) for c in calls] or [STEPS.name]:
                 if sig != last_sig:
                     last_sig, streak, streak_turn = sig, 1, turns
                 elif streak_turn != turns:  # identical calls in one batch count once
@@ -357,12 +380,13 @@ class ToolLoop:
                     break
                 messages.append(Message("user", "You are repeating a call with the same arguments. Use the "
                                                 "results you already have, try a different approach, or give the "
-                                                "final answer."))
+                                                "final answer." if calls else prompts.steps_idle()))
         ctx.emit("loop.turn_limit", turns=turns, reason=why)
         self._late(messages, ctx)
         messages.append(Message("user", f"{STOPPED[why]} Give the best final answer now from what you have, and "
                                         "say plainly what is unfinished."))
         resp = self._ask(messages, None, ctx, limit, meter)
+        self._steps_end(ctx, over=True)
         self._settle(ctx)
         return self._finish(graph, states, last, ctx.continued("loop", messages, resp).strip(),
                             "answer at the turn limit")
@@ -608,7 +632,9 @@ class ToolLoop:
             answers: list[Message] = []
             for n, call in missing:
                 row = written.get(n)
-                if row and row.get("status") == "finished":
+                if self._lists(call, ctx):
+                    text, kind = self._note(call, ctx, messages[seq].content), "again"
+                elif row and row.get("status") == "finished":
                     text, kind = str(row.get("result") or ""), "restored"
                 elif self._risk(call, skill_tools, ctx) == "read":
                     text, kind = self._call(call, ctx, skill_tools, task)[0], "again"
@@ -644,8 +670,9 @@ class ToolLoop:
                 if x.role != "tool":
                     break
                 replies.setdefault(x.tool_call_id, x.content)
-            made = [_op(f"t{len(graph.ops) + n}", call, skill_tools) for n, call in enumerate(m.tool_calls, 1)]
-            for call, op in zip(m.tool_calls, made):
+            calls = [c for c in m.tool_calls if not ToolLoop._lists(c, ctx)]
+            made = [_op(f"t{len(graph.ops) + n}", call, skill_tools) for n, call in enumerate(calls, 1)]
+            for call, op in zip(calls, made):
                 text = replies.get(call.id, "")
                 ok = not text.startswith(("ERROR", OUTCOME_UNKNOWN, NOT_STARTED))
                 if sensitive(call.name):
@@ -704,6 +731,55 @@ class ToolLoop:
                 and ctx.depth == 0 and bool(ctx.h("ask_person", True))
                 and (allowed is None or "ask_person" in allowed))
 
+    # -- its list of steps (NG-704) ----------------------------------------------------------------------------
+    @staticmethod
+    def _keeps_steps(ctx: "Ctx", allowed: "set[str] | None") -> bool:
+        """Whether this loop's model is offered ``steps``: ``harness.steps`` false turns it off, a caller's exact grant
+        must name it, and a tool of the workspace or of the caller called so is that tool."""
+        return (bool(ctx.h("steps", True)) and (allowed is None or STEPS.name in allowed)
+                and ctx.tools.get(STEPS.name) is None)
+
+    @staticmethod
+    def _lists(call: ToolCall, ctx: "Ctx") -> bool:
+        """Whether a call sends the list of steps."""
+        return ctx.steps is not None and call.name == STEPS.name
+
+    @staticmethod
+    def _note(call: ToolCall, ctx: "Ctx", words: str, *, alone: bool = False) -> str:
+        """Takes the list a call sends, says what changed (``loop.steps``) and answers it. ``words``: what the model said
+        beside the call, the reason of a changed list that names none."""
+        steps = ctx.steps
+        try:
+            news = steps.take(call.arguments, words)
+        except ValueError as exc:
+            ctx.emit("tool.error", tool=call.name, error=str(exc))
+            return f"ERROR: {exc}"
+        if news:
+            ctx.emit("loop.steps", **news)
+        now, (n, of) = steps.now, steps.place()
+        return prompts.steps_noted(n, of, now.what if now else "", alone=alone)
+
+    @staticmethod
+    def _with_steps(text: str, ctx: "Ctx") -> str:
+        """A message that may change the work, for a model that keeps a list of it."""
+        return f"{text}\n\n{prompts.steps_may_change()}" if ctx.steps else text
+
+    @staticmethod
+    def _steps_end(ctx: "Ctx", *, over: bool = False) -> None:
+        """The model answered, and with that did the step it was at; ``over``: the run ends here, and what is left of
+        the list was not done (or not marked)."""
+        news = (ctx.steps.over() if over else ctx.steps.answered()) if ctx.steps else None
+        if news:
+            ctx.emit("loop.steps", **news)
+
+    @staticmethod
+    def _steps_back(ctx: "Ctx") -> None:
+        """The list of a run that goes on, as it last stood."""
+        if ctx.steps is not None and (told := ctx.engine.events.of_run(ctx.run_id, ("loop.steps",))):
+            ctx.steps.load(told[-1]["data"])
+            if ctx.steps:
+                ctx.emit("loop.steps", **ctx.steps.data(resumed=True))
+
     def _ask_person(self, args: dict[str, Any], ctx: "Ctx") -> tuple[str, bool]:
         """The model's question to the person (NG-803): their answer within the wait, or the word to go on with an
         assumption while the question stays open for a later answer."""
@@ -754,7 +830,8 @@ class ToolLoop:
         whole = "" if sub else prompts.task_with(task, ctx.budget.additions(base))
         if whole and ctx.record:  # the run's task as it now stands: a stopped run continued (▶️) goes on with it
             ctx.engine.runs.set(ctx.run_id, task=whole)
-        messages.append(Message("user", prompts.person_added([e for _, e in news], whole, sub=sub)))
+        messages.append(Message("user", ToolLoop._with_steps(prompts.person_added([e for _, e in news], whole, sub=sub),
+                                                             ctx)))
         said = "\n".join(("(taken back) " if "takes" in e else "") + str(e.get("text") or "") for _, e in news)
         oid = f"t{len(graph.ops) + 1}"
         last = _after(graph, last, [Op(oid, "human", name="the person added", prompt=clip(said, 2000))])
@@ -911,7 +988,8 @@ class ToolLoop:
                 + (f" [calls: {', '.join(c.name for c in m.tool_calls)}]" if m.tool_calls else "")
                 + (f" [pictures: {', '.join(i.name for i in m.images)}]" if m.images else "") for m in middle)
             summary = ctx.text("compact", None, prompts.compact(transcript))
-        messages[2:cut] = [Message("user", SUMMARY + summary.strip())]
+        steps = f"\n\n{prompts.steps_kept(ctx.steps.text())}" if ctx.steps else ""  # the calls that held it are gone
+        messages[2:cut] = [Message("user", SUMMARY + summary.strip() + steps)]
         ctx.emit("loop.compacted", removed=len(middle), how=how, tokens_before=before,
                  tokens_after=sum(message_tokens(m) for m in messages), limit=limit[0], limit_from=limit[1])
         return True
@@ -951,6 +1029,8 @@ def faults(resp: Any, specs: list[ToolSpec]) -> list[str]:
         spec = offered.get(call.name)
         if spec is None:
             found.append(f"{clip(call.name or '(no name)', 60)} is not one of the tools offered")
+            continue
+        if spec is STEPS:  # read as it was meant, whatever its form (agent/steps.py): no reason for a dearer model
             continue
         found += [f"{call.name}: {f}" for f in _argument_faults(call.arguments, spec.parameters or {})]
     return [clip(f, 200) for f in found[:MAX_FAULTS]]

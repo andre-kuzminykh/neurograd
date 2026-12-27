@@ -59,7 +59,7 @@ def test_a_caller_only_run_has_nothing_of_the_engines_own(make_engine, tmp_path)
     e.remember("The safe's code is 4417.")
     e.run("Say what you can do", mode="loop", tools=[READ], call=lambda n, a: "", toolset="caller",
           instructions="You are Nr. Never name the supplier.")
-    assert offered(model) == ["delegate", "file_read"] or offered(model) == ["file_read", "delegate"]
+    assert offered(model) == ["file_read", "delegate", "steps"]  # its caller's tool, and what the loop itself offers
     system, user = model.calls[0].messages[0].content, model.calls[0].messages[1].content
     assert "Never name the supplier" in system and "pirate" not in system
     assert "4417" not in user and str(e.workspace.project_root) not in user and "Permissions:" not in user
@@ -247,7 +247,7 @@ def test_the_models_request_is_whole_and_in_plain_data(engine) -> None:
     product.follow(product.start(task="How are you?", model={"by": "caller"}, toolset="caller",
                                  tools=[READ], harness={"verify": False, "max_depth": 0}))
     assert [m["role"] for m in asked[0]["messages"]] == ["system", "user"] and asked[0]["json"] is False
-    assert [t["name"] for t in asked[0]["tools"]] == ["file_read"] and asked[0]["max_tokens"] == 4096
+    assert [t["name"] for t in asked[0]["tools"]] == ["file_read", "steps"] and asked[0]["max_tokens"] == 4096
     assert "temperature" not in asked[0]
 
 
@@ -438,7 +438,7 @@ def test_only_the_caller_continues_a_run_that_worked_with_its_tools(engine) -> N
     assert status == 202, out
     assert product.follow(rid)["output"] == "It says: text of a."
     assert "text of a" in [m["content"] for m in seen[0]["messages"] if m["role"] == "tool"][0]
-    assert [t["name"] for t in seen[0]["tools"] if t["name"] != "delegate"] == ["file_read"]
+    assert [t["name"] for t in seen[0]["tools"] if t["name"] != "delegate"] == ["file_read", "steps"]
 
 
 def test_a_dead_server_does_not_continue_a_callers_run_by_itself(engine) -> None:
@@ -467,7 +467,7 @@ def test_two_runs_at_once_never_see_each_others_tools(engine) -> None:
     threads = [threading.Thread(target=one, args=(w,)) for w in ("alfa", "beta")]
     [t.start() for t in threads]
     [t.join(20) for t in threads]
-    assert names == {"alfa": ["read_alfa"], "beta": ["read_beta"]}
+    assert names == {"alfa": ["read_alfa", "steps"], "beta": ["read_beta", "steps"]}
     assert {w: r["output"] for w, r in out.items()} == {"alfa": "the secret of alfa", "beta": "the secret of beta"}
 
 

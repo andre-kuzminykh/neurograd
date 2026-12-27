@@ -577,8 +577,10 @@ class Api:
         e = self.engine
         run = self._run(rid)
         run["harness"] = loads(run.get("harness"), {}) if isinstance(run.get("harness"), str) else run.get("harness")
-        children = e.runs.children(run["id"])
+        children, listed = e.runs.children(run["id"]), e.events.of_run(run["id"], ("loop.steps",))
         return {"run": run, "graph": e.runs.graph(run["id"]), "children": children,
+                # the list of steps the tool loop works by, as it now stands (NG-704)
+                "steps": {k: listed[-1]["data"].get(k) for k in ("n", "of", "steps")} if listed else None,
                 "feedback": e.feedbacks.of_run(run["id"]), "running": run["id"] in e.live,
                 "approvals": e.store.query("SELECT * FROM approvals WHERE run_id IN (SELECT id FROM runs WHERE "
                                            "root_id=?) AND status='pending'", [run.get("root_id") or run["id"]])}

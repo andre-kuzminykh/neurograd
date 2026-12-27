@@ -98,6 +98,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # and deleted, by any tool, and the lines the file tools changed; the folder is walked before the run's
         # first call that may change it, and again at its end
         "changes": True,
+        # the tool loop's model may keep a list of the steps it works by (the ``steps`` call): what is done, what it
+        # does now, what is ahead; the page, a messenger's status and the API show it
+        "steps": True,
         # the tool loop writes its conversation before each request to its model, and each call that may act before
         # it runs (the transcript), so a run whose process died can go on (`neuronium resume`)
         "transcript": True,

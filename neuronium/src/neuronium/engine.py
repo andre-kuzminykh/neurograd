@@ -311,8 +311,8 @@ class Engine:
         if toolset == "caller":
             harness = {**CALLER_ONLY, **(harness or {})}
             alone = own.names if own else []
-            harness.update({"_tools": alone + (["delegate"] if int(harness.get("max_depth", self.workspace.config[
-                "harness"].get("max_depth", 1)) or 0) > 0 and alone else []),
+            harness.update({"_tools": alone + (["steps"] if alone else []) + (["delegate"] if int(harness.get(
+                "max_depth", self.workspace.config["harness"].get("max_depth", 1)) or 0) > 0 and alone else []),
                 "_tools_off": sorted({*(harness.get("_tools_off") or []), *MEMORY_TOOLS} - set(alone)),
                 "_skills_off": self.skills.names()})
         if instructions:

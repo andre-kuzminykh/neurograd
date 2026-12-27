@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -264,6 +265,25 @@ def test_printer_says_when_a_plan_changes_while_it_runs() -> None:
     assert "plan rebuilt after your words: −1 +2 price of delivery, letter" in out
     assert "the check sends the work back (1 of 2): no delivery date" in out
     assert "plan: an empty object came back" in out
+
+
+def test_printer_says_at_which_step_of_its_list_the_work_is() -> None:
+    buf = io.StringIO()
+    p = Printer(buf, style=Style(buf, color=False))
+
+    def say(*states: str, **more: Any) -> str:
+        names = ("Find the news", "Read them", "Write the summary", "Check the dates")
+        buf.seek(0)
+        buf.truncate()
+        p({"type": "loop.steps", "run_id": "r1", "data": {"steps": [
+            {"id": f"step{n}", "what": what, "state": s} for n, (what, s) in enumerate(zip(names, states), 1)], **more}})
+        return buf.getvalue()
+    assert "step 1 of 3: Find the news  then: Read them, Write the summary" in say("now", "next", "next", n=1, of=3)
+    assert say("done", "now", "next", n=2, of=3).strip().endswith("step 2 of 3: Read them")  # what is ahead is said once
+    out = say("done", "now", "dropped", "next", n=2, of=3, add=["step4"], drop=["step3"], why="The dates differ")
+    assert "steps changed: + Check the dates, − Write the summary — The dates differ" in out and "then: Check the dates" in out
+    assert say("done", "done", "done", n=3, of=3) == ""
+    assert "steps not marked done: Write the summary" in say("done", "done", "next", n=2, of=3, over=True)
 
 
 def test_learning_lines_name_the_step_and_count_the_gradients(engine) -> None:

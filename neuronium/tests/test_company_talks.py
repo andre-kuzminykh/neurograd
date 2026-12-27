@@ -253,6 +253,42 @@ def test_a_status_lists_a_plan_and_what_each_sub_agent_is_at_under_its_step() ->
     assert p.summary() == ["✅ 1. Найти сайты", "✅ 2. Выписать цены"]
 
 
+def test_a_status_says_at_which_step_of_its_list_the_work_is() -> None:
+    """NG-704: a task done by the tool loop has steps too: which one it is at, of how many, and what is ahead."""
+    names = ("Найти сайты", "Выписать цены", "Сравнить", "Написать письмо")
+
+    def steps(*states: str, **more: Any) -> dict[str, Any]:
+        return {"steps": [{"id": f"step{n}", "what": name, "state": state}
+                          for n, (name, state) in enumerate(zip(more.pop("names", names), states), 1)], **more}
+    p, say = status("ru")
+    say("loop.steps", **steps("now", "next", "next", "next"))
+    say("loop.turn", n=1, ops=[{"id": "t1", "kind": "tool", "tool": "web_search"},
+                               {"id": "t2", "kind": "agent", "tool": "delegate", "task": "Узнай курс"}], after=[])
+    say("loop.call", "t1", tool="web_search")
+    say("tool.call", "t1", tool="web_search", args={"query": "кофемашины"})
+    say("loop.call", "t2", tool="delegate")
+    say("run.start", run="run_b", kind="agent", task="Узнай курс", parent="run_a", depth=1)
+    say("child.start", "t2", child="run_b", kind="agent", task="Узнай курс")
+    say("tool.call", "", run="run_b", tool="calc", args={})
+    got = shown(p)
+    assert got[:2] == ["*Шаг 1 из 4*", "▶️ 1. Найти сайты"] and got[-3:] == ["▫️ 2. Выписать цены", "▫️ 3. Сравнить",
+                                                                            "▫️ 4. Написать письмо"]
+    assert got[2] == "   ↳ 🔎 _Ищу в интернете: кофемашины_" and got[4] == "      ↳ 🧮 _Считаю_"
+    say("loop.called", "t1", tool="web_search", ok=True)
+    say("loop.called", "t2", tool="delegate", ok=True)
+    say("loop.steps", **steps("done", "done", "now", "next"))
+    say("llm.call", purpose="loop")
+    assert shown(p) == ["*Шаг 3 из 4*", "✅ 1. Найти сайты", "✅ 2. Выписать цены", "▶️ 3. Сравнить", "▫️ 4. Написать письмо"]
+    assert p.summary() == ["✅ 1. Найти сайты", "✅ 2. Выписать цены"]
+    say("loop.steps", **steps("done", "done", "now", "dropped", "next", names=(*names, "Показать таблицу"), add=["step5"],
+                              drop=["step4"], why="Письмо не нужно"))
+    assert shown(p) == ["*Шаг 3 из 4*", "✅ 1. Найти сайты", "✅ 2. Выписать цены", "▶️ 3. Сравнить", "▫️ 4. Показать таблицу", "",
+                        "🔁 Список шагов изменился: Письмо не нужно (+1 −1)"]
+    say("loop.steps", **steps("done", "done", "done", "dropped", "done", names=(*names, "Показать таблицу")))
+    say("llm.call", purpose="verify")
+    assert shown(p)[0] == "*Шаг 4 из 4*" and shown(p)[-1] == "🔍 _Проверяю результат_"
+
+
 def test_of_many_sub_agents_a_status_names_those_at_work() -> None:
     p, say = status()
     say("graph.start", ops=1, shape=plan("Ask each shop"))

@@ -619,8 +619,8 @@ class Agent:
 
     def abilities(self, ctx: "Ctx") -> str:
         """What this run's agent can do with the tools it may use, in plain words (``prompts.abilities``)."""
-        tools = ctx.tools
-        return prompts.abilities((n, str(getattr(tools.get(n), "source", "") or "")) for n in self.tool_names(ctx))
+        named = [ctx.tools.get(n) for n in self.tool_names(ctx)]  # (a grant also names the loop's own calls)
+        return prompts.abilities((t.name, str(t.source or "")) for t in named if t is not None)
 
     def memory_tools(self) -> list[str]:
         """The tools that read the engine's own memory and records, shown with any set of tools."""

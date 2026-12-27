@@ -42,7 +42,9 @@ outline 2 px, 3 px away; *picked*: a violet one. `×3` above the card: tried thr
 (memory, search, method, plan) → *work* → *check* → a new frame for every rebuild that added steps, named by its reason
 (*the plan's next part*, *sent back by the check*, *rebuilt after your words*) with its plan and the steps it added →
 *other ways* → the answer; *learning* last. The task and the answer have no frame, nor has a chapter of one step. A
-repair stays in the frame of its step. A sub-agent's work is a frame inside, under the card of its step, folded by a
+repair stays in the frame of its step. Where the tool loop works by a list of steps, each step is a chapter with what was
+done for it, *Step 2 of 5*; those ahead stand after the one that works, one card each, joined in their order, and one
+dropped from the list stays where it stood, struck through. What sums up the history stands where the work was. A sub-agent's work is a frame inside, under the card of its step, folded by a
 press. A frame: edge 1 px, radius 18, ground heading 3 %, name 12 px/600 at 14/10; insides 26 at the sides, 48 above, 34
 below.
 

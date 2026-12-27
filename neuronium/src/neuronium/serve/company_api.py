@@ -362,6 +362,10 @@ class CompanyApi:
                 ops = [o for o in (data.get("graph") or {}).get("ops") or [] if isinstance(o, dict)]
                 return {**ev, "data": {"steps": [{"id": o.get("id"), "name": hide_secrets(clip(
                     str(o.get("name") or o.get("id") or ""), 80), env)} for o in ops]}}
+            if ev.get("type") == "loop.steps":  # the tool loop's list, as the status shows it: without why it changed
+                return {**ev, "data": {"n": data.get("n"), "of": data.get("of"), "steps": [
+                    {"id": s.get("id"), "name": hide_secrets(clip(str(s.get("what") or ""), 80), env), "state": s.get("state")}
+                    for s in data.get("steps") or [] if isinstance(s, dict)]}}
             if fields is None:
                 return None
             data = {k: v for k, v in data.items() if k in fields}

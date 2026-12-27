@@ -46,6 +46,9 @@ class Ctx:
     # the questions a run of the tool loop asked a person and still waits on (agent.questions.Questions, NG-803):
     # their late answers reach its next turn; None outside the loop
     questions: Any = None
+    # the list of steps a run of the tool loop works by (agent.steps.Steps, NG-704); None outside the loop, and in one
+    # that is offered no list
+    steps: Any = None
     # what the run tree changes in the working folder (changes.Changes, NG-306), shared by every run in the tree;
     # None when it is not kept
     changes: Any = None

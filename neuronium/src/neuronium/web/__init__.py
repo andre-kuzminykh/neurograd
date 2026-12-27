@@ -103,9 +103,12 @@ class Words:
 
 
 def facts(graph: OpGraph, lang: str = "") -> str:
-    """The graph in numbers: "7 steps · 3 sub-agents · 21 model calls · 2 rebuilds · 1:12"."""
+    """The graph in numbers: "7 steps · 3 sub-agents · 21 model calls · 2 rebuilds · 1:12"; where the work went by a list
+    of steps, those are the steps, and what was done in them the actions."""
     say, nodes, root = Words(lang), graph.nodes.values(), graph.runs.get("r1") or {}
-    counted = ((sum(1 for n in nodes if n.get("op") and not n.get("gone")), "step"), (len(graph.runs) - 1, "agent"),
+    listed = sum(1 for n in nodes if n.get("code") == "step" and not n.get("gone") and n.get("why") != "later")
+    counted = ((listed, "step"), (sum(1 for n in nodes if n.get("op") and not n.get("gone")), "action" if listed else "step"),
+               (len(graph.runs) - 1, "agent"),
                (sum(int(n.get("calls") or 0) for n in nodes), "call"), (len(graph.changes), "rebuild"))
     took = [say.took(root["t1"] - root["t0"])] if root.get("t1") is not None else []
     return " · ".join([say.many(n, what) for n, what in counted if n > 0] + took)
@@ -121,6 +124,10 @@ def named(node: dict[str, Any], say: Words) -> tuple[str, str]:
         return say("answer"), str(node.get("out") or node.get("error") or "")
     if code == "words":
         return say("c_words"), name
+    if code == "step":
+        why = say(node["why"]) if node.get("why") and node.get("status") == "skipped" else ""
+        place = "" if node.get("gone") else f" {node.get('no')} {say('of')} {node.get('of')}"
+        return say("c_step") + place, f"{name} ({why})" if why else name
     if code:
         title = say("c_method_way" if kind == "way" and code == "method" else "c_" + code)
         if code == "turn":
@@ -151,8 +158,8 @@ def named(node: dict[str, Any], say: Words) -> tuple[str, str]:
 def outline(graph: OpGraph, lang: str = "", *, width: int = 100, limit: int = 0,
             paint: Callable[[str, str], str] = lambda text, how: text) -> list[str]:
     """The graph (``opgraph.OpGraph``) in lines: each run's operations in the order they started, a sub-agent's inside
-    its step, and between them each time the graph was rebuilt. ``limit``: at most so many lines, the first and the
-    last of them; ``paint`` colours a line by how it goes."""
+    its step, what was done for a step of the loop's list under that step, and between them each time the graph was
+    rebuilt. ``limit``: at most so many lines, the first and the last of them; ``paint`` colours a line by how it goes."""
     say, known, lines = Words(lang), words()["words"], []
     inside: dict[str, list[dict[str, Any]]] = {}
     for run in graph.runs.values():
@@ -168,8 +175,11 @@ def outline(graph: OpGraph, lang: str = "", *, width: int = 100, limit: int = 0,
     def tell(run: dict[str, Any], level: int) -> None:
         nodes = [n for n in graph.nodes.values() if n["run"] == run["id"]]
         last = max((n["t0"] for n in nodes if n.get("t0") is not None), default=0)
+        # the steps of a list that were never begun come after the one it was at, before the check and the answer
+        at = max((n["t0"] for n in nodes if (n.get("step") or n.get("code") == "step") and n.get("t0") is not None), default=0)
         items: list[tuple[float, int, Any, bool]] = [
-            (n["t0"] if n.get("t0") is not None else last + 1, i, n, True) for i, n in enumerate(nodes, 1)
+            (n["t0"] if n.get("t0") is not None else at if n.get("code") == "step" else last + 1,
+             i + len(nodes) * (n.get("t0") is None), n, True) for i, n in enumerate(nodes, 1)
             if not (n.get("gone") and n.get("t0") is None)]
         items += [(c["t"], 0, c, False) for c in graph.changes if c["run"] == run["id"]]  # before what it brought
         for _, _, item, node in sorted(items, key=lambda x: x[:2]):
@@ -179,19 +189,19 @@ def outline(graph: OpGraph, lang: str = "", *, width: int = 100, limit: int = 0,
                 add(level, "⟳", say("x_" + item["kind"]), why, counted, "change")
                 continue
             title, more = named(item, say)
-            status = str(item.get("status") or "waiting")
+            status, deep = str(item.get("status") or "waiting"), level + bool(item.get("step"))
             if status == "failed" and item.get("error"):
-                more = str(item["error"])
+                more = f"{more} ({say(item['error'])})" if item.get("code") == "step" else str(item["error"])
             facts = [say(f"v_{item['verdict']}")] if item.get("verdict") else []
             facts += [say.number(item["score"])] if item.get("score") is not None else []
             took = (item["t1"] - item["t0"]) if item.get("t1") is not None and item.get("t0") is not None else 0
             facts += [say.took(took)] if took >= 50 else []
             facts += [say("gone")] if item.get("gone") else [say(status)] if status in ("asking", "running") else []
-            add(level, MARKS.get(status, "·"), title, more, " · ".join(facts), "gone" if item.get("gone") else status)
+            add(deep, MARKS.get(status, "·"), title, more, " · ".join(facts), "gone" if item.get("gone") else status)
             for child in inside.get(item["id"], []):
                 if item.get("items") or len(inside[item["id"]]) > 1:
-                    add(level + 1, "┄", str(child.get("task") or ""), how="run")
-                tell(child, level + 2 if item.get("items") else level + 1)
+                    add(deep + 1, "┄", str(child.get("task") or ""), how="run")
+                tell(child, deep + 2 if item.get("items") else deep + 1)
 
     for run in inside.get("", [])[:1]:
         tell(run, 0)

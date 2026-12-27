@@ -188,6 +188,8 @@ class Printer:
         elif t in ("plan.sent_back", "loop.sent_back"):
             self.write(s.yellow(f"{g('repair')} the check sends the work back ({d.get('n')} of {d.get('of')}): "
                                 f"{_one_line('; '.join(map(str, d.get('issues') or [])), 110)}"), level)
+        elif t == "loop.steps":
+            self.steps(d, level)
         elif t == "person.heard":
             self.write(s.cyan(f"{g('add')} you: {_one_line(d.get('text'), 110)}"), level)
         elif t == "plan.extend_failed":
@@ -325,6 +327,26 @@ class Printer:
             self.write(s.dim(f"  {g('back')} {d.get('tokens', '')} tok {_one_line(d.get('text') or '', 80)}"), level)
         elif self.verbose >= 2:
             self.write(s.dim(f"{g('dot')} {at}{t} {_one_line(d, 140)}"), level)
+
+    def steps(self, d: dict[str, Any], level: int) -> None:
+        """The list of steps the tool loop works by: the one it is at and, when the list is new or changed, those ahead."""
+        s, g = self.style, self.style.g
+        items = {i.get("id"): i for i in d.get("steps") or [] if isinstance(i, dict)}
+        ahead = [_one_line(i.get("what"), 40) for i in items.values() if i.get("state") == "next"]
+        if d.get("add") or d.get("drop"):
+            came = [f"{sign} {_one_line((items.get(i) or {}).get('what'), 40)}"
+                    for sign, ids in (("+", d.get("add") or []), ("−", d.get("drop") or [])) for i in ids]
+            self.write(s.yellow(f"{g('repair')} steps changed: {', '.join(came)}")
+                       + s.dim(f" — {_one_line(d['why'], 90)}" if d.get("why") else ""), level)
+        if d.get("over"):
+            left = [_one_line(i.get("what"), 40) for i in items.values() if i.get("state") in ("now", "next")]
+            self.write(s.dim(f"{g('dot')} steps not marked done: {', '.join(left)}"), level)
+            return
+        now = next((i for i in items.values() if i.get("state") == "now"), None)
+        if now is not None:
+            new = d.get("add") or d.get("drop") or not any(i.get("state") != "next" for i in items.values() if i is not now)
+            self.write(s.bold(f"{g('dot')} step {d.get('n')} of {d.get('of')}: {_one_line(now.get('what'), 90)}")
+                       + s.dim(f"  then: {', '.join(ahead)}" if new and ahead else ""), level)
 
 
 class Prompter:
