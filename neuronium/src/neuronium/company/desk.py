@@ -399,8 +399,11 @@ class Desk(Preferences):
         if run is None:
             return
         carried = loads(run.get("carried"), {}) or {}
+        # what it spent before its process died is counted as it goes on (``Engine.spent``), and is in the day's sum too
+        spent = engine.spent(run_id)["tokens"] if run["status"] in ("running", "interrupted") else 0
+        cap = settings["max_total_tokens"]
         engine.runs.set(run_id, carried={**carried, **{k: v for k, v in settings.items() if k in CARRIED}},
-                        harness={**(run.get("harness") or {}), "max_total_tokens": settings["max_total_tokens"]})
+                        harness={**(run.get("harness") or {}), "max_total_tokens": cap + int(spent) if cap else cap})
         self.db.execute("UPDATE approvals SET status='withdrawn', answered=? WHERE run_id=? AND status='waiting'",
                         [now(), run_id])
 

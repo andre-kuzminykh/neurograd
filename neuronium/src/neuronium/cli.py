@@ -88,6 +88,11 @@ def _one_line(value: Any, limit: int = 120) -> str:
     return clip(" ".join(str(text).split()), limit)
 
 
+# what became of the calls of the turn a run of the tool loop stopped in (``loop.resumed``)
+LAST_CALLS = {"restored": "had ended", "sub_runs": "gone on with", "again": "made again", "confirmed": "done, a person said",
+              "unknown": "with an unknown outcome", "not_started": "never begun"}
+
+
 class Printer:
     """A live, indented tree of what a run is doing (an event listener; thread-safe)."""
 
@@ -115,7 +120,7 @@ class Printer:
     def show(self, ev: dict[str, Any]) -> None:
         t, d, rid, node = ev["type"], ev.get("data") or {}, ev.get("run_id"), ev.get("node")
         s, g = self.style, self.style.g
-        if t == "run.start":
+        if t in ("run.start", "run.resumed"):  # (a run that goes on is not begun again: its first event was long ago)
             parent = d.get("parent")
             level = self.indent.get(parent, -1) + 1 if parent else 0
             self.indent[rid] = level
@@ -125,6 +130,8 @@ class Printer:
                            level)
             elif d.get("kind") in ("agent", "eval", "think", "ask", "records", "process"):
                 self.write(s.bold(f"{g('run')} {_one_line(d.get('task'), 110)}") + s.dim(f"  [{rid}]"), level)
+            if t == "run.resumed" and d.get("kept") in ("", "request"):
+                self.write(s.dim(f"{g('dot')} it had done nothing that was kept: from the beginning"), level + 1)
             return
         level = self.indent.get(rid, 0) + 1
         if t in self.QUIET_TYPES and self.verbose < 1:
@@ -190,6 +197,22 @@ class Printer:
                                 f"{_one_line('; '.join(map(str, d.get('issues') or [])), 110)}"), level)
         elif t == "loop.steps":
             self.steps(d, level)
+        elif t == "graph.resumed":
+            begun = f" · under way when it stopped: {', '.join(map(str, d['begun']))}" if d.get("begun") else ""
+            self.write(s.dim(f"{g('dot')} going on: {d.get('done')} of {d.get('ops')} op(s) were done{begun}"), level)
+        elif t == "loop.resumed":
+            said = [f"{d[k]} {what}" for k, what in LAST_CALLS.items() if d.get(k)]
+            self.write(s.dim(f"{g('dot')} going on from {d.get('messages')} message(s)"
+                             + (f" · of its last calls {', '.join(said)}" if said else "")), level)
+        elif t == "op.unfinished":
+            tool = d.get("tool")
+            self.write({
+                "done": s.green(f"{g('ok')} {at}") + s.dim(f"{tool} was done before the stop: a person said so"),
+                "again": s.yellow(f"{g('repair')} {at}{tool} had not been done: it is done now"),
+                "stop": s.red(f"{g('fail')} {at}a person stopped here: {tool} is left as it was"),
+                "answered": s.dim(f"{g('dot')} {at}the answer was not clear: asking again")}.get(
+                    str(d.get("said")), s.yellow(f"{g('warn')} {at}nobody said whether {tool} was done: it is not done "
+                                                 f"again")), level)
         elif t == "person.heard":
             self.write(s.cyan(f"{g('add')} you: {_one_line(d.get('text'), 110)}"), level)
         elif t == "plan.extend_failed":
@@ -601,7 +624,8 @@ def cmd_run(app: App) -> int:
 
 
 def cmd_resume(app: App) -> int:
-    """Goes on with a run of the tool loop that stopped (NG-504): its process died, it failed or was cancelled."""
+    """Goes on with a run that stopped (NG-504, NG-1501): its process died, it failed or was cancelled. What it had done
+    is not done again."""
     from .transcript import ResumeRefused
 
     a = app.args
@@ -2573,8 +2597,8 @@ def build_parser() -> argparse.ArgumentParser:
     check_flags(sp)
     run_flags(sp)
 
-    sp = add("resume", cmd_resume, "go on with a run of the tool loop that stopped (its process died, it failed "
-                                   "or was cancelled)")
+    sp = add("resume", cmd_resume, "go on with a run that stopped (its process died, it failed or was cancelled): what "
+                                   "it had done is not done again")
     sp.add_argument("run", nargs="?", default="last")
     sp.add_argument("-y", "--yes", action="store_true", help="approve every tool call (careful)")
 

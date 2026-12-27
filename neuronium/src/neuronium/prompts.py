@@ -602,6 +602,65 @@ def resume_go_on() -> str:
     return "The run stopped and was continued. Go on with the task from where you were."
 
 
+# what a person may say of a call that acts whose run stopped before it answered (NG-1501), in the words the question
+# offers and those people write; anything else is asked again: a call is never made, or taken for made, on a guess
+_UNFINISHED = {"done": ("Yes, it was done", "Да, сделано"), "again": ("No, do it now", "Нет, сделать сейчас"),
+               "stop": ("Stop here", "Остановиться")}
+_UNFINISHED_WORDS = {
+    "done": {"1", "yes", "y", "done", "it was", "it was done", "да", "сделано", "готово", "было", "было сделано"},
+    "again": {"2", "no", "n", "again", "do it", "do it now", "not done", "it was not", "нет", "не сделано", "сделать",
+              "сделай", "сделать сейчас", "ещё раз", "еще раз", "повторить", "повтори"},
+    "stop": {"3", "stop", "cancel", "стоп", "остановить", "останови", "остановись", "отмена", "не надо"}}
+_CYRILLIC = re.compile("[а-яё]", re.I)
+
+
+def unfinished(tool: str, name: str, args: str, task: str) -> tuple[str, list[str]]:
+    """The question to a person about a call that acts, made just before its run stopped (NG-1501), and the answers it
+    offers, in the language of the task. The person may have to look in the other system: it says what was to be done."""
+    ru = bool(_CYRILLIC.search(task))
+    what = f"«{name}» ({tool})" if name and name != tool else tool
+    if ru:
+        text = (f"Работа прервалась, когда выполнялось действие {what}" + (f" с данными {args}" if args else "")
+                + ". Успело оно сделаться или нет, отсюда не видно, и само оно не повторится. Проверьте, пожалуйста: "
+                  "оно сделано?")
+    else:
+        text = (f"The run stopped while {what} was under way" + (f", with {args}" if args else "")
+                + ". Whether it was done cannot be seen from here, and it is not done again by itself. Please check: was "
+                  "it done?")
+    return text, [_UNFINISHED[k][ru] for k in ("done", "again", "stop")]
+
+
+def unfinished_again(question: str, task: str) -> str:
+    """The same question once more, when the answer was none of those it offers."""
+    return ("Не понял ответ, а гадать здесь нельзя. Выберите, пожалуйста, один из вариантов. " if _CYRILLIC.search(task)
+            else "That answer was not clear, and this is not to be guessed. Please choose one of the answers. ") + question
+
+
+def unfinished_said(answer: Any) -> str:
+    """What a person's answer to ``unfinished`` says: ``done``, ``again``, ``stop``; "" when it is none of them."""
+    said = " ".join(re.sub(r"[^\w\s]", " ", str(answer or "").lower()).split())
+    for what, offered in _UNFINISHED.items():
+        if said in _UNFINISHED_WORDS[what] or said in {" ".join(re.sub(r"[^\w\s]", " ", o.lower()).split())
+                                                       for o in offered}:
+            return what
+    return ""
+
+
+def done_before(tool: str) -> str:
+    """What the steps after such a call read of it, when the person said it was done."""
+    return f"({tool} was done before the run stopped: a person confirmed it. What it returned was not kept.)"
+
+
+def unfinished_stop(tool: str) -> str:
+    return f"stopped by a person, who was asked whether {tool} had been done"
+
+
+def unsettled(tool: str) -> str:
+    """Why a run ends that could not learn whether its call was done."""
+    return (f"the run had stopped while {tool} was under way, and nobody said whether it was done, so it was not done "
+            "again and nothing went on from it; continue the run to be asked once more")
+
+
 def guard_blocked(name: str, reason: str, instead: str = "") -> str:
     """What the agent reads in place of a tool's result when the check before the action stopped it: why, and what
     to do instead when the check said."""

@@ -32,13 +32,16 @@ function many(n, what) {
   const [en, ru] = COUNTS[what], d = n % 10, h = n % 100
   return num(n) + '\u00a0' + (RU ? ru[d === 1 && h !== 11 ? 0 : d >= 2 && d <= 4 && (h < 12 || h > 14) ? 1 : 2] : en[n === 1 ? 0 : 1])
 }
-function span(ms) {  // how long: "0,8 с", "12 с", "3:07"
+function span(ms) {  // how long: "0,8 с", "12 с", "3:07", "9:12:05"
   if (ms < 0 || ms == null || isNaN(ms)) return ''
   const s = ms / 1000, unit = RU ? ' с' : ' s'
   if (s < 10) return s.toFixed(1).replace('.', RU ? ',' : '.') + unit
   return s < 100 ? Math.round(s) + unit : clock(ms)
 }
-const clock = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }
+const clock = ms => {
+  const s = Math.max(0, Math.floor(ms / 1000)), two = x => String(x % 60).padStart(2, '0'), m = Math.floor(s / 60), h = Math.floor(m / 60)
+  return `${h ? h + ':' + two(m) : m}:${two(s)}`
+}
 const cut = (text, n) => { text = String(text ?? '').replace(/\s+/g, ' ').trim(); return text.length > n ? text.slice(0, n - 1) + '…' : text }
 
 // == icons ===========================================================================================================
@@ -777,7 +780,7 @@ function top() {
   state.replaceChildren(el('i'), el('span', 'wide', t(known(status) ? status : 'failed') + ' ·'), el('span', '', clock(root?.t1 ?? now.t)))
   const calls = nodes.reduce((s, n) => s + (n.calls || 0), 0), tokens = nodes.reduce((s, n) => s + (n.tin || 0) + (n.tout || 0), 0)
   const listed = nodes.filter(n => n.code === 'step' && !n.gone && n.why !== 'later').length  // where there is a list, its steps are the steps
-  const facts = [[listed, 'step'], [nodes.filter(n => n.op && !n.gone).length, listed ? 'action' : 'step'], [view.runs.size - 1, 'agent'], [calls, 'call'], [tokens, 'token'], [view.files.size, 'file'], [view.changes.length, 'rebuild']]
+  const facts = [[listed, 'step'], [nodes.filter(n => n.op && !n.gone).length, listed ? 'action' : 'step'], [view.runs.size - 1, 'agent'], [calls, 'call'], [tokens, 'token'], [view.files.size, 'file'], [view.changes.filter(c => c.kind !== 'resumed').length, 'rebuild']]
   $('facts').textContent = facts.filter(([n]) => n > 0).map(([n, what]) => many(n, what)).join(' · ')
   const hot = hotNow(), doing = $('doing')
   doing.hidden = !hot.length || !!picked
@@ -788,12 +791,13 @@ function top() {
 let bannerTimer = 0
 function banner(c) {
   const box = $('banner'), added = c.add.length, less = c.drop.length
-  box.replaceChildren(el('b', '', t('x_' + c.kind), added ? el('em', 'plus', '+' + added) : '', less ? el('em', 'less', '−' + less) : ''), c.why ? el('p', '', tr(cut(c.why, 170))) : '')
+  box.replaceChildren(el('b', '', t('x_' + c.kind), added ? el('em', 'plus', '+' + added) : '', less ? el('em', 'less', '−' + less) : ''), whyOf(c, 170) ? el('p', '', whyOf(c, 170)) : '')
   box.hidden = true; void box.offsetWidth; box.hidden = false
   clearTimeout(bannerTimer); bannerTimer = setTimeout(() => { box.hidden = true }, 5200)
 }
 
-const lineOf = c => ({t: c.t, icon: 'repair', hue: 'warn', title: t('x_' + c.kind), text: tr(c.why), node: c.add[0] || c.at, plus: c.add.length, less: c.drop.length})
+const whyOf = (c, n) => c.stood >= 1000 ? `${t('stood')} ${span(c.stood)}` : tr(n ? cut(c.why, n) : c.why)
+const lineOf = c => ({t: c.t, icon: 'repair', hue: 'warn', title: t('x_' + c.kind), text: whyOf(c), node: c.add[0] || c.at, plus: c.add.length, less: c.drop.length})
 function moments() {  // what a person would tell of how the work went
   const out = [], root = [...full.nodes.values()].filter(n => n.run === 'r1')
   for (const n of root) {
@@ -816,7 +820,7 @@ function moments() {  // what a person would tell of how the work went
 }
 let told_ = '', opened = false
 function story() {
-  const box = $('story'), end = view.nodes.get('r1.answer'), list = moments(), root = full.root()
+  const box = $('story'), end = [...view.nodes.values()].findLast(n => n.kind === 'answer' && !n.gone), list = moments(), root = full.root()
   const sign = JSON.stringify([RU, list, end, connected, now.live])
   if (sign !== told_) {
     told_ = sign
@@ -1125,7 +1129,7 @@ function hands() {
 function hint(e) {
   const box = $('hint'), mark = e.target.closest('#marks button'), n = full.nodes.get(e.target.dataset?.id)
   box.hidden = !(mark || n)
-  if (mark) { const c = full.changes[+mark.dataset.n]; box.textContent = `${t('x_' + c.kind)}${c.why ? ': ' + tr(cut(c.why, 140)) : ''}` }
+  if (mark) { const c = full.changes[+mark.dataset.n]; box.textContent = [t('x_' + c.kind), whyOf(c, 140)].filter(Boolean).join(': ') }
   else if (n) box.textContent = `${cut(told(n).name, 90)} · ${span((n.t1 ?? now.t) - n.t0)}`
   if (!box.hidden) { const w = box.offsetWidth; box.style.left = Math.min(innerWidth - w - 8, Math.max(8, e.clientX - w / 2)) + 'px'; box.style.top = $('time').getBoundingClientRect().top - box.offsetHeight - 6 + 'px' }
 }

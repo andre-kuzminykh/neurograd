@@ -227,8 +227,8 @@ class Api:
           "delete a finished run with everything kept of it: its events, conversation, graphs and what it left in memory")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/cancel", self.run_cancel, "stop a running tree")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/resume", self.run_resume,
-          "go on with a run of the tool loop that stopped (its process died, it failed or was cancelled): {wait?, tools?, "
-          "model?}")
+          "go on with a run that stopped (its process died, it failed or was cancelled) from what it had done: {wait?, "
+          "tools?, model?}")
         r("GET", "/v1/runs/(?P<rid>[^/]+)/checklist", self.run_checklist, "the run's checklist and item verdicts")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/checklist", self.run_check,
           "judge the result by items: {items?, verdicts?: {item: yes|no}, generate?}")

@@ -61,6 +61,14 @@ class Ctx:
     # whether what is written here is the run's answer, for the person who reads it, and not a step on the way to it
     # (``wishes``, NG-1341)
     final: bool = True
+    # the task as its person asked it, before what they added while it ran (``amended``); "" below the top run
+    asked: str = ""
+    # where a step of a graph is (NG-1501): the item of its list it is at (-1: it goes over none), what it was when the
+    # run stopped, if it goes on from there (``running``, ``acting``, ``failed``: a sub-run it was in goes on), and what
+    # is told just before a call that acts is made
+    item: int = -1
+    again: str = ""
+    acting: Any = None
     # what the tool loop's own check said of its last answer (agent.recursive.Judged, NG-1207): the run is judged by
     # it, and the answer is not checked twice; None when the loop checked nothing (``harness.check_rounds`` 0)
     judged: Any = None
@@ -78,10 +86,23 @@ class Ctx:
     def with_node(self, node: str | None, *, final: bool = True) -> "Ctx":
         return dataclasses.replace(self, node=node, final=self.final and final)
 
+    def at(self, **place: Any) -> "Ctx":
+        """This context at a place of a step: the ``item`` of its list, what it was when the run stopped (``again``), what
+        is told before a call that ``acting``."""
+        return dataclasses.replace(self, **place)
+
     def child(self, run_id: str, depth: int | None = None, harness: dict[str, Any] | None = None) -> "Ctx":
         return dataclasses.replace(self, run_id=run_id, depth=self.depth if depth is None else depth,
                                    node=None, harness=harness if harness is not None else self.harness,
-                                   vision=False)  # a run's own loop says whether its model sees
+                                   vision=False,  # a run's own loop says whether its model sees
+                                   asked="", item=-1, again="", acting=None)
+
+    def amended(self) -> None:
+        """Keeps the top run's task with what the person added that the run has read: a later part of its plan is planned
+        for it, and a run that stops goes on with it."""
+        if self.record and self.depth == 0 and self.asked:
+            added = self.budget.additions(heard=True)
+            self.engine.runs.set(self.run_id, task=prompts.task_with(self.asked, added) if added else self.asked)
 
     @property
     def wishes(self) -> list[str]:

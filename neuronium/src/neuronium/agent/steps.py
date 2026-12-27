@@ -11,6 +11,11 @@ A list is read as it was meant (``read``), so a small model is not sent back for
 plain lines, other names for the keys and the states. And code keeps it whole: a step that was done stays done when a
 later call leaves it out, one that was not is dropped by that, and the first step that waits is the one worked on when
 the model names none. Two steps worked on at once are refused: which of them it is, only the model knows.
+
+The tool is offered where a list can help (``offered``): from the first request when the task's own words show several
+parts, else once the run has turned out long. A small model writes a list whether the task needs one or not, in a turn of
+its own, and a short task then costs one more call: measured, on a quarter of the short tasks; code decides it, since what
+the tool's description says does not keep such a model from it.
 """
 from __future__ import annotations
 
@@ -41,6 +46,8 @@ STEPS = ToolSpec(
                                                  "list, in one sentence, in the language of the task"}},
      "required": ["steps"]})
 
+LONG_TASK = 160  # characters: a task in more shows several parts, whatever they are
+LONG_RUN = 3  # the request from which on a run is long, however short its task was
 MAX_STEPS = 40  # steps of a list that are kept: a longer one is no plan
 MAX_WHAT = 200  # characters of a step's words
 CLOSE = 0.6  # of two steps' words that must be the same for one to be the other, reworded
@@ -62,7 +69,15 @@ _LISTS = ("steps", "items", "todos", "todo", "list", "plan", "tasks")
 _HEAD = re.compile(r"^(?:[-*•]\s+)?(?:(?:step|шаг)\s*\d{1,2}\s*[.):–—-]?\s+|\d{1,2}[.)]\s+)?"
                    r"(?:\[(?P<box>[ xхv✓✔>~-]?)\]\s*)?", re.I)
 _BOX = {"x": "done", "х": "done", "v": "done", "✓": "done", "✔": "done", ">": "now", "~": "now", "-": "dropped"}
+_PART = re.compile(r"^\s*(?:[-*•–]|\d{1,2}[.)])\s+\S", re.M)  # a line of a list
+_SENTENCE = re.compile(r"[.!?…]+(?=\s|$)")
 _TAIL = re.compile(r"\s*[(\[]\s*(?P<state>[\w \-]{2,20})\s*[)\]]\s*$")
+
+
+def offered(task: str, turn: int) -> bool:
+    """Whether the list is offered with the request ``turn`` (from 1) of a run on ``task``."""
+    return (turn >= LONG_RUN or len(task) > LONG_TASK or len(_PART.findall(task)) >= 3
+            or len(_SENTENCE.findall(task)) >= 3)
 
 
 @dataclass(eq=False)

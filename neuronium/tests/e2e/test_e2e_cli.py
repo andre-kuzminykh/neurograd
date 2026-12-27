@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import base64
 import json
+import re
+import subprocess
+import sys
+import time
 
 import pytest
 
@@ -71,6 +75,34 @@ def test_cli_journey_with_an_openai_compatible_model(tmp_path, fake) -> None:
     used = set(fake.purposes())
     assert {"extract", "rag.plan", "rag.judge", "rag.answer", "plan", "cot", "verify", "distill",
             "thought.generate", "thought.score", "thought.aggregate", "doctor"} <= used
+
+
+def test_a_plan_killed_in_its_third_step_is_gone_on_with(tmp_path, fake) -> None:
+    """NG-1501, as a person meets it: the command is killed while the third of five steps waits for its model, and
+    ``neuronium resume`` goes on with the third. The first two are not asked for again."""
+    cli = make_project(tmp_path, model_env(fake))
+    fake.pause = 30.0  # the third step waits until the process is gone
+    task = "Write the handbook"
+    with subprocess.Popen([sys.executable, "-m", "neuronium", "run", "--engine", "plan", task], cwd=cli.root, env=cli.env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+        for line in proc.stderr:  # type: ignore[union-attr]
+            if " s2 " in line and "Chapter 2" in line:
+                break
+        time.sleep(0.5)
+        proc.kill()  # SIGKILL: nothing is written, nothing is closed
+    assert proc.returncode not in (0, 1)
+    fake.pause = 0.0
+
+    went_on = cli("resume", "last")
+    assert went_on.stdout.strip() == " ".join(f"Chapter {n} is written." for n in (1, 2, 3, 4))
+    assert "interrupted when their process died: run_" in went_on.stderr
+    assert "going on: 2 of 5 op(s) were done · under way when it stopped: s3" in went_on.stderr
+    asked = [n for c in fake.of("cot") for n in re.findall(r"^Write (?:slowly )?chapter (\d)", c.user, re.M)]
+    assert asked == ["1", "2", "3", "4"] and len(fake.of("plan")) == 1  # (the one that was cut off is not over yet)
+    assert [r["status"] for r in cli.json("runs")] == ["ok"]
+    told = cli("watch", "last", "--text", "--lang", "ru").stdout
+    assert told.index("chapter 2") < told.index("Продолжено после остановки") < told.index("chapter 3")
+    assert cli("resume", "last", ok=False).returncode == 1  # it is finished
 
 
 def test_tool_loop_reads_files_and_computes(tmp_path, fake) -> None:

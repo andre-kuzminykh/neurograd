@@ -37,7 +37,8 @@ TASK = ("task", "context", "mode", "conversation", "wait")  # what a task for an
 # employee's instructions, or what a tool gave back.
 SEEN: dict[str, tuple[str, ...]] = {
     "run.start": (), "run.end": ("status",), "run.resumed": (), "run.interrupted": (), "solve.mode": ("mode",),
-    "op.start": ("kind", "name"), "op.end": ("kind", "status", "seconds"), "tool.call": ("tool",),
+    "graph.resumed": ("ops", "done"), "op.start": ("kind", "name"), "op.end": ("kind", "status", "seconds"),
+    "op.unfinished": ("tool", "said"), "tool.call": ("tool",),
     "tool.result": ("tool", "ok"), "tool.denied": ("tool", "reason"), "tool.dry_run": ("tool",),
     "approval.request": ("id", "kind", "tool", "risk", "prompt", "by"), "approval.expired": ("id",),
     "person.said": ("n",), "person.heard": (), "budget.exceeded": ("error",), "verify": ("passed", "score")}

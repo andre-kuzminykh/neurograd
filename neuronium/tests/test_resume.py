@@ -247,10 +247,11 @@ def test_what_cannot_be_continued_is_refused(make_engine) -> None:
     done = e.run("Count the jars", mode="loop")
     with pytest.raises(ResumeRefused, match="finished"):
         e.resume(done.run_id)
-    planned = e.run("Say hello", mode="plan")
-    e.runs.set(planned.run_id, status="failed")
-    with pytest.raises(ResumeRefused, match="kept no conversation"):
-        e.resume(planned.run_id)
+    unkept = e.run("Say hello", mode="plan", harness={"transcript": False})  # it writes down nothing as it goes
+    e.runs.set(unkept.run_id, status="failed")
+    with pytest.raises(ResumeRefused, match="kept nothing to go on from"):
+        e.resume(unkept.run_id)
+    assert not e.resumable(unkept.run_id)
     ctx = e.open_run("still going")  # its process is this one, and it runs
     with pytest.raises(ResumeRefused, match="still running"):
         e.resume(ctx.run_id)

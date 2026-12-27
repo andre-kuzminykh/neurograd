@@ -31,15 +31,17 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable
 from .. import prompts
 from ..checklist import Checklist, better, issues_of, meets, regressed
 from ..checklist import render as render_check
-from ..events import BudgetExceeded
+from ..events import BudgetExceeded, Unsettled
 from ..models.base import Truncated
 from ..models.router import role_of
+from ..progress import REPEATED, Progress, made_of
 from ..reason.thoughts import answer_of
 from ..skills.expr import REF, refs, render
 from ..skills.ir import OP_KINDS, Op, SkillGraph, needs_inputs
 from ..skills.library import Skill
 from ..skills.runtime import OpError, OpState, Outcome, Runtime, join_part
 from ..tools.base import LOOK, LOOKS
+from ..transcript import Transcript
 from ..util import as_text, canonical_json, clip, head_tail, kept, share, short_hash, tokenize
 from . import project, rulecode
 from .hooks import Call
@@ -112,7 +114,7 @@ class Judged:
 class Agent:
     def __init__(self, engine: "Engine") -> None:
         self.engine = engine
-        self.runtime = Runtime(self.execute, self.repair, self.extend, self.revise)
+        self.runtime = Runtime(self.execute, self.repair, self.extend, self.revise, self.unfinished)
         self.loop = ToolLoop(self)
         self._checklists: dict[str, dict[str, Any] | None] = {}  # the rules' checklists read or made, by key
         self._checklist_lock = threading.Lock()
@@ -120,16 +122,29 @@ class Agent:
 
     # == solving ================================================================================================
     def solve(self, task: str, ctx: "Ctx", *, inputs: dict[str, Any] | None = None, skill: str | None = None,
-              mode: str | None = None) -> Result:
+              mode: str | None = None, going: Progress | None = None) -> Result:
+        """Solve ``task``. ``going``: what the run's graph had come to when it stopped (NG-1501): how the task is done
+        was chosen then, and the graph goes on; what comes after it is as for any run."""
         e = self.engine
-        inputs = {"task": task, **(inputs or {})}
+        about = going.about if going is not None else {}
+        inputs = dict(about.get("inputs") or {"task": task, **(inputs or {})})
         run = e.runs.get(ctx.run_id) or {}
         task_type = run.get("task_type") or "general"
-        context, used = self.context(task, ctx)
+        ctx.asked = task if ctx.depth == 0 else ""
+        context, used = self.context(task, ctx, told=going is None)
 
         chosen: Skill | None = None
         why: dict[str, Any] = {}
-        if skill:
+        named = bool(skill)
+        # a skill that failed on this task: a plan that succeeds becomes its next version
+        replaced: str | None = about.get("replaced")
+        if going is not None:
+            mode, named = str(about.get("mode")), bool(about.get("named"))
+            chosen = e.skills.get(str(about.get("skill")), about.get("version")) if mode == "skill" else None
+            if mode == "skill" and chosen is None:
+                return Result(ctx.run_id, "failed", task_type=task_type, mode="skill",
+                              error=f"the skill {about.get('skill')!r} it ran is no longer there")
+        elif skill:
             pinned = ctx.harness.get("_skill_version")  # a process runs the version it is pinned to, whatever is current
             chosen = e.skills.get(skill, int(pinned) if pinned else None)
             if chosen is None or (chosen.status == "retired" and not pinned):
@@ -166,23 +181,28 @@ class Agent:
                         why = {"relevance": relevance, "threshold": threshold, "judged": True}
 
         outcome: Outcome | None = None
-        replaced: str | None = None  # a skill that failed on this task: a plan that succeeds becomes its next version
         if chosen is not None:
             mode = "skill"
-            ctx.emit("solve.mode", mode=mode)
-            ctx.emit("skill.selected", skill=chosen.name, version=chosen.version, status=chosen.status,
-                     **{k: round(v, 4) if isinstance(v, float) else v for k, v in why.items()})
-            e.runs.set(ctx.run_id, skill=chosen.name)
+            if going is None:
+                ctx.emit("solve.mode", mode=mode)
+                ctx.emit("skill.selected", skill=chosen.name, version=chosen.version, status=chosen.status,
+                         **{k: round(v, 4) if isinstance(v, float) else v for k, v in why.items()})
+                e.runs.set(ctx.run_id, skill=chosen.name)
             sctx = dataclasses.replace(ctx, skills=ctx.skills + (chosen.name,),
                                        harness={**ctx.harness, "_skill_doc": chosen.doc})
-            outcome = self.runtime.run(chosen.skill_graph(), sctx, inputs=inputs)
-            if outcome.status != "ok" and not skill:  # the method failed: record it and plan from scratch
-                if ctx.record:
-                    e.skills.record(chosen.name, chosen.version, ok=False, model=e.model_name())
-                ctx.emit("skill.fallback", skill=chosen.name, error=clip(outcome.error, 300))
+            outcome = self.runtime.run(chosen.skill_graph(), sctx, inputs=inputs, progress=going or self.writes(
+                ctx, mode="skill", skill=chosen.name, version=chosen.version, named=named, inputs=inputs))
+            going = None
+            if outcome.status != "ok" and not named:  # the method failed: record it and plan from scratch
+                if not e.events.of_run(ctx.run_id, ("skill.fallback",)):  # (the run may have stopped right after)
+                    if ctx.record:
+                        e.skills.record(chosen.name, chosen.version, ok=False, model=e.model_name())
+                    ctx.emit("skill.fallback", skill=chosen.name, error=clip(outcome.error, 300))
                 replaced = chosen.name
                 chosen, outcome, mode = None, None, None
-        if outcome is None:
+        if going is not None:
+            mode, outcome = self.planned(task, context, ctx, inputs, replaced=replaced, going=going)
+        elif outcome is None:
             # an engine the bandit tries is no one's request for a plan: the fast path stays open
             asked = (mode or ("auto" if "engine" in (ctx.harness.get("_bandit") or ()) else
                               str(ctx.h("engine", "auto")))).lower()
@@ -204,7 +224,7 @@ class Agent:
                 if mode == "loop":
                     outcome = self.loop.run(task, context, ctx)
                 else:
-                    mode, outcome = self.planned(task, context, ctx, inputs)
+                    mode, outcome = self.planned(task, context, ctx, inputs, replaced=replaced)
         e.runs.save_graph(ctx.run_id, outcome.realized(ctx.tools.sensitive))
         asked, task = task, self.as_it_stands(task, ctx)
 
@@ -231,18 +251,31 @@ class Agent:
             self.record(task, ctx, result, outcome, chosen, replaced=replaced)
         return result
 
-    def planned(self, task: str, context: str, ctx: "Ctx", inputs: dict[str, Any]) -> tuple[str, Outcome]:
-        """A plan for the task, run. One whose answer is that nothing was found, where the web could have been
-        searched and was not, goes on in the tool loop, which searches, reads what it found and searches again; the
-        loop is told what the plan ended with.
+    def writes(self, ctx: "Ctx", **about: Any) -> Progress:
+        """Where what the graph of this run comes to is written as it goes (NG-1501), with what it is (``about``): for a
+        run that records (not an evaluation's, not a shadow run's) while ``harness.transcript`` is on."""
+        if not ctx.record or ctx.harness.get("_shadow") or not ctx.h("transcript", True):
+            return Progress()
+        return Progress(self.engine.store, ctx.run_id, hide=ctx.tools.sensitive, about=about)
+
+    def planned(self, task: str, context: str, ctx: "Ctx", inputs: dict[str, Any], *, replaced: str | None = None,
+                going: Progress | None = None) -> tuple[str, Outcome]:
+        """A plan for the task, run; ``going``: one that stopped, gone on with. One whose answer is that nothing was
+        found, where the web could have been searched and was not, goes on in the tool loop, which searches, reads what
+        it found and searches again; the loop is told what the plan ended with.
         Regression: "find everything about" a company was planned as a look in memory, which held nothing, and the
         answer was that there was no information: the web search the agent has was never tried."""
-        task = self.take_news(task, ctx)  # what the person added so far is part of the task the plan is for
-        graph = self.plan(task, self.told(context, ctx, planner=True), ctx, inputs)
+        graph: SkillGraph | None = SkillGraph()
+        if going is None:
+            task = self.take_news(task, ctx)  # what the person added so far is part of the task the plan is for
+            graph = self.plan(task, self.told(context, ctx, planner=True), ctx, inputs)
+        else:  # its later parts are planned with the context of a plan
+            ctx.harness["_plan_context"] = self.told(context, ctx, planner=True)
         if graph is None:  # no usable plan: the tool loop plans as it goes
             ctx.emit("solve.mode", mode="loop")
             return "loop", self.loop.run(task, context, ctx)
-        outcome = self.runtime.run(graph, ctx, inputs=inputs, review=self.reviewer(task, ctx))
+        outcome = self.runtime.run(graph, ctx, inputs=inputs, review=self.reviewer(task, ctx), progress=going or
+                                   self.writes(ctx, mode="plan", replaced=replaced, inputs=inputs))
         if not self.found_nothing(outcome, ctx):
             return "plan", outcome
         ctx.emit("solve.retried", reason="found_nothing", said=clip(as_text(outcome.output), 300))
@@ -260,6 +293,7 @@ class Agent:
             ctx.budget.hear(n for n, _ in news)
             ctx.emit("person.heard", n=[n for n, _ in news], depth=0, plan=True,
                      text=clip(" / ".join(str(e.get("text") or "") for _, e in news), 300))
+            ctx.amended()
         added = ctx.budget.additions(heard=True)
         return prompts.task_with(task, added) if added else task
 
@@ -354,15 +388,29 @@ class Agent:
             self.record(task, ctx, result, outcome, None)
         return result
 
-    def run_graph(self, task: str, graph: SkillGraph, ctx: "Ctx", *, inputs: dict[str, Any] | None = None) -> Result:
-        """Run a given graph as it is (a candidate skill version under evaluation, a flow file)."""
+    def go_on(self, task: str, ctx: "Ctx", going: Progress | None, asked: dict[str, Any]) -> Result:
+        """A run that stopped and had no conversation of the tool loop (``Engine.resume``, NG-1501): its graph goes on;
+        one that had not come to a graph yet, so that nothing was done, is begun again as it was asked for
+        (``asked``: its inputs, the skill or the graph it was to run, its mode)."""
+        inputs = asked.get("inputs") if isinstance(asked.get("inputs"), dict) else {}
+        if going is not None and going.about.get("mode") == "graph":
+            return self.run_graph(task, SkillGraph(), ctx, inputs=going.about.get("inputs"), going=going)
+        if going is None and isinstance(asked.get("graph"), dict):
+            return self.run_graph(task, SkillGraph.from_dict(asked["graph"]), ctx, inputs=inputs)
+        return self.solve(task, ctx, inputs=inputs, skill=asked.get("skill"), mode=asked.get("mode"), going=going)
+
+    def run_graph(self, task: str, graph: SkillGraph, ctx: "Ctx", *, inputs: dict[str, Any] | None = None,
+                  going: Progress | None = None) -> Result:
+        """Run a given graph as it is (a candidate skill version under evaluation, a flow file); ``going``: one that
+        stopped, gone on with."""
         given = {"task": task, **(inputs or {})}
+        ctx.asked = task if ctx.depth == 0 else ""
         missing = graph.missing(given)
         if missing:
             run = self.engine.runs.get(ctx.run_id) or {}
             return Result(ctx.run_id, "failed", None, None, run.get("task_type") or "general", None, "graph",
                           needs_inputs("the graph", missing))
-        outcome = self.runtime.run(graph, ctx, inputs=given)
+        outcome = self.runtime.run(graph, ctx, inputs=given, progress=going or self.writes(ctx, mode="graph", inputs=given))
         self.engine.runs.save_graph(ctx.run_id, outcome.realized(ctx.tools.sensitive))
         run = self.engine.runs.get(ctx.run_id) or {}
         return Result(ctx.run_id, outcome.status, outcome.output, None, run.get("task_type") or "general", None,
@@ -520,7 +568,9 @@ class Agent:
         return ""
 
     # == context ================================================================================================
-    def context(self, task: str, ctx: "Ctx") -> tuple[str, dict[str, Any]]:
+    def context(self, task: str, ctx: "Ctx", *, told: bool = True) -> tuple[str, dict[str, Any]]:
+        """What the task is done with: lessons, similar cases, skills, memory. ``told`` False: not said in the trace (a
+        run that goes on read it before)."""
         e = self.engine
         pb = e.playbook.select(task, k=6, min_relevance=float(e.workspace.config["learn"].get(
             "lesson_min_relevance", 0.15))) if ctx.h("use_playbook", True) else []
@@ -547,8 +597,9 @@ class Agent:
         used = {"playbook": [p["id"] for p in pb], "cases": [c["id"] for c in cases],
                 "skills": [(s.name, rank) for s, rank, _ in matches], "matches": matches,
                 "listed": [h.skill.name for h in listed], "blocks": blocks}
-        ctx.emit("context", playbook=used["playbook"], cases=used["cases"], skills=used["skills"],
-                 listed=used["listed"], memory=bool(memory))
+        if told:
+            ctx.emit("context", playbook=used["playbook"], cases=used["cases"], skills=used["skills"],
+                     listed=used["listed"], memory=bool(memory))
         return self.context_text(blocks, ctx), used
 
     def context_text(self, blocks: dict[str, str], ctx: "Ctx", *, without: tuple[str, ...] = ()) -> str:
@@ -783,7 +834,10 @@ class Agent:
         """The rest of a plan after what the person added while it ran (``Runtime._revised``): ``graph`` holds the
         steps that ran, the ones not started already taken out. The planner gets its own system prompt again, the
         task, what was added and every step so far with its result, and plans the rest (purpose ``plan.revise``)."""
-        return self.further(graph, states, ctx, "plan.revise", prompts.plan_revise, f"r{n}_", {"revision": n}, said=said)
+        window = self.further(graph, states, ctx, "plan.revise", prompts.plan_revise, f"r{n}_", {"revision": n},
+                              said=said)
+        ctx.amended()
+        return window
 
     def amend(self, graph: SkillGraph, states: dict[str, OpState], ctx: "Ctx", issues: list[str],
               n: int) -> SkillGraph | None:
@@ -945,7 +999,7 @@ class Agent:
             inputs = render(op.inputs, env)
             inputs = dict(inputs) if isinstance(inputs, dict) else {}
             inputs.setdefault("task", env.get("task", ""))
-            return self.call_skill(op.skill, inputs, ctx)
+            return self.call_skill(op.skill, inputs, ctx, sub=self.sub_of(ctx))
         if op.kind == "agent":
             return self.delegate(op, env, ctx)
         if op.kind == "human":  # the loop's way of asking (NG-803); a plan's later steps may use the answer as
@@ -957,6 +1011,38 @@ class Agent:
                               f"nobody answered the question within {asked.waited:.0f}s")
             return asked.answer
         raise OpError(f"unknown operation kind {op.kind!r}")
+
+    def sub_of(self, ctx: "Ctx") -> dict[str, Any] | None:
+        """The sub-run that a step which goes on was in when the run stopped (NG-1501): it goes on too. None when it had
+        opened none, or when the one it had answered and the step failed all the same: it needs a new one."""
+        sub = self.engine.runs.sub(ctx.run_id, ctx.node, ctx.item) if ctx.again else None
+        return None if sub is None or (sub["status"] == "ok" and ctx.again == "failed") else sub
+
+    def unfinished(self, op: Op, env: dict[str, Any], ctx: "Ctx") -> tuple[bool, Any]:
+        """A step whose call that acts was made, and the run stopped before it answered (``was_done``): True, with what
+        the steps after it read, when it was done; False when it was not and is to be made now."""
+        done = self.was_done(op.tool, op.name, render(op.args, env), as_text(env.get("task", "")), ctx)
+        return done, prompts.done_before(op.tool) if done else None
+
+    def was_done(self, tool: str, name: str, args: Any, task: str, ctx: "Ctx") -> bool:
+        """Whether a call that acts, made just before the run stopped, was done: nothing here says it, so a person does
+        (NG-1501). With nobody to say (``Unsettled``), or a person who stops here (a cancel), the call stays as it is
+        written: whoever goes on with the run is asked again."""
+        shown = {k: clip(as_text(v), 300) for k, v in args.items()} if isinstance(args, dict) else {}
+        question, options = prompts.unfinished(tool, name, canonical_json(shown) if shown else "", task)
+        for again in (False, True):
+            asked = self.engine.ask_person(question if not again else prompts.unfinished_again(question, task), ctx,
+                                           options=options)
+            said = prompts.unfinished_said(asked.answer) if asked.state == "answered" else ""
+            ctx.emit("op.unfinished", tool=tool, said=said or asked.state)
+            if said in ("done", "again"):
+                return said == "done"
+            if said == "stop":
+                ctx.budget.cancel(prompts.unfinished_stop(tool))
+                raise BudgetExceeded(ctx.budget.cancelled)
+            if asked.state != "answered":
+                break
+        raise Unsettled(prompts.unsettled(tool))
 
     def bounded(self, template: Any, env: dict[str, Any], op: Op, ctx: "Ctx") -> str:
         """A prompt rendered with each value it reads whole at most ``input_chars`` long (head and tail kept,
@@ -991,7 +1077,8 @@ class Agent:
         result = self.run_child(sub, ctx, context=self.bounded(op.meta.get("context", ""), env, op, ctx),
                                 tools=op.meta.get("tools"), role=op.meta.get("role"),
                                 check=as_text(render(op.meta.get("check", ""), env)), mode=op.meta.get("mode"),
-                                skill_doc=str(op.meta.get("doc") or ctx.harness.get("_skill_doc") or ""))
+                                skill_doc=str(op.meta.get("doc") or ctx.harness.get("_skill_doc") or ""),
+                                sub=self.sub_of(ctx))
         if not result.ok:
             raise OpError(f"sub-agent failed: {result.error or 'no result'}")
         if op.meta.get("check") and result.score is not None and result.score < 0.5:
@@ -999,10 +1086,15 @@ class Agent:
         return result.output
 
     def run_child(self, task: str, ctx: "Ctx", *, context: str = "", tools: Any = None, role: str | None = None,
-                  check: str = "", mode: str | None = None, skill_doc: str = "", read_only: bool = False) -> Result:
+                  check: str = "", mode: str | None = None, skill_doc: str = "", read_only: bool = False,
+                  sub: dict[str, Any] | None = None) -> Result:
         """Spawn a sub-agent one level deeper: its own run, context, tool grant and postcondition. ``read_only``
-        (NG-1208): it is granted the tools of its parent that only read, and nothing else."""
+        (NG-1208): it is granted the tools of its parent that only read, and nothing else. ``sub``: the run it had when
+        its parent stopped (NG-1501): one that had finished gives its result, another goes on."""
         e = self.engine
+        if sub is not None and sub["status"] == "ok":
+            return Result(sub["id"], "ok", made_of(e.store, sub["id"], sub["output"]), sub["score"],
+                          sub.get("task_type") or "general")
         harness = inherited(ctx.harness)  # the parent's grant of tools, if it has one
         harness.update({"_context": context, "_check": check, "_skill_doc": skill_doc})
         if read_only:
@@ -1013,10 +1105,12 @@ class Agent:
             harness["_tools"] = [str(t) for t in tools if parent is None or str(t) in {str(p) for p in parent}]
         if role:
             harness["_role"] = str(role)
-        child = e.open_run(task, kind="agent", parent=ctx, depth=ctx.depth + 1, harness=harness)
+        child = e.open_run(task, kind="agent", parent=ctx, depth=ctx.depth + 1, harness=harness, again=sub)
         child = dataclasses.replace(child, skills=ctx.skills)
         try:
-            result = self.solve(task, child, mode=mode)
+            transcript, messages, going = self.left(sub, child) if sub is not None else (None, [], None)
+            result = self.resume(task, child, transcript, messages) if messages else \
+                self.solve(task, child, mode=mode, going=going)
         except BudgetExceeded as exc:
             e.close_run(child, "failed", error=str(exc))
             raise
@@ -1026,9 +1120,26 @@ class Agent:
         e.close_run(child, result.status, output=result.output, error=result.error or None, score=result.score)
         return result
 
-    def call_skill(self, name: str, inputs: dict[str, Any], ctx: "Ctx") -> Any:
-        """Run a skill's graph as a child run (skills compose; a skill never calls itself)."""
+    def left(self, run: dict[str, Any], ctx: "Ctx") -> tuple[Any, list[Any], Progress | None]:
+        """What a run that stopped left to go on from: its tool loop's transcript and conversation, or what its graph had
+        come to; nothing when it had begun neither."""
+        store, tools = self.engine.store, ctx.tools
+        transcript, messages = Transcript.load(store, run["id"], hide=tools.sensitive)
+        if messages:
+            return transcript, messages, None
+
+        def repeats(name: str) -> bool:
+            tool = tools.get(name)
+            return tool is not None and tool.risk in REPEATED
+        return transcript, [], Progress.load(store, run["id"], hide=tools.sensitive, repeats=repeats,
+                                             afresh=run["status"] in ("failed", "cancelled"))
+
+    def call_skill(self, name: str, inputs: dict[str, Any], ctx: "Ctx", *, sub: dict[str, Any] | None = None) -> Any:
+        """Run a skill's graph as a child run (skills compose; a skill never calls itself). ``sub``: the run it had when
+        its parent stopped (NG-1501): one that had finished gives its result, another goes on."""
         e = self.engine
+        if sub is not None and sub["status"] == "ok":
+            return made_of(e.store, sub["id"], sub["output"])
         if name in ctx.skills:
             raise OpError(f"skill {name!r} would call itself")
         sk = e.skills.get(name)
@@ -1039,11 +1150,18 @@ class Agent:
             raise OpError(needs_inputs(f"skill {name!r}", missing) + " (pass it in the step's \"inputs\")")
         task = as_text(inputs.get("task", ""))
         harness = {**inherited(ctx.harness), "_skill_doc": sk.doc}
-        child = e.open_run(task or name, kind="skill", parent=ctx, depth=ctx.depth, skill=name, harness=harness)
+        child = e.open_run(task or name, kind="skill", parent=ctx, depth=ctx.depth, skill=name, harness=harness,
+                           again=sub)
         child = dataclasses.replace(child, skills=ctx.skills + (name,))
-        child.emit("skill.selected", skill=name, version=sk.version, status=sk.status)
+        going = self.left(sub, child)[2] if sub is not None else None
+        given = {**inputs, "task": task}
+        if going is None:
+            child.emit("skill.selected", skill=name, version=sk.version, status=sk.status)
+            going = self.writes(child, mode="skill", skill=name, version=sk.version, inputs=given)
+        else:  # it goes on as the version it began with
+            sk = e.skills.get(name, going.about.get("version")) or sk
         try:
-            outcome = self.runtime.run(sk.skill_graph(), child, inputs={**inputs, "task": task})
+            outcome = self.runtime.run(sk.skill_graph(), child, inputs=given, progress=going)
         except BudgetExceeded as exc:
             e.close_run(child, "failed", error=str(exc))
             raise
@@ -1742,8 +1860,8 @@ UNSEEN = {"mcp", "api", "desktop", "agent"}  # tools of other programs: what the
 # from the runs it is to do better than (``learn/ways.py``)
 # (``_person``: whose run it is, NG-1307; how they like answers is for the answer, so it stays with the top run;
 # ``_unseen``: the task of an evaluation's case, whose own past answers no part of the run is shown)
-INHERITED = ("_artifacts", "_tools", "_tools_off", "_skills_off", "_within", "_model", "_instructions", "_person",
-             "_learns", "_unseen", "_shadow", "_way", "_again")
+INHERITED = ("_artifacts", "_tools", "_tools_off", "_skills_off", "_sites", "_within", "_model", "_instructions",
+             "_person", "_learns", "_unseen", "_shadow", "_way", "_again")
 
 
 def step_line(op: Op) -> str:

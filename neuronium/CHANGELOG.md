@@ -7,6 +7,18 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **A run whose process died goes on from the step it had come to, whichever way it worked** (`progress.py`,
+  `skills/runtime.py`, `engine.py`, `agent/recursive.py`, `store.py`; NG-1501). Only the tool loop could be gone on with;
+  a plan, a skill or a process began again and did twice what it had done. Now the state of every operation, and of every
+  item of a list, is written as it changes, and the graph's shape with every rebuild. `neuronium resume`,
+  `POST /v1/runs/{id}/resume` and ▶️ in a chat go on with any run that stopped: what was done stays done and is read by
+  what comes after, a list goes on from its item, sub-agents, skills and processes inside a step go on as the runs they
+  were, a step repeated until it is right keeps its count, and what is left of the time and the calls is what was left.
+  A call that only reads is made again. **An action that began and never answered** is neither repeated nor called done:
+  a person is asked whether it was done, in a plan, in a process and in the tool loop alike; where nobody answers, a
+  graph stops there, and the loop is told that nobody knows. The page draws one graph that goes on, says how long it had
+  stood and does not count that as work. The database is schema 4: an older one is backed up and migrated when it is
+  opened. New events: `graph.resumed`, `op.unfinished`; `run.resumed` says what the run goes on from (`kept`).
 * **The tool loop works by a list of steps, and what is ahead is seen before it begins** (`agent/steps.py`,
   `agent/loop.py`, `opgraph.py`, `web/`, `channels/common.py`; NG-704). A plan shows its steps; the tool loop decided one
   turn at a time, so only what it had done was seen, and in a long task its model lost parts of it. With the `steps` call
@@ -16,7 +28,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   7" and lists the steps, the terminal names the one it is at, `GET /v1/runs/{id}` has the list. The list outlives a
   summary of the history and a crash. It is read as it was meant (JSON as text, plain lines, other words for the
   states), a step that was done stays done, and two worked on at once are refused. Sent with a tool's call, it costs no
-  request; `harness.steps` false leaves it out.
+  request. It is offered where a list can help: to a long task from the start, to any other from its third turn. Offered
+  always, it made a small local model write a needless list before 3 of 12 short tasks, a request each; by this rule
+  before none, as with the list off. `harness.steps` false leaves it out.
 * **The page of the graphs in a new look, with a second view: files** (`web/`, `docs/WATCH-UI.md`; NG-1405). The graph of
   operations is read as a text: chapters for the preparation, the work, the check and every rebuild, named by its reason;
   a light runs round what works and along the way it came. *Files* shows the project's folder as a living map: what the

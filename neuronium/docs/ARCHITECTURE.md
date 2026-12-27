@@ -103,6 +103,7 @@ flowchart TB
 | `files.py` | Which files and pages a call is about, and the project's folder as a graph: its files, the links between them, one file read for a person. |
 | `web/` | The page that draws that graph, live or as a recording; the same graph in lines of text; the words of both, in English and in Russian. |
 | `transcript.py` | What a run of the tool loop needs to go on after its process died: its transcript, its calls that act, its owner and lease, and the sweep that finds runs whose process is gone (see [Going on after a crash](#going-on-after-a-crash)). |
+| `progress.py` | What a run of a graph (a plan, a skill, a process, a given graph) needs for the same: the graph's shape at every rebuild, and the state and the whole result of every operation and of every item of a list, written as each ends. |
 | `caller.py` | The tools and the model a run's caller brings, and the calls that wait for the caller's answer (see [A run with its caller's tools and model](#a-run-with-its-callers-tools-and-model)). |
 | `runctx.py` | `Ctx`, a run's context: run id, depth, harness settings, budget, the model call helpers (`ask`, `ask_json`), tool calls through the policy, and `emit`. |
 | `prompts.py` | Every prompt in one registry. Each call names its *purpose* (`plan`, `verify`, `gradient` …). The purpose routes the call to a model role and lets tests script a model per purpose. |
@@ -887,6 +888,11 @@ benefits from depth 2 can learn it.
   * **It is seen** (`loop.steps`: `steps`, `n` of `of`, `add`, `drop`, `why`): in the live graph every step is a node,
     what is done for it stands in it, those ahead are there before they begin, and a changed list is a rebuild with its
     reason; a messenger's status says "Step 3 of 7"; the terminal names the step; `GET /v1/runs/{id}` has the list.
+  * **It is offered where it can help** (`steps.offered`): from the first request when the task's words show several
+    parts (a list of three lines, three sentences, or more than 160 characters), else from the run's third turn, when
+    the work has turned out long; a caller that grants it by name has it at once. Offered always, a small local model
+    sent a list alone, in a turn of its own, for 3 of 12 short tasks, one model call more each; by this rule for none
+    of the 12 (each task once, its first request only).
   * `harness.steps` false leaves it out. A caller's exact grant must name `steps`, and a tool of the workspace called
     so is that tool.
 * **A turn cut at the output limit in the middle of a call** makes none of its calls (`loop.cut`, NG-1211): half a
@@ -938,7 +944,11 @@ the plan's repair decides whether to go on without it.
 
 ### Going on after a crash
 
-A run of the tool loop keeps what it needs to go on after its process died (NG-501…504, `transcript.py`):
+Whatever a run works by, what it has come to is written as it goes, so that the run can go on after its process died:
+under its own id, from where it was, with what was done left done. Three things are kept, and `Engine.kept_by` says
+which of them a run has.
+
+**A run of the tool loop keeps its conversation** (NG-501…504, `transcript.py`):
 
 * **The transcript** (`transcript`): the loop's conversation, a row per message, nothing cut. It is written before
   every request to the loop's model, in one transaction that is on the disk before the request leaves (a barrier,
@@ -951,35 +961,71 @@ A run of the tool loop keeps what it needs to go on after its process died (NG-5
   compaction's summary.
 * **The calls that act** (`tool_calls`): the model's message with its calls is written before any of them runs.
   Before a call whose risk is not `read` (a sub-agent and a skill count as `exec`), the loop writes that it started,
-  on the disk; after it returns, what it returned. A call that only reads is not written: after a crash it is made
-  again.
-* **Who runs it** (`runs.owner`, `runs.lease_until`): a root run names its process (`host:pid`) and the time by
-  which its budget ends, with two minutes' margin. When `neuronium serve` starts (and before `neuronium resume`), a
-  run still `running` whose owner is gone is marked `interrupted` with its sub-runs (`run.interrupted`), and its
-  pending approvals are withdrawn. On this machine the process decides: gone, the run is interrupted; alive, it
-  is not, even past its lease (a long call can outlast the budget), until a day past it, when that process id is
-  taken to be another program's. A run on another machine is judged by its lease, and so is every run on Windows
-  (signal 0 would end the process it asks about). A run from before this version (no owner) is left as it is.
+  on the disk; after it returns, or is refused, what the model was told. A call that only reads is not written: after a
+  crash it is made again.
 
-`neuronium resume [run]`, `POST /v1/runs/{id}/resume` and a chat's ▶️ *Continue* go on with such a run, or with
-one that failed or was cancelled (`Engine.resume`). The conversation is read back, and every call of the last turn without a result gets
-one, each in its place (`loop.resumed` counts them): the result written when it finished (`restored`); a call that
-only reads, made again (`again`); `TOOL_OUTCOME_UNKNOWN` for a call that acts and started but did not finish, since
-it may have changed something (`unknown`); `TOOL_NOT_STARTED` for one never begun (`not_started`). Every
-`tool_call` then has its answer. The loop goes on under the same run id with the settings it ran with: the
-public ones from the run's row, and the private ones a continuation needs (what "done" means, a caller's grant of
-tools, the context and records given with the task, a chat's permission mode), which the run keeps with it
-(`runs.carried`). It gets a new budget of the workspace's size, and is told the time on its first turn. It has
-read nothing yet, so a change of a file needs a new read. Its result is checked and recorded as any run's is
-(`run.resumed`; `runs.resumes` counts the continuations). A plan, a skill run, a shadow run, an evaluation's run
-and a run from before the transcript kept no conversation and are refused, as are a sub-run (continue its root), a
-run still running, and one that finished `ok`.
+**A run of a graph keeps what each operation came to** (NG-1501, `progress.py`): a plan, a skill, a process, a flow
+file, and the same inside their steps:
+
+* **The graph's shape** (`graphs`), when it starts and each time it is rebuilt, with what the runtime counts: the parts
+  planned, the repairs left, what the run is about (a plan, a skill at its version, a given graph) and its inputs.
+* **The state of every operation** (`op_states`): written whenever it changes, in one transaction with the shape it
+  belongs to. What an operation made is written whole, not as the trace shortens it, by the thread it ran in and before
+  anything reads it. A step over a list has a row for each item that ended; a step that is repeated until it is right,
+  how many times it was and what the last time made.
+* **A call that acts** (its risk is not `read`, `network` or `internal`) is written as under way, on the disk, before the
+  tool runs. What a sensitive tool returned is kept as its status line, as everywhere.
+
+**A run that had begun neither** keeps the request itself: its mode, its inputs, its context. It begins again.
+
+**Who runs it** (`runs.owner`, `runs.lease_until`): a root run names its process (`host:pid`) and the time by which its
+budget ends, with two minutes' margin. When `neuronium serve` starts (and before `neuronium resume`), a run still
+`running` whose owner is gone is marked `interrupted` with its sub-runs (`run.interrupted`), and its pending approvals
+are withdrawn. On this machine the process decides: gone, the run is interrupted; alive, it is not, even past its lease
+(a long call can outlast the budget), until a day past it, when that process id is taken to be another program's. A run
+on another machine is judged by its lease, and so is every run on Windows (signal 0 would end the process it asks
+about). A run from before this version (no owner) is left as it is.
+
+`neuronium resume [run]`, `POST /v1/runs/{id}/resume` and a chat's ▶️ *Continue* go on with such a run, or with one that
+failed or was cancelled (`Engine.resume`; `run.resumed` says from what: `was`, `kept`). The settings are those it ran
+with: the public ones from the run's row, and the private ones a continuation needs (what "done" means, a caller's grant
+of tools, the context and records given with the task, a chat's permission mode, the sites it may read), which the run
+keeps with it (`runs.carried`). Its result is checked and recorded as any run's is.
+
+* **The tool loop.** The conversation is read back, and every call of the last turn without a result gets one, each in
+  its place (`loop.resumed` counts them): the result written when it finished (`restored`); a sub-agent or a skill that
+  was at work, gone on with as the run it was (`sub_runs`); a call that only reads, made again (`again`); for a call
+  that acts and started but did not finish, what a person says of it, as below (`confirmed`, or `again` when it was not
+  done); `TOOL_NOT_STARTED` for one never begun (`not_started`). A command, a file or an outside agent cut short is
+  nobody's question, since the model can look at what it changed: it reads `TOOL_OUTCOME_UNKNOWN` (`unknown`) and is told
+  to check first, and so it does where nobody answers. Every `tool_call` then has its answer. The loop is told the time
+  on its first turn. It has read nothing yet, so a change of a file needs a new read.
+* **A graph** (`graph.resumed`: how many operations it has, how many were done, which were under way, the state of
+  each). What was done stays done and is read by the steps after it. What was under way ends first, before a failed step
+  is repaired and before a person's words are read. A call that only reads is made again. A list goes on from the items
+  it had not done. A step repeated until it is right goes on with the time it was at. A sub-agent, a skill, a process in
+  a step goes on as the run it was: no second one is opened beside it.
+* **An action that never answered** may have been done. Nothing says whether it was, so it is neither made again nor
+  called done: the person is asked ("mail_send was under way … Was it done?": *Yes, it was done* · *No, do it now* ·
+  *Stop here*; `op.unfinished` says what became of it). In a graph with nobody to ask, the run stops there and the action
+  stands as it was, to be asked about the next time.
+* **What it may still spend.** A run whose process died has what was left of its budget, by its rows and its trace, and
+  never less than a quarter of it, so that it can come to an end; the time it stood is not counted. A run that failed or
+  was cancelled, and that a person goes on with, has a new budget, and its failed steps have repairs of their own.
+
+Refused, in words (`ResumeRefused`, 409): a sub-run (go on with its root), a run still running, one that finished `ok`,
+and one that kept nothing: a shadow run, one with `harness.transcript` off, one that stopped under a version that did
+not keep it.
+
+What going on does not do. A result longer than the model may read at once stands in a file (`spill/`) that goes when
+its run ends: a run that failed and is gone on with has its beginning and its end only. Words a person added over HTTP
+that the run had not read when its process died are lost (the bot keeps its own). A process's shadow version is not run
+for a continuation.
 
 With `resume.auto` on, the server continues by itself the runs it finds interrupted when it starts. A continuation
-that finished a whole turn sets `runs.settled`. One that stopped again before that is not continued by itself a
-second time (`run.resume_skipped`): a run that kills its process at the same step every time is continued once,
-not forever. A run is continued by itself at most `resume.max_auto` times (3), and each continuation has a budget
-of its own.
+that finished a whole turn, or an operation of its graph, sets `runs.settled`. One that stopped again before that is not
+continued by itself a second time (`run.resume_skipped`): a run that kills its process at the same step every time is
+continued once, not forever. A run is continued by itself at most `resume.max_auto` times (3).
 
 ### A run with its caller's tools and model
 
@@ -1491,7 +1537,8 @@ config, the keys (`secrets.env`), checklists, eval suites, exported skills and a
 | `runs` | the run tree: parent and root ids, kind, task, task type, skill, status, output, error, harness, arm, score, tokens, calls, depth, times; a root run's owner and lease, its continuations (`resumes`, `settled`) and the private settings a continuation needs (`carried`) |
 | `transcript`, `tool_calls` | the tool loop's conversation as its next request sends it, and its calls that act, started and finished ([Going on after a crash](#going-on-after-a-crash)) |
 | `events` | the append-only trace of every run (see below) |
-| `graphs` | each run's realized graph (ops, edges and per-op states) |
+| `graphs` | each run's graph: its shape while it runs, with what the runtime counts (`going`), and the realized graph (ops, edges and per-op states) once it ended |
+| `op_states` | what each operation of a graph came to, and each item of a list: state, whole result, error, attempts, times ([Going on after a crash](#going-on-after-a-crash)) |
 | `thoughts` | reasoning graphs of `llm` ops |
 | `kg_nodes`, `kg_edges`, `kg_vectors` | the data graph |
 | `skills`, `skill_edges` | the skill graph (versions, statistics, links) |
@@ -1539,11 +1586,11 @@ stream.
 
 | Group | Types |
 |---|---|
-| runs | `run.start`, `run.end`, `run.crash`, `run.interrupted`, `run.resumed`, `run.resume_skipped`, `context`, `context.clipped`, `solve.mode`, `budget.exceeded`, `workspace.changes` |
+| runs | `run.start`, `run.end`, `run.crash`, `run.interrupted`, `run.resumed` (`was`: how it had stopped; `kept`: what it goes on from, `conversation`, `graph`, `request`), `run.resume_skipped`, `context`, `context.clipped`, `solve.mode`, `budget.exceeded`, `workspace.changes` |
 | the fast path | `fast.answered`, `fast.escalated` (`needs_plan`, `failed_check`, `empty` or `person_added`), `fast.skipped` (with the reason) |
 | the person, as it runs | `person.said`, `person.heard` (`plan`: read by the top plan), `person.withdrew`, `person.took_back`, `plan.revised`, `plan.revise_failed`, `task.amended` |
 | planning | `plan`, `plan.invalid` (with `fallback`: `loop` when the task then went to the tool loop, `one step` when the run may use no tools; `part` for a later part), `plan.mended` (steps whose kind was a tool's or a skill's name), `plan.extended` (`why: check` when the check sent the work back), `plan.sent_back` (the check's issues), `plan.extend_failed`, `plan.unfinished`, `skill.selected`, `skill.skipped`, `skill.judged`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
-| the graph | `graph.start`, `graph.end`, `op.start`, `op.end`, `op.skip` (why: a condition, a step that failed), `op.items` and `op.item` (a step over a list), `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed`; `graph.start`, `plan.extended`, `plan.revised` and `repair` carry the graph's `shape`: its steps and its edges as they now are |
+| the graph | `graph.start`, `graph.resumed` (`ops`, `done`, `begun`: what was under way; `states`), `graph.end`, `op.start` (`resumed` when it is gone on with), `op.end`, `op.skip` (why: a condition, a step that failed), `op.items` (`done`: the items a continued list has) and `op.item` (a step over a list), `op.unfinished` (what a person `said` of an action cut short: `done`, `again`, `stop`, or nobody did), `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed`; `graph.start`, `graph.resumed`, `plan.extended`, `plan.revised` and `repair` carry the graph's `shape`: its steps and its edges as they now are |
 | recursion | `child.start` (`read_only`), `agent.inline` |
 | the run's caller | `caller` (the tools and the model it brought), `tool.request`, `model.request` |
 | models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.empty` (`{}` came back: asked again without JSON mode), `output.truncated`, `input.clipped`, `thought.done`, `thought.declined`, `tool.call`, `tool.result`, `tool.denied`, `tool.refused`, `tool.error`, `tool.timeout`, `tool.dry_run`, `mcp.error` |
@@ -1591,7 +1638,8 @@ run is seen live from any process: the bot works, the page's server only reads.
 | `retry` · `replace` · `replan` | a step that failed: made once more with other inputs, another step in its place, the rest planned anew |
 | `method` · `loop` · `deeper` | the chosen skill failed and a plan took its place; no plan came out and the tool loop took the task; one quick answer would not do |
 | `search` | a step that found nothing was sent to look further |
-| `fallback` · `together` · `resumed` | another model took over; what helped was put together; the work went on after a crash |
+| `fallback` · `together` | another model took over; what helped was put together |
+| `resumed` | the work went on after it had stopped: the same graph, with what was under way ahead again; `stood` says for how long nothing was done, which is no time of the work |
 
 Nothing that ran is taken away: a step dropped by a plan stays where it was, marked. What always holds, and
 `tests/test_opgraph.py` checks for every way a task can go: the patches add up to the scene; nothing runs in a run that
@@ -1833,7 +1881,7 @@ router.
   names. 🔁 *Try again* under a failure asks the question again. A press that asks again is queued as a message.
 * **The status** has ⏹ *Stop* (`r:<run>:c`), which cancels the run as `/stop` does. Either answers with what the
   task did ("⏹ Stopped. Done so far:" and the steps done, or the actions taken), with ▶️ *Continue* (`r:<run>:p`,
-  `Engine.resume`, for the tool loop; the continued answer takes the stopped one's place) and 🔁 *Try again*. A
+  `Engine.resume`; the continued answer takes the stopped one's place) and 🔁 *Try again*. A
   question the run asks with choices shows them as buttons (`q:<n>`); the first answer wins.
 * **A message while a task runs** ([docs/TELEGRAM-UX.md](TELEGRAM-UX.md), section 6). From the person who asked the
   running task, it goes into it (`Engine.steer`), after a voice message is heard and a file kept; the update is

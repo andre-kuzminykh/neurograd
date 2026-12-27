@@ -13,6 +13,11 @@ next part's steps may read any earlier step. A run that stops while its plan is 
 what was left — a long task is never reported done after its first part. A plan that reached its output may be
 reviewed (``review``): what the check of its answer finds missing is planned as more steps, and the plan goes on.
 
+A run that stopped goes on from its graph as it was (``progress``, NG-1501): what is done stays done, what was under way
+is run again from where it was (the item of its list, the time it was repeated), its sub-run goes on, and a call that
+acts, made and never answered, is asked about (``unfinished``). A person who goes on with a run that failed has what
+failed tried again.
+
 Every change of the graph is told with its whole new shape (``SkillGraph.shape``), every operation that did not run
 with why (``op.skip``), and every item of a map as it ends (``op.item``): the picture of the run (``opgraph``) is
 drawn from the trace alone.
@@ -25,11 +30,13 @@ from __future__ import annotations
 import ast
 import json
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable
+from functools import partial
+from typing import TYPE_CHECKING, Any, Callable, Collection
 
 from ..events import BudgetExceeded
+from ..progress import ACTING, ERROR, Had, Progress
 from ..util import as_text, clip, extract_json, kept
 from .expr import ExprError, render, route, truthy
 from .ir import Op, SkillGraph
@@ -38,6 +45,8 @@ if TYPE_CHECKING:  # pragma: no cover
     from ..runctx import Ctx
 
 FINISHED = ("done", "failed", "skipped")
+# why an operation did not run, or does not matter any more: the run never came to it; another plan took its place
+NOT_REACHED, SUPERSEDED = "not reached", "superseded by a re-plan"
 
 
 class OpError(RuntimeError):
@@ -88,89 +97,122 @@ Extender = Callable[[SkillGraph, dict[str, OpState], "Ctx", int], "SkillGraph | 
 Reviser = Callable[[SkillGraph, dict[str, OpState], "Ctx", list[str], int], "SkillGraph | None"]
 # (graph that reached its output, states, ctx, number of the review) -> the steps still needed, or None when it is done
 Reviewer = Callable[[SkillGraph, dict[str, OpState], "Ctx", int], "SkillGraph | None"]
+# (an operation whose call that acts was made and never answered, what it reads, ctx) -> whether it was done, and what the
+# steps after it read of it then; it raises when nobody says
+Unfinished = Callable[[Op, dict[str, Any], "Ctx"], "tuple[bool, Any]"]
 UNSTARTED = ("pending", "dormant", "fallback")
 
 
 class Runtime:
     def __init__(self, execute: Executor, repair: Repairer | None = None, extend: Extender | None = None,
-                 revise: Reviser | None = None) -> None:
+                 revise: Reviser | None = None, unfinished: Unfinished | None = None) -> None:
         self.execute = execute
         self.repair = repair
         self.extend = extend
         self.revise = revise
+        self.unfinished = unfinished
 
     def run(self, graph: SkillGraph, ctx: "Ctx", *, inputs: dict[str, Any] | None = None,
-            parallel: int | None = None, review: Reviewer | None = None) -> Outcome:
-        g = graph.copy().normalize()
+            parallel: int | None = None, review: Reviewer | None = None, progress: Progress | None = None) -> Outcome:
+        """Run ``graph`` to its end. ``progress``: where what it comes to is written as it goes; one that was read back
+        (``Progress.load``) has the graph itself, which goes on from where it stopped."""
         inputs = dict(inputs or {})
-        states = {op.id: OpState("dormant" if g.dormant(op.id) else "pending") for op in g.ops}
         base = {"task": inputs.get("task", ""), "inputs": inputs, **{k: v for k, v in inputs.items()
                                                                      if k not in ("task", "inputs")}}
-        edits: list[dict[str, Any]] = []
-        budget = {"edits": int(ctx.h("max_edits", 3)), "replans": int(ctx.h("max_replans", 1)), "n": 0}
+        # what is counted: the repairs and re-plans left, the re-plans made, the plan's parts, the reviews of its answer
+        # and the times the person's words changed it
+        count = {"edits": int(ctx.h("max_edits", 3)), "replans": int(ctx.h("max_replans", 1)), "n": 0, "parts": 1,
+                 "reviews": 0, "revisions": 0}
         workers = max(1, int(parallel or ctx.h("parallel", 4)))
-        parts, reviews = 1, 0
+        progress = progress or Progress()
+        begun: dict[str, dict[str, Any]] = {}  # what was under way when the run stopped: its row, and its items'
         told: set[str] = set()  # the operations whose end without a run was said
         # where the top plan reads on in what the person said while it ran (a plan made from the task as it stands
         # already has what was said before)
-        heard, revisions = ctx.budget.planned if ctx.depth == 0 else 0, 0
-        ctx.emit("graph.start", ops=len(g.ops), output=g.output, shape=g.shape(), **({"more": True} if g.more else {}))
+        heard = ctx.budget.planned if ctx.depth == 0 else 0
+        if progress.had is None:
+            g = graph.copy().normalize()
+            states = {op.id: OpState("dormant" if g.dormant(op.id) else "pending") for op in g.ops}
+            edits: list[dict[str, Any]] = []
+            ctx.emit("graph.start", ops=len(g.ops), output=g.output, shape=g.shape(), **({"more": True} if g.more else {}))
+            progress.save(g, states, count, edits)
+        else:
+            g, states, edits, begun = self._taken_up(progress.had, count)
+            told = {i for i, s in states.items() if s.status in ("skipped", "failed") and not s.attempts}
+            ctx.emit("graph.resumed", ops=len(g.ops), output=g.output, shape=g.shape(),
+                     states={i: s.status for i, s in states.items()}, begun=sorted(begun),
+                     done=sum(s.status == "done" for s in states.values()), **({"more": True} if g.more else {}))
+
+        def save(anew: Collection[str] = (), stopped: Collection[str] = ()) -> None:
+            """What the graph has come to. A call that acts, made before the run stopped and never answered, stays written
+            as that until its step is gone on with: a second stop asks about it too."""
+            progress.save(g, states, count, edits, anew=anew, leave={
+                *stopped, *(i for i, was in begun.items() if was["status"] == ACTING)})
+
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            while True:
-                if ctx.depth == 0:  # between steps, never during one: a step running finishes first
-                    news, heard = ctx.budget.news(heard)
-                    if news:
-                        revisions += 1
-                        try:
-                            self._revised(g, states, ctx, news, edits, revisions)
-                        except BudgetExceeded as exc:
-                            ctx.emit("graph.end", status="failed", error=str(exc))
-                            raise
-                ready = self._ready(g, states, base)
-                self._unrun(g, states, ctx, told)
-                if not ready:
-                    try:
-                        extended = self._extend(g, states, ctx, parts + 1)
+            try:
+                while True:
+                    # what was under way when the run stopped ends first, as it would have: nothing is decided before,
+                    # and nothing new begins
+                    ready = [op for op in self._ready(g, states, base) if op.id in begun
+                             and begun[op.id]["status"] != "failed"] if begun else []
+                    if not ready:
+                        for op in [o for o in g.ops if states[o.id].status == ERROR]:  # the run stopped before this
+                            self._on_failure(g, states, op, states[op.id].error, ctx, count, edits)
+                        if ctx.depth == 0:  # between steps, never during one: a step running finishes first
+                            news, heard = ctx.budget.news(heard)
+                            if news:
+                                count["revisions"] += 1
+                                self._revised(g, states, ctx, news, edits, count["revisions"])
+                        ready = self._ready(g, states, base)
+                    self._unrun(g, states, ctx, told)
+                    if not ready:
+                        save()
+                        extended = self._extend(g, states, ctx, count["parts"] + 1)
                         if not extended and review is not None:
-                            reviews += 1
-                            extended = self._reviewed(g, states, ctx, parts + 1, review, reviews)
-                    except BudgetExceeded as exc:
-                        ctx.emit("graph.end", status="failed", error=str(exc))
-                        raise
-                    if not extended:
-                        break
-                    parts += 1
-                    continue
-                for op in ready:
-                    states[op.id].status = "running"
-                futures = {op.id: pool.submit(self._run_op, op, self._env(g, base, states, op),
-                                              ctx.with_node(op.id, final=self._answers(g, op)), workers)
-                           for op in ready}
-                fatal: BaseException | None = None
-                for op in ready:  # results are applied in graph order: the outcome is deterministic
-                    output, error, attempts, secs, exc = futures[op.id].result()
-                    st = states[op.id]
-                    st.attempts += attempts
-                    st.seconds += secs
-                    if exc is not None:
-                        fatal = fatal or exc
-                    if error is None:
-                        st.status, st.output, st.error = "done", output, ""
-                        self._settled(g, states, op.id)
-                    else:
+                            count["reviews"] += 1
+                            extended = self._reviewed(g, states, ctx, count["parts"] + 1, review, count["reviews"])
+                        if not extended:
+                            break
+                        count["parts"] += 1
+                        save()
+                        continue
+                    for op in ready:
+                        states[op.id].status = "running"
+                    save(anew={op.id for op in ready} - set(begun))
+                    futures = {op.id: pool.submit(self._run_op, op, self._env(g, base, states, op),
+                                                  ctx.with_node(op.id, final=self._answers(g, op)), workers, progress,
+                                                  begun.pop(op.id, None))
+                               for op in ready}
+                    fatal: BudgetExceeded | None = None
+                    stopped: set[str] = set()  # what a spent budget or a person's stop cut short: still under way
+                    for op in ready:  # results are applied in graph order: the outcome is deterministic
+                        output, error, attempts, secs, exc = futures[op.id].result()
+                        st = states[op.id]
+                        st.attempts += attempts
+                        st.seconds += secs
+                        if error is None:
+                            st.status, st.output, st.error, st.note = "done", output, "", ""
+                            self._settled(g, states, op.id)
+                            continue
                         st.error = error
                         if exc is None:
-                            self._on_failure(g, states, op, error, ctx, budget, edits)
+                            self._on_failure(g, states, op, error, ctx, count, edits)
                         else:
-                            st.status = "failed"
-                if fatal is not None:
-                    ctx.emit("graph.end", status="failed", error=str(fatal))
-                    raise fatal
+                            st.status, fatal = "failed", fatal or exc
+                            stopped.add(op.id)
+                    save(stopped=stopped)
+                    if fatal is not None:
+                        raise fatal
+            except BudgetExceeded as exc:
+                ctx.emit("graph.end", status="failed", error=str(exc))
+                raise
         for op in g.ops:  # whatever never became runnable
             st = states[op.id]
             if st.status in ("pending", "dormant", "fallback"):
-                st.status, st.note = "skipped", st.note or ("not needed" if st.status == "dormant" else "not reached")
+                st.status, st.note = "skipped", st.note or ("not needed" if st.status == "dormant" else NOT_REACHED)
         self._unrun(g, states, ctx, told)
+        save()
         out_id = g.output
         out_state = states.get(out_id)
         no_branch = False
@@ -197,14 +239,58 @@ class Runtime:
                                                f"the output operation {g.output!r} did not complete")
         if g.more:  # the plan stopped before its last part: whatever the last part produced is not the answer
             left = clip(g.remaining, 300)
+            parts = count["parts"]
             ctx.emit("plan.unfinished", parts=parts, remaining=left)
             if status == "ok":
                 status, output = "failed", None
                 error = f"the plan was not finished after {parts} part{'s' if parts != 1 else ''}" + (
                     f"; still to do: {left}" if left else "")
         ctx.emit("graph.end", status=status, error=error or None, edits=len(edits),
-                 **({"parts": parts} if parts > 1 else {}))
+                 **({"parts": count["parts"]} if count["parts"] > 1 else {}))
         return Outcome(status, output, g, states, error, edits)
+
+    # -- going on after a stop ------------------------------------------------------------------------------------
+    def _taken_up(self, had: Had, count: dict[str, int]
+                  ) -> tuple[SkillGraph, dict[str, OpState], list[dict[str, Any]], dict[str, dict[str, Any]]]:
+        """The graph of a run that goes on (NG-1501), its states as they were, its edits, and what was under way when it
+        stopped, with what is known of it: that is ahead again. What followed from an end and was not written yet
+        follows now. ``count`` goes on from what was counted; a person who goes on with a run that failed gives it the
+        repairs of a new one."""
+        g = SkillGraph.from_dict(had.graph)
+        g.more, g.remaining = bool(had.graph.get("more")), str(had.graph.get("remaining") or "")
+        count.update({k: int(v) for k, v in had.count.items()
+                      if k in count and not (had.afresh and k in ("edits", "replans"))})
+        states: dict[str, OpState] = {}
+        begun: dict[str, dict[str, Any]] = {}
+        for op in g.ops:
+            row = had.rows.get(op.id) or {}
+            st = states[op.id] = OpState(str(row.get("status") or ("dormant" if g.dormant(op.id) else "pending")),
+                                         row.get("output"), str(row.get("error") or ""), int(row.get("attempts") or 0),
+                                         float(row.get("seconds") or 0), str(row.get("note") or ""))
+            if st.status in ("running", ACTING):
+                begun[op.id] = {**row, "items": had.items.get(op.id) or {}}
+                st.status, st.output = "pending", None
+        if had.afresh:
+            self._afresh(g, states, begun, had)
+        for i in g.topo():
+            if states[i].status in ("done", "skipped", "failed"):
+                self._settled(g, states, i, failed=states[i].status == "failed")
+        return g, states, list(had.edits), begun
+
+    @staticmethod
+    def _afresh(g: SkillGraph, states: dict[str, OpState], begun: dict[str, dict[str, Any]], had: Had) -> None:
+        """What failed for good is tried again, and what was left out because of it is ahead again. An operation whose
+        failure was dealt with stays as it is: another plan took its place, or its error branch ran."""
+        failed = [i for i, s in states.items() if s.status in ("failed", ERROR) and s.note != SUPERSEDED
+                  and not any(states[h].status == "done" for h in g.succs(i, ("error",)))]
+        ahead = list(failed) + [i for i, s in states.items() if s.status == "skipped" and s.note == NOT_REACHED]
+        for i in ahead:  # grows as it goes: what came after each of them
+            ahead += [e.dst for e in g.edges if e.src == i and e.dst not in ahead and states[e.dst].status != "done"]
+        for i in ahead:
+            states[i] = OpState("dormant" if g.dormant(i) else "pending", attempts=states[i].attempts,
+                                seconds=states[i].seconds)
+            if i in failed and i in had.rows:
+                begun[i] = {**had.rows[i], "status": "failed", "items": had.items.get(i) or {}}
 
     # -- what the person added while the plan ran -----------------------------------------------------------------
     def _revised(self, g: SkillGraph, states: dict[str, OpState], ctx: "Ctx", news: list[tuple[int, dict[str, Any]]],
@@ -389,6 +475,7 @@ class Runtime:
 
     def _on_failure(self, g: SkillGraph, states: dict[str, OpState], op: Op, error: str, ctx: "Ctx",
                     budget: dict[str, int], edits: list[dict[str, Any]]) -> None:
+        """What follows from an operation's error. ``budget``: the repairs and re-plans left (``count``)."""
         st = states[op.id]
         if g.succs(op.id, ("fallback",)):
             st.status = "fallback"
@@ -442,9 +529,11 @@ class Runtime:
             rename = {o.id: prefix + o.id for o in sub.ops}
             rename_ops(sub, rename)
             states[op.id].status = "failed"
-            for oid, s in states.items():  # the old remaining work is superseded
-                if s.status in ("pending", "dormant") and oid not in done:
-                    s.status, s.note = "skipped", "superseded by a re-plan"
+            for oid, s in states.items():  # the old remaining work is superseded, what runs beside it too if it fails
+                if oid not in done and s.status != "skipped":
+                    s.note = SUPERSEDED
+                    if s.status in ("pending", "dormant"):
+                        s.status = "skipped"
             g.ops.extend(sub.ops)
             g.edges.extend(e for e in sub.edges if e.src in rename.values() or e.src in done)
             for o in sub.ops:
@@ -484,37 +573,20 @@ class Runtime:
             env["error"] = "; ".join(errors)
         return env
 
-    def _run_op(self, op: Op, env: dict[str, Any], octx: "Ctx", workers: int
-                ) -> tuple[Any, str | None, int, float, BaseException | None]:
-        """``octx``: the run's context at this step."""
+    def _run_op(self, op: Op, env: dict[str, Any], octx: "Ctx", workers: int, progress: Progress,
+                was: dict[str, Any] | None = None) -> tuple[Any, str | None, int, float, BudgetExceeded | None]:
+        """``octx``: the run's context at this step. ``progress``: where its end is written, before anything goes on from
+        it. ``was``: its row, and its items', when it had begun before the run stopped."""
         t0 = time.monotonic()
-        octx.emit("op.start", kind=op.kind, name=op.label())
+        octx.emit("op.start", kind=op.kind, name=op.label(), **({"resumed": True} if was else {}))
         attempts = 0
         try:
             if op.foreach:
-                items = _each(op.foreach, env)[: int(octx.h("max_foreach", 20))]
-                outputs: list[Any] = [None] * len(items)
-                errors: list[str] = []
-                octx.emit("op.items", items=[clip(" ".join(as_text(it).split()), 80) for it in items])
-                if items:
-                    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(items)))) as pool:
-                        futures = [pool.submit(self._item, op, {**env, "item": it, "index": i}, octx)
-                                   for i, it in enumerate(items)]
-                        for i, f in enumerate(futures):
-                            try:
-                                outputs[i], n = f.result()
-                                attempts += n
-                            except BudgetExceeded:
-                                raise
-                            except Exception as exc:
-                                errors.append(f"item {i}: {exc}")
-                                outputs[i] = f"ERROR: {exc}"
-                if items and len(errors) == len(items):
-                    raise OpError("every item failed: " + "; ".join(errors[:3]))
-                output = outputs
+                output, attempts = self._map(op, env, octx, workers, progress, was)
             else:
-                output, attempts = self._loop(op, env, octx)
+                output, attempts = self._loop(op, env, octx, progress, was)
             secs = time.monotonic() - t0
+            progress.ended(op, output=output, attempts=attempts, seconds=secs)
             octx.emit("op.end", kind=op.kind, status="done", seconds=round(secs, 3), attempts=attempts,
                       preview=clip(as_text(output), 240))
             return output, None, attempts, secs, None
@@ -525,43 +597,104 @@ class Runtime:
         except Exception as exc:
             secs = time.monotonic() - t0
             msg = str(exc) if isinstance(exc, (OpError, ExprError)) else f"{type(exc).__name__}: {exc}"
+            progress.ended(op, error=msg, attempts=max(attempts, 1), seconds=secs)
             octx.emit("op.end", kind=op.kind, status="failed", error=clip(msg, 400), seconds=round(secs, 3))
             return None, msg, max(attempts, 1), secs, None
 
-    def _item(self, op: Op, env: dict[str, Any], ctx: "Ctx") -> tuple[Any, int]:
+    def _map(self, op: Op, env: dict[str, Any], octx: "Ctx", workers: int, progress: Progress,
+             was: dict[str, Any] | None) -> tuple[list[Any], int]:
+        """An operation on each item of a list, side by side. What an item came to before the run stopped stands (one
+        that failed is tried again when a person goes on with a run that failed); the others are gone on with."""
+        items = _each(op.foreach, env)[: int(octx.h("max_foreach", 20))]
+        outputs: list[Any] = [None] * len(items)
+        errors: list[str] = []
+        attempts = 0
+        rows = (was or {}).get("items") or {}
+        settled = ("done",) if was and was["status"] == "failed" else ("done", "failed")
+        octx.emit("op.items", items=[clip(" ".join(as_text(it).split()), 80) for it in items],
+                  **({"done": sorted(i for i, r in rows.items() if r["status"] in settled)} if rows else {}))
+        if items:
+            with ThreadPoolExecutor(max_workers=max(1, min(workers, len(items)))) as pool:
+                futures: list[Future | None] = []
+                for i, it in enumerate(items):
+                    row = rows.get(i) or ({"status": was["status"]} if was else None)
+                    futures.append(None if i in rows and rows[i]["status"] in settled else pool.submit(
+                        self._item, op, {**env, "item": it, "index": i}, octx, progress, row))
+                for i, f in enumerate(futures):
+                    try:
+                        if f is None:
+                            if rows[i]["status"] == "failed":
+                                raise OpError(rows[i]["error"])
+                            outputs[i] = rows[i]["output"]
+                            continue
+                        outputs[i], n = f.result()
+                        attempts += n
+                    except BudgetExceeded:
+                        raise
+                    except Exception as exc:
+                        errors.append(f"item {i}: {exc}")
+                        outputs[i] = f"ERROR: {exc}"
+        if items and len(errors) == len(items):
+            raise OpError("every item failed: " + "; ".join(errors[:3]))
+        return outputs, attempts
+
+    def _item(self, op: Op, env: dict[str, Any], ctx: "Ctx", progress: Progress, was: dict[str, Any] | None
+              ) -> tuple[Any, int]:
         """One item of a map, its end said when it ends (they run side by side)."""
         t0, ok = time.monotonic(), False
         try:
-            out = self._loop(op, env, ctx)
+            out, attempts = self._loop(op, env, ctx.at(item=env["index"]), progress, was)
+            progress.ended(op, env["index"], output=out, attempts=attempts, seconds=time.monotonic() - t0)
             ok = True
-            return out
+            return out, attempts
+        except BudgetExceeded:
+            raise
+        except Exception as exc:
+            progress.ended(op, env["index"], error=str(exc), seconds=time.monotonic() - t0)
+            raise
         finally:
             ctx.emit("op.item", index=env["index"], ok=ok, seconds=round(time.monotonic() - t0, 3))
 
-    def _loop(self, op: Op, env: dict[str, Any], ctx: "Ctx") -> tuple[Any, int]:
-        prev: Any = None
+    def _loop(self, op: Op, env: dict[str, Any], ctx: "Ctx", progress: Progress, was: dict[str, Any] | None = None
+              ) -> tuple[Any, int]:
+        """An operation, or one item of its list: tried again while it fails, repeated until it is right. ``was``: its
+        row when it had begun before the run stopped: the times it was repeated stand, a sub-run it was in goes on
+        (``Ctx.again``), and a call that acts, made and never answered, is asked about before anything else: done, it is
+        not made again, whatever ``until`` says of a result nobody kept."""
+        begin = min(int((was or {}).get("iter") or 0), max(1, op.max_iter) - 1)
+        prev: Any = was["output"] if was is not None and begin else None
+        ctx = ctx.at(acting=partial(progress.acting, op, ctx.item))
+        at = {"item": ctx.item} if ctx.item >= 0 else {}
         attempts = 0
-        for it in range(max(1, op.max_iter)):
+        for it in range(begin, max(1, op.max_iter)):
             e = {**env, "iter": it, "prev": prev}
+            if was is not None and was["status"] == ACTING:
+                if self.unfinished is None:
+                    raise OpError("the run stopped while it was under way: whether it was done is not known")
+                done, out = self.unfinished(op, e, ctx)
+                if done:
+                    return out, attempts
             last: BaseException | None = None
             for a in range(op.retries + 1):
                 attempts += 1
                 try:
-                    out = self.execute(op, e, ctx)
+                    out = self.execute(op, e, ctx.at(again=str(was["status"])) if was is not None else ctx)
                     break
                 except BudgetExceeded:
                     raise
                 except Exception as exc:
-                    last = exc
+                    last, was = exc, None
+                    progress.returned(op, ctx.item)
                     if a < op.retries:
-                        ctx.emit("op.retry", attempt=a + 1, error=clip(str(exc), 200))
+                        ctx.emit("op.retry", attempt=a + 1, error=clip(str(exc), 200), **at)
             else:
                 raise last if last else OpError("failed")
-            prev = out
+            prev, was = out, None
             if op.until and truthy(op.until, {**e, "output": out, op.id: out}):
                 break
             if op.until and it < op.max_iter - 1:
-                ctx.emit("op.iterate", iter=it + 1)
+                ctx.emit("op.iterate", iter=it + 1, **at)
+                progress.again(op, ctx.item, it + 1, out)
         return prev, attempts
 
 

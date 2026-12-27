@@ -64,6 +64,7 @@ src/neuronium/
   experiments.py   slow metrics from people's verdicts over days; a winner only when the interval says so
   processes.py     static processes: a pinned skill version, shadow runs, approval, rollback, drift, heal
   security.py      injection probes, the integrity scan, the yardstick guard
+  progress.py      the state of every operation, written as it changes: what a run that stopped goes on from
   opgraph.py       a run's events as one graph of operations; files.py: the files and pages a call is about, the folder
   web/             the page of both graphs (docs/WATCH-UI.md), one file without a library; its words in two languages
   store.py events.py runctx.py workspace.py prompts.py util.py

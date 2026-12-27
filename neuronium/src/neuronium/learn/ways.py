@@ -41,6 +41,7 @@ from ..security import scan
 from ..skills.ir import SkillGraph
 from ..store import loads
 from ..tools.base import LOOK, LOOKS
+from ..transcript import ASKED
 from ..util import as_text, canonical_json, clip, head_tail, share, short_hash
 from .backward import _children_by_op, feedback_text
 from .harness import KNOBS
@@ -130,9 +131,11 @@ class Ways:
         return sorted(n for n in names if n and self._risk(n) not in (*LOOKS, "internal"))
 
     def _carried(self, run_id: str) -> dict[str, Any]:
-        """The private settings a run kept: whose it is, the conversation given with it, what was switched off."""
+        """The private settings a run kept: whose it is, the conversation given with it, what was switched off. What was
+        its own alone is left out: what it was asked for (``ASKED``), the process it was a run of, its bandit's arm."""
         kept = loads((self.engine.runs.get(run_id) or {}).get("carried"), {})
-        return dict(kept) if isinstance(kept, dict) else {}
+        return {k: v for k, v in kept.items() if k not in (ASKED, "_process", "_skill_version", "_bandit")} \
+            if isinstance(kept, dict) else {}
 
     def report(self, run_id: str) -> dict[str, Any] | None:
         """What a search for other ways came to (its ``ways.done``); None for a run that is not one."""

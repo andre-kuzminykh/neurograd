@@ -1,5 +1,5 @@
 """What a tool loop's model saw and what its calls did, kept so that a run can go on after its process died
-(NG-501…504).
+(NG-501…504). What a graph has come to (a plan, a skill, a process) is kept by ``progress`` (NG-1501).
 
 **The transcript** (``transcript``): the loop's conversation, one row per message, with nothing cut. The loop writes
 it before every request to its model, in one transaction that is on the disk before the request leaves (a
@@ -12,13 +12,15 @@ a subscription's reminder for that one request (its text is in the ``hook.remind
 continues an answer cut off at the output limit, and the request that writes a compaction's summary.
 
 **The calls that act** (``tool_calls``): before a call whose risk is not ``read`` runs, the loop writes that it
-started (a barrier), and when it returns, what it returned. A call that only reads is not written: after a crash
-it is made again.
+started (a barrier), and when it returns, what it returned. A tool that changes something is written as started once it
+is allowed and about to be made: while a person thinks over their yes, nothing was done. A call that only reads is not
+written: after a crash it is made again.
 
 **Going on after a crash** (``load`` and ``close_tail``): the conversation is read back, and every call of the
 model's last turn that has no result gets one, so each ``tool_call`` has its answer (NG-503): the result written
-when it finished; the call made again when it only reads; ``TOOL_OUTCOME_UNKNOWN`` when it started and did not
-finish (it may have changed something); ``TOOL_NOT_STARTED`` when the run stopped before it.
+when it finished; what its sub-agent or skill made, whose own run goes on when it had not ended (NG-1501); the call made
+again when it only reads; ``TOOL_OUTCOME_UNKNOWN`` when it started and did not finish (it may have changed something);
+``TOOL_NOT_STARTED`` when the run stopped before it.
 
 **Who runs it** (``runs.owner``, ``runs.lease_until``): the root run of a tree names its process (``host:pid``)
 and the time by which its budget ends. A run still ``running`` whose process on this machine is gone, or, on another
@@ -43,17 +45,18 @@ if TYPE_CHECKING:  # pragma: no cover
     from .events import Events
 
 # the private settings of a run that its continuation needs: what "done" means, what a caller granted, the context
-# and records given with the task, the permission mode a chat chose; written once, when its loop starts
-CARRIED = ("_checklist", "_check", "_tools", "_tools_off", "_skills_off", "_within", "_model", "_role",
+# and records given with the task, the permission mode a chat chose, the person's own words; written when it starts
+CARRIED = ("_checklist", "_check", "_tools", "_tools_off", "_skills_off", "_sites", "_within", "_model", "_role",
            "_permission_mode", "_records", "_context", "_context_title", "_instructions", "_caller", "_person",
-           "_preferences", "_learns")
+           "_preferences", "_learns", "_request", "_earlier", "_skill_version", "_process", "_bandit")
+ASKED = "_asked"  # beside them: what the run was asked for (inputs, a skill, a graph, a mode), to begin it again with
 LEASE_MARGIN = 120.0  # seconds past a run's time budget before its lease ends
 OUTCOME_UNKNOWN = "TOOL_OUTCOME_UNKNOWN"
 NOT_STARTED = "TOOL_NOT_STARTED"
 
 
 class ResumeRefused(ValueError):
-    """The run cannot be continued: it is running, finished, a sub-run, or kept no conversation."""
+    """The run cannot be continued: it is running, finished, a sub-run, or kept nothing to go on from."""
 
 
 def owner() -> str:
@@ -220,15 +223,20 @@ class Transcript:
                                 json.dumps(call.arguments if args is None else args, ensure_ascii=False, default=str),
                                 "started", now()])
 
-    def finished(self, call: ToolCall, text: str, ok: bool) -> None:
-        """Writes what a call that acts returned (a sensitive tool's: its status line)."""
+    def finished(self, call: ToolCall, text: str, ok: bool, risk: str = "", args: dict[str, Any] | None = None) -> None:
+        """Writes what a call that acts returned (a sensitive tool's: its status line); one that was refused before it was
+        made (a person's no) has no word that it started, and its answer is kept all the same."""
         key = self._key(call)
         if key is None:
             return
         if self.hide is not None and self.hide(call.name):
             text = kept(text)
-        self.store.execute("UPDATE tool_calls SET status='finished', result=?, ok=?, ended=? "
-                           "WHERE run_id=? AND seq=? AND n=?", [text, int(bool(ok)), now(), self.run_id, *key])
+        self.store.execute("INSERT INTO tool_calls (run_id, seq, n, call_id, tool, risk, args, status, result, ok, ended) "
+                           "VALUES (?,?,?,?,?,?,?,'finished',?,?,?) ON CONFLICT(run_id, seq, n) DO UPDATE SET "
+                           "status='finished', result=excluded.result, ok=excluded.ok, ended=excluded.ended",
+                           [self.run_id, *key, call.id, call.name, risk,
+                            json.dumps(call.arguments if args is None else args, ensure_ascii=False, default=str), text,
+                            int(bool(ok)), now()])
 
     def calls_at(self, seq: int) -> dict[int, dict[str, Any]]:
         """The calls that act of the message at ``seq``, by their index in it."""
@@ -242,9 +250,8 @@ class Transcript:
             runs.set(self.run_id, settled=1)
 
     def carry(self, harness: dict[str, Any]) -> None:
-        """Keeps the private settings a continuation needs (``CARRIED``), with the run."""
-        keep = {k: harness[k] for k in CARRIED if harness.get(k) not in (None, "", [], {})}
-        self.store.update("runs", {"id": self.run_id}, {"carried": keep})
+        """Keeps the private settings a continuation needs, with the run (``carry``)."""
+        carry(self.store, self.run_id, harness)
 
     @classmethod
     def load(cls, store: Store, run_id: str, hide: "Callable[[str | None], bool] | None" = None
@@ -255,6 +262,18 @@ class Transcript:
         t = cls(store, run_id, hide=hide, resumed=True)
         t.rows = [short_hash(canonical_json(_row(m, hide)), 24) for m in messages]
         return t, messages
+
+
+def carry(store: Store, run_id: str, harness: dict[str, Any], asked: dict[str, Any] | None = None) -> None:
+    """Keeps with a run the private settings a continuation needs (``CARRIED``) and what it was asked for (``ASKED``).
+    An empty list is kept where it says something: no tool granted, no site allowed."""
+    row = store.one("SELECT carried FROM runs WHERE id=?", [run_id]) or {}
+    keep = {k: v for k, v in (loads(row.get("carried"), {}) or {}).items() if k == ASKED}
+    keep.update({k: harness[k] for k in CARRIED if harness.get(k) not in (None, "", [], {})
+                 or (k in ("_tools", "_sites") and harness.get(k) == [])})
+    if asked is not None:
+        keep[ASKED] = {k: v for k, v in asked.items() if v not in (None, "", {})}
+    store.update("runs", {"id": run_id}, {"carried": keep})
 
 
 def tail_calls(messages: list[Message]) -> tuple[int, list[tuple[int, ToolCall]]]:

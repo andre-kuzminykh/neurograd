@@ -153,7 +153,8 @@ def test_a_store_names_its_shape_and_one_from_before_versions_opens_as_the_first
 
 
 def test_a_store_of_the_first_shape_gains_what_a_run_needs_to_go_on(tmp_path) -> None:
-    """Version 2 (NG-501…504): the transcript, the calls that act, and a run's owner, lease and continuations."""
+    """Version 2 (NG-501…504): the transcript, the calls that act, and a run's owner, lease and continuations. Version
+    4 (NG-1501): what a graph came to as it ran."""
     raw = sqlite3.connect(tmp_path / "v1.db")
     raw.executescript("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);"
                       "INSERT INTO meta VALUES ('schema_version', '1');"
@@ -165,12 +166,13 @@ def test_a_store_of_the_first_shape_gains_what_a_run_needs_to_go_on(tmp_path) ->
     raw.commit()
     raw.close()
     s = Store(tmp_path / "v1.db")
-    assert s.migrated == [2, 3] and s.schema_version() == SCHEMA_VERSION == 3
+    assert s.migrated == [2, 3, 4] and s.schema_version() == SCHEMA_VERSION == 4
     cols = {r["name"] for r in s.query("PRAGMA table_info(runs)")}
     assert {"owner", "lease_until", "resumes", "settled", "carried"} <= cols
     assert s.one("SELECT task, resumes, settled FROM runs") == {"task": "kept", "resumes": 0, "settled": 0}
     tables = {r["name"] for r in s.query("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert {"transcript", "tool_calls"} <= tables
+    assert {"transcript", "tool_calls", "op_states"} <= tables
+    assert "going" in {r["name"] for r in s.query("PRAGMA table_info(graphs)")}
     s.close()
 
 

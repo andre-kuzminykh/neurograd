@@ -96,6 +96,8 @@ class Words:
 
     def took(self, ms: float) -> str:
         seconds = ms / 1000
+        if seconds >= 3600:
+            return f"{int(seconds // 3600)}:{int(seconds // 60) % 60:02d}:{int(seconds % 60):02d}"
         if seconds >= 100:
             return f"{int(seconds // 60)}:{int(seconds % 60):02d}"
         text = f"{seconds:.1f}" if seconds < 10 else f"{seconds:.0f}"
@@ -109,7 +111,8 @@ def facts(graph: OpGraph, lang: str = "") -> str:
     listed = sum(1 for n in nodes if n.get("code") == "step" and not n.get("gone") and n.get("why") != "later")
     counted = ((listed, "step"), (sum(1 for n in nodes if n.get("op") and not n.get("gone")), "action" if listed else "step"),
                (len(graph.runs) - 1, "agent"),
-               (sum(int(n.get("calls") or 0) for n in nodes), "call"), (len(graph.changes), "rebuild"))
+               (sum(int(n.get("calls") or 0) for n in nodes), "call"),
+               (sum(1 for c in graph.changes if c["kind"] != "resumed"), "rebuild"))
     took = [say.took(root["t1"] - root["t0"])] if root.get("t1") is not None else []
     return " · ".join([say.many(n, what) for n, what in counted if n > 0] + took)
 
@@ -186,6 +189,8 @@ def outline(graph: OpGraph, lang: str = "", *, width: int = 100, limit: int = 0,
             if not node:
                 counted = " ".join(f"{sign}{len(item[k])}" for k, sign in (("add", "+"), ("drop", "−")) if item[k])
                 why = say(item["why"]) if item["why"] in known else item["why"]
+                if (item.get("stood") or 0) >= 1000:
+                    why = f"{say('stood')} {say.took(item['stood'])}"
                 add(level, "⟳", say("x_" + item["kind"]), why, counted, "change")
                 continue
             title, more = named(item, say)

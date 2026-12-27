@@ -6,11 +6,13 @@ not summaries, are what the learner reads later — summaries swallow the detail
 """
 from __future__ import annotations
 
+import json
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from .progress import states_of
 from .store import Store, loads
 from .util import as_text, clip, new_id, now, now_ms
 
@@ -139,12 +141,49 @@ class Runs:
         sql = "SELECT * FROM runs" + (" WHERE " + " AND ".join(where) if where else "")
         return self.store.query(sql + " ORDER BY started DESC, rowid DESC LIMIT ?", params + [limit])
 
+    def sub(self, run_id: str, node: str | None, item: int = -1) -> dict[str, Any] | None:
+        """The sub-run an operation of a run (or an item of the list it goes over) works in: the last one opened since
+        the operation began, or was begun once more (``until``); None when it opened none."""
+        for ev in self.store.query("SELECT type, data FROM events WHERE run_id=? AND node=? AND type IN ('op.start', "
+                                   "'op.iterate', 'child.start') ORDER BY id DESC", [run_id, node]):
+            data = loads(ev["data"], {})
+            if ev["type"] == "op.start":
+                if data.get("resumed"):  # it began before the run stopped
+                    continue
+                return None
+            if int(data.get("item", -1)) == item:
+                return self.get(str(data.get("child"))) if ev["type"] == "child.start" else None
+        return None
+
+    def last_turn(self, run_id: str) -> tuple[list[dict[str, Any]], set[str], list[dict[str, Any]]]:
+        """The last turn of a run's tool loop by its trace: its calls, as the steps of the graph they are (``Op.brief``),
+        the ids of those that were answered, and the sub-runs it opened, in order."""
+        called, subs = set(), []
+        for ev in self.store.query("SELECT type, node, data FROM events WHERE run_id=? AND type IN ('loop.turn', "
+                                   "'loop.called', 'child.start') ORDER BY id DESC", [run_id]):
+            data = loads(ev["data"], {})
+            if ev["type"] == "loop.turn":
+                return [o for o in data.get("ops") or [] if isinstance(o, dict)], called, subs
+            if ev["type"] == "loop.called":
+                called.add(str(ev["node"]))
+            elif (found := self.get(str(data.get("child")))) is not None:
+                subs.insert(0, found)
+        return [], called, subs
+
     def save_graph(self, run_id: str, graph: dict[str, Any]) -> None:
-        self.store.insert("graphs", {"run_id": run_id, "graph": graph}, replace=True)
+        self.store.execute("INSERT INTO graphs (run_id, graph) VALUES (?,?) ON CONFLICT(run_id) DO UPDATE SET "
+                           "graph=excluded.graph", [run_id, json.dumps(graph, ensure_ascii=False, default=str)])
 
     def graph(self, run_id: str) -> dict[str, Any] | None:
-        row = self.store.one("SELECT graph FROM graphs WHERE run_id=?", [run_id])
-        return loads(row["graph"]) if row else None
+        """The graph of a run as it ran, with every operation's state; while it runs, as it now is (NG-1501)."""
+        row = self.store.one("SELECT g.graph, r.status FROM graphs g LEFT JOIN runs r ON r.id=g.run_id WHERE g.run_id=?",
+                             [run_id])
+        graph = loads(row["graph"]) if row else None
+        if isinstance(graph, dict) and graph.get("status") == "running":  # written as it goes: it has not ended
+            live = row["status"] == "running"
+            graph["states"] = states_of(self.store, run_id, live=live)
+            graph["status"] = "running" if live else "failed"
+        return graph
 
     def save_thoughts(self, run_id: str, node: str | None, graph: dict[str, Any]) -> str:
         tid = new_id("thg")
@@ -160,6 +199,11 @@ class Runs:
 
 class BudgetExceeded(RuntimeError):
     """A run tree used up what it was allowed: the run stops in words, never silently."""
+
+
+class Unsettled(BudgetExceeded):
+    """A call that acts was made, the run stopped before it answered, and nobody said whether it was done: it is not made
+    again, and nothing of the graph goes on from it (NG-1501)."""
 
 
 @dataclass

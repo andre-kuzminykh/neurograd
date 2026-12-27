@@ -142,6 +142,13 @@ def plan_for(task: str, tools: set[str], can_delegate: bool) -> dict[str, Any]:
             {"id": "s3", "kind": "llm", "name": "combine",
              "prompt": "Combine into one sentence: founder {{s1}}; founding year {{s2}}", "after": ["s1", "s2"]}],
             "output": "s3"}
+    if "handbook" in low:  # five steps, one after another, the third of them long (a process is killed in it)
+        return {"steps": [*({"id": f"s{n}", "kind": "llm", "name": f"chapter {n}", "after": [f"s{n - 1}"] if n > 1 else [],
+                             "prompt": f"Write {SLOW + ' ' if n == 3 else ''}chapter {n} of the handbook"}
+                            for n in (1, 2, 3, 4)),
+                          {"id": "s5", "kind": "llm", "name": "book", "prompt": "Bind the handbook: {{s1}} {{s2}} {{s3}} {{s4}}",
+                           "after": ["s4"]}],
+                "output": "s5"}
     if "summar" in low:
         return {"steps": [
             {"id": "s1", "kind": "llm", "name": "facts", "prompt": "Extract the key facts from the notes: {{task}}"},
@@ -160,6 +167,10 @@ def plan_for(task: str, tools: set[str], can_delegate: bool) -> dict[str, Any]:
 def work(problem: str) -> str:
     """What a worker answers to one rendered instruction."""
     low = problem.lower()
+    if "bind the handbook" in low:
+        return " ".join(re.findall(r"Chapter \d is written\.", problem))
+    if chapter := re.search(r"chapter (\d) of the handbook", low):
+        return f"Chapter {chapter.group(1)} is written."
     if "extract the key facts" in low:
         return "Acme Corp was founded by Jane Roe in 1999; revenue grew 20% in 2025."
     if "one-line summary" in low:

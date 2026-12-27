@@ -99,10 +99,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # first call that may change it, and again at its end
         "changes": True,
         # the tool loop's model may keep a list of the steps it works by (the ``steps`` call): what is done, what it
-        # does now, what is ahead; the page, a messenger's status and the API show it
+        # does now, what is ahead; the page, a messenger's status and the API show it. It is offered where a list can
+        # help: to a long task from the start, to any other from its third turn
         "steps": True,
-        # the tool loop writes its conversation before each request to its model, and each call that may act before
-        # it runs (the transcript), so a run whose process died can go on (`neuronium resume`)
+        # a run writes what it does as it does it: the tool loop its conversation before each request to its model, a
+        # plan, a skill or a process the state of each operation, and each call that may act before it is made, so that
+        # one whose process died can go on (`neuronium resume`)
         "transcript": True,
     },
     "ingest": {"extract": "auto", "chunk_chars": 1200, "overlap": 150, "max_llm_chunks": 200,

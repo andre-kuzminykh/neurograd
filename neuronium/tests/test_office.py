@@ -429,6 +429,37 @@ def test_a_stopped_task_says_what_it_did_and_goes_on(open_office) -> None:
     chat.press(ANNA, "Continue")
     assert chat.last["text"] == "Four boxes." and c.works()[0]["run_id"] == first and len(c.works()) == 1
     assert len(c.db.query("SELECT * FROM turns")) == 1  # it took the place of the stopped one
+    assert "✅ 1. Calculation 2+2" in [x["text"] for x in chat.line.log if x["what"] == "status"][-1]  # as it was left
+
+
+def test_a_plan_that_was_stopped_goes_on_from_the_step_it_was_at(open_office) -> None:
+    """NG-1501 in a chat: the steps that were done stand in the status as done from its first message, and are not done
+    again; the person sees where the work goes on."""
+    asked: list[str] = []
+    at_work, go = threading.Event(), threading.Event()
+
+    def think(req: Any) -> str:
+        said = req.messages[-1].content.split("\n")[0]
+        asked.append(said)
+        if said == "Count the lids" and not go.is_set():
+            at_work.set()
+            assert go.wait(20)
+        return f"ANSWER: {said}: 4"
+    plan = {"steps": [{"id": f"s{n}", "kind": "llm", "name": what, "prompt": what, "after": [f"s{n - 1}"] if n > 1 else []}
+                      for n, what in enumerate(("Count the boxes", "Count the lids", "Compare them"), 1)], "output": "s3"}
+    chat, c, model, _ = open_office({"plan": plan, "thought": think}, {"channels": {"telegram": {"engine": "plan"}}})
+    chat.say(ANNA, "Do the lids fit the boxes?", wait=False)
+    assert at_work.wait(10)
+    chat.say(ANNA, "stop", wait=False)
+    until(lambda: chat.texts() == ["Stopping…"])
+    go.set()
+    assert chat.office.wait_idle(20)
+    assert "✅ 1. Count the boxes" in chat.last["text"] and "Compare" not in chat.last["text"]
+    chat.press(ANNA, "Continue")
+    assert chat.last["text"] == "Compare them: 4" and model.purposes().count("plan") == 1
+    assert asked.count("Count the boxes") == 1 and asked[-1] == "Compare them"
+    status = [x["text"] for x in chat.line.log if x["what"] == "status"][-1]
+    assert "✅ 1. Count the boxes" in status and "3. Compare them" in status and "✅ 3." not in status
 
 
 def test_a_task_is_stopped_by_its_person_or_by_who_sees_all_work(open_office) -> None:

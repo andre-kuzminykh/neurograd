@@ -232,13 +232,24 @@ class Processes:
             harness.update({"_shadow": True, "_unseen": task})  # (nor is it shown what the active version answered)
         result = self.engine.run(task, skill=proc["skill"], inputs=inputs, harness=harness, kind="process",
                                  record=role == "active")
-        ok = result.passed
-        self.engine.store.insert("process_runs", {
-            "id": new_id("pr"), "name": proc["name"], "version": v["version"], "role": role, "run_id": result.run_id,
-            "pair": pair, "ok": int(ok), "score": result.score, "error": clip(result.error or "", 300) or None,
-            "ts": now()})
-        return {"run_id": result.run_id, "status": result.status, "ok": ok, "score": result.score,
+        self._ran(proc["name"], v["version"], role, result, pair)
+        return {"run_id": result.run_id, "status": result.status, "ok": result.passed, "score": result.score,
                 "output": result.output, "error": result.error or None}
+
+    def _ran(self, name: str, version: int, role: str, result: Any, pair: str | None = None) -> None:
+        self.engine.store.insert("process_runs", {
+            "id": new_id("pr"), "name": name, "version": version, "role": role, "run_id": result.run_id, "pair": pair,
+            "ok": int(result.passed), "score": result.score, "error": clip(result.error or "", 300) or None, "ts": now()})
+
+    def ended(self, process: str, result: Any) -> None:
+        """A run of a process (``name@version``) that had stopped went on and ended (``Engine.resume``): it counts once,
+        by this end."""
+        name, _, version = process.rpartition("@")
+        changed = self.engine.store.execute(
+            "UPDATE process_runs SET ok=?, score=?, error=?, ts=? WHERE run_id=?",
+            [int(result.passed), result.score, clip(result.error or "", 300) or None, now(), result.run_id])
+        if not changed.rowcount:
+            self._ran(name, int(version), "active", result)
 
     # -- measuring -----------------------------------------------------------------------------------------------
     def compare(self, name: str, version: int) -> dict[str, Any]:

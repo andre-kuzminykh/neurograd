@@ -76,7 +76,7 @@ neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS i
 | `toolset` | `all` \| `caller` | `all` (default): your tools beside the engine's; `caller`: yours only, and nothing of the engine's own: no files, commands, skills, memory or project instructions |
 | `instructions` | string | your product's instructions: who the agent is to the person, its rules and limits (60,000 characters at most). They go into the system message of every kind of call, and its sub-agents work by them too |
 | `model` | string or object | the name of a model in the config's `models`, or `{"by": "caller", …}` for one whose calls you answer (below) |
-| `record` | bool, default `true` | `false`: nothing is learned from the run (no case, skill, statistics or episode in memory) and it keeps no conversation to continue it with |
+| `record` | bool, default `true` | `false`: nothing is learned from the run (no case, skill, statistics or episode in memory) and a run that uses tools keeps no conversation to continue it with |
 
 `wait: true` returns 200 with the result:
 
@@ -88,7 +88,7 @@ neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS i
 
 * `status` is `ok`, `failed` or `cancelled`. A run in the list (`GET /v1/runs`) may also be `running`, or
   `interrupted`: its process died while it ran, and the server found it when it started (`POST /v1/runs/{id}/resume`
-  goes on with it).
+  goes on with it, whichever way it worked).
 * `score` is the verifier's score in [0, 1]; it is `null` offline or when verification is off.
 * `mode` is `skill`, `direct` (answered in one call by the fast path), `plan` or `loop`.
 * `created_skill` names a provisional skill crystallized from this run.
@@ -171,7 +171,7 @@ Read the call, make it, and post the answer to the same address:
 | `POST /v1/runs/{id}/say` | what the person adds while the run goes on: `{"text": "…"}` → `{run_id, n}`. Each part of the run reads it before its next step, and the result is checked against the task with it. 409 when the run is not running |
 | `POST /v1/runs/{id}/forget` | deletes a run that is over, with everything kept of its tree (events, conversation, graphs, verdicts, feedback, its case and its episode in memory) → `{run_id, runs, forgotten: true}`. A skill or a lesson learned from it stays. 409 while it runs |
 | `POST /v1/runs/{id}/cancel` | `{run_id, cancelling: true}`. Stops the whole tree at its next model call or operation, and the run ends `cancelled`. Returns 409 if the run is not running. Optional body: `{"reason": "…"}` |
-| `POST /v1/runs/{id}/resume` | The result of the run, as `POST /v1/runs` gives it. Goes on with a run of the tool loop that stopped: one `interrupted` (its process died), still `running` under a process that is gone, `failed` or `cancelled`. Its conversation is read back from the run's transcript; each call of its last turn without a result gets one (the result written when it finished; a call that only reads, made again; `TOOL_OUTCOME_UNKNOWN` for a call that acts and started but did not finish; `TOOL_NOT_STARTED` for one never begun), and the loop goes on under the same run id with the settings it ran with and a new budget. Returns 409 for a run that is still running, finished `ok`, a sub-run, or kept no conversation (a plan, a skill, a shadow run, a run from before the transcript). Body: `{"wait": false}` returns 202 with `{run_id, status: "running", stream}`, as `POST /v1/runs` does. A run that worked with its caller's `tools` or `model` needs them again in the body, and the server never continues it by itself |
+| `POST /v1/runs/{id}/resume` | The result of the run, as `POST /v1/runs` gives it. Goes on with a run that stopped: one `interrupted` (its process died), still `running` under a process that is gone, `failed` or `cancelled`. It goes on under the same run id, with the settings it ran with, from what it kept (`run.resumed` says which, `kept`). `graph`: a plan, a skill, a process: what was done is not done again, a list goes on from the item it had come to, and so do the sub-runs inside its steps. `conversation`: the tool loop: its messages are read back and every call of its last turn gets a result (the one written when it finished; a call that only reads, made again; `TOOL_NOT_STARTED` for one never begun). `request`: it had begun neither, and begins again. **An action that began and never answered** is not repeated: a question asks whether it was done (`question.asked`, answered as any question is), and with nobody to answer the tool loop reads `TOOL_OUTCOME_UNKNOWN`, while a graph stops there. A run whose process died has what was left of its budget, one that failed or was cancelled a new one. Returns 409 for a run that is still running, finished `ok`, a sub-run, or kept nothing (a shadow run, a run with `harness.transcript` off, a run from before this version). Body: `{"wait": false}` returns 202 with `{run_id, status: "running", stream}`, as `POST /v1/runs` does. A run that worked with its caller's `tools` or `model` needs them again in the body, and the server never continues it by itself |
 
 An event looks like this:
 
@@ -335,7 +335,7 @@ patches in order has the graph at that moment; one that stops earlier has it as 
 | `edge` | `{id, src, dst, kind, label}`: `flow`, `data`, `repair`, `again`, `words`, `error`, `fallback`, `aside` |
 | `cut` | the id of an edge that is no more |
 | `line` | one more line of a node's log: `{node, code, text, …}` |
-| `change` | the graph was rebuilt: `{n, run, kind, why, add, drop, at}`; `kind` is `part`, `person`, `check`, `retry`, `replace`, `replan`, `loop`, `steps` (the tool loop's list of steps changed), `method`, `deeper`, `search`, `fallback`, `resumed` or `together` |
+| `change` | the graph was rebuilt: `{n, run, kind, why, add, drop, at}`; `kind` is `part`, `person`, `check`, `retry`, `replace`, `replan`, `loop`, `steps` (the tool loop's list of steps changed), `method`, `deeper`, `search`, `fallback`, `resumed` or `together`; `resumed` (the run went on after it had stopped) says how long it `stood`, in milliseconds, which is no time of the work |
 | `file` | a file of the project or a page of the web a step went through, merged by `id` (its path from the project's folder, or its address): `kind` (`file`, `page`); how many times it was `found` (by a search), `read`, `wrote`, `sent` or `missed` (the call failed); `now`, what a call is doing with it at this moment; `by` and `at`, the node that touched it last and when; `change`, `added`, `removed`, what the run changed in it |
 
 To go on after a lost connection, pass the largest `e` you have as `after`.

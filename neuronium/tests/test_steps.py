@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from neuronium.agent.loop import SUMMARY, faults
-from neuronium.agent.steps import STEPS, Steps, read
+from neuronium.agent.steps import STEPS, Steps, offered, read
 from neuronium.models.base import ModelError, ModelResponse, ToolCall
 from neuronium.tools.base import Tool, schema
 from neuronium.transcript import Transcript, unanswered
@@ -169,16 +169,15 @@ def test_a_list_costs_no_request_and_is_no_step_of_the_graph(make_engine) -> Non
 
 
 def test_a_task_that_makes_no_list_costs_what_it_did(make_engine) -> None:
-    """NG-704: the simple stays simple: the same requests with the list offered and without it."""
+    """NG-704: the simple stays simple: the same requests, tools and all, with the list on and off."""
     asked = []
     for on in (True, False):
         e, model = make_engine({"loop": [turn(("look", {"at": "the hall"})), "Three."], "verify": PASS}, NO_EXPLORE)
         look(e)
         r = e.run("Count the jars in the hall", mode="loop", harness={"steps": on})
         assert r.ok and told(e, r.run_id) == []
-        assert (STEPS.name in [t.name for t in model.calls[0].tools]) is on
-        asked.append(model.purposes())
-    assert asked[0] == asked[1] == ["loop", "loop", "verify"]
+        asked.append([(c.purpose, [t.name for t in c.tools or []]) for c in model.calls])
+    assert asked[0] == asked[1] and [p for p, _ in asked[0]] == ["loop", "loop", "verify"]
 
 
 def test_a_list_sent_alone_is_answered_with_what_to_do(make_engine) -> None:
@@ -214,17 +213,46 @@ def test_a_list_the_engine_cannot_take_is_answered_and_the_calls_beside_it_are_m
 
 # == who is offered it ======================================================================================
 
+@pytest.mark.parametrize("task", [
+    "What is the capital of Portugal?", "Сколько будет 17 умножить на 23?",
+    "Translate into French: good morning, dear colleagues.",
+    "Чем отличается аренда от лизинга? Ответь в двух предложениях.",
+    "Rename the idea 'smart shopping list' to something catchier: give three names."])
+def test_a_short_task_is_offered_no_list_until_its_run_is_long(task: str) -> None:
+    """Regression: a small model sent a list, alone in its turn, on a quarter of the short tasks it was given: one more
+    call each, for nothing."""
+    assert [offered(task, n) for n in range(1, 5)] == [False, False, True, True]
+
+
+@pytest.mark.parametrize("task", [
+    "Read the letters. Sum up the orders in them. Write the total to total.txt.",
+    "Сделай так:\n1. прочитай письма\n2) выпиши заказы\n- посчитай итог",
+    "Find every TODO in the Python files of this project, group them by file, write them to todo.md, then fix the ones "
+    "that are one line long and list what you fixed."])
+def test_a_task_whose_words_show_several_parts_is_offered_it_at_once(task: str) -> None:
+    assert offered(task, 1)
+
+
+def test_the_list_comes_with_the_third_request_of_a_run_that_looked_short(make_engine) -> None:
+    e, model = make_engine({"loop": [*[turn(("look", {"at": f"shelf {n}"})) for n in range(3)], "Nine."],
+                            "verify": PASS}, NO_EXPLORE)
+    look(e)
+    e.run("Count the jars", mode="loop")
+    assert [STEPS.name in [t.name for t in c.tools or []] for c in model.calls if c.purpose == "loop"] == [
+        False, False, True, True]
+
+
 def test_a_callers_exact_grant_names_it_and_a_tool_of_that_name_is_that_tool(make_engine) -> None:
-    def offered(e: Any, model: Any, **harness: Any) -> list[str]:
+    def tools(e: Any, model: Any, **harness: Any) -> list[str]:
         model.calls.clear()
         e.run("Count the jars", mode="loop", harness=harness)
         return [t.name for t in model.calls[0].tools or [] if not t.name.startswith("memory")]
 
     e, model = make_engine({"loop": "Three.", "verify": PASS}, NO_EXPLORE)
     look(e)
-    assert offered(e, model, _tools=["look"]) == ["look"]
-    assert offered(e, model, _tools=["look", "steps"]) == ["look", "steps"]
-    assert "steps" not in offered(e, model, _tools=[])  # nothing to do the steps by
+    assert tools(e, model, _tools=["look"]) == ["look"]
+    assert tools(e, model, _tools=["look", "steps"]) == ["look", "steps"]  # named, it is there from the start
+    assert "steps" not in tools(e, model, _tools=[])  # nothing to do the steps by
     seen: list[Any] = []
     e.tools.add(Tool("steps", "Count the steps of a stair.", schema({"stair": "string"}),
                      lambda a, t: seen.append(a) or "12", "read"))

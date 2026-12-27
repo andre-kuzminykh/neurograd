@@ -17,7 +17,7 @@ from neuronium import opgraph
 from neuronium.cli import main
 from neuronium.cli_watch import _open, _ours, _screen, language
 from neuronium.learn.ways import VERDICTS
-from neuronium.opgraph import STAGES, OpGraph, Reader
+from neuronium.opgraph import SETTLED, STAGES, OpGraph, Reader
 from neuronium.serve.http import Api, build_server, operations
 from neuronium.web import facts, outline, page, recording, words
 
@@ -64,6 +64,7 @@ def test_every_code_of_the_graph_is_said_in_both_languages() -> None:
     codes |= {"x_" + c for c in re.findall(r'self\._change\(\s*flow, "(\w+)"', source)}
     codes |= set(re.findall(r'self\._line\([^"\n]*"(\w+)"', source)) - {"skill"}
     codes |= {"waiting", "running", "asking", "done", "failed", "skipped", "ok", "cancelled", "interrupted"}
+    codes |= {*SETTLED.values(), "unsettled", "stood"}
     codes |= {f"v_{v}" for v in (*VERDICTS, "merged")} | {f"d_{d}" for d in ("adopt", "merge", "keep", "open")}
     codes |= {"task", "answer", "llm", "think", "tool", "code", "agent", "skill", "human", "plan", "check", "recall",
               "learn", "way"}

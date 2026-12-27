@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable
 from ..changes import changes_of
 from ..files import about, places
 from ..models.base import Image, ToolSpec
+from ..progress import REPEATED
 from ..util import as_text, bm25, clip, head_tail, kept, stems
 from .policy import Policy
 
@@ -242,6 +243,8 @@ class ToolRegistry:
         changes = changes_of(ctx)
         if changes is not None and tool.risk not in ("read", "internal"):
             changes.prepare()  # the folder as it was before the run's first call that may change it (NG-306)
+        if tool.risk not in REPEATED and getattr(ctx, "acting", None) is not None:
+            ctx.acting(tool.name)  # allowed and about to be made: a run that stops now cannot say if it was (NG-1501)
         try:
             out = _bounded(tool, args, tctx, _time_limit(tool, ctx), emit)
         except ToolError as exc:

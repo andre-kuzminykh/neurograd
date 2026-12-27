@@ -317,6 +317,34 @@ def test_prompter_answers() -> None:
     assert Prompter(yes=True, interactive=False)({"kind": "tool"}) is True
 
 
+def test_printer_says_how_a_run_goes_on() -> None:
+    """NG-1501: where the work goes on from, a sub-agent's under its parent, and what became of an action cut short."""
+    buf = io.StringIO()
+    p = Printer(buf, style=Style(buf, color=False))
+
+    def tell(t: str, run: str = "run_1", node: str | None = None, **d) -> None:
+        p({"type": t, "run_id": run, "node": node, "data": d})
+    tell("run.resumed", was="interrupted", kept="graph", kind="agent", task="Stamp the forms")
+    tell("graph.resumed", ops=5, done=2, begun=["s3"])
+    tell("op.unfinished", node="s3", tool="mail", said="answered")
+    tell("op.unfinished", node="s3", tool="mail", said="done")
+    tell("op.unfinished", node="s3", tool="mail", said="again")
+    tell("op.unfinished", node="s3", tool="mail", said="stop")
+    tell("op.unfinished", node="s3", tool="mail", said="nobody")
+    tell("run.resumed", "run_2", was="interrupted", kept="conversation", kind="agent", task="Floor two", parent="run_1")
+    tell("loop.resumed", "run_2", messages=6, restored=1, sub_runs=0, again=2, unknown=0, not_started=0)
+    tell("run.resumed", "run_3", was="interrupted", kept="", kind="skill", skill="stamping", task="x", parent="run_1")
+    lines = buf.getvalue().splitlines()
+    assert "Stamp the forms" in lines[0] and not lines[0].startswith(" ")
+    assert "going on: 2 of 5 op(s) were done · under way when it stopped: s3" in lines[1]
+    assert [part in line for part, line in zip(("asking again", "mail was done before the stop", "is done now",
+                                                "a person stopped here", "nobody said whether mail was done"), lines[2:7])] == [
+        True] * 5
+    assert lines[7].startswith("  ") and "agent: Floor two" in lines[7]
+    assert "going on from 6 message(s) · of its last calls 1 had ended, 2 made again" in lines[8]
+    assert "stamping: x" in lines[9] and "from the beginning" in lines[10]
+
+
 def test_resume_goes_on_with_a_run_whose_process_died(ws, capsys) -> None:
     """``neuronium resume`` (NG-504): the run is found interrupted, goes on from its transcript and answers; a run
     that finished is refused in words."""

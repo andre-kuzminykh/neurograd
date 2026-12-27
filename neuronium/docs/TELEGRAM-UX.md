@@ -213,9 +213,12 @@ What the bot does with it:
   skill made of it is for it (named for the original task). The turn in the chat keeps the additions, as it keeps
   the answers to a run's questions. 🔄 leaves no turn of its own: the task asked again carries everything.
 * **⏹ Stop keeps the progress**: "⏹ Stopped. Done so far: …" (the steps the status listed), with **▶️ Continue**,
-  which goes on with the same run from its conversation (`Engine.resume`), when it was the tool loop, and
-  🔁 Try again. What was added and not yet read when it stopped goes on with ▶️; a message written after ⏹ is a
-  task of its own. The continued answer takes the stopped one's place in the conversation.
+  which goes on with the same run from where it was (`Engine.resume`: a plan or a skill from the step it had come to, the
+  tool loop from its conversation), and 🔁 Try again. Where nothing had been done yet there is only 🔁: to go on would be
+  to begin again. The status of the continued task begins with the steps it had, done or not. An action that was cut
+  short is asked about before anything else is done: was it done? What was added and not yet read when it stopped goes on
+  with ▶️; a message written after ⏹ is a task of its own. The continued answer takes the stopped one's place in the
+  conversation.
 
 ## 7. Commands in Telegram's menu
 

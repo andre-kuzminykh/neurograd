@@ -102,6 +102,10 @@ the step that waits, thoughts as a graph, words added to the work, 👍 👎 �
 languages, the token's door, one file without a library or a request to another host (`tests/test_watch.py` holds it to
 that).
 
+**A run that was gone on with** after it had stopped is one graph: what was done stays as it stood, what was under way is
+ahead again, and a chapter "Continued after an interruption" says how long nothing was done. That time is not counted: the
+clock of the page stands with the work. An action cut short is asked about in its own node.
+
 ## State
 
 | Part | State |
@@ -111,5 +115,6 @@ that).
 | The view of files: map, tree, paper (`web/files.js`) | done |
 | A throw of the camera that goes on and slows down; the light along the line that leads back; a file changed on the page itself | not done |
 
-Scripts to see it: `tests/page/` (a scripted engine that takes a minute and shows everything the graph can show, live or
-as a file; pictures of the page by a browser, and `live.js`, which gives a task, allows a step, opens files).
+Scripts to see it: `tests/page/` (`demo.py`: a scripted engine that takes a minute and shows everything the graph can show,
+live or as a file; `steps.py`: the tool loop with its list; `stopped.py`: a plan whose process dies and which goes on;
+pictures of the page by a browser, and `live.js`, which gives a task, allows a step, opens files).

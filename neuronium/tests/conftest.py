@@ -100,10 +100,14 @@ class FakeCtx:
         self.events.append((self.node, type, data))
 
     wishes: tuple[str, ...] = ()  # nobody's: the runtime alone
+    item, again, acting = -1, "", None
 
     def with_node(self, node: str | None, *, final: bool = True) -> "FakeCtx":
+        return self.at(node=node)
+
+    def at(self, **place: Any) -> "FakeCtx":
         c = copy.copy(self)
-        c.node = node
+        c.__dict__.update(place)
         return c
 
     def types(self) -> list[str]:

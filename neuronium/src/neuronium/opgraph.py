@@ -6,7 +6,8 @@ the check, the lesson kept. And the graph is not drawn once: a plan made in part
 the steps a person's words made needless are dropped, a check that fails sends the work back for more.
 
 ``OpGraph`` reads the events of a run tree in order, while it runs or after it, and keeps the scene: the runs (a
-sub-agent's is drawn inside its step: ``in``), the nodes, the edges, and each change of the graph with its reason.
+sub-agent's is drawn inside its step: ``in``), the nodes, the edges, and each change of the graph with its reason. A run
+that stopped and goes on is the same graph gone on with, and the time it stood is no time of its work (``stood``).
 ``take`` returns what an event changed, as patches; a reader that applies them in order (merge by id) has the scene at
 any moment, so one page shows a run live and plays a finished one again. Pure and deterministic: the same events give
 the same scene, and no model is asked for anything.
@@ -46,7 +47,10 @@ LINES = 120  # lines of a node's log that are kept
 FILES = 600  # files and pages of a run tree that are kept
 SHOWN = 600  # characters of a text a patch carries
 OPEN = ("running", "asking")
+ENDED = ("done", "failed", "skipped")
 YES = {True: "yes", False: "no"}
+# what a person said of a call that acts and never answered (``prompts.unfinished``)
+SETTLED = {"done": "was_done", "again": "not_done", "stop": "left_so", "answered": "not_clear"}
 
 
 def line_of(value: Any, limit: int = SHOWN) -> str:
@@ -94,6 +98,7 @@ class OpGraph:
         self._flows: dict[str, _Flow] = {}  # by the runs' own ids
         self._zero = 0.0
         self._at = 0
+        self._stood = 0  # how long the run has stood, stopped, since it last worked
         self._event = 0
         self._out: list[dict[str, Any]] = []
         self._next: dict[str, set[str]] = {}  # a node → those the way to the answer goes on to from it
@@ -104,7 +109,7 @@ class OpGraph:
         kind, run = str(event.get("type") or ""), str(event.get("run_id") or "")
         data = event.get("data") if isinstance(event.get("data"), dict) else {}
         self._out, self._event = [], int(event.get("id") or 0)
-        self._clock(str(event.get("ts") or ""))
+        self._clock(str(event.get("ts") or ""), kind == "run.interrupted" or kind == "run.resumed" and self.key(run) == "r1")
         if kind == "run.start":
             self._begin(run, data)
         elif run in self._flows:
@@ -146,14 +151,20 @@ class OpGraph:
         """The runs an operation has inside: its sub-agents, in the order they began."""
         return [r for r in self.runs.values() if r.get("in") == node]
 
-    def _clock(self, ts: str) -> None:
+    def _clock(self, ts: str, stood: bool = False) -> None:
+        """The time of the work. ``stood``: the run did nothing till now, its process had died or it had ended: the clock
+        stood too, or a run gone on with the next day would show a night and two moments at its edges."""
         try:
             now = datetime.fromisoformat(ts).timestamp()
         except ValueError:
             return
         if not self.began:
             self.began, self._zero = ts, now
-        self._at = max(self._at, round((now - self._zero) * 1000))
+        at = round((now - self._zero) * 1000)
+        if stood and at > self._at:
+            self._stood += at - self._at
+            self._zero += (at - self._at) / 1000
+        self._at = max(self._at, at if not stood else 0)
 
     # == writing the scene ======================================================================================
     def _put(self, what: str, key: str, /, **values: Any) -> dict[str, Any]:
@@ -193,10 +204,10 @@ class OpGraph:
             self._put("file", key, kind="file" if f.get("path") else "page", **did, by=node, at=self._at)
 
     def _change(self, flow: _Flow, kind: str, why: Any = "", add: Iterable[str] = (), drop: Iterable[str] = (),
-                at: str = "") -> None:
+                at: str = "", **more: Any) -> None:
         """The graph was rebuilt: how, why, and which nodes came and went (``at``: where it happened)."""
         change = {"n": len(self.changes) + 1, "t": self._at, "run": flow.key, "kind": kind, "why": line_of(why, 300),
-                  "add": list(add), "drop": list(drop), **({"at": at} if at else {})}
+                  "add": list(add), "drop": list(drop), **({"at": at} if at else {}), **more}
         self.changes.append(change)
         self._out.append({"t": self._at, "e": self._event, "change": change})
 
@@ -224,10 +235,21 @@ class OpGraph:
             self._out.append({"t": self._at, "e": self._event, "cut": f"{src}>{dst}"})
 
     def _start(self, node: str, /, **values: Any) -> None:
-        self._put("node", node, status="running", t0=self.nodes[node].get("t0", self._at), t1=None, **values)
+        self._put("node", node, status="running", t1=None, **{"t0": self._since(node), **values})
 
     def _end(self, node: str, /, status: str, **values: Any) -> None:
-        self._put("node", node, status=status, t1=self._at, **{"t0": self.nodes[node].get("t0", self._at), **values})
+        self._put("node", node, status=status, t1=self._at, **{"t0": self._since(node), **values})
+
+    def _since(self, node: str) -> int:
+        """When a node began; now, when it had not (or begins anew)."""
+        t0 = self.nodes[node].get("t0")
+        return self._at if t0 is None else t0
+
+    def _broke_off(self, flow: _Flow, status: str) -> None:
+        """What a run was doing when it ended, or when its process died, ends with it; a model that was being asked has
+        nothing to say any more."""
+        for node in [n for n in self.nodes.values() if n["run"] == flow.key and n["status"] in OPEN]:
+            self._end(node["id"], status, ask=None, **({"flying": 0} if node.get("flying") else {}))
 
     # -- where a run stands -------------------------------------------------------------------------------------
     def _after(self, flow: _Flow) -> list[str]:
@@ -241,9 +263,10 @@ class OpGraph:
                 and not self._went_on(n)] or flow.tail
 
     def _went_on(self, node: str) -> bool:
-        """Whether the work went on from a node (a repair that has it tried again only turns back)."""
-        return any(self.nodes[n]["status"] not in ("waiting", "skipped") and f"{n}>{node}" not in self.edges
-                   for n in self._next.get(node, ()))
+        """Whether the work went on from a node (a repair that has it tried again only turns back, and what a run ended
+        with before it went on led nowhere)."""
+        return any(self.nodes[n]["status"] not in ("waiting", "skipped") and self.nodes[n]["kind"] != "answer"
+                   and f"{n}>{node}" not in self.edges for n in self._next.get(node, ()))
 
     def _where(self, flow: _Flow, op: str) -> str:
         """The node an event is about: its operation's, else the one the run is at."""
@@ -299,8 +322,7 @@ class OpGraph:
     def _on_run_end(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         run, status = self.runs[flow.key], str(d.get("status") or "")
         ok = status == "ok"
-        for node in [n for n in self.nodes.values() if n["run"] == flow.key and n["status"] in OPEN]:
-            self._end(node["id"], "done" if ok else "failed", ask=None)
+        self._broke_off(flow, "done" if ok else "failed")
         for node in self.listed(flow.key):
             if node["status"] == "waiting":  # what was ahead is not done any more
                 self._put("node", node["id"], status="skipped")
@@ -319,14 +341,29 @@ class OpGraph:
             self.ended = True
 
     def _on_run_resumed(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
+        """A run that had stopped goes on: what it had ended with is its answer no more. One that had kept nothing of its
+        work (``kept``) begins anew, and what it did before stands aside."""
+        if self.runs[flow.key]["status"] == "running":  # its process died, and nobody has said so
+            self._on_run_interrupted(flow, op, d)
         self._put("run", flow.key, status="running", t1=None, error=None)
-        self.ended = self.ended and flow.key != "r1"
-        self._change(flow, "resumed")
+        mine = [n for n in self.nodes.values() if n["run"] == flow.key and not n.get("gone")]
+        anew = d.get("kept") in ("", "request")
+        dropped = [n["id"] for n in mine if n["kind"] == "answer" or anew and n["kind"] != "task"]
+        for node in dropped:
+            self._drop(node)
+        if anew:
+            task = [n["id"] for n in mine if n["kind"] == "task"]
+            flow = self._flows[str(self.runs[flow.key]["run"])] = _Flow(flow.key, task)
+        if self.runs[flow.key].get("up") is None:  # (a sub-agent's goes on with it: one thing happened, and is said once)
+            self.ended, stood, self._stood = False, self._stood, 0
+            self._change(flow, "resumed", drop=dropped, stood=stood)
 
     def _on_run_interrupted(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
-        self._put("run", flow.key, status="interrupted", t1=self._at)
-        for node in [n for n in self.nodes.values() if n["run"] == flow.key and n["status"] in OPEN]:
-            self._end(node["id"], "failed", ask=None)
+        """The process of the run died, and with it what worked inside: the event names the top run alone."""
+        for inner in [f for f in self._flows.values() if f is flow or flow.key == "r1"]:
+            if self.runs[inner.key]["status"] == "running":
+                self._put("run", inner.key, status="interrupted", t1=self._at)
+                self._broke_off(inner, "failed")
 
     def _on_budget_exceeded(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         self._line(self._where(flow, op), "budget", d.get("error"))
@@ -405,6 +442,20 @@ class OpGraph:
         flow.planned = {}
         flow.output = str(shape.get("output") or d.get("output") or "")
         self._grow(flow, shape, after)
+
+    def _on_graph_resumed(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
+        """The graph of a run that had stopped goes on (NG-1501), as the same graph: what was done stays done; what was
+        under way, or had failed and is tried again, is ahead again, with all that comes after it."""
+        after = self._after(flow)
+        flow.graph = True
+        if isinstance(d.get("shape"), dict):
+            self._grow(flow, d["shape"], after)
+        for oid, status in (d.get("states") or {}).items():
+            node = flow.ops.get(str(oid), "")
+            if node and status not in ENDED:
+                self._put("node", node, status="waiting", t0=None, t1=None, error=None, why=None)
+            elif node and self.nodes[node]["status"] != status:  # it ended, and the process died before it was told
+                self._put("node", node, status=status, error=None)
 
     def _on_graph_end(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         flow.tail = self._after(flow)
@@ -545,8 +596,9 @@ class OpGraph:
 
     def _on_op_items(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         if op in flow.ops:
-            items = [str(i) for i in d.get("items") or []]
-            self._put("node", flow.ops[op], items=items, ticks=[0] * len(items))
+            items, done = [str(i) for i in d.get("items") or []], set(d.get("done") or [])
+            had = [*(self.nodes[flow.ops[op]].get("ticks") or []), *[0] * len(items)]
+            self._put("node", flow.ops[op], items=items, ticks=[(had[i] or 1) if i in done else 0 for i in range(len(items))])
 
     def _on_op_item(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         node = flow.ops.get(op, "")
@@ -565,6 +617,10 @@ class OpGraph:
 
     def _on_op_fallback(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         self._change(flow, "fallback", d.get("error"), at=flow.ops.get(op, ""))
+
+    def _on_op_unfinished(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
+        """What became of a call that acts, made just before the run stopped: a person said so, or nobody did."""
+        self._line(self._where(flow, op), SETTLED.get(str(d.get("said")), "unsettled"), tool=d.get("tool"))
 
     def _on_thought_done(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         node, shape = self._where(flow, op), d.get("shape")
@@ -656,8 +712,9 @@ class OpGraph:
         return " · ".join(f"{sign} {self.nodes[n].get('name')}" for sign, some in (("+", added), ("−", dropped)) for n in some)
 
     def _on_loop_call(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
-        if op in flow.ops:
-            self._start(flow.ops[op])
+        if op in flow.ops:  # (one the run stopped in begins anew when the run goes on)
+            again = {"t0": self._at, "error": None} if self.nodes[flow.ops[op]]["status"] in ENDED else {}
+            self._start(flow.ops[op], **again)
 
     def _on_loop_called(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         if op in flow.ops:

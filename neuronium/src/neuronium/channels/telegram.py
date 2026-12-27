@@ -1389,7 +1389,7 @@ class TelegramBot:
                 shown = (["…"] if len(done) > MAX_SUMMARY else []) + done[-MAX_SUMMARY:]
                 answer = self.t("stopped_done", done="\n".join(shown)) if done else self.t("stopped_nothing")
                 buttons = [[*([{"text": self.t("b_continue"), "callback_data": f"r:{run_id}:p"}]
-                              if self.engine.resumable(run_id) else []),
+                              if self.engine.resumable(run_id, begun=True) else []),
                             {"text": self.t("b_retry"), "callback_data": f"r:{run_id}:r"}]]
             if resume:  # the continued run's answer takes the place of the stopped one in the conversation
                 self.store.x("DELETE FROM history WHERE chat_id=? AND run_id=?", (chat, run_id))
