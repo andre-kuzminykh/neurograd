@@ -132,6 +132,17 @@ class DataGraph:
             rows = self.store.query("SELECT * FROM kg_nodes ORDER BY rowid LIMIT ? OFFSET ?", [limit, offset])
         return [_decode(r) for r in rows]
 
+    def count_in(self, folder: str, type: str = "document") -> int:
+        """How many nodes of a type come from the files in a folder of the project, or below it
+        (``search.in_scope``)."""
+        folder = folder.strip("/")
+        if not folder:
+            row = self.store.one("SELECT COUNT(*) AS n FROM kg_nodes WHERE type=?", [type])
+        else:
+            row = self.store.one("SELECT COUNT(*) AS n FROM kg_nodes WHERE type=? AND (source=? OR "
+                                 "substr(source, 1, ?)=?)", [type, folder, len(folder) + 1, folder + "/"])
+        return int((row or {}).get("n") or 0)
+
     def edges(self, ids: Iterable[str] | None = None, *, limit: int = 5000) -> list[dict[str, Any]]:
         if ids is None:
             rows = self.store.query("SELECT * FROM kg_edges LIMIT ?", [limit])
@@ -188,6 +199,33 @@ class DataGraph:
             db.db.execute("DELETE FROM kg_nodes WHERE type NOT IN ('document','chunk','note','episode') AND id NOT IN "
                           "(SELECT src FROM kg_edges UNION SELECT dst FROM kg_edges)")
             db.db.execute("DELETE FROM kg_vectors WHERE id NOT IN (SELECT id FROM kg_nodes)")
+        self._dirty = True
+        return len(ids)
+
+    def notes_of(self, source: str, type: str = "note") -> list[dict[str, Any]]:
+        """The notes, or the episodes, of a source (``run:<id>``)."""
+        return [n for n in (self.node(r["id"]) for r in self.store.query(
+            "SELECT id FROM kg_nodes WHERE source=? AND type=?", [source, type])) if n is not None]
+
+    def delete_notes(self, source: str) -> int:
+        """Remove the notes and episodes of a source (a run that is forgotten: ``run:<id>``), with their links."""
+        return self._delete([r["id"] for r in self.store.query(
+            "SELECT id FROM kg_nodes WHERE source=? AND type IN ('note','episode')", [source])])
+
+    def delete_of(self, person: str) -> int:
+        """Remove the notes and episodes that are one person's alone (``attrs.person``, NG-1345)."""
+        rows = self.store.query("SELECT id, attrs FROM kg_nodes WHERE type IN ('note','episode') AND attrs LIKE "
+                                "'%\"person\"%'")
+        return self._delete([r["id"] for r in rows if person and (loads(r["attrs"], {}) or {}).get("person") == person])
+
+    def _delete(self, ids: list[str]) -> int:
+        if not ids:
+            return 0
+        with self.store.transaction() as db:
+            for nid in ids:
+                db.db.execute("DELETE FROM kg_edges WHERE src=? OR dst=?", [nid, nid])
+                db.db.execute("DELETE FROM kg_vectors WHERE id=?", [nid])
+                db.db.execute("DELETE FROM kg_nodes WHERE id=?", [nid])
         self._dirty = True
         return len(ids)
 

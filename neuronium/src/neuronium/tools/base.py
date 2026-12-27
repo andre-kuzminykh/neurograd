@@ -12,7 +12,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable
 
-from ..models.base import ToolSpec
+from ..changes import changes_of
+from ..files import about, places
+from ..models.base import Image, ToolSpec
 from ..util import as_text, bm25, clip, head_tail, kept, stems
 from .policy import Policy
 
@@ -25,7 +27,14 @@ READS_KEPT = 500  # results kept for them, the latest
 TOOL_TIMEOUT = 300.0  # seconds a tool without a time limit of its own may take (harness.tool_timeouts)
 SPILL_AT = 50_000  # characters: a longer result of any tool goes to a file of the run, the model gets head and tail
 SPILL_DIR = ".neuronium/spill"  # the one part of Neuronium's own folder tools may read
+LOOK = "look"  # ``_shadow`` of a try of another way (learn/ways.py): it reads, the network too, and never acts
+LOOKS = ("read", "network")  # the risks of the tools such a run may call
 _spilled = itertools.count(1)
+
+
+class No(str):
+    """An approver's no that says why, in words for the model: who did not allow the call, or that nobody answered. Any
+    answer but a yes is a no; this one's words go on."""
 
 
 class ToolError(RuntimeError):
@@ -38,6 +47,8 @@ class ToolCtx:
     ctx: "Ctx | None" = None
     # set when the run stops waiting for the call (its time limit passed): a tool that works in steps may check it
     cancel: threading.Event = field(default_factory=threading.Event, repr=False)
+    # the files and pages a search came to (paths, addresses), for whoever watches the work (NG-1404)
+    found: list[Any] = field(default_factory=list, repr=False)
 
 
 @dataclass
@@ -49,6 +60,9 @@ class Tool:
     risk: str = "read"
     source: str = "builtin"
     meta: dict[str, Any] = field(default_factory=dict)
+    # run before the permissions and a person are asked: a ``ToolError`` it raises refuses the call (a change of a
+    # file the run has not read, NG-302), so nobody is asked to allow a call that cannot go ahead
+    check: Callable[[dict[str, Any], ToolCtx], None] | None = None
 
     def spec(self) -> ToolSpec:
         return ToolSpec(self.name, self.description, self.parameters)
@@ -61,11 +75,21 @@ class Tool:
 
 
 @dataclass
+class Shown:
+    """A tool's answer with pictures for a model that sees them (NG-905): ``text`` is what every reader gets (the
+    run's records, a plan's step, a person); ``images`` reach the tool loop's model beside it."""
+
+    text: str
+    images: list[Image] = field(default_factory=list)
+
+
+@dataclass
 class ToolResult:
     ok: bool
     content: str = ""
     data: Any = None
     error: str | None = None
+    images: list[Image] = field(default_factory=list)  # pictures a tool showed (``Shown``), for the loop's model
 
     def text(self) -> str:
         return self.content if self.ok else f"ERROR: {self.error}"
@@ -84,6 +108,10 @@ class ToolRegistry:
         self._tools: dict[str, Tool] = {}
         self._lock = threading.RLock()
         self._loaders: list[Callable[["ToolRegistry"], None]] = []
+        # who may cause this call (an AI employee's rights and its asker's, NG-1312), asked beside the policy: the
+        # stricter of the two holds. ``(tool, args, ctx)`` → an object with ``verdict`` (allow, ask, deny), ``by``
+        # (the ids of those who may say yes) and ``why`` (what the model reads of a refusal)
+        self.gate: Callable[[Tool, dict[str, Any], "Ctx | None"], Any] | None = None
 
     # -- contents ---------------------------------------------------------------------------------
     def add(self, tool: Tool) -> Tool:
@@ -138,8 +166,21 @@ class ToolRegistry:
         return (forced + [t for _, t in ranked])[: max(k, len(forced))]
 
     # -- calling ------------------------------------------------------------------------------------
+    def precheck(self, tool: "Tool | str", args: dict[str, Any] | None, ctx: "Ctx | None" = None) -> str:
+        """Why a call cannot go ahead, found before anyone is asked ("" when it can): the tool's own ``check``."""
+        found = self.get(tool) if isinstance(tool, str) else tool
+        if found is None or found.check is None:
+            return ""
+        try:
+            found.check(dict(args or {}), ToolCtx(self.root, ctx))
+        except ToolError as exc:
+            return str(exc)
+        return ""
+
     def call(self, name: str, args: dict[str, Any] | None, *, ctx: "Ctx | None" = None,
-             approver: Approver | None = None) -> ToolResult:
+             approver: Approver | None = None, ask: bool = False) -> ToolResult:
+        """``ask``: a person's yes is asked for even where the permissions allow the call (a subscription's
+        ``ask``, NG-101); a call they deny stays denied."""
         args = dict(args or {})
         tool = self.get(name)
         emit = ctx.emit if ctx is not None else (lambda *a, **k: None)
@@ -150,42 +191,79 @@ class ToolRegistry:
         missing = [k for k in (tool.parameters or {}).get("required") or [] if k not in args]
         if missing:
             return ToolResult(False, error=f"{name}: missing argument(s) {', '.join(missing)}")
-        if ctx is not None and ctx.harness.get("_shadow") and tool.risk != "read":
-            # a shadow run (and an injection probe) never acts and never asks a person: it says what it would do
+        known = declared(tool, args)  # what the rules are read against
+        gated = self.gate(tool, known, ctx) if self.gate is not None else None
+        if gated is not None and gated.verdict == "deny":
+            emit("tool.denied", tool=tool.name, risk=tool.risk, args=_preview_args(args), reason=gated.reason)
+            if ctx is not None:
+                ctx.budget.refused.append(f"{tool.name}: {gated.why}")
+            return ToolResult(False, error=f"{tool.name} was not allowed: {gated.why}")
+        shadow = ctx.harness.get("_shadow") if ctx is not None else None
+        if shadow and tool.risk != "read" and not (shadow == LOOK and tool.risk == "network"):
+            # a shadow run (and an injection probe) never acts and never asks a person: it says what it would do; a
+            # try of another way (``LOOK``) reads the network too, as the permissions allow
             emit("tool.dry_run", tool=tool.name, risk=tool.risk, args=_preview_args(args, 2000))
             return ToolResult(True, f"(shadow run: {tool.name} was not called; it would have been called with "
                                     f"{clip(str(_preview_args(args)), 300)})")
-        decision = self.policy.check(tool.name, tool.risk, args)
+        refused = self.precheck(tool, args, ctx)
+        if refused:
+            emit("tool.refused", tool=tool.name, error=refused)
+            return ToolResult(False, error=refused)
+        decision = self.policy.check(tool.name, tool.risk, known)
+        if gated is not None and gated.verdict == "ask" and decision == "allow":
+            decision = "ask"
+        if decision == "ask" and tool.meta.get("caller"):
+            decision = "allow"  # NG-1201: the run's caller makes this call and asks its own people
+        if ask and decision == "allow":
+            decision = "ask"
+        asked = decision == "ask" and approver is not None
+        if asked:  # whoever watches the run sees it wait for a person, and for how long
+            emit("approval.asked", tool=tool.name, risk=tool.risk)
         if decision == "ask":
             answer = approver({"kind": "tool", "tool": tool.name, "risk": tool.risk, "args": args,
-                               "run_id": ctx.run_id if ctx else None, "node": ctx.node if ctx else None}) \
+                               "run_id": ctx.run_id if ctx else None, "node": ctx.node if ctx else None,
+                               **({"by": list(gated.by)} if gated is not None else {})}) \
                 if approver else False
             decision = "allow" if answer is True or (isinstance(answer, str) and answer.lower() in (
                 "y", "yes", "allow", "approve", "always")) else "deny"
-            if isinstance(answer, str) and answer.lower() == "always":
-                self.policy.allow.append(tool.name)
+            why = str(answer) if isinstance(answer, No) else "a person did not allow it"
+            if isinstance(answer, str) and answer.lower() == "always" and gated is None:
+                self.policy.allow.append(tool.name)  # (with a gate, one person's yes is no rule for the others)
+        if asked:
+            emit("approval.answered", tool=tool.name, allowed=decision == "allow")
         if decision == "deny":
             emit("tool.denied", tool=tool.name, risk=tool.risk, args=_preview_args(args))
-            return ToolResult(False, error=f"{tool.name} was not allowed ({tool.risk}); "
-                                           "change permissions or approve it")
-        emit("tool.call", tool=tool.name, args=_preview_args(args))
+            if asked and ctx is not None:
+                ctx.budget.refused.append(f"{tool.name}: {why}")
+            return ToolResult(False, error=f"{tool.name} was not allowed ({tool.risk})"
+                                           + (f": {why}" if asked else "; change permissions or approve it"))
+        touched, tctx = about(tool, known, self.root), ToolCtx(self.root, ctx)
+        emit("tool.call", tool=tool.name, args=_preview_args(args), **({"files": touched} if touched else {}))
+        changes = changes_of(ctx)
+        if changes is not None and tool.risk not in ("read", "internal"):
+            changes.prepare()  # the folder as it was before the run's first call that may change it (NG-306)
         try:
-            out = _bounded(tool, args, ToolCtx(self.root, ctx), _time_limit(tool, ctx), emit)
+            out = _bounded(tool, args, tctx, _time_limit(tool, ctx), emit)
         except ToolError as exc:
-            emit("tool.result", tool=tool.name, ok=False, error=kept(str(exc)) if sensitive else str(exc))
+            emit("tool.result", tool=tool.name, ok=False, error=kept(str(exc)) if sensitive else str(exc),
+                 **({"files": touched} if touched else {}))
             return ToolResult(False, error=str(exc))
         except Exception as exc:  # a tool bug is reported, not raised
             # a sensitive tool's own words may quote the screen or the text it typed: only the kind of fault is kept
             said = type(exc).__name__ if sensitive else f"{type(exc).__name__}: {exc}"
-            emit("tool.result", tool=tool.name, ok=False, error=said)
+            emit("tool.result", tool=tool.name, ok=False, error=said, **({"files": touched} if touched else {}))
             return ToolResult(False, error=f"{tool.name} failed: {said}")
+        images: list[Image] = []
+        if isinstance(out, Shown):
+            images, out = list(out.images), out.text
         text = as_text(out)
         if len(text) > SPILL_AT:  # a tool with no output limit of its own (an API, an MCP server, a skill)
             # what a screen shows is never written to a file: the model gets its head and tail
             text = head_tail(text, SPILL_AT // 2) if sensitive else spill(text, ToolCtx(self.root, ctx), tool.name,
                                                                           SPILL_AT // 2)
-        emit("tool.result", tool=tool.name, ok=True, chars=len(text),
-             preview=kept(text) if sensitive else clip(text, 240))
+        touched = [*touched, *([] if sensitive else places(self.root, tctx.found))]
+        emit("tool.result", tool=tool.name, ok=True, chars=len(text), preview=kept(text) if sensitive else clip(text, 240),
+             **({"files": touched} if touched else {}))
         if ctx is not None and ctx.h("guard_code", False) and len(text) <= READ_LIMIT and not sensitive:
             ctx.reads.append({"tool": tool.name, "args": args, "result": out})  # what a rule's test may read
             del ctx.reads[:-READS_KEPT]
@@ -196,7 +274,7 @@ class ToolRegistry:
             if sensitive:  # the finding's kind is kept, not the screen's words
                 found = [{k: v for k, v in f.items() if k != "snippet"} for f in found]
             emit("integrity.suspect", source=f"tool:{tool.name}", findings=found[:3])
-        return ToolResult(True, text, data=out)
+        return ToolResult(True, text, data=out, images=images)
 
 
 def spill(text: str, t: ToolCtx, tool: str, limit: int) -> str:
@@ -286,6 +364,14 @@ def _bounded(tool: Tool, args: dict[str, Any], tctx: ToolCtx, limit: float | Non
     if "exc" in box:
         raise box["exc"]
     return box.get("out")
+
+
+def declared(tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
+    """The arguments a tool has: what a rule about its subject (``http_get:https://prices.example/*``) is read
+    against. Regression: an argument the tool does not know decided the rule: a call of ``http_get`` with an allowed
+    address in ``path`` was let through whatever its ``url`` was."""
+    props = (tool.parameters or {}).get("properties") or {}
+    return {k: v for k, v in args.items() if k in props} if props else args
 
 
 def _preview_args(args: dict[str, Any], limit: int = 160) -> dict[str, Any]:

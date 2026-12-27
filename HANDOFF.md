@@ -1,8 +1,386 @@
 # Handoff: where the work stands and what comes next
 
-Last updated 2026-12-17. Written for the next agent (or person) who picks this work up. Read it whole before acting,
-then [AGENTS.md](AGENTS.md) and [neuronium/AGENTS.md](neuronium/AGENTS.md). Nothing here overrides the owner's own
-words in the conversation.
+Last updated 2026-12-27. Written for the next agent (or person) who picks this work up. Read "Start here" whole before
+acting, then [AGENTS.md](AGENTS.md) and [neuronium/AGENTS.md](neuronium/AGENTS.md). Nothing here overrides the owner's
+own words in the conversation.
+
+## Start here (2026-12-27)
+
+**The goal and the whole plan are in [NEXT-AGENT.md](NEXT-AGENT.md)** (in Russian): an operating system for business made of
+operations, what is done, five stages of what to build, each item with what "done" means. Read it first. This file has
+what it leaves out: branches, commands, facts of the code, history.
+
+**In one line:** the engine is whole and on one branch; a task is a live graph of operations in the browser, in the
+terminal and in Telegram, beside a living map of the files it reads. What is left first: **the owner's word on the
+page, then the gaps beside other harnesses** (a list of steps in the tool loop, a sandbox).
+
+### A. Repositories and branches
+
+| Repository | Access | What for |
+|---|---|---|
+| `andre-kuzminykh/neurograd` (**public**, default branch `main`) | read and write | everything |
+| the owner's product (private; its name is in the conversation, never in this file) | **read only, and only the interface of its graphs of operations and of files** | the look of the page. Everything needed is already written down in [neuronium/docs/WATCH-UI.md](neuronium/docs/WATCH-UI.md); it need not be opened again |
+| `google-research/harness2` (Apache 2.0), read at commit `6868817` | read only | only to compare "Other ways" with its source. Never run it, copy no code |
+| `sierra-research/tau2-bench` at `d92229001ad5` | public clone | the τ² offline check (section 3) |
+
+| Branch | State | What to do with it |
+|---|---|---|
+| **`claude/gallant-fermi-h2wag7`** | **everything**: 18–27.12, with `claude/nifty-cori-e43hhk` merged in (`f9995e5`) | **start here** |
+| `claude/nifty-cori-e43hhk` | the parallel session's branch (AI employees, own models); all of it is in the branch above | push nothing to it |
+| `main` (016b963) | everything up to PR #12; `install.sh` from the README still installs this | the target of a PR, when the owner says yes |
+| the other `claude/*` | merged, old, or the owner's open drafts (#8, #13, #14, #15) | leave them |
+
+```bash
+git fetch origin claude/gallant-fermi-h2wag7 && git checkout -B <your-branch> origin/claude/gallant-fermi-h2wag7
+```
+
+Push only to your own branch. **No PR without the owner's yes.** Another session of the owner's works on the product
+that embeds this engine (its "step 4": employees and processes read the web and connected systems by themselves; nearly
+written there, not checked, not committed). That is its work: do not touch it.
+
+### B. What was done, 24–27.12
+
+| Commit | What | Where |
+|---|---|---|
+| `f9995e5` | Both branches joined, every suite passed | |
+| `fca0e85` | **NG-1401** a plan goes back to work after a failed check, with new steps; a damaged plan never loses steps silently; the answer is in the person's language. **NG-1402** every step of a run is an event, `opgraph.py` folds them into one graph | `agent/`, `opgraph.py` |
+| `bd989ce` | **NG-1403** the page: `neuronium watch`, live or as one file, a time line to any moment, a yes given in its node, words added | `web/`, `cli_watch.py`, `serve/http.py` |
+| `d4b7d1e` | The same graph in the status of Telegram and Slack, and the button 🕸 that sends the recording; a secret cut in the middle is masked too | `channels/` |
+| `3973845` | **NG-1406** the check is told which files the run saw in a list and did not open; on a phone the wires no longer cross the cards of sub-agents | `agent/recursive.py` (`unopened`), `prompts.py`, `web/graph.js` |
+| `6334d9f`, `581017f` | A model on the person's own server is waited for up to 600 s and never asked the same twice | `models/router.py` (`patience`, `is_own`), `models/base.py` |
+| `3a73393` | A list written out in `foreach` is gone over item by item | `skills/ir.py`, `skills/runtime.py` |
+| `1a58d2a` | **NG-1405** the page in the look the owner chose, with a second view: the graph of files, the tree, a file as a paper | `web/`, `docs/WATCH-UI.md`, `tests/page/` |
+| `76efbd7` | **NG-1404** every call says which files and pages it reads, writes, sends or found; `GET /v1/files` gives the project's folder as a graph | `files.py`, `opgraph.py`, `tools/base.py` |
+
+Checked here, on the last commit of 27.12: the engine's suite with e2e, integration, Syntropy, Pygmalion, and the changed
+parts on Python 3.10; the branch installs from scratch with `install.sh` in 6 s. The page was looked at in a browser: live and as a recording,
+wide and on a phone, dark and light, and with a real run. `6334d9f` alone has one failing test, mended by `581017f`.
+
+**Live, with a real small open model (4 billion parameters) on a processor, free.** One task: read all the notes of a
+folder, add up an estimate, write a summary. (1) Plan mode: a plan takes about 100 s, and on the
+busy machine 120 s were not enough (mended); then its plan was
+refused twice (Python in `code` steps, a list given to one `fs_read`), the engine said so and the tool loop did the task,
+10 minutes in all. It had skipped one of three files, made up a line, and the check gave 1.00: NG-1406. (2) The tool loop
+on the mended code, 6 minutes: the check named the file, the work went back, the file was read, the summary corrected; a
+made-up line stayed in it, and the run ended honestly with "the check did not pass", 0.30. So the harness catches what a
+small model misses, and does not make it a strong one. **Never tried live:** a sub-agent, *Other ways*, the example
+company, a real Telegram or Slack with 🕸.
+
+### C. What to do next, in order
+
+1. **The page (NG-1405) is built: let the owner look at it,** then mend what they name. Their words: tasks are seen as a
+   graph of operations, everything is a graph, it is rebuilt on the way, and this must be the most striking thing the
+   engine has. The design with its numbers and what is not done: [neuronium/docs/WATCH-UI.md](neuronium/docs/WATCH-UI.md).
+   To see it with no model and no network (a run as a file; the page live; pictures by a browser):
+   ```bash
+   cd neuronium && python tests/page/demo.py /tmp/run.html 0.05 && node tests/page/shot.js /tmp/run.html /tmp/shot 1440 900 dark end
+   ```
+   ```bash
+   cd neuronium && python tests/page/demo.py --serve 8791 .3
+   ```
+   ```bash
+   cd neuronium && node tests/page/live.js http://127.0.0.1:8791/watch /tmp/live 390 844 light
+   ```
+2. **More live runs with a real small model:** a sub-agent, *Other ways*, the example company, the page live beside it;
+   section 3 says how to have a free model. Each defect: a fix and a regression test. Seen in the last runs and not done:
+   a plan's `code` step with Python in it could become a call of the `python` tool, when it is allowed, instead of a
+   refused plan; a file tool given a list could go over it; an answer that only says "it is in the file" could be judged
+   together with that file.
+3. **Then the plan of [NEXT-AGENT.md](NEXT-AGENT.md), section 4, in its order:** the list of steps, results of operations saved
+   as they come, long waits, going back to a step; the harness beside Claude Code and Codex; the business layer; the proof.
+4. **The owner's live test in Telegram** (commands in E): write while a task runs (➕ ⏭ 🔄); ⏹ then ▶️; 👎, say what is
+   missing, 🔀; and 🕸. Then read `neuronium trace last --events`.
+5. **Measure** *Other ways* and `harness.check_rounds` on tasks whose right result code can check, before saying they
+   help; run the τ² offline check (section 3), which was not run since `c7dab61`.
+6. **From the parallel session:** try `neuronium setup slack` in a real workspace; decide what a company needs first of
+   "What it does not do" in COMPANY.md; measure `"harness": {"strategy": "direct"}` for models that think by themselves.
+7. **A PR into `main`** when the owner says yes. Then the product's open items (section 8.1; its item 2, the refine step
+   without tools, is solved).
+
+### D. Waiting on the owner
+
+* A PR into `main`: yes or no.
+* The names of their models for the config's `models` (the bot's model list; never write them into code or docs).
+* `learn.cost_weight 0.3`: suggested, because the verifier passes nearly everything and the bandit cannot tell a costly
+  strategy from a cheap one.
+* Knowledge bases from folders (`neuronium kb add/list/sync`, `/kb`, internal search before the web); a `/trace`
+  command in the bot; Google Drive through an rclone copy of one folder, or an MCP server with their own OAuth client.
+* What the voice message said that the bot answered about Shakespeare.
+* The measures (section 11), and the paper's open questions (end of the history below).
+
+### E. The owner's VM, and commands to give them
+
+**To try this branch beside an installed engine** (Mac or Linux; its own folder, touches nothing else; it asks for a
+model, search, a voice and a bot's token: for a test, a new bot from @BotFather, not the working one):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/main/install.sh | NEURONIUM_REF=claude/gallant-fermi-h2wag7 NEURONIUM_APP=$HOME/.neuronium-test NEURONIUM_AGENT=$HOME/neuronium-test NEURONIUM_BIN=$HOME/neuronium-test/bin sh
+```
+
+**The working one:**
+
+Neuronium is in a venv, `~/.neuronium-app`; the agent's folder is `~/neuronium`; the bot is the systemd user service
+`neuronium-telegram`; Python there is 3.10. A new build is installed by its full commit id, after the push:
+
+```bash
+~/.neuronium-app/bin/python -m pip install --quiet --force-reinstall --no-deps "neuronium[pdf] @ https://codeload.github.com/andre-kuzminykh/neurograd/tar.gz/<FULL_SHA>#subdirectory=neuronium"
+```
+
+```bash
+systemctl --user restart neuronium-telegram
+```
+
+```bash
+cd ~/neuronium && ~/.neuronium-app/bin/neuronium trace last --events
+```
+
+```bash
+journalctl --user -u neuronium-telegram -n 100
+```
+
+### F. How to work here
+
+* **With the owner:** Russian, formal «вы», short and plain; they often dictate by voice. They want things done, not
+  discussed: decide, do, report. Each command in its own block. Say plainly what was not tested.
+* **Never without their yes:** a paid API call, a PR, a merge, a release. Never ask for a key in the chat and never call
+  `request_credential` for the model provider they declined; keys go only into their server's terminal. Do not add rclone's
+  download host to the cloud environment.
+* **This file is public.** No personal data, no secrets, no model identifiers here, in code, docs or commits.
+* **Before a push:** every suite (section 3), with the real exit code: `… > out.txt 2>&1; echo EXIT=$?`, not a pipe into
+  `tail`. `bash neuronium/tests/suite.sh` runs the engine's tests in four parts at once, about a minute. The engine's
+  pytest prints no count of tests: look at the exit codes. CI runs only on a PR or on `main`, so nothing on this branch
+  has been through it.
+* **Every change:** a test (a bug: a docstring that starts `Regression:`), `CHANGELOG.md`, the doc it changes. A new
+  route goes into `docs/API.md`, a new purpose into both role tables: tests check both.
+
+### G. Facts of the code that save time
+
+* **A run:** `Engine.run` → `open_run` → `_conclude(ctx, task_type, work)` → `Agent.solve` (fast path, plan or loop) →
+  `close_run`. A new kind of run (as `Ways.run`) should go through `_conclude`: a stop, steering and the status then
+  work as for any other.
+* **Private settings of a run** are harness keys that start with `_`; they are not stored with the run, and a sub-run
+  gets only those in `INHERITED` (`agent/recursive.py`). A new one that must hold for the whole tree goes there; its
+  absence was the shadow-run bug.
+
+  | Key | Meaning |
+  |---|---|
+  | `_request`, `_earlier` | the person's own words now and before: the language of the answer |
+  | `_context` | the conversation or material given with the task |
+  | `_tools_off`, `_skills_off`, `_within`, `_model` | what a chat chose |
+  | `_shadow` | `True`: nothing but `read` tools is really called; `"look"`: the network too |
+  | `_way`, `_again` | the change a try is given; the runs whose task it does afresh |
+  | `_checklist`, `_permission_mode`, `_bandit` | the acceptance items, how actions are allowed, the knobs under trial |
+
+* **Tests:** `make_engine(handlers, config)` → `(engine, model)`; `ScriptedModel` answers by purpose (a string, a dict, a
+  callable, or a list used in order; `a.b` falls back to `a`, then to `*`); the fast path is off there. Telegram:
+  `make_bot`, `message()`, `press()`, `feed()` in `tests/test_telegram.py`.
+* **Telegram buttons** carry `r:<run>:<letter>`; the letters are listed in the docstring of `on_reply`.
+* **The graph:** `OpGraph.take(event) → patches`; the page, the recording, the terminal and the bot fold the same
+  patches. A new thing the engine does needs an event, a branch in `opgraph.py`, a word in `web/words.json` in both
+  languages (`tests/test_watch.py` finds a missing one), and a case in `tests/test_opgraph.py`.
+* **A tool that searches** appends what it came to (paths, addresses) to `t.found`; one that sends a file has
+  `meta={"how": "sent"}`: then the graph of files shows it.
+
+## The parallel session's notes (2026-12-25)
+
+* **Branch now:** `claude/nifty-cori-e43hhk`, pushed. Since `7a4be31` it holds **AI employees for a company, in Telegram
+  and Slack, with access, wishes and models of their own** (NG-1301…1353). Why: the owner opens the engine to
+  developers, who will connect it to messengers, hire employees, manage access and tune open models on their own work.
+  No PR and no move of `main`: both are the owner's to decide.
+* **Read** [`neuronium/docs/COMPANY.md`](neuronium/docs/COMPANY.md) (the handbook), then
+  [`neuronium/docs/OWN-MODELS.md`](neuronium/docs/OWN-MODELS.md), then "A company: employees, people and access" in
+  [`neuronium/docs/ARCHITECTURE.md`](neuronium/docs/ARCHITECTURE.md).
+* **Where it is.** `neuronium/src/neuronium/company/`, one class on another: `Directory` (people, roles, invitations,
+  tokens, the record) → `Staff` (employees) → `Preferences` → `Desk` (runs, approvals, limits, "forget me") →
+  `OwnModels` (export, compare, switch, roll back) → `Company`. **One pure function decides**, `access.decide`; every
+  surface asks it, and `tests/test_company_access.py` is its table. In a chat: `channels/office.py` is the same company
+  for every messenger, `line.py` is what a messenger must be able to do, `slack.py` and `telegram_office.py` do it;
+  `websocket.py` is a client on the standard library. Over HTTP: `serve/company_api.py`. In the terminal:
+  `cli_company.py`. The engine itself got three small things: a run may belong to one person, a gate beside the
+  permissions (`ToolRegistry.gate`), and a model's entry that says how work is done on it.
+* **Tests** need no network: `tests/slack_server.py` is a training Slack (the Web API and Socket Mode over a real
+  WebSocket on 127.0.0.1). At `3adc1d8`: Neuronium 1687 passed, 6 skipped (no PostgreSQL test database) on Python 3.13
+  and 3.10; Syntropy 102 passed, 1 skipped (108 passed where its trainer is installed); Pygmalion 168; `integration/` 23;
+  `benchmarks/tests` 96.
+* **Seen live** with a real model: an employee hired in words, two people with different wishes asking the same thing (the
+  same facts, another form), a yes and a no pressed by somebody else, a guest refused. Slack was the training one: **nothing
+  has been tried against the real Slack**, whose documentation this session could not reach; what it expects was read from
+  Slack's own packages. A small open model was tuned on an employee's work on a CPU; the numbers are in OWN-MODELS.md.
+* **Walked by a second pair of eyes** (25.12, a clean folder, the README's and COMPANY.md's own commands, a real model):
+  a person's wish leaked into a letter to a supplier ("amount, including VAT"), so only the step that writes the answer
+  is shown the wishes now (`Ctx.wishes`): of ten letters, five by a plan and five by the tool loop, none carried it;
+  before, four of four in the loop did. A letter was signed with the employee's own name; a run killed in its terminal went on
+  asking, and took a yes that led nowhere; `… | head -1` ended with a traceback. All with their tests.
+* **Run `integration/` after any change to prompts, purposes or memory.** It holds what the three frameworks promise each
+  other: here it caught a correction that reached the planner, and Syntropy's copy of the purposes left behind.
+* **Next, in this order:** try `neuronium setup slack` in a real workspace; read "What it does not do" in COMPANY.md and
+  decide what a company needs first (a sandbox for employees with commands is the largest gap); measure
+  `"harness": {"strategy": "direct"}` as the default for models that think by themselves. The default prompt asks for
+  step-by-step reasoning, which a provider of such a model may decline; the engine now asks once more for the answer
+  alone, at the price of a call.
+
+## The parallel session's notes (2026-12-22)
+
+* **Branch then:** `claude/nifty-cori-e43hhk`: all of `claude/gallant-fermi-h2wag7` plus **a run with its caller's tools,
+  instructions and model** (NG-1201…1206, `neuronium/src/neuronium/caller.py`, `tests/test_caller.py`,
+  `docs/API.md` "Your tools and your model"). Why: the owner's product runs its agents on this engine, and its data,
+  rights, approvals, budgets and model keys must stay in the product. The engine asks for each tool call and each
+  model call over the run's stream, and the product answers. No PR: the owner has not asked for one.
+* **Three things the loop does better since then** (NG-1207…1209, `tests/test_back_to_work.py`; the third: a
+  person's no is final, the check is told of it and nothing goes back to work over it): with
+  `harness.check_rounds` an answer that fails its check goes back to work with its tools instead of being reworded
+  (off by default: no benchmark has measured it yet; the owner's product sets 2), and `delegate` with
+  `read_only: true` gives sub-agents that may only read, which work at the same time.
+* **Long documents, 23.12** (NG-1210…1214, `tests/test_long_answers.py`), found when the owner's product gave its AI
+  employees documents to write: the check reads the whole answer (it saw the first 12,000 characters and sent a
+  finished document back as cut off); an old tool result stays whole until the conversation nears its limit (0.6 of
+  it, or 60,000 tokens) and then keeps up to 5,000 characters, not 600; a call cut by the model's output limit is not
+  made and not repeated: the model is asked for a smaller one, and after three in a row the run answers with what it
+  has (`loop.cut`, reason `cut`); neighbouring reads of one turn run at the same time, writes keep their order;
+  a sub-agent is told that only its last message is read, so it says there what it found. Whole suite: 890 tests, 6
+  skipped, one failure (old pictures, which now stay while there is room), its test amended and green. Not measured
+  on a benchmark with a live model yet.
+* **Ideas read in another harness (`deepseek-ai/deepseek-harness`, MIT; ideas, no code), not done:** take up a running
+  run again after the caller restarts (`/calls`, `/events?after=`); a tool that edits a long draft in place instead of
+  writing it again; a plan the person sees with its steps ticked; a recorded run replayed without a model as a test.
+* **Not done:** pictures from a caller's tool (an answer's `content` is text or data); `redo`/`auto` of a run that
+  worked with its caller's model asks the workspace's own model, and stops as `offline` where there is none; a skill
+  learned from such a run names the caller's tools, and another run without them fails its steps (use
+  `record: false`).
+
+## This branch, 18–23.12
+
+### B. What was done, 18–23.12
+
+All of it is pushed, with tests. **Tested offline only, with scripted models, unless a line says the owner tried it.**
+
+| Commits | What | Where |
+|---|---|---|
+| 5aacb08 | Pictures reach a model that sees them (NG-905) | `models/`, `tools/builtin.py`, `tests/test_pictures.py` |
+| d42005e … 159f98f | Fixes from the owner's first live test in Telegram: current things are looked up, answers in the person's language, today's date, the steps in the status, a plan that found nothing searches the web | `prompts.py`, `agent/recursive.py`, `channels/telegram.py` |
+| ddd02ea | An answer from web pages links each fact to its page | `agent/recursive.py` (`linked`) |
+| 293dbd1, 65c8da0 | Tools, skills and folder chosen for a chat with buttons, and held to by the run | `channels/telegram.py`, `_tools_off`, `_skills_off`, `_within` |
+| 4dee929, 2d132d6, d6f355c | The bot's interface: designed, then built: keyboard, settings, model list, 👍 👎, 🔁, 🧩, 🗑, ⏹, conversation with a summary | `docs/TELEGRAM-UX.md`, `channels/telegram.py` |
+| 21a689c | From the owner's second live test (phone prices): 🔁 keeps the answers its run was given | `channels/telegram.py` |
+| da8ed47 | A message written while a task runs goes into that task | `Engine.steer`, `Budget.said`, `tests/test_steer.py` |
+| **c7dab61** | **Other ways** (🔀) and **lessons that name their evidence**, after Harness²; a shadow run's sub-agent no longer acts | `learn/ways.py`, `learn/learner.py`, `tests/test_ways.py` |
+
+**The last piece in more detail**, since nobody has used it yet:
+
+* **Flow** (`Ways.run` → `_search`): `_propose` (from the run's numbered steps `B1…`: at most one change of the method
+  and one of the knowledge, each citing a step) → `_probe` (each tried alone, a sub-run of kind `try`, two threads) →
+  `_compose` (`helped`, `hurt`, `no effect`, `confounded`; then adopt, merge with one more try, or keep) → `_choose`
+  (blind, under letters) → `_finish` (graph, verdict and mode of the chosen try copied to the new run; `ways.done`).
+* **Purposes:** `ways.propose`, `ways.compose` (learner), `ways.choose` (critic); in `models/router.py` **and** in
+  `syntropy/src/syntropy/roles.py`, which an integration test keeps equal.
+* **Safety:** a try has `_shadow: "look"`: it is offered only tools of risk `read` and `network`. `Ways.refusal` refuses
+  a run that called anything else, still runs, is a sub-run, or has no model.
+* **Learning:** only after a person's good rating (`Learner._way_won`): the lesson as a `playbook_add` proposal, the
+  settings as a harness arm when `learn.explore` is on.
+* **Where a person asks for it:** `neuronium ways [RUN]`, `/ways` in `neuronium chat`, `POST /v1/runs/{id}/ways`, 🔀 in
+  Telegram after 👎 (also after *Skip*) and under a failure.
+* **Evidence:** `reflect` returns `when`, `text`, `evidence`; no evidence, no lesson (`learn.lesson_dropped`). `update`
+  may answer "keep" (`learn.kept`).
+
+**Known gaps of what was built:**
+
+* Other ways refuses a run that used `shell` or `python` (their risk is `exec`), a pure calculation too. It shows no
+  estimate of the cost beforehand, only a warning in words.
+* Two tries that plan at the same moment share one reading position for what the person adds; one may plan without an
+  addition. Its answer is still checked against the whole task.
+* A sub-agent's plan (depth > 0) is not repaired when the person adds something; only its loop reads additions. ▶️
+  *Continue* works for the tool loop only: a plan keeps no conversation.
+* A picture given as a run's input, and pictures in plan mode, are not done.
+
+## The branch's history in detail (17–23.12)
+
+* **The branch:** `claude/gallant-fermi-h2wag7`: all of `claude/vibrant-hopper-clrjap` (below) plus **NG-905, pictures
+  to the model** (section 9). Neuronium 768 passed, 6 skipped, on Python 3.13 and 3.10; integration 23. No PR: the
+  owner has not said yes to one; do not open one without it. The notes below about `claude/vibrant-hopper-clrjap`
+  still hold for its part.
+* **NG-905 in one line:** `vision: true` on the loop's model or role, then `fs_read` of a PNG, JPEG, WebP or GIF
+  shows the picture (OpenAI `image_url`, Anthropic `image` in the `tool_result`); a role without it gets the name;
+  old pictures give way to a line; schema version 3 keeps them for a continued run; a Telegram photo for a model
+  that sees goes to the tool loop. Offline only: no model that sees was run live. Not done: a picture attached to
+  the task itself (a run's input, not a file), pictures in plan mode, `render` of office files (NG-906).
+* **The owner's live test in Telegram (18.12, a model with vision on), fixed on this branch after NG-905:** the
+  responder refused the weather ("no access") and "find everything about" a company ("no information; search
+  LinkedIn"): a lookup now skips it, and such answers go to the planner; it copied its own earlier answer to "what
+  can you do" (cases and episodes are no longer in its context); a plan's steps answered in English (they get the
+  person's words, `_request`/`_earlier`), knew no date (`today()`), and did not see the conversation (they read
+  `_context` now); research is planned in parts (`prompts.RESEARCH`: search again when thin, check key facts in a
+  second, official source); Telegram's status lists the plan's steps by number, the head is the time alone, tables
+  become cards. Then, from the owner's trace (`neuronium trace last --events`): a plan that answers "nothing found"
+  without a web tool goes on in the tool loop (`solve.retried found_nothing`); a step whose kind is a tool's name is
+  mended (`plan.mended`); a plan unusable twice goes to the tool loop; a strategy the bandit tries no longer skips the
+  fast path (`_bandit`); the responder and plan steps are told what the agent can do (`prompts.abilities`).
+  Neuronium 785 passed, 6 skipped; integration and benchmarks 119. HEAD 159f98f.
+* **Then the links and the buttons (18.12):** an answer drawn from web pages links each fact to its page
+  (`answer.linked`, ddd02ea); a run honours the tools and skills the person switched off (`_tools_off`,
+  `_skills_off`, 293dbd1); Telegram's `/tools`, `/skills` (checkboxes, ◀️ ▶️ pages) and `/folder` (walk into
+  subfolders, choose one; files sent are saved there; memory's documents are its files only, `_within`; 📚 reads it
+  into memory) are built (65c8da0). **The whole bot interface is designed in `neuronium/docs/TELEGRAM-UX.md`**;
+  its step 1 is built: a bottom keyboard (🆕 New conversation, ⚙️ Settings), a settings menu with ⬅️ Back, a model
+  list from the config's `models` (the run's `_model`; no model names in code: the owner lists theirs), actions and
+  memory screens, ▶️ beside a skill to use it by hand (2d132d6). **Steps 2 to 4 are built too:** under an answer
+  👍 👎 (👎 takes a comment, kept with the rating, never a correction; 🔁 redoes the task with it), 🔁 Another
+  model, 🧩 Make a skill (`Engine.skill_from_run`, the task restated from the conversation), 🗑 for a skill the
+  engine learned, 🔁 Try again; ⏹ Stop on the status; a conversation of the latest turns and a summary of the
+  older ones (`Engine.summarize_chat`, a few turns at a time; `history` 20, `context_tokens` 6000); a reply's
+  quote; a question's choices as buttons. **Next:** the owner's live test of these buttons in Telegram.
+* **Then (19–20.12), from the owner's live test and their question "what if I write more while it works":** a turn
+  keeps the answers its run was given (🔁 asks with them), an answer links the pages its sub-agents read, the status
+  names the skill a task uses (21a689c). **A message written while a task runs now goes into it**, after research
+  (products steer at the next boundary or queue; InterventionBench: an added requirement is the change agents lose
+  most; plan repair beats replanning; sources in `neuronium/docs/TELEGRAM-UX.md`, section 6): `Engine.steer`,
+  `unsay`, `heard`, `resumable`; the stream is `Budget.said`; the tool loop reads it before its next request (a
+  `human` node), the top plan is repaired between steps (`plan.revise`, `plan.revised`), the fast path hands the
+  task on, the check uses the task with what was read (`task.amended`). Telegram: ➕ with ⏭ Separately and
+  🔄 Start over; ⏹ says what was done, with ▶️ Continue (`Engine.resume`). Tests: `tests/test_steer.py` and the
+  last section of `tests/test_telegram.py`. Not done: a sub-agent's plan (depth > 0) is not repaired, only its
+  loop reads additions; ▶️ works for the tool loop only (a plan keeps no conversation). **Next:** the owner's live
+  test of it; their trace of the phone-prices run (27 file listings, prices possibly invented) is still awaited.
+* **Harness² (23.12), the owner's question "is there something important to take?":** read (Apache 2.0, nothing
+  copied, nothing run), compared code to code, two things taken. (1) **Other ways** (`learn/ways.py`, `engine.ways`,
+  ARCHITECTURE "Other ways"): a finished run's task done again with one change of the method and one of the knowledge,
+  each citing a step of its record; each tried alone by a run that only reads (`_shadow: "look"`); compared; what
+  helped adopted or merged; the answer chosen blind. Asked for by a person only: `neuronium ways`, `/ways`,
+  `POST /v1/runs/{id}/ways`, 🔀 in Telegram after 👎 and under a failure. Learned from only after 👍. (2) **Evidence
+  discipline**: a lesson without `evidence` is dropped, an edit may be "keep it". A bug found on the way and fixed:
+  `_shadow` was not inherited, so a shadow run's sub-agent acted. Tests: `tests/test_ways.py`, the `ways` tests in
+  `tests/test_telegram.py`. Neuronium 866 passed, 6 skipped; integration and benchmarks 119. **Not measured:** nothing
+  of it was run with a real model, so whether the second answer is better, and how often the blind choice errs, is
+  unknown. More in "Start here", B and C.
+* **Suggested to the owner, not done:** `learn.cost_weight 0.3` (the verifier passes nearly everything, so the bandit
+  cannot tell a costly strategy from a cheap one); Google Drive through an rclone copy of one folder, read-only,
+  indexed into memory (fits the knowledge-bases plan), or the `workspace-mcp` server (stdio, `--read-only`, needs
+  the owner's own Google OAuth client); a `/trace` command in the bot. Asked and not answered: what the
+  voice message said (the bot answered about Shakespeare); whether to build knowledge bases from folders (the plan
+  given: `neuronium kb add/list/sync`, `/kb` in Telegram, internal search before the web, [док]/[веб] citations).
+* **Branch before:** `claude/vibrant-hopper-clrjap`, HEAD after 513b0e8, pushed, clean. No PR yet: the owner was asked
+  whether to open a draft PR into `main` and has not answered. Do not open one without their yes.
+* **Done on it:** DeepSeek backlog wave 1 whole, and from wave 2 NG-306, 501…504, 505, 506, 803 (status table at the
+  top of `neuronium/docs/BACKLOG-deepseek.md`: 37 done, 2 partial, 40 not started). The last piece, resume after a
+  crash, is `neuronium/src/neuronium/transcript.py`, `Engine.resume`/`continuation`/`recover`,
+  `ToolLoop._close_tail`, `neuronium resume`, `POST /v1/runs/{id}/resume`; tests in `tests/test_resume.py`. The
+  store is schema version 2. Its gaps are listed in section 9.
+* **Verified offline:** Neuronium 751 passed on Python 3.10–3.13; integration 23; `benchmarks/tests` 96; the τ²
+  offline check; Syntropy 98, Pygmalion 168; CLI smoke in a fresh venv; all three packages build. Nothing of the
+  branch was run against a paid model.
+* **What the owner was told about the product:** the open-source library is an alpha, fit for a pilot with
+  conditions, not for production without them. The pilot plan for the product team is a Claude Doc, «План пилота
+  Neuronium для продукта» (https://claude.ai/artifact/T99wi8bcnwbBrRY61C1xak); keep what you tell the owner in
+  line with it.
+* **The paper's review** (of the owner's article and its brief) was given to the owner in the chat of 2026-12-17
+  and is deliberately not in the repository (no disclosure before the owner's approval); ask the owner for it if
+  you need it.
+* **Waiting on the owner, do not act without them:** the measures (section 11), the live test on their VM
+  (section 6), the paper's open questions (the 19-task retail totals or removing that measure, a paid re-run of
+  about $4–8, releasing per-task rows, the venue, where the revised paper lives; the revision is not committed and
+  must not be), any release or PyPI upload.
+* **Rules that bit before:** answer the owner in Russian, formally, short; no paid API calls without a yes; no
+  personal data or model identifiers in code, docs or commits; run every suite locally before a push (CI only runs
+  on a PR or `main`); a new HTTP route needs `docs/API.md` (a test checks it).
 
 ## 0. In one screen
 
@@ -10,39 +388,51 @@ words in the conversation.
   person before acting, checks results, remembers and learns. Any OpenAI-compatible model can drive it, the
   owner's own model included; Claude Code and Codex are its tools for code. It ships as an open-source product:
   **your own agent in Telegram, installed with one command** (`install.sh`, `neuronium setup`).
-* **State:** PRs #1 to #7 and #9 to #11 are merged into `main`; #10 brought the τ² runbook per role for models
-  the owner serves, the cheap-first cascade, and backlog items NG-004, 005 and 507. What is newer is on the branch
-  `claude/zen-cori-yz95ff`, for a new PR:
-  * the five commits after PR #7 (the setup key fix, Claude Code and Codex as tools, a model of your own on any
-    server, the fixes a real Qwen found, the DeepSeek backlog), merged in from
-    `claude/neuronium-after-pr7-179734042330979`;
-  * the work of section 8.2, all of it landed: context compaction, telecom, self-improvement on the train split,
-    the reference arm `checked`, the local series on vLLM (section 1's table).
-  * Until that PR is merged, `install.sh` from `main` installs the version without them: install from the branch
-    (section 6).
+* **State:** PRs #1 to #7 and #9 to #12 are merged into `main`. #12 brought everything that was on
+  `claude/zen-cori-yz95ff`: the commits after PR #7, Syntropy 0.2 (PR #8's branch), the work of section 8.2
+  (context compaction, telecom, self-improvement on the train split, the reference arm `checked`, the local series
+  on vLLM), and Computer Use M1 (PR #16). `install.sh` from `main` installs all of it. Open: #8, whose last commit
+  alone is not in `main` (0de4cc7, Syntropy's eval reads a decision's labels as the trainer does); #13 and #15
+  (research articles); #14 (Pygmalion's search).
   * Run live in a cloud session: a real Qwen3 (1.7B and 4B) on llama.cpp's server, on a CPU; a real
     `neuronium telegram run` against a local stand-in for the Bot API; the real Claude Code and Codex programs
     (flags checked, not logged in).
   * Never run live: Telegram itself, a logged-in Claude Code or Codex, vLLM, macOS, Windows.
-* **Computer Use (M1)** came on `claude/computer-use-179746541812765` as PR #16, which the owner merged into this
-  branch on 2026-12-17 (push nothing more to it; its two later fixes are here too). Section 14: the desktop as
+* **The newest work is on `claude/gallant-fermi-h2wag7`** ("Start here"). It holds `claude/vibrant-hopper-clrjap`
+  (2026-12-17 and 18, Neuronium only, no PR yet): the harness items of the DeepSeek backlog (section 9). Wave 1 is complete: subscriptions to the agent's events
+  (NG-101), read before an edit and `fs_edit` (NG-302, 303), the project's `AGENTS.md` and the environment's lines
+  in the loop (NG-407, 408). From wave 2: a question to the person with a wait and a late answer (NG-803), what a
+  run changed in the folder (NG-306), a step retried after a passing failure (NG-505), a schema version with
+  migrations (NG-506), and a run that goes on after its process died (NG-501…504: the transcript written before
+  each request, the calls that act written before they run, `neuronium resume` and `POST /v1/runs/{id}/resume`,
+  `resume.auto` with a guard against crash loops; the store is now schema version 2). One line changed outside
+  `neuronium/`: `benchmarks/tau2_agent.py` turns the environment's lines off, since τ²'s policy names its own date; the offline τ² check passes as before. All offline and tested; nothing of it
+  was run against a paid model.
+* **Computer Use (M1)** came on `claude/computer-use-179746541812765` as PR #16, which the owner merged into
+  `claude/zen-cori-yz95ff` on 2026-12-17, and so into `main` with #12 (push nothing more to it; its two later fixes
+  are in too). Section 14: the desktop as
   tools of the registry, checked twice by code, on a mock desktop only.
-* **Next, in order:**
+* **Next, beside "Start here", C:**
   1. The owner runs the measures (section 11 has the commands): the local series on their GPU first, free; LEARN
      and the arm `checked` beside it. Fix what the runs find, on tasks not counted.
   2. The owner's live test on their VM (section 6). Fix what it finds.
   3. The totals of the honest τ² retail measure on the 19 unseen tasks (the owner launched it, section 7).
   4. Then the owner's Work Models (section 10). Data comes first. The bot's open items and the sandbox come after.
+  5. In Neuronium's harness, next: the sandbox (NG-201…205), section 9. Pictures to the model (NG-905) are done
+     on `claude/gallant-fermi-h2wag7`.
 
 ## 1. Where to work
 
 * **Repository:** `andre-kuzminykh/neurograd` (**public**). Default branch `main`.
-* **Branch:** each session commits and pushes on its own branch only and opens a draft PR for it; never merge, the
-  owner does. Sessions of 2026-12-16: `claude/optimistic-johnson-5na57g` (Pygmalion; merged as #9 and #11),
+* **Branch** ("Start here", A, has today's): each session commits and pushes on its own branch only; a PR only when the
+  owner says yes; never merge, the owner does. Sessions of 2026-12-16: `claude/optimistic-johnson-5na57g` (Pygmalion; merged as #9 and #11),
   `claude/happy-hopper-8suhbx` (Syntropy 0.2 and the Work Models, section 10, and the research in
-  `research/syntropic-learning/`; its draft PR #8 is open) and `claude/zen-cori-yz95ff` (merged as #10). The last
-  now holds every open branch: `claude/neuronium-after-pr7-179734042330979` and `claude/happy-hopper-8suhbx` are
-  merged into it.
+  `research/syntropic-learning/`; its draft PR #8 is open) and `claude/zen-cori-yz95ff` (merged as #10, then whole
+  as #12, with `claude/neuronium-after-pr7-179734042330979` and `claude/happy-hopper-8suhbx` merged into it). Session
+  of 2026-12-17: `claude/vibrant-hopper-clrjap`, from `main` after #12: Neuronium's harness (section 0); push
+  nothing more to `claude/zen-cori-yz95ff`. Session of 2026-12-18: `claude/gallant-fermi-h2wag7`, from
+  `claude/vibrant-hopper-clrjap`'s head (058cd99): NG-905; it holds all of that branch, so a PR from it alone covers
+  both.
   * PRs #1 to #7 came from `claude/cool-feynman-5v6tc7` and are merged. Push nothing more to it, nor to
     `claude/neuronium-after-pr7-179734042330979`: its commits are in this branch.
   * A merged PR takes no later pushes: check `gh api repos/andre-kuzminykh/neurograd/pulls/<n> --jq .merged` before
@@ -57,7 +447,7 @@ words in the conversation.
   | b41dfc6, a336bde, 8903fb8 | a stronger model for the loop turns that change records (`harness.write_model`); the rules as code (`harness.guard_code`); the runbook |
   | b9fa2ce | the Telegram bot: `neuronium telegram check \| pair \| run` |
   | ebab48f | `install.sh`, `neuronium setup`, `web_search`, the Telegram status, voice messages, files both ways, Docker |
-  | **after #7, not in `main` yet:** 6a040bf | `setup` saves a key kept from the shell, so the bot's service sees it |
+  | **after #7, in `main` since #12:** 6a040bf | `setup` saves a key kept from the shell, so the bot's service sees it |
   | b4d778a, a1bbb33 | Claude Code and Codex as tools; a model of your own on any server; `export trajectories` carries the tools |
   | ff84283 | found with a real Qwen: a tool call's turn is sent with empty content, not null; the bot says when its check did not pass |
   | **PR #10, merged:** 45039f5 | the τ² runbook per role on models the owner serves (`LOCAL_BASE`, `CRITIC`, `GRADER`, `CUSTOMER_TEMPERATURE`) |
@@ -297,16 +687,17 @@ python3 -m pytest -q integration benchmarks/tests
 
 ## 6. What the owner does next: the live test on their VM
 
-Give them these, each in its own block. While the branch is not in `main`, install from it:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/claude/zen-cori-yz95ff/install.sh | NEURONIUM_REF=claude/zen-cori-yz95ff sh
-```
-
-Once it is in `main`:
+Give them these, each in its own block. Everything up to PR #12 is in `main`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/main/install.sh | sh
+```
+
+To try the newest work before it is merged, install from its branch (an installed bot is updated by commit id:
+"Start here", E):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/claude/gallant-fermi-h2wag7/install.sh | NEURONIUM_REF=claude/gallant-fermi-h2wag7 sh
 ```
 
 1. In Telegram, @BotFather → `/newbot` → copy the token.
@@ -353,7 +744,8 @@ Fix with regression tests; the bot's code is in section 2.
 ### 8.1 The product
 
 1. **The owner's live test** (section 6), and what it finds.
-2. **The refine step cannot use tools.** When the check fails because the answer read too little, refine answers again from the same evidence. This was Qwen3-1.7B's case.
+2. **The refine step cannot use tools.** Done on `claude/nifty-cori-e43hhk` as `harness.check_rounds` (NG-1207; on by
+   default since NG-1401, not measured). When the check fails because the answer read too little, refine answers again from the same evidence. This was Qwen3-1.7B's case.
    * The fix: return to the tool loop once, with the check's issues as the instruction, then check again.
    * Where: `agent/recursive.py`, `verify()` and the loop's caller.
    * Measure on τ²'s read tasks; it touches the loop.
@@ -361,7 +753,8 @@ Fix with regression tests; the bot's code is in section 2.
    * Say «not checked» when the verdict is empty.
    * Give reasoning roles a larger `max_tokens`.
    * On vLLM and SGLang, `roles.critic.extra = {"chat_template_kwargs": {"enable_thinking": false}}` turns the thinking off for checks. llama-cpp-python ignores it.
-4. **Pictures:** the model cannot see photos (DeepSeek NG-905).
+4. **Pictures:** done offline (NG-905, section 9): a model with `vision: true` sees the photos `fs_read` reads.
+   Left: run it once on a real model that sees; a picture as a run's input (the HTTP API, not a file).
    * Telegram already saves them.
    * Send them as `image_url` content parts to a model that can see, and say so to one that cannot.
 5. **Coding agents:**
@@ -369,7 +762,8 @@ Fix with regression tests; the bot's code is in section 2.
    * Continue the last session for a follow-up: `claude --resume <session_id>` from the JSON, or `codex exec resume`.
    * A run with a real login.
 6. **Telegram:**
-   * a message while a task runs goes into that task (NG-1111);
+   * ~~a message while a task runs goes into that task~~ done, da8ed47; the chat as a session (the rest of NG-1111)
+     waits for NG-1001;
    * schedules that report to the chat (NG-1002);
    * group chats;
    * a webhook instead of polling (NG-1109).
@@ -441,37 +835,43 @@ The owner's backlog of 79 items, NG-001 to NG-1112, about 165 person-days, read 
 | NG-004 | DeepSeek's cache counted; `cache_ratio` in `llm.result` |
 | NG-005 | A cancel ends a retry's wait (`ModelRequest.cancel`, `Budget.stopped`) |
 | NG-006 / NG-301 | Atomic `fs_write` |
+| NG-101 | Subscriptions to the agent's events (`loop_hooks`): refuse, ask, rewrite a call, change a result, send the loop on, remind, see a compaction |
+| NG-302 / NG-303 | Read before an edit, refused if the file changed since; `fs_edit`, an exact replacement that keeps the encoding and line ends |
+| NG-306 | What a run changed in the folder, `shell`'s changes too: the answer's `changes`, `workspace.changes`, `GET /v1/runs/{id}/changes`, a line of the CLI |
 | NG-401…406 | The loop's context: a stable prefix (`prefix_hash`), a summary the cache serves, the limit from `context_window`, one hard compaction after a refusal as too long, long output spilled to `.neuronium/spill/`, the size from the provider's count |
+| NG-407 / NG-408 | The project's `AGENTS.md` and `NEURONIUM.md` end the loop's system prompt; the date, folder, system and mode lead its first turn, the time once an hour after |
+| NG-501…504 | A run goes on after its process died: the transcript written before each request (what the model saw is what is written), the calls that act written started and finished, every call of the last turn answered on resume (`TOOL_OUTCOME_UNKNOWN`, `TOOL_NOT_STARTED`), `interrupted` runs found when `serve` starts, `neuronium resume`, `POST /v1/runs/{id}/resume`, `resume.auto` continued once unless the continuation finished a turn |
+| NG-505 | A loop step asked again after a passing failure (`step.retry`) |
+| NG-506 | The database names its schema version; a backup, then migrations; a newer file refused |
 | NG-507 | A time limit on every tool (`harness.tool_timeouts`, `tool.timeout`) |
 | NG-707 | An outside agent as a helper: `claude_code`, `codex` |
+| NG-803 | `ask_person`: the loop asks, waits a while, goes on with a named assumption, and takes a late answer; questions withdrawn at the end |
 | NG-901 | Web search |
 | NG-1101…1106, NG-1112 | The Telegram bot, its access, reliable intake, buttons, commands, safety |
-| NG-1107 | Files both ways (pictures are not seen) |
+| NG-905 | Pictures to a model that sees them (`vision: true`): `fs_read` shows PNG, JPEG, WebP, GIF in each provider's format; a role without it gets the name; old ones give way to a line; schema v3 keeps them |
+| NG-1107 | Files both ways (photos seen by a model with `vision: true`; no "send changed files" button) |
 | NG-1108 | Voice |
 | NG-1110 | The live status (no `notify_chat` for runs started elsewhere yet) |
 
+Wave 1 of the backlog is complete. Not done in it, by choice: Neuronium's own checks as subscriptions (NG-102), and
+plan mode reading `AGENTS.md`.
+
+Resume after a crash (NG-501…504) is done offline; what it does not cover yet: a run of a plan or a skill (no
+transcript; only the tool loop's runs go on), a sub-agent's own loop (its root goes on; the sub-agent's call reads
+as of unknown outcome), the Telegram channel (it does not sweep or continue; `neuronium resume` does), and a live
+crash on a paid model (never run).
+
 **Take next, in this order:**
 
-1. **NG-803:** a question to a person in loop mode, waiting, and taking a late answer. The bot needs it for long tasks.
-2. **NG-501…506, resume after a crash:**
-   * the run's journal as the source of the request;
-   * write barriers before the request and before an action;
-   * closing the tail;
-   * a guard against endless crash loops;
-   * a step retry;
-   * a schema version for the database.
-
-   This is the product's reliability.
-3. **NG-302 and NG-303:** read before an edit, check it is not stale, and `fs_edit` for a targeted replacement. Cheaper and safer file work.
-4. **NG-306:** a summary of what changed in the folder after any run. `tools/agents.py` already has one to reuse.
-5. **NG-905:** pictures to the model (8.1 item 4).
-6. **NG-201…205:** the sandbox (bwrap or Landlock on Linux, the macOS sandbox), before strangers get `shell`.
-7. **NG-1111 and NG-1001:** a running task as a conversation that can be interrupted. **NG-1002:** schedules.
+1. ~~NG-905: pictures to the model~~ done on `claude/gallant-fermi-h2wag7`.
+2. **NG-201…205:** the sandbox (bwrap or Landlock on Linux, the macOS sandbox), before strangers get `shell`.
+3. **NG-1001:** a running task as a conversation that can be interrupted (its session reads the transcript of NG-501).
+   The message that goes into a running task (half of NG-1111) is done: `Engine.steer` (da8ed47). **NG-1002:** schedules.
+4. **NG-102, NG-801, NG-802:** Neuronium's own checks as subscriptions, hooks in Claude Code's format, a reviewer
+   for `auto`.
 
 **Later:**
 
-* hooks (NG-101, 102, 801);
-* a reviewer for `auto` (NG-802);
 * background helpers and a todo list (NG-701…706);
 * `run_code` (NG-705);
 * goals with rounds (NG-601…603);
@@ -723,7 +1123,7 @@ docker run -d --name series --network host --user "$(id -u):$(id -g)" -e HOME=/t
 * A fix read from a task's conversation is measured on tasks it was not read from.
 * Run every suite and the τ² offline check before one batched push. CI is the gate, not the debugger.
 
-## 14. Computer Use (M1): PR #16, merged into `claude/zen-cori-yz95ff`
+## 14. Computer Use (M1): PR #16, merged into `claude/zen-cori-yz95ff`, in `main` since #12
 
 * **Asked by the owner** (2026-12-17) in a brief, on a separate branch: an optional Computer Use execution adapter
   for Neuronium, not a new framework; M0 (audit) and M1 (a vertical slice on a mock); M2 and later only once
@@ -743,7 +1143,8 @@ docker run -d --name series --network host --user "$(id -u):$(id -g)" -e HOME=/t
   none saw it. It opens the terminal twice now; `test_the_terminal_prompt_asks_the_person_and_reads_the_answer` and
   `tests/e2e/test_e2e_desktop.py` type the answers into a pseudo-terminal. COMPUTER-USE.md's status says VERIFIED
   for it now (in a pseudo-terminal; no person's terminal window, no real desktop).
-* **The open PRs, checked together on 2026-12-17:** #8, #12 (with #16 in it), #13, #14 and #15 each pass every
+* **The open PRs, checked together on 2026-12-17** (#12 has been merged since): #8, #12 (with #16 in it), #13, #14
+  and #15 each pass every
   suite, and merged into one copy (#12, then #8, #13, #14, #15) they pass too, with the τ² offline check
   (75 checks), the PostgreSQL tests and the three package builds. Only `HANDOFF.md` and `neuronium/CHANGELOG.md`
   conflict: the CHANGELOG is a union of both sides; each branch rewrote HANDOFF, and this branch's is the fullest.

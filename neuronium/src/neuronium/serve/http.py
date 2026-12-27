@@ -1,17 +1,22 @@
-"""The HTTP JSON API: what a user interface (ours is sold separately; yours is welcome) and services talk to.
+"""The HTTP JSON API: what a user interface (ours is sold separately; yours is welcome) and services talk to, and one
+page of its own, ``/watch``: a run as a graph of operations, live (NG-1403).
 
-Standard library only (``http.server`` with a thread per request). Every route is under ``/v1``; ``GET /v1``
-lists them, and ``docs/API.md`` describes each.
+Standard library only (``http.server`` with a thread per request). Every route of the API is under ``/v1``;
+``GET /v1`` lists them, and ``docs/API.md`` describes each.
 
 Security, by default:
 
 * it binds ``127.0.0.1``; a non-loopback address needs ``--allow-remote`` **and** a token;
 * the token is read from the environment variable named by ``server.token_env`` (``NEURONIUM_API_TOKEN``):
-  when set, every route except ``/v1/health`` needs ``Authorization: Bearer <token>``;
+  when set, every route except ``/v1/health`` and the page ``/watch`` (it has no data in it, and asks for the token)
+  needs ``Authorization: Bearer <token>``. It is the owner's;
+* a named token (``neuronium tokens add``) stands for a person or a role of the company and opens the routes their
+  rights allow: every route names the right it needs, and one that names none needs ``workspace``, which is the
+  owner's. Once a named token was given out, nobody gets in without a token, on this computer either;
 * a tool call that needs approval waits in a queue (``GET /v1/approvals``, ``POST /v1/approvals/{id}``) and
   is denied when nobody answers within ``server.approval_timeout`` seconds;
 * ingesting by path is confined to the project folder;
-* browsers are allowed only from the origins given with ``--cors`` / ``server.cors``.
+* browsers are allowed only from the origins given with ``--cors`` / ``server.cors``, and from this server's own page.
 """
 from __future__ import annotations
 
@@ -20,24 +25,39 @@ import ipaddress
 import json
 import queue
 import re
+import sqlite3
 import sys
 import threading
 import time
 import traceback
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .._version import __version__
+from ..caller import check_tools
+from ..company.access import Person
+from ..company.directory import Refused
+from ..files import LISTED, Folder
+from ..journal import acting
+from ..opgraph import Reader
 from ..skills.ir import MissingInputs
 from ..store import loads
+from ..transcript import ResumeRefused
 from ..util import clip, new_id, now
+from ..web import page
+from .company_api import CompanyApi
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..engine import Engine
 
 MAX_BODY = 20_000_000
+OPEN, KNOWN = "open", "known"  # the right a route needs: none and no token; any token that works
+PAGE = {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer", "Content-Security-Policy": "frame-ancestors 'none'"}
+EVENTS = {"Content-Type": "text/event-stream", "Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 
 
 class HttpError(Exception):
@@ -50,7 +70,7 @@ class HttpError(Exception):
 @dataclass
 class Response:
     status: int = 200
-    body: Any = None
+    body: Any = None  # said as JSON; bytes are sent as they are
     headers: dict[str, str] = field(default_factory=dict)
     stream: Iterator[bytes] | None = None
 
@@ -58,12 +78,15 @@ class Response:
 # == approvals ================================================================================================
 
 class ApprovalQueue:
-    """The engine's approver while serving: a request waits until a person answers over the API."""
+    """The engine's approver while serving: a request waits until a person answers over the API. A run's question
+    (NG-803) can be taken back with ``withdraw`` when the run no longer waits for it: it is then ``withdrawn``, and
+    an answer to it is refused like one to any approval that is no longer pending."""
 
     def __init__(self, engine: "Engine", timeout: float = 300.0) -> None:
         self.engine = engine
         self.timeout = float(timeout)
         self.waiting: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
+        self.questions: dict[str, str] = {}  # the run's question id → its approval
         self.lock = threading.Lock()
 
     def __call__(self, req: dict[str, Any]) -> Any:
@@ -76,13 +99,22 @@ class ApprovalQueue:
         e.store.insert("approvals", {"id": aid, "run_id": req.get("run_id"), "node": req.get("node"), "kind": kind,
                                      "prompt": prompt, "status": "pending", "answer": None, "created": now()})
         done, holder = threading.Event(), {}
+        qid = str(req.get("question_id") or "")
         with self.lock:
             self.waiting[aid] = (done, holder)
+            if qid:
+                self.questions[qid] = aid
+        extra = {"options": req["options"]} if kind == "question" and req.get("options") else {}
         e.events.emit(req.get("run_id"), "approval.request", req.get("node"), id=aid, kind=kind, prompt=prompt,
-                      tool=req.get("tool"), risk=req.get("risk"))
-        answered = done.wait(self.timeout)
-        with self.lock:
+                      tool=req.get("tool"), risk=req.get("risk"), **extra)
+        done.wait(self.timeout)
+        with self.lock:  # an answer that came as the wait ended is taken: the two are decided under the lock
             self.waiting.pop(aid, None)
+            if qid:
+                self.questions.pop(qid, None)
+            answered = done.is_set()
+        if holder.get("withdrawn"):
+            return None
         if not answered:
             e.store.update("approvals", {"id": aid}, {"status": "expired"})
             e.events.emit(req.get("run_id"), "approval.expired", req.get("node"), id=aid)
@@ -97,25 +129,42 @@ class ApprovalQueue:
 
     def answer(self, aid: str, answer: Any) -> dict[str, Any]:
         e = self.engine
-        row = e.store.one("SELECT * FROM approvals WHERE id=?", [aid])
-        if row is None:
-            raise HttpError(404, f"no approval {aid!r}")
-        if row["status"] != "pending":
-            raise HttpError(409, f"approval {aid} is already {row['status']}")
-        with self.lock:
+        with self.lock:  # one decision per approval: an answer, its expiry or its withdrawal
+            row = e.store.one("SELECT * FROM approvals WHERE id=?", [aid])
+            if row is None:
+                raise HttpError(404, f"no approval {aid!r}")
+            if row["status"] != "pending":
+                raise HttpError(409, f"approval {aid} is already {row['status']}")
             waiter = self.waiting.get(aid)
-        if waiter is None:  # the run that asked is gone (a restart): nothing is waiting for it
-            e.store.update("approvals", {"id": aid}, {"status": "expired"})
-            raise HttpError(410, f"approval {aid} is no longer awaited")
-        status = "answered"
-        if row["kind"] == "tool":
-            status = "allowed" if str(answer).lower() in ("allow", "yes", "y", "approve", "true", "always") \
-                or answer is True else "denied"
-        e.store.update("approvals", {"id": aid}, {"status": status, "answer": json.dumps(answer, ensure_ascii=False)})
-        done, holder = waiter
-        holder["answer"] = answer
-        done.set()
+            if waiter is None:  # the run that asked is gone (a restart): nothing is waiting for it
+                e.store.update("approvals", {"id": aid}, {"status": "expired"})
+                raise HttpError(410, f"approval {aid} is no longer awaited")
+            status = "answered"
+            if row["kind"] == "tool":
+                status = "allowed" if str(answer).lower() in ("allow", "yes", "y", "approve", "true", "always") \
+                    or answer is True else "denied"
+            e.store.update("approvals", {"id": aid}, {"status": status,
+                                                      "answer": json.dumps(answer, ensure_ascii=False)})
+            done, holder = waiter
+            holder["answer"] = answer
+            done.set()
         return e.store.one("SELECT * FROM approvals WHERE id=?", [aid]) or {}
+
+    def withdraw(self, question_id: str) -> None:
+        """The run no longer waits for its question ``question_id``: a pending approval for it becomes
+        ``withdrawn`` (event ``approval.withdrawn``)."""
+        e = self.engine
+        with self.lock:
+            aid = self.questions.pop(str(question_id), None)
+            waiter = self.waiting.get(aid) if aid else None
+            if waiter is None or waiter[0].is_set():
+                return
+            e.store.update("approvals", {"id": aid}, {"status": "withdrawn"})
+            done, holder = waiter
+            holder["withdrawn"] = True
+            done.set()
+        row = e.store.one("SELECT run_id, node FROM approvals WHERE id=?", [aid]) or {}
+        e.events.emit(row.get("run_id"), "approval.withdrawn", row.get("node"), id=aid)
 
     def list(self, status: str | None = "pending", limit: int = 100) -> list[dict[str, Any]]:
         if status:
@@ -140,20 +189,46 @@ class Api:
         engine.approver = self.approvals
         self.jobs: dict[str, threading.Thread] = {}
         self.routes: list[tuple[str, re.Pattern[str], Handler, str]] = []
+        self.rights: dict[tuple[str, str], str] = {}  # (method, pattern) → what a caller must hold
+        self.company = CompanyApi(self)
+        self.folder = Folder(engine.workspace.project_root)
         r = self.route
-        r("GET", "/v1", self.index, "this list of routes")
-        r("GET", "/v1/health", self.health, "liveness (no token needed)")
+        r("GET", "/v1", self.index, "this list of routes", right=KNOWN)
+        r("GET", "/v1/health", self.health, "liveness (no token needed)", right=OPEN)
+        r("GET", "/watch", self.watch, "a page that shows runs as graphs of operations, live (no data in it, no token "
+          "needed)", right=OPEN)
+        r("GET", "/", lambda **_: Response(302, None, {"Location": "/watch"}), "leads to /watch", right=OPEN)
         r("GET", "/v1/info", self.info, "workspace, model, memory and counts")
-        r("POST", "/v1/runs", self.run_start, "solve a task: {task, skill?, inputs?, context?, mode?, harness?, wait?}")
+        r("POST", "/v1/runs", self.run_start, "solve a task: {task, skill?, inputs?, context?, mode?, harness?, wait?, "
+          "tools?, toolset?, instructions?, model?, record?}")
         r("GET", "/v1/runs", self.run_list, "recent runs: ?limit=&all=&kind=")
         r("GET", "/v1/runs/(?P<rid>[^/]+)", self.run_get, "a run with its realized graph, sub-runs and feedback")
         r("GET", "/v1/runs/(?P<rid>[^/]+)/events", self.run_events, "events of the run tree: ?after=<event id>")
         r("GET", "/v1/runs/(?P<rid>[^/]+)/stream", self.run_stream, "the run tree's events as Server-Sent Events")
         r("GET", "/v1/runs/(?P<rid>[^/]+)/graph", self.run_graph, "the realized graph (+ mermaid)")
+        r("GET", "/v1/runs/(?P<rid>[^/]+)/operations", self.run_operations,
+          "the run as one graph of operations, as patches that build and rebuild it")
+        r("GET", "/v1/runs/(?P<rid>[^/]+)/operations/stream", self.run_operations_stream,
+          "the same as Server-Sent Events while the run works, in whichever process: ?after=<event id>")
         r("GET", "/v1/runs/(?P<rid>[^/]+)/thoughts", self.run_thoughts, "the reasoning graphs of the tree")
+        r("GET", "/v1/runs/(?P<rid>[^/]+)/changes", self.run_changes,
+          "what the run changed in the working folder: files added, modified, deleted, with lines")
+        r("GET", "/v1/files", self.files, "the project's files and which of them name which: ?limit=")
+        r("GET", "/v1/files/content", self.file_content, "one file of the project to read: ?path=")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/feedback", self.run_feedback,
           "rate a run: {rating, comment?, correction?, node?, learn?}")
+        r("GET", "/v1/runs/(?P<rid>[^/]+)/calls", self.run_calls,
+          "the calls a running tree waits on its caller for: its tools', its model's")
+        r("GET", "/v1/runs/(?P<rid>[^/]+)/calls/(?P<cid>[^/]+)", self.run_call, "one of them, whole")
+        r("POST", "/v1/runs/(?P<rid>[^/]+)/calls/(?P<cid>[^/]+)", self.run_call_answer,
+          "its answer: {content} or {error} for a tool; {text, tool_calls?, usage?} or {error, transient?} for a model")
+        r("POST", "/v1/runs/(?P<rid>[^/]+)/say", self.run_say, "what the person adds while it runs: {text}")
+        r("POST", "/v1/runs/(?P<rid>[^/]+)/forget", self.run_forget,
+          "delete a finished run with everything kept of it: its events, conversation, graphs and what it left in memory")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/cancel", self.run_cancel, "stop a running tree")
+        r("POST", "/v1/runs/(?P<rid>[^/]+)/resume", self.run_resume,
+          "go on with a run of the tool loop that stopped (its process died, it failed or was cancelled): {wait?, tools?, "
+          "model?}")
         r("GET", "/v1/runs/(?P<rid>[^/]+)/checklist", self.run_checklist, "the run's checklist and item verdicts")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/checklist", self.run_check,
           "judge the result by items: {items?, verdicts?: {item: yes|no}, generate?}")
@@ -161,6 +236,8 @@ class Api:
           "one more attempt at what failed: {note?, items?, max_iter?}")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/auto", self.run_auto,
           "improve until the checklist reaches the target: {target?, max_iter?, items?}")
+        r("POST", "/v1/runs/(?P<rid>[^/]+)/ways", self.run_ways,
+          "do the task again in other ways, a run of its own that keeps the best answer: {context?, harness?, wait?}")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/accept", self.run_accept, "a person accepts the result: {reason?, scope?}")
         r("POST", "/v1/ask", self.ask, "answer from memory with agentic GraphRAG: {question, k?, rounds?}")
         r("POST", "/v1/think", self.think, "one reasoning graph: {problem, strategy?, k?}")
@@ -271,18 +348,42 @@ class Api:
         r("POST", "/v1/security/probe", self.security_probe,
           "run the injection probes and measure the attack success rate: {skill?}")
         r("POST", "/v1/security/scan", self.security_scan, "text that addresses the agent: {text}")
+        self.company.add_routes(r)
 
-    def route(self, method: str, pattern: str, fn: Handler, doc: str) -> None:
-        self.routes.append((method, re.compile(pattern + "$"), fn, doc))
+    def route(self, method: str, pattern: str, fn: Handler, doc: str, *, right: str = "workspace") -> None:
+        """``right``: what the caller must hold (``access.RIGHTS``), ``KNOWN`` for anybody with a token that works (the
+        company's rules decide the rest), ``OPEN`` for no token at all. A route that says nothing is the owner's."""
+        rx = re.compile(pattern + "$")
+        self.routes.append((method, rx, fn, doc))
+        self.rights[method, rx.pattern] = right
 
     # -- dispatch ---------------------------------------------------------------------------------------------
-    def authorized(self, path: str, headers: dict[str, str]) -> bool:
-        if not self.token or path == "/v1/health":
-            return True
+    @property
+    def owner(self) -> Person:
+        """Whoever has the environment's token, or calls from this computer while no token was given out."""
+        return Person(str((self.engine.workspace.config.get("identity") or {}).get("person") or "local"), "owner")
+
+    def caller(self, headers: dict[str, str]) -> Person | None:
+        """Who calls (NG-1318), or None for nobody known. A named token is never taken for less than it says: one that was
+        revoked does not fall back to the open door of a computer without tokens."""
         given = headers.get("authorization", "")
-        if not given.lower().startswith("bearer "):
-            return False
-        return hmac.compare_digest(given[7:].strip().encode(), self.token.encode())
+        given = given[7:].strip() if given.lower().startswith("bearer ") else ""
+        if self.token and hmac.compare_digest(given.encode(), self.token.encode()):
+            return self.owner
+        if given.startswith("nrn_"):
+            return self.company.of_token(given)
+        if self.token or self.company.tokens_given_out():
+            return None
+        # A page of any site can send a request to this computer: a browser holds back only the answer. And a name of
+        # that site may lead here (DNS rebinding), which makes the page's own origin this one: the name must be this
+        # computer's. Under such a name, the origin that is the address asked is our own page (/watch).
+        # Regression: without a token, any page the person had open could start runs and, with a company, let people in.
+        origin, host = headers.get("origin", ""), urlsplit("//" + headers.get("host", "")).hostname or ""
+        own = origin == "http://" + headers.get("host", "")
+        if (origin and not own and origin not in self.cors and "*" not in self.cors) or (host and not is_loopback(host)):
+            raise HttpError(403, "without a token this API answers programs of this computer, and pages only from the "
+                                 "origins given with --cors")
+        return self.owner
 
     def cors_headers(self, headers: dict[str, str]) -> dict[str, str]:
         origin = headers.get("origin", "")
@@ -301,7 +402,8 @@ class Api:
         if method == "OPTIONS":
             return Response(204, None, cors)
         try:
-            if not self.authorized(path, headers):
+            who = self.caller(headers)
+            if who is None and not any(self.rights[m, rx.pattern] == OPEN and rx.match(path) for m, rx, _, _ in self.routes):
                 raise HttpError(401, "a bearer token is required")
             allowed = []
             for m, rx, fn, _ in self.routes:
@@ -311,6 +413,9 @@ class Api:
                 if m != method:
                     allowed.append(m)
                     continue
+                right = self.rights.get((m, rx.pattern), "workspace")
+                if right not in (OPEN, KNOWN) and who is not None and who.role != "owner":
+                    self.company.need(who, right, _shape(rx))
                 data: dict[str, Any] = {}
                 if method == "POST" and body:
                     try:
@@ -320,7 +425,8 @@ class Api:
                     if not isinstance(data, dict):
                         raise HttpError(400, "the body must be a JSON object")
                 kwargs = {k: unquote(v) for k, v in match.groupdict().items()}
-                out = fn(query=query, body=data, **kwargs)
+                with acting(who.id if who is not None else ""):  # a decision made here is theirs in the journal
+                    out = fn(query=query, body=data, who=who, **kwargs)
                 resp = out if isinstance(out, Response) else Response(200, out)
                 resp.headers.update(cors)
                 return resp
@@ -329,6 +435,9 @@ class Api:
             raise HttpError(404, f"no route {path}")
         except HttpError as exc:
             return Response(exc.status, {"error": exc.message}, cors)
+        except Refused as exc:  # who asks is known, and may not (or there is nothing there, as far as they are told)
+            return Response(404 if exc.decision.reason == "no_employee" else 403,
+                            {"error": str(exc), "reason": exc.decision.reason, "about": exc.decision.detail}, cors)
         except KeyError as exc:
             return Response(404, {"error": str(exc.args[0] if exc.args else exc)}, cors)
         except (ValueError, FileNotFoundError, PermissionError) as exc:
@@ -364,11 +473,15 @@ class Api:
 
     # -- routes ---------------------------------------------------------------------------------------------------
     def index(self, **_: Any) -> Any:
-        return {"version": __version__, "routes": [{"method": m, "path": rx.pattern.rstrip("$"), "doc": doc}
-                                                   for m, rx, _, doc in self.routes]}
+        routes = [(m, rx.pattern.rstrip("$"), doc, self.rights[m, rx.pattern]) for m, rx, _, doc in self.routes]
+        return {"version": __version__, "routes": [{"method": m, "path": path, "doc": doc} for m, path, doc, _ in routes],
+                "rights": {f"{m} {path}": right for m, path, _, right in routes}}
 
     def health(self, **_: Any) -> Any:
         return {"ok": True, "version": __version__}
+
+    def watch(self, **_: Any) -> Any:
+        return Response(200, page().encode("utf-8"), dict(PAGE))
 
     def info(self, **_: Any) -> Any:
         return self.engine.info()
@@ -378,7 +491,10 @@ class Api:
         task = str(self._need(body, "task"))
         kwargs = {"skill": body.get("skill"), "inputs": body.get("inputs") or None, "mode": body.get("mode"),
                   "harness": body.get("harness") or None, "context": body.get("context"),
-                  "checklist": body.get("checklist") or None}
+                  "checklist": body.get("checklist") or None, "toolset": body.get("toolset") or None,
+                  "instructions": body.get("instructions") or None, "record": body.get("record", True) is not False,
+                  **self._brought(body)}
+        e.check_brought(kwargs["toolset"], kwargs["instructions"], kwargs["model"])
         if body.get("graph"):
             from ..skills.ir import SkillGraph
 
@@ -391,19 +507,64 @@ class Api:
             result = e.run(task, **kwargs)
             return result.to_dict()
         rid = new_id("run")
-
-        def work() -> None:
-            try:
-                e.run(task, run_id=rid, **kwargs)
-            finally:
-                self.jobs.pop(rid, None)
-        thread = threading.Thread(target=work, name=f"run-{rid}", daemon=True)
-        self.jobs[rid] = thread
-        thread.start()
-        deadline = time.monotonic() + 5  # the run row exists before the id is handed out (no 404 on /stream)
-        while e.runs.get(rid) is None and thread.is_alive() and time.monotonic() < deadline:
-            time.sleep(0.005)
+        self._background(rid, lambda: e.run(task, run_id=rid, **kwargs))
         return Response(202, {"run_id": rid, "status": "running", "stream": f"/v1/runs/{rid}/stream"})
+
+    @staticmethod
+    def _brought(body: dict[str, Any]) -> dict[str, Any]:
+        """The tools and the model a caller brings (NG-1201, NG-1204), checked before the run starts. Their calls are
+        answered while the run goes on, so its caller must not be waiting for the run's end."""
+        tools, model = body.get("tools") or None, body.get("model") or None
+        if tools is not None:
+            check_tools(tools)
+        if (tools or isinstance(model, dict)) and body.get("wait", True):
+            raise HttpError(400, 'a run with its caller\'s tools or model needs "wait": false: the caller answers its '
+                                 "calls while it runs")
+        return {"tools": tools, "model": model}
+
+    def _exchange(self, rid: str) -> tuple[dict[str, Any], Any]:
+        run = self._run(rid)
+        return run, self.engine.exchanges.get(run.get("root_id") or run["id"])
+
+    def run_calls(self, rid: str, **_: Any) -> Any:
+        _, exchange = self._exchange(rid)
+        return {"calls": exchange.pending() if exchange is not None else []}
+
+    def _open_call(self, rid: str, cid: str) -> tuple[Any, Any]:
+        run, exchange = self._exchange(rid)
+        try:
+            if exchange is None:
+                raise LookupError(f"run {run['id']} waits for nothing from its caller")
+            return exchange, exchange.get(cid)
+        except LookupError as exc:
+            raise HttpError(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HttpError(409, str(exc)) from exc
+
+    def run_call(self, rid: str, cid: str, **_: Any) -> Any:
+        return self._open_call(rid, cid)[1].to_dict(whole=True)
+
+    def run_call_answer(self, rid: str, cid: str, body: dict[str, Any], **_: Any) -> Any:
+        exchange, wait = self._open_call(rid, cid)
+        try:
+            exchange.answer(cid, body)
+        except ValueError as exc:
+            raise HttpError(409 if wait.done.is_set() or " is over" in str(exc) else 400, str(exc)) from exc
+        return {"id": cid, "answered": True}
+
+    def run_say(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
+        run = self._run(rid)
+        n = self.engine.steer(run["id"], str(self._need(body, "text")))
+        if n is None:
+            raise HttpError(409, f"run {run['id']} is not running")
+        return {"run_id": run["id"], "n": n}
+
+    def run_forget(self, rid: str, **_: Any) -> Any:
+        run = self._run(rid)
+        try:
+            return self.engine.forget(run["id"])
+        except RuntimeError as exc:
+            raise HttpError(409, str(exc)) from exc
 
     def run_list(self, query: dict[str, str], **_: Any) -> Any:
         runs = self.engine.runs.list(self._int(query, "limit", 20, 500), roots_only=not self._flag(query, "all"),
@@ -429,54 +590,8 @@ class Api:
         return {"events": events, "last": events[-1]["id"] if events else self._int(query, "after", 0, 1 << 62)}
 
     def run_stream(self, rid: str, query: dict[str, str], **_: Any) -> Any:
-        """SSE: replays the tree's events, then streams new ones until the root run ends."""
-        e = self.engine
         run = self._run(rid)
-        root = run.get("root_id") or run["id"]
-        inbox: "queue.Queue[dict[str, Any]]" = queue.Queue()
-        tree = {r["id"] for r in e.store.query("SELECT id FROM runs WHERE root_id=?", [root])} | {root}
-        lock = threading.Lock()
-
-        def listen(ev: dict[str, Any]) -> None:
-            with lock:
-                if ev["type"] == "run.start" and ev["data"].get("parent") in tree:
-                    tree.add(ev["run_id"])
-                if ev.get("run_id") in tree:
-                    inbox.put(ev)
-        unsubscribe = e.events.subscribe(listen)
-        after = self._int(query, "after", 0, 1 << 62)
-
-        def frames() -> Iterator[bytes]:
-            last = after
-            try:
-                done = False
-                for ev in e.events.of_tree(root, after=after):
-                    last = ev["id"]
-                    yield _sse(ev)
-                    done = done or (ev["type"] == "run.end" and ev["run_id"] == root)
-                if done or (e.runs.get(root) or {}).get("status") not in ("running", None):
-                    yield b"event: end\ndata: {}\n\n"
-                    return
-                while True:
-                    try:
-                        ev = inbox.get(timeout=15)
-                    except queue.Empty:
-                        yield b": keep-alive\n\n"
-                        if (e.runs.get(root) or {}).get("status") != "running":
-                            yield b"event: end\ndata: {}\n\n"
-                            return
-                        continue
-                    if (ev.get("id") or 0) <= last:
-                        continue
-                    last = ev.get("id") or last
-                    yield _sse(ev)
-                    if ev["type"] == "run.end" and ev["run_id"] == root:
-                        yield b"event: end\ndata: {}\n\n"
-                        return
-            finally:
-                unsubscribe()
-        return Response(200, None, {"Content-Type": "text/event-stream", "Cache-Control": "no-cache",
-                                    "X-Accel-Buffering": "no"}, frames())
+        return follow(self.engine, run.get("root_id") or run["id"], self._int(query, "after", 0, 1 << 62))
 
     def run_graph(self, rid: str, **_: Any) -> Any:
         from ..skills.ir import SkillGraph
@@ -487,6 +602,39 @@ class Api:
             raise HttpError(404, f"run {run['id']} has no graph (yet)")
         graph = SkillGraph.from_dict(realized.get("graph") or {})
         return {**realized, "mermaid": graph.mermaid(realized.get("states"))}
+
+    def run_operations(self, rid: str, **_: Any) -> Any:
+        """The run as one graph of operations (NG-1402), its sub-agents' inside their steps: ``patches`` in the order
+        things happened (``opgraph``), which add up to what it is now."""
+        run = self._run(rid)
+        reader = Reader(self.engine, run.get("root_id") or run["id"])
+        patches = reader.news()
+        return {"run_id": reader.root, "began": reader.graph.began, "ended": reader.graph.ended, "patches": patches,
+                "last": reader.last}
+
+    def run_operations_stream(self, rid: str, query: dict[str, str], **_: Any) -> Any:
+        run = self._run(rid)
+        return Response(200, None, dict(EVENTS), operations(self.engine, run.get("root_id") or run["id"],
+                                                            self._int(query, "after", 0, 1 << 62)))
+
+    def run_changes(self, rid: str, **_: Any) -> Any:
+        """What the run (its whole tree) changed in the working folder (NG-306): the ``workspace.changes`` summary,
+        or ``changes: null`` while it runs or when it made no call that could change a file."""
+        run = self._run(rid)
+        root = run.get("root_id") or run["id"]
+        found = self.engine.events.of_run(root, ("workspace.changes",))
+        return {"run_id": root, "running": root in self.engine.live, "changes": found[-1]["data"] if found else None}
+
+    def files(self, query: dict[str, str], **_: Any) -> Any:
+        return self.folder.listing(self._int(query, "limit", LISTED, LISTED))
+
+    def file_content(self, query: dict[str, str], **_: Any) -> Any:
+        if not query.get("path", "").strip():
+            raise HttpError(400, "'path' is required")
+        try:
+            return self.folder.read(query["path"])
+        except FileNotFoundError as exc:
+            raise HttpError(404, str(exc)) from exc
 
     def run_thoughts(self, rid: str, **_: Any) -> Any:
         run = self._run(rid)
@@ -538,12 +686,72 @@ class Api:
         except (ValueError, TypeError) as exc:
             raise HttpError(400, str(exc)) from exc
 
+    def run_ways(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
+        run = self._run(rid)
+        refused = self.engine.ways.refusal(run["id"])
+        if refused is not None:
+            raise HttpError(409, str(refused))
+        harness = body.get("harness") or None
+        if harness is not None and not isinstance(harness, dict):
+            raise HttpError(400, "harness must be an object")
+        new = new_id("run")
+
+        def work() -> Any:
+            return self.engine.ways.run(run["id"], run_id=new, context=str(body.get("context") or "") or None,
+                                        harness={k: v for k, v in (harness or {}).items() if not k.startswith("_")})
+        if body.get("wait", True):
+            return {**work().to_dict(), "ways": self.engine.ways.report(new)}
+        self._background(new, work)
+        return Response(202, {"run_id": new, "status": "running", "stream": f"/v1/runs/{new}/stream"})
+
     def run_accept(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
         run = self._run(rid)
         try:
             return self.engine.accept(run["id"], reason=str(body.get("reason") or ""), scope=body.get("scope"))
         except ValueError as exc:
             raise HttpError(400, str(exc)) from exc
+
+    def run_resume(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
+        run = self._run(rid)
+        try:
+            work = self.engine.continuation(run["id"], **self._brought(body))
+        except ResumeRefused as exc:
+            raise HttpError(409, str(exc)) from exc
+        if body.get("wait", True):
+            return work().to_dict()
+        self._background(run["id"], work)
+        return Response(202, {"run_id": run["id"], "status": "running", "stream": f"/v1/runs/{run['id']}/stream"})
+
+    def _background(self, rid: str, work: Callable[[], Any]) -> threading.Thread:
+        """The work of a run in a thread of its own, in the name of whoever asks for it here: what it writes in the
+        journal is theirs."""
+        def go() -> None:
+            try:
+                work()
+            except sqlite3.ProgrammingError:
+                if not self.engine.store.closed:
+                    raise  # else the server has stopped in the middle of it, and the next start says so of the run
+            finally:
+                self.jobs.pop(rid, None)
+        thread = threading.Thread(target=copy_context().run, args=(go,), name=f"run-{rid}", daemon=True)
+        self.jobs[rid] = thread
+        thread.start()
+        deadline = time.monotonic() + 5  # the run row exists before the id is handed out (no 404 on /stream)
+        while self.engine.runs.get(rid) is None and thread.is_alive() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        return thread
+
+    def recover(self) -> dict[str, list[Any]]:
+        """At the server's start (NG-504): the runs whose process died are marked interrupted, and those
+        ``resume.auto`` continues go on in threads of their own."""
+        plan = self.engine.recover()
+        for rid in list(plan["resume"]):
+            try:
+                self._background(rid, self.engine.continuation(rid, auto=True))
+            except (LookupError, ResumeRefused) as exc:
+                plan["resume"].remove(rid)
+                plan["skipped"].append({"run_id": rid, "reason": str(exc)})
+        return plan
 
     def run_cancel(self, rid: str, body: dict[str, Any], **_: Any) -> Any:
         run = self._run(rid)
@@ -1098,6 +1306,84 @@ class Api:
                                                               limit=self._int(query, "limit", 100, 5000)))}
 
 
+def follow(e: "Engine", root: str, after: int = 0,
+           see: Callable[[dict[str, Any]], dict[str, Any] | None] = lambda ev: ev) -> Response:
+    """A run's tree as Server-Sent Events: its events so far, then new ones until the root run ends. ``see``: an event as
+    whoever follows may read it, None for one that is not theirs.
+    Regression: the stream of a run that was continued ended at once, at the end its first attempt had; and one opened
+    just as a run ended closed without its end, for the run's row says so a moment before the event is written."""
+    inbox: "queue.Queue[dict[str, Any]]" = queue.Queue()
+    tree = {r["id"] for r in e.store.query("SELECT id FROM runs WHERE root_id=?", [root])} | {root}
+    lock = threading.Lock()
+
+    def listen(ev: dict[str, Any]) -> None:
+        with lock:
+            if ev["type"] == "run.start" and ev["data"].get("parent") in tree:
+                tree.add(ev["run_id"])
+            if ev.get("run_id") in tree:
+                inbox.put(ev)
+    unsubscribe = e.events.subscribe(listen)
+
+    def seen(ev: dict[str, Any]) -> Iterator[bytes]:
+        shown = see(ev)
+        if shown is not None:
+            yield _sse(shown)
+
+    def frames() -> Iterator[bytes]:
+        last = after
+        try:
+            done = False
+            for ev in e.events.of_tree(root, after=after):
+                last = ev["id"]
+                yield from seen(ev)
+                if ev["run_id"] == root and ev["type"] in ("run.end", "run.resumed"):
+                    done = ev["type"] == "run.end"  # one continued since is running again
+            while not done:
+                status = (e.runs.get(root) or {}).get("status")
+                try:  # after the row says it is over, its end comes at once, or was read before, or never (cut off)
+                    ev = inbox.get(timeout=15 if status in ("running", None) else 0.5)
+                except queue.Empty:
+                    if status != "running":
+                        break
+                    yield b": keep-alive\n\n"
+                    continue
+                if (ev.get("id") or 0) <= last:
+                    continue
+                last = ev.get("id") or last
+                yield from seen(ev)
+                done = ev["type"] == "run.end" and ev["run_id"] == root
+            yield b"event: end\ndata: {}\n\n"
+        finally:
+            unsubscribe()
+    return Response(200, None, dict(EVENTS), frames())
+
+
+def operations(e: "Engine", root: str, after: int = 0, every: float = 0.25) -> Iterator[bytes]:
+    """A run's graph of operations as Server-Sent Events: ``patches`` each time something changed, their id the last
+    event they came from; then ``end``. Read from the store, so a run the bot or a terminal works on is seen live here
+    too."""
+    reader, heard = Reader(e, root), time.monotonic()
+    while True:
+        status = (e.runs.get(root) or {}).get("status")  # read before the news: its last events are among them
+        news = [p for p in reader.news() if p["e"] > after]
+        if news:
+            heard = time.monotonic()
+            yield f"id: {reader.last}\nevent: patches\ndata: {json.dumps(news, ensure_ascii=False)}\n\n".encode("utf-8")
+        quiet = time.monotonic() - heard
+        if reader.graph.ended or (status != "running" and quiet > 1):  # one whose process died says no end
+            break
+        if quiet > 15:
+            heard = time.monotonic()
+            yield b": keep-alive\n\n"
+        time.sleep(every)
+    yield b"event: end\ndata: {}\n\n"
+
+
+def _shape(path: re.Pattern[str]) -> str:
+    """A route's path as people write it: ``/v1/people/{pid}`` (and never whom a call named)."""
+    return re.sub(r"\(\?P<(\w+)>[^)]*\)", r"{\1}", path.pattern).rstrip("$")
+
+
 def _sse(ev: dict[str, Any]) -> bytes:
     payload = json.dumps({k: ev.get(k) for k in ("id", "run_id", "ts", "type", "node", "data")}, ensure_ascii=False,
                          default=str)
@@ -1146,11 +1432,12 @@ def make_handler(api: Api) -> type[BaseHTTPRequestHandler]:
                     if close:
                         close()
                 return
-            data = b"" if resp.body is None else json.dumps(resp.body, ensure_ascii=False, default=str).encode("utf-8")
+            data = resp.body if isinstance(resp.body, bytes) else b"" if resp.body is None else \
+                json.dumps(resp.body, ensure_ascii=False, default=str).encode("utf-8")
             self.send_response(resp.status)
             for k, v in resp.headers.items():
                 self.send_header(k, v)
-            if data:
+            if data and "Content-Type" not in resp.headers:
                 self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -1191,21 +1478,41 @@ def build_server(engine: "Engine", *, host: str | None = None, port: int | None 
             raise ValueError(f"refusing to listen on {host} without a token: set ${cfg.get('token_env') or 'NEURONIUM_API_TOKEN'}")
     api = Api(engine, token=token, cors=cors if cors is not None else str(cfg.get("cors") or ""),
               approval_timeout=float(cfg.get("approval_timeout") or 300))
-    server = ThreadingHTTPServer((host, port), make_handler(api))
+    try:
+        server = ThreadingHTTPServer((host, port), make_handler(api))
+    except OSError as exc:  # another program has the port, most often
+        raise ValueError(f"cannot listen on {host}:{port} ({exc.strerror or exc}); give another port: --port N") from None
     server.daemon_threads = True
     return server, api
 
 
 def serve(engine: "Engine", *, host: str | None = None, port: int | None = None, cors: str | None = None,
-          allow_remote: bool = False) -> int:
-    server, api = build_server(engine, host=host, port=port, cors=cors, allow_remote=allow_remote)
+          allow_remote: bool = False, ready: Callable[[str], None] | None = None, spare: bool = False) -> int:
+    """Listen until Ctrl-C. ``ready`` is told the address once somebody can come to it; ``spare``: when the port is
+    another program's, any free one will do."""
+    try:
+        server, api = build_server(engine, host=host, port=port, cors=cors, allow_remote=allow_remote)
+    except ValueError:
+        if not spare:
+            raise
+        server, api = build_server(engine, host=host, port=0, cors=cors, allow_remote=allow_remote)
     h, p = server.server_address[:2]
     sys.stderr.write(f"neuronium {__version__} API on http://{h}:{p}/v1"
-                     f"{' (token required)' if api.token else ' (no token: loopback only)'}\n")
+                     f"{' (token required)' if api.token or api.company.tokens_given_out() else ' (no token: loopback only)'}\n")
+    found = api.recover()
+    if api.company.there:
+        api.company.c.settle()
+    if found["interrupted"]:
+        sys.stderr.write(f"runs interrupted when their process died: {', '.join(found['interrupted'])}; "
+                         f"continuing {len(found['resume'])} (resume.auto); POST /v1/runs/<id>/resume goes on "
+                         "with one\n")
+    if ready is not None:
+        ready(f"http://{h}:{p}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+        api.company.close()
     return 0

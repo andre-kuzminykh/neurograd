@@ -2,7 +2,10 @@
 the model behind a real socket (the scripted ``FakeLLM``), integrations as real processes and endpoints."""
 from __future__ import annotations
 
+import base64
 import json
+
+import pytest
 
 from conftest import KEY, REPO, base_env, make_project, model_env, tool_config
 from fake_llm import JSON_PURPOSES, RULE
@@ -153,6 +156,21 @@ def test_anthropic_messages_api(tmp_path, fake) -> None:
     calls = [c for c in fake.calls if c.api == "anthropic"]
     assert calls and all(c.headers.get("x-api-key") == KEY and c.headers.get("anthropic-version") for c in calls)
     assert all(c.system for c in calls if c.purpose in ("plan", "verify", "loop"))  # system prompts as `system`
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_a_model_that_sees_is_shown_a_picture_over_the_wire(tmp_path, fake, provider) -> None:
+    """NG-905: the picture fs_read reads reaches the provider in its own format, and only with ``vision: true``."""
+    pixel = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC")
+    for sees, said in ((True, "chart.png: I see a picture (image/png)"), (False, "chart.png: I cannot see the picture")):
+        (tmp_path / str(sees)).mkdir()
+        cli = make_project(tmp_path / str(sees), model_env(fake, provider=provider),
+                           {"model": {"vision": sees}, "learn": {"explore": False}})
+        (cli.root / "chart.png").write_bytes(pixel)
+        run = cli("run", "--engine", "loop", "Describe chart.png")
+        assert run.stdout.strip() == said
+        last = [c for c in fake.of("loop") if c.api == provider][-1]
+        assert last.images == (["image/png"] if sees else [])
 
 
 def test_openai_compatible_embeddings(tmp_path, fake) -> None:

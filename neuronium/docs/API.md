@@ -1,12 +1,16 @@
 # HTTP API and MCP server
 
 `neuronium serve` exposes the engine as an HTTP JSON API. User interfaces use it, including Neuronium, the
-commercial workspace, and yours. `neuronium mcp serve` exposes the engine to other agents as an MCP server.
+commercial workspace, and yours. It also has one page of its own, `/watch`: [a run as a graph of
+operations](#the-graph-of-operations), live. `neuronium mcp serve` exposes the engine to other agents as an MCP server.
 Both run the same engine as the CLI, over the same workspace.
 
 * [Conventions](#conventions)
 * [Runs](#runs) · [Checklists](#checklists-and-improving-a-result) ·
-  [Streaming (SSE)](#streaming-server-sent-events) · [Approvals](#approvals)
+  [Streaming (SSE)](#streaming-server-sent-events) · [The graph of operations](#the-graph-of-operations) ·
+  [Approvals](#approvals)
+* [The company](#the-company): [employees](#employees) · [work with one](#work-with-an-employee) ·
+  [one's own preferences](#ones-own-preferences) · [people and access](#people-and-access)
 * [Memory and the data graph](#memory-and-the-data-graph) · [Skills](#skills)
 * [Feedback and learning](#feedback-and-learning) · [The decision journal](#the-decision-journal) ·
   [Measuring](#measuring)
@@ -23,11 +27,17 @@ neuronium serve --port 9000 --cors http://localhost:5173,https://ui.example.inte
 neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS in front (a reverse proxy)
 ```
 
-* **Base path** `/v1`. `GET /v1` lists every route with a one-line description.
+* **Base path** `/v1`. `GET /v1` lists every route with a one-line description (`routes`), and the right each needs
+  (`rights`, by `METHOD path`).
 * **Bodies.** Request and response bodies are JSON. POST bodies must be JSON objects, up to 20 MB.
 * **Auth.** If the variable named by `server.token_env` (default `NEURONIUM_API_TOKEN`) is set, every route
-  except `GET /v1/health` requires `Authorization: Bearer <token>`. The server refuses to bind a non-loopback
-  address without a token and `--allow-remote`.
+  except `GET /v1/health` and the page `GET /watch`, which has nothing of the workspace in it and asks for the
+  token, requires `Authorization: Bearer <token>`. The server refuses to bind a non-loopback
+  address without a token and `--allow-remote`. This token is the owner's. A company gives other people and programs
+  [named tokens](#the-company), each with a role.
+* **Without a token** the API answers programs of the same computer and its own page (`/watch`). Another web page may
+  call it only from an origin given with `--cors`: a page of any other site, or one whose name was made to lead to this
+  computer, gets 403.
 * **CORS.** It is off unless origins are listed with `--cors` (or `server.cors`). Allowed origins receive the
   usual headers, and `OPTIONS` is answered with 204.
 * **Errors.** An error is `{"error": "message"}` with a status code. A stack trace never reaches the client;
@@ -37,7 +47,7 @@ neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS i
   |---|---|
   | 400 | invalid input |
   | 401 | missing or wrong token |
-  | 403 | a path outside the project |
+  | 403 | a path outside the project; something the caller may not do ([the company](#the-company)); a web page that was not let in |
   | 404 | unknown route, run, skill, node or proposal, or any other thing a path or body names (a record, an alarm, a journal entry, an artifact, a plug-in, a bench, an experiment, a process or a version) |
   | 405 | wrong method |
   | 409 | conflict, for example an approval that was already answered, a run that is not running, an experiment that is no longer running, or a process version that cannot make that move |
@@ -58,19 +68,27 @@ neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS i
 | `inputs` | object | named inputs (`{{name}}` in templates) |
 | `context` | string | background the agent should use |
 | `mode` | `plan` \| `loop` | force a mode (either one also skips the fast path) |
-| `harness` | object | knob overrides for this run, e.g. `{"strategy": "got", "max_depth": 2}` |
+| `harness` | object | knob overrides for this run, e.g. `{"strategy": "got", "max_depth": 2}`; `{"check_rounds": 2}` sends an answer that fails its check back to work, twice at most (1 when nothing is said; 0: it is only reworded) |
 | `graph` | object | a static workflow to run as written, either `{"steps": …}` or the IR form; it is validated first (400 if invalid) |
 | `checklist` | array | what "done" means for this result: items such as `"must: cites the price"` or `{text, must, check}` (see [checklists](#checklists-and-improving-a-result)) |
 | `wait` | bool, default `true` | `false` returns `202` at once and you follow the stream |
+| `tools` | array | your own tools for this run, called by you while it runs (see [your tools and your model](#your-tools-and-your-model)); needs `wait: false` |
+| `toolset` | `all` \| `caller` | `all` (default): your tools beside the engine's; `caller`: yours only, and nothing of the engine's own: no files, commands, skills, memory or project instructions |
+| `instructions` | string | your product's instructions: who the agent is to the person, its rules and limits (60,000 characters at most). They go into the system message of every kind of call, and its sub-agents work by them too |
+| `model` | string or object | the name of a model in the config's `models`, or `{"by": "caller", …}` for one whose calls you answer (below) |
+| `record` | bool, default `true` | `false`: nothing is learned from the run (no case, skill, statistics or episode in memory) and it keeps no conversation to continue it with |
 
 `wait: true` returns 200 with the result:
 
 ```json
 {"run_id": "run_27ac16c9c59e", "status": "ok", "output": "…", "score": 0.9, "task_type": "general",
- "skill": null, "mode": "plan", "error": "", "issues": [], "created_skill": "describe-list", "notes": []}
+ "skill": null, "mode": "plan", "error": "", "issues": [], "created_skill": "describe-list", "notes": [],
+ "checklist": null, "changes": null}
 ```
 
-* `status` is `ok`, `failed` or `cancelled`.
+* `status` is `ok`, `failed` or `cancelled`. A run in the list (`GET /v1/runs`) may also be `running`, or
+  `interrupted`: its process died while it ran, and the server found it when it started (`POST /v1/runs/{id}/resume`
+  goes on with it).
 * `score` is the verifier's score in [0, 1]; it is `null` offline or when verification is off.
 * `mode` is `skill`, `direct` (answered in one call by the fast path), `plan` or `loop`.
 * `created_skill` names a provisional skill crystallized from this run.
@@ -82,9 +100,60 @@ neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS i
 * `checklist` is the checklist verdict when a checklist judged the result:
   `{id, version, key, status, score, passed, of, musts, wants, failed, unknown, coverage}`. `score` is then the
   checklist's score. Otherwise it is `null`.
+* `changes` is what the run changed in the working folder, as `GET /v1/runs/{id}/changes` gives it: the files
+  added, modified and deleted by any of its tools (`shell` too), with the lines `fs_write` and `fs_edit` added
+  and removed. A failed run has it too. It is `null` when the run made no call that could change a file, or when
+  `harness.changes` is false.
 
 `wait: false` returns 202 with `{"run_id": "run_…", "status": "running", "stream": "/v1/runs/run_…/stream"}`.
 The run row exists before the id is returned, so the stream can be opened immediately.
+
+### Your tools and your model
+
+A product that embeds the engine has its own tools (files, records, connected systems), with its own permissions and
+its own people's approvals, and its own models, with its keys, limits and accounts. It lends them to one run, and
+answers their calls itself: the engine then holds none of the product's keys or data, needs no way out to the
+network, and never sees another customer's tools.
+
+```json
+{"task": "Write the offer from our prices", "mode": "loop", "wait": false, "toolset": "caller", "record": false,
+ "instructions": "You are Nr, the company's assistant. …",
+ "tools": [{"name": "file_read", "description": "Read one of the company's files.", "risk": "read",
+            "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}],
+ "model": {"by": "caller", "name": "our-large-model", "context_window": 200000, "max_tokens": 8000}}
+```
+
+* A tool is `{name, description, parameters, risk, timeout}`. `parameters` is the JSON schema of an object. `risk` is
+  `read`, `write` (the default), `network` or `exec`: calls that only read run at the same time, one that acts is
+  written down before it runs, and `permissions.mode: read-only` refuses it. `timeout` is how long you may take, in
+  seconds (900 by default, a day at most). At most 128 tools; a name is 1 to 64 letters, digits, `_` or `-`.
+* The engine asks no person about your tools: you do, before you answer. A `deny` rule of the workspace still holds.
+* `model` is `{by: "caller", name, context_window, max_tokens, vision, timeout}`. Every call of the run, in every
+  role and in its sub-agents, goes to it.
+
+What the run needs comes on its [stream](#streaming-server-sent-events) as `tool.request` (`id`, `tool`, `args`, `risk`,
+`timeout`) or `model.request` (`id`, `purpose`, `role`, and how many `messages` and `tools`). Several may wait at once.
+Read the call, make it, and post the answer to the same address:
+
+| Route | |
+|---|---|
+| `GET /v1/runs/{id}/calls` | `{calls: [{id, kind, run_id, seconds, …}]}`: the calls waiting now, oldest first (after a lost connection, start here). `kind` is `tool` or `model` |
+| `GET /v1/runs/{id}/calls/{call}` | the call, whole. A tool's: `{tool, args, risk, timeout}`. A model's: `{purpose, role, messages: [{role, content, tool_calls?, tool_call_id?, name?, images?}], tools: [{name, description, parameters}], json, max_tokens?, temperature?, …}`. 404 when this run waits for no such call, 409 when it is over |
+| `POST /v1/runs/{id}/calls/{call}` | your answer (below) → `{id, answered: true}`. The first one counts; 409 after it, or when the wait has ended |
+
+* A tool's answer is `{"content": …}` (text, or data the engine writes as JSON) or `{"ok": false, "error": "why"}`:
+  the model reads the reason and goes on. When a person of yours said no, add `"refused": true`: their no is final.
+  The check of the answer is told what they did not allow, and the answer is not sent back to work over it, so nobody
+  is asked twice.
+* A model's answer is `{"text": "…", "tool_calls": [{id, name, arguments}], "usage": {input, output, cached,
+  cache_write}, "finish": "stop", "model": "…"}`, or `{"error": "why", "transient": true, "overflow": false,
+  "cut": false, "status": 429}`. The engine asks again after a `transient` error, shortens the conversation after
+  an `overflow`, and ends the run on any other. `finish: "length"` says the answer was cut off, and the engine asks
+  it to go on. An answer that reached its output limit in the middle of a tool's call is `"cut": true` (or the call
+  as far as it was written, with `finish: "length"`): the call is not made, and the model is asked for a smaller one.
+  Count the whole prompt in `usage.input`, what your cache served included: the engine sizes the conversation by it.
+* `"waited": seconds` in either answer says how long you waited for a person: the run's time budget does not count it.
+* A cancelled run stops waiting at once.
 
 ### Reading runs
 
@@ -95,8 +164,14 @@ The run row exists before the id is returned, so the stream can be opened immedi
 | `GET /v1/runs/{id}/events?after=0&limit=2000` | `{events: [...], last}` — the events of the whole run tree after an event id |
 | `GET /v1/runs/{id}/stream?after=0` | Server-Sent Events of the run tree (below) |
 | `GET /v1/runs/{id}/graph` | `{graph, states, mermaid}` — the realized graph: ops, edges, per-op status, output, error and attempts |
+| `GET /v1/runs/{id}/operations` | `{run_id, began, ended, patches, last}` — everything the run did as [one graph](#the-graph-of-operations), its sub-agents' inside their steps |
+| `GET /v1/runs/{id}/operations/stream?after=0` | the same as Server-Sent Events while the run works |
 | `GET /v1/runs/{id}/thoughts` | `{thoughts: [{run_id, node, graph}]}` — the reasoning graphs of the `llm` ops in the tree |
+| `GET /v1/runs/{id}/changes` | `{run_id, running, changes}` — what the run's tree changed in the working folder: `changes` is `{files: [{path, change, size_before, size_after, added?, removed?}], added, modified, deleted, lines: {added, removed}, complete}`, with `change` one of `added`, `modified`, `deleted`, and `added`/`removed` the lines `fs_write` and `fs_edit` changed in that file; `null` while the run goes on, or when it made no call that could change a file |
+| `POST /v1/runs/{id}/say` | what the person adds while the run goes on: `{"text": "…"}` → `{run_id, n}`. Each part of the run reads it before its next step, and the result is checked against the task with it. 409 when the run is not running |
+| `POST /v1/runs/{id}/forget` | deletes a run that is over, with everything kept of its tree (events, conversation, graphs, verdicts, feedback, its case and its episode in memory) → `{run_id, runs, forgotten: true}`. A skill or a lesson learned from it stays. 409 while it runs |
 | `POST /v1/runs/{id}/cancel` | `{run_id, cancelling: true}`. Stops the whole tree at its next model call or operation, and the run ends `cancelled`. Returns 409 if the run is not running. Optional body: `{"reason": "…"}` |
+| `POST /v1/runs/{id}/resume` | The result of the run, as `POST /v1/runs` gives it. Goes on with a run of the tool loop that stopped: one `interrupted` (its process died), still `running` under a process that is gone, `failed` or `cancelled`. Its conversation is read back from the run's transcript; each call of its last turn without a result gets one (the result written when it finished; a call that only reads, made again; `TOOL_OUTCOME_UNKNOWN` for a call that acts and started but did not finish; `TOOL_NOT_STARTED` for one never begun), and the loop goes on under the same run id with the settings it ran with and a new budget. Returns 409 for a run that is still running, finished `ok`, a sub-run, or kept no conversation (a plan, a skill, a shadow run, a run from before the transcript). Body: `{"wait": false}` returns 202 with `{run_id, status: "running", stream}`, as `POST /v1/runs` does. A run that worked with its caller's `tools` or `model` needs them again in the body, and the server never continues it by itself |
 
 An event looks like this:
 
@@ -108,7 +183,7 @@ An event looks like this:
 `node` is the operation id for op-level events. The event types are listed in
 [ARCHITECTURE.md](ARCHITECTURE.md#events). For a UI, the most useful are `run.start` and `run.end` (with
 `data.parent` for sub-agents), `plan`, `op.start`, `op.end`, `tool.call`, `tool.result`, `guard`, `verify`,
-`approval.request` and `learn.proposal`.
+`approval.request` and `learn.proposal`; for a run with your tools or your model, `tool.request` and `model.request`.
 
 ### Checklists and improving a result
 
@@ -142,6 +217,7 @@ Checklists come from `POST /v1/runs` (its `checklist` field), from the skill tha
 | `POST /v1/runs/{id}/checklist` | judges the run's current result again → `{run_id, checklist, summary, line}` (body below) |
 | `POST /v1/runs/{id}/redo` | one more attempt at what failed: `{note?, items?, max_iter?: 1}` |
 | `POST /v1/runs/{id}/auto` | attempts until the checklist reaches a target: `{target?, max_iter?, items?, note?}` |
+| `POST /v1/runs/{id}/ways` | the run's task done again in [other ways](#other-ways): `{context?, harness?, wait?: true}` → the result of a new run with `ways` |
 | `POST /v1/runs/{id}/accept` | a person accepts the current result: `{reason?, scope?}` → `{feedback, journal, learn}` |
 
 The body of `POST /v1/runs/{id}/checklist`:
@@ -185,6 +261,23 @@ the verdict before, `changed` says whether the result changed, `attempts` lists 
 (`{id, output, score, line, chosen}`), and `journal` is the id of the decision-journal entry: a `redo` is the
 person's request, an `auto` is recorded as the agent's own choice.
 
+<a id="other-ways"></a>**Other ways.** The task is done again up to three times, each time with one change drawn
+from the run's record, and the best answer is kept ([how](ARCHITECTURE.md#other-ways)). The result is a new run; the
+first stays as it was. `context` is the conversation or material the task needs, as for `POST /v1/runs`; `harness`
+overrides the first run's settings; `wait: false` returns 202 at once, as there. The body is the new run's result
+with `ways`:
+
+```json
+{"base": "run_…", "decision": "adopt", "changed": true, "chosen": "method", "run": "run_…",
+ "change": "It asks a second shop too", "why": "it names the price its source returned",
+ "tries": [{"id": "method", "run": "run_…", "change": "…", "verdict": "helped", "why": "…", "out": "", "score": 0.9}, …],
+ "settings": {}, "lesson": {"when": "a price is asked for", "text": "…", "seen": ["M1"]}}
+```
+
+`changed: false` with `chosen: "before"` means that nothing gave a better answer. A try with `out` gave none that
+could be taken. 409, with the reason, when the run is still running, is a sub-run, called a tool that may change
+something, worked with its caller's tools or model, was done by an employee for one person, or no model is configured. Rate the new run (`accept`, `feedback`) for its lesson to be learned.
+
 **Accept** is the strongest verdict. It counts as a rating of 1.0 by a person, is learned from like
 `POST /v1/runs/{id}/feedback`, and is journaled with the checklist verdict the result was accepted under. `scope`
 (`personal`, `team` or `company`) says whom the lesson is for; any other value is 400.
@@ -206,7 +299,7 @@ data: {}
 ```
 
 * A `: keep-alive` comment arrives every 15 s of silence.
-* `event: end` closes the stream.
+* `event: end` closes the stream. A run that was continued streams on past the end of its first attempt.
 * To resume after a disconnect, reconnect with `?after=<last id>`.
 * A browser's `EventSource` cannot send an `Authorization` header. With a token, read the stream with
   `fetch()` and a reader, or proxy it through your backend.
@@ -217,13 +310,54 @@ const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
 // split on blank lines; each frame has "event:" and "data:" lines
 ```
 
+## The graph of operations
+
+Everything the engine does for a task is an operation of one graph: what it recalled, the plan and its steps, a turn of
+the model and the calls it made, a sub-agent with a graph of its own inside its step, a person's words, the check, the
+answer, the lesson kept. The graph is rebuilt as the work goes: a step that failed is repaired or replaced, a person's
+words change the plan, a check that fails adds what was missing.
+
+**The page.** `GET /watch` shows it: live, with approvals and questions answered at the step that waits, words added to
+the task, and any moment of the run on its time line. `/watch#<run id>` opens one run. `neuronium watch` serves the page
+on this computer and opens it; `neuronium watch RUN --html FILE` writes a run into one file that plays it again with no
+server (whoever has the file reads the run's prompts and results).
+
+**The data.** `GET /v1/runs/{id}/operations` returns `patches` in the order things happened, and
+`GET /v1/runs/{id}/operations/stream` sends them while the run works (`event: patches`, an array; then `event: end`). It
+is read from the store, so a run of another process, a bot or a terminal, is seen live too. A reader that applies the
+patches in order has the graph at that moment; one that stops earlier has it as it was then. A patch is
+`{"t": milliseconds since the run began, "e": the event's id}` and one of:
+
+| | |
+|---|---|
+| `run` | `{id, run, kind, task, depth, up, in, status, …}`: a run of the tree; `in` is the node it is drawn inside |
+| `node` | what is new about an operation, merged by `id`: `run`, `kind` (`task`, `plan`, `llm`, `think`, `tool`, `code`, `agent`, `skill`, `human`, `check`, `recall`, `way`, `learn`, `answer`), `code` (the stage, for one no step of the plan made), `name`, `does` (the tool), `what`, `status` (`waiting`, `running`, `asking`, `done`, `failed`, `skipped`), `t0`, `t1`, `out`, `error`, `score`, `issues`, `model`, `calls`, `tin`, `tout`, `tries`, `items` and `ticks`, `thoughts`, `ask` (a question that waits, with its `approval`), `gone` (dropped from the graph) |
+| `edge` | `{id, src, dst, kind, label}`: `flow`, `data`, `repair`, `again`, `words`, `error`, `fallback`, `aside` |
+| `cut` | the id of an edge that is no more |
+| `line` | one more line of a node's log: `{node, code, text, …}` |
+| `change` | the graph was rebuilt: `{n, run, kind, why, add, drop, at}`; `kind` is `part`, `person`, `check`, `retry`, `replace`, `replan`, `loop`, `method`, `deeper`, `search`, `fallback`, `resumed` or `together` |
+| `file` | a file of the project or a page of the web a step went through, merged by `id` (its path from the project's folder, or its address): `kind` (`file`, `page`); how many times it was `found` (by a search), `read`, `wrote`, `sent` or `missed` (the call failed); `now`, what a call is doing with it at this moment; `by` and `at`, the node that touched it last and when; `change`, `added`, `removed`, what the run changed in it |
+
+To go on after a lost connection, pass the largest `e` you have as `after`.
+
+**The project's files.** The page draws them as a graph beside the operations, and lights the ones the work goes through.
+
+| | |
+|---|---|
+| `GET /v1/files` | `{files: [{path, size, modified}], links: [[path, path]], total, complete}`: the project's files, the ones changed last (`?limit=`, at most 2000), by name. A link joins two files when one names the other: a link or a `[[name]]` in a document, a file's name in a text, an import in Python or JavaScript. Names that begin with a dot, dependencies and build output are not listed, and links that lead outside the folder are not followed |
+| `GET /v1/files/content?path=` | one file to read: `{path, size, modified, kind}`; `kind` is `text` (with `text`; a workbook, a document, slides and a PDF come as text too, and `cut` says it is only the beginning), `picture` (`type`, `data` in base64, `width`, `height`) or `other` (`what` it is). The values of secrets in the server's environment are `[hidden]`. 404 for a file that is not there or that the listing does not show |
+
+Both are the owner's: a token with a role in a company does not open them.
+
 ## Approvals
 
 While the server runs, the engine's approver is a queue. A tool call that needs a person (in `ask` mode,
-anything but reads and internal memory) and every `human` op wait in it.
+anything but reads and internal memory), every `human` op and every question the tool loop asks with
+`ask_person` wait in it.
 
-1. The run emits `approval.request` with `data: {id, kind: "tool" | "question", prompt, tool, risk}`, and a
-   `pending` row appears in `GET /v1/approvals`.
+1. The run emits `approval.request` with `data: {id, kind: "tool" | "question", prompt, tool, risk}`, plus
+   `options` for a question that offers choices, and a `pending` row appears in `GET /v1/approvals`. A
+   question's `prompt` ends with its choices, as `Options: a · b`.
 2. Someone answers with `POST /v1/approvals/{id}`:
 
    | Body | Effect |
@@ -231,15 +365,139 @@ anything but reads and internal memory) and every `human` op wait in it.
    | `{"answer": "allow"}` | run this call (`yes` and `true` work too) |
    | `{"answer": "always"}` | run it, and allow this tool until the server restarts |
    | `{"answer": "deny"}` | refuse; the agent sees a refusal and adapts |
-   | `{"answer": "<text>"}` | the answer to a `human` question |
+   | `{"answer": "<text>"}` | the answer to a question |
 
 3. If nobody answers within `server.approval_timeout` seconds (300), the request expires and counts as a
    denial (`approval.expired`).
 
+A run waits for a question's answer for a while (`harness.ask_wait`, 120 seconds, or the wait the model asked
+for), then goes on without it. The question stays `pending` until `server.approval_timeout`: an answer that comes
+in that time reaches a tool loop's next request as the person's message (`question.answered` with `late: true`,
+then `question.delivered`). When the run ends, or a plan's `human` step stops waiting, the questions it still waits
+on become `withdrawn` (`approval.withdrawn`), and an answer to one gets 409.
+
 | Route | |
 |---|---|
-| `GET /v1/approvals?status=pending` | `{approvals: [{id, run_id, node, kind, prompt, status, answer, created}]}`; `status` is `pending`, `allowed`, `denied`, `answered`, `expired` or `all` |
-| `POST /v1/approvals/{id}` | the updated row. 404 if unknown, 409 if already answered, 410 if the run that asked is gone (a restart) |
+| `GET /v1/approvals?status=pending` | `{approvals: [{id, run_id, node, kind, prompt, status, answer, created}]}`; `status` is `pending`, `allowed`, `denied`, `answered`, `expired`, `withdrawn` or `all` |
+| `POST /v1/approvals/{id}` | the updated row. 404 if unknown, 409 if already answered, expired or withdrawn, 410 if the run that asked is gone (a restart) |
+
+## The company
+
+A company has [AI employees, people and rules of access](COMPANY.md). A product of yours calls these routes with a
+[named token](#people-and-access) of its own; an employee works with its own instructions, model, tools and documents,
+whoever calls it.
+
+**Who calls.** The token says it, and a request never does:
+
+* the token in `NEURONIUM_API_TOKEN` is the owner's, and opens every route of this document;
+* a **named token** (`nrn_…`, made with `neuronium tokens add` or `POST /v1/tokens`) stands for one person, with the role
+  they have at that moment, or for a program, with a role of its own. It is shown once, kept as a hash, ends on its day
+  and can be revoked at once;
+* without `NEURONIUM_API_TOKEN` a program on the same computer is the owner, until the first named token is made. From
+  then on every call needs a token (a revoked one counts: the open door does not come back by itself).
+
+`GET /v1` gives each route's `right`: `open` (no token), `known` (any token that works; the company's rules decide the
+rest), or the right a caller must hold: `employees`, `people`, `tokens`, `audit`, `runs`, `teach`, `export` or
+`workspace`. A route that is not in this section needs `workspace`, which only the role `owner` has unless you give it to
+a role of your own.
+
+A refusal is `403 {"error": "in words", "reason": "no_right", "about": "act"}` and a line of the
+[record of access](#people-and-access). The reasons: `inactive`, `no_role`, `no_right`, `more_than_own`, `acts_alone`,
+`off`, `not_open`, `tool_denied`, `tool_not_given`, `read_only`, `no_approver`, `second_person`, `not_approver`,
+`limit_runs`, `limit_tokens`. An employee that is not open to the caller is `404`, like one that does not exist.
+
+### Employees
+
+| Route | |
+|---|---|
+| `GET /v1/employees` | `{employees: […]}`: those open to the caller, each `{id, name, does, tools, mode}`. For who may manage employees: all of them, whole, with the `kits` of tools and the `models` one can be given |
+| `POST /v1/employees` | makes one from `{name, does?, instructions?, tools?, deny?, model?, mode?, talk?, …}` ([the fields](COMPANY.md#an-employee)) |
+| `POST /v1/employees/draft` | `{words, previous?, language?}` → `{draft}`: an employee drafted by the model from "I need someone who answers suppliers". Nothing is made: show it, and `POST /v1/employees` it on a yes. The company's documents or records are among its `reads` only when the words name them |
+| `GET /v1/employees/{id}` | one of them, by id or name |
+| `POST /v1/employees/{id}` | changes the fields named and no others |
+| `POST /v1/employees/{id}/remove` | `{purge?}`. Its memory is put aside; `purge: true` deletes it |
+| `POST /v1/employees/{id}/read` | documents into its memory, for everybody who asks it: `{text, title?}`, `{path}` (inside its folder), or `{}` for the whole folder → `{files, unchanged, chunks, skipped}` |
+| `POST /v1/employees/{id}/export` | `{personal?: "mask" \| "keep" \| "skip", plain_only?, hold_out?: 0.2}` → `{journal: […], trajectories: […], runs, verdicts, held_out, masked, …}`: [training data](OWN-MODELS.md) from the work people accepted. `hold_out` is the share of it that stays here, to compare on |
+| `POST /v1/employees/{id}/compare` | `{model, limit?, exported?}` → the employee's model and another one on its own accepted cases: `{verdict, reason, score, better, worse, rows}`. What was exported is left out, for a model trained on it knows the answers; `exported: true` takes it too. It answers when the cases are done, which takes minutes |
+| `POST /v1/employees/{id}/model` | `{model, force?, reason?}`: puts it to work on another model, only after a comparison that found it not worse, or with `force` and a `reason` |
+| `POST /v1/employees/{id}/rollback` | back to the model it had before |
+
+### Work with an employee
+
+`POST /v1/employees/{id}/runs` gives it a task:
+
+```bash
+curl -s http://127.0.0.1:8765/v1/employees/suppliers/runs -H "Authorization: Bearer $TOKEN" \
+  -d '{"task": "Which supplier has the shortest delivery?", "conversation": "ticket-7"}'
+```
+
+| Field | |
+|---|---|
+| `task` | required |
+| `context` | text it should know for this task |
+| `conversation` | a name of yours: what was said in it before goes along. Each token has conversations of its own, and a program's token keeps the memory of each apart too, so one of your customers is not told of another |
+| `mode` | `auto`, `plan` or `loop` |
+| `wait` | `true` (default): the answer is `{run_id, status, output, score, error, issues, notes, mode, checklist}`. `false`: `202 {run_id, status, stream}` at once |
+
+Its instructions, model and tools are its own: a request that names them gets 400.
+
+| Route | |
+|---|---|
+| `GET /v1/employees/{id}/runs?limit=50` | `{runs: […]}`: the caller's. With the right `runs`, everybody's (`?person=`), and looking is written in the record |
+| `GET /v1/employees/{id}/runs/{run}` | `{run_id, person, status, task, output, score, tokens, running, feedback, approvals, …}` |
+| `GET /v1/employees/{id}/runs/{run}/stream` | what it is doing, as [Server-Sent Events](#streaming-server-sent-events). A caller without `workspace` gets the steps and the names of the tools, and never a prompt, the employee's instructions or what a tool returned |
+| `POST /v1/employees/{id}/runs/{run}/say` | `{text}`: words to a task that runs, from the person who gave it |
+| `POST /v1/employees/{id}/runs/{run}/cancel` | stops it |
+| `POST /v1/employees/{id}/runs/{run}/feedback` | `{rating, comment?, correction?, language?}` → `{noted, proposal}`. `proposal` is a wish the person's remarks point to together: ask them, and `POST /v1/me/proposals/{id}` |
+
+**An action that needs a yes** waits up to `company.approval_timeout` seconds (1800), and any surface may answer it: this
+API, a chat, the terminal.
+
+| Route | |
+|---|---|
+| `GET /v1/company/approvals?all=1` | `{approvals: [{id, kind, employee, run_id, tool, risk, args, prompt, options, asker, approvers, status, yours}]}`: those the caller may answer (`yours`) or asked for. `all=1`: with those that ended |
+| `POST /v1/company/approvals/{id}` | `{"answer": "yes"}` or `"no"`; for a `question`, the answer in words. 403 for one who may not, 409 when it was answered already or its time ended |
+
+### One's own preferences
+
+They are the caller's own. No route shows, or lets anybody change, those of somebody else.
+
+| Route | |
+|---|---|
+| `GET /v1/me` | `{id, name, role, groups, rights, limits, today: {runs, tokens}}` |
+| `GET /v1/me/preferences` | `{preferences: [{id, kind, text, origin, said, surface, created}], proposals: [{id, text, evidence}]}` |
+| `POST /v1/me/preferences` | `{text, kind?}`: a short line, "Prices with VAT". `kind` is `language`, `length`, `tone`, `format`, `units`, `always`, `never` or `other` |
+| `POST /v1/me/preferences/{id}` | `{text}` puts other words; `{undo: true}` takes it back and returns what it had replaced; `{remove: true}` deletes it |
+| `POST /v1/me/proposals/{id}` | `{accept: true}` or `false` |
+| `POST /v1/me/forget` | `{sure: true}`: "forget me". Deletes the caller's preferences, conversations, runs, notes and files in every employee → `{forgotten: {preferences, runs, files}}` ([what stays](COMPANY.md#forget-me)) |
+
+### People and access
+
+| Route | |
+|---|---|
+| `GET /v1/people` | `{people: [{id, name, role, groups, active, limits, handles, today, from}], groups}`. `from: "config"`: let in by `allow_users` of a channel |
+| `POST /v1/people` | `{name, role?, groups?, handles?: {telegram, slack, email}, limits?: {runs_per_day, tokens_per_day}}` |
+| `GET /v1/people/{id}` | one person, by id or name |
+| `GET /v1/people/{id}/can?employee=&tool=&subject=` | what would be decided: `{verdict: "allow" \| "ask" \| "deny", reason, by}`. Nothing is done |
+| `POST /v1/people/{id}` | changes the fields named; `{active: false}` switches somebody off at once. `tokens_they_made` lists the programs' tokens that go on working |
+| `POST /v1/people/{id}/remove` | `{forget?}`: removes them, with what they wrote when `forget` is true |
+| `POST /v1/people/{id}/forget` | deletes what is kept of their words |
+| `GET /v1/invites` | those that wait |
+| `POST /v1/invites` | `{role?, groups?, name?, days?, person?}` → `{code, expires, …}`. The code lets one person in, once, and is shown this once. `person`: somebody already here, who adds a channel |
+| `POST /v1/invites/{id}/cancel` | |
+| `GET /v1/roles` | `{roles: [{name, rights, limits, note}], rights: {right: what it means}}` |
+| `POST /v1/roles` | `{name, rights?, limits?, note?}` makes or changes a role |
+| `POST /v1/roles/{name}/remove` | a role of your own that nobody has |
+| `GET /v1/tokens` | `{tokens: [{id, name, role, person, by, created, expires, revoked, used, works}]}` |
+| `POST /v1/tokens` | `{name, role \| person, days?}` → the line and the `token`, this once. 90 days unless said; `days: 0`: no end |
+| `POST /v1/tokens/{id}/revoke` | |
+| `GET /v1/audit?who=&action=&target=&denied=1&since=&after=&limit=100` | `{audit: [{n, ts, who, surface, action, target, verdict, reason, data, times}]}`: every change of access and every refusal, oldest first. Keep the last `n` and ask `after=` it for the next ones |
+| `GET /v1/company/usage?days=30` | `{usage: [{employee, person, runs, tokens}]}` |
+| `GET /v1/company/export?people=1` | [the company as one file](COMPANY.md#the-company-in-a-file). `people=1` adds the people with their ids, which are personal data |
+| `POST /v1/company/load` | brings the company to what such a file says → `{roles, people, employees}`, each `{added, changed, same}` |
+
+Nobody gives a role, a token or an employee a right they do not hold themselves (`more_than_own`), nor changes or switches
+on an employee that does without asking what they may not do (`acts_alone`): they may switch it off or remove it.
 
 ## Memory and the data graph
 
@@ -324,7 +582,7 @@ suffice. `calibrated` is the stored threshold.
 | `comment` | what was wrong, or right |
 | `correction` | the right answer. It becomes an eval case, so the lesson is also a regression test |
 | `node` | the operation the feedback is about, if you know it |
-| `learn` | `true`/`false` overrides `learn.on_feedback` for this call |
+| `learn` | `true`/`false` overrides `learn.on_feedback` for this call. Without learning, a refused answer is marked as refused for the next similar tasks, and what the right one was waits for `neuronium learn` |
 | `source` | a label for where the feedback came from (default `api`) |
 | `scope` | whom the lesson is for: `personal` (default), `team` or `company`, with ids from `identity` in the config |
 
@@ -741,6 +999,7 @@ back new skills, lessons and prompt edits (`integrity.held`).
 | Route | |
 |---|---|
 | `GET /v1/health` | `{ok: true, version}`, with no token needed |
+| `GET /watch` | the page that shows runs as [graphs of operations](#the-graph-of-operations), with no token needed: it asks for one. `GET /` leads there |
 | `GET /v1/info` | the workspace, the project folder, the model and roles (`model.role_models`: the provider, model and parameters that serve each configured role, never a key), the permission mode, graph sizes and counts |
 | `GET /v1/tools` | `{mode, tools: [{name, risk, source, description, parameters, permission}]}`; `permission` is `allow`, `ask` or `deny` under the current policy |
 | `GET /v1/harness?type=&all=false` | `{arms: [{id, task_type, config, pulls, reward, status, parent}]}` |

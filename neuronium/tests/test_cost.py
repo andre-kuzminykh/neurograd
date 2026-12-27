@@ -7,7 +7,9 @@ import json
 import re
 from pathlib import Path
 
-from neuronium.agent.loop import ELIDE_ABOVE, ELIDE_BATCH, KEEP_RECENT_TOOL_RESULTS, ToolLoop
+from neuronium import prompts
+from neuronium.agent.loop import (ELIDE_BATCH, ELIDE_FROM_TOKENS, ELIDE_KEEP, ELIDE_LEAST, KEEP_RECENT_TOOL_RESULTS,
+                                  TokenMeter, ToolLoop)
 from neuronium.agent.recursive import escalates
 from neuronium.models.anthropic import AnthropicModel
 from neuronium.models.anthropic import parse_response as anthropic_response
@@ -17,7 +19,7 @@ from neuronium.models.router import Router, build_model
 from neuronium.skills.ir import SkillGraph
 from neuronium.workspace import DEFAULT_CONFIG
 
-from scripts import LIST_SCRIPT, NO_EXPLORE
+from scripts import LIST_SCRIPT, NO_EXPLORE, first_line
 
 VERIFIED = {"pass": True, "score": 0.9, "issues": []}
 FAST = {"harness": {"fast_path": True}, **NO_EXPLORE}
@@ -176,7 +178,7 @@ def test_the_loops_system_prompt_carries_no_task_and_its_tools_come_in_name_orde
     e.run("Count the files in the project", mode="loop")
     first, second = [c for c in model.calls if c.purpose == "loop"]
     assert first.messages[0].content == second.messages[0].content
-    assert "notes" not in first.messages[0].content and first.messages[1].content.startswith("What do my notes say?")
+    assert "notes" not in first.messages[0].content and first.messages[1].content.endswith("Task:\nWhat do my notes say?")
     names = [t.name for t in first.tools]
     cut = names.index("delegate")
     assert names[:cut] == sorted(names[:cut]) and cut > 1
@@ -229,27 +231,32 @@ def test_both_providers_report_what_the_prompt_cache_served() -> None:
             claude.usage.output_tokens) == (2050, 1800, 200, 12)
 
 
-def test_the_loop_shortens_old_tool_outputs_in_batches() -> None:
-    def transcript(n: int) -> list[Message]:
+def test_the_loop_shortens_old_tool_outputs_in_batches_once_the_transcript_nears_its_limit() -> None:
+    def transcript(n: int, chars: int = 8000) -> list[Message]:
         msgs = [Message("system", "rules"), Message("user", "task")]
         for i in range(n):
             msgs += [Message("assistant", "", [ToolCall(f"c{i}", "fs_read", {})]),
-                     Message("tool", "x" * (ELIDE_ABOVE + 100) + str(i), tool_call_id=f"c{i}")]
+                     Message("tool", "x" * chars + str(i), tool_call_id=f"c{i}")]
         return msgs
 
     def elided(msgs: list[Message]) -> int:
         return sum(m.content.endswith("[elided]") for m in msgs)
 
-    loop = ToolLoop(None)
+    loop, size = ToolLoop(None), lambda msgs: TokenMeter().count(msgs)
+    many = transcript(KEEP_RECENT_TOOL_RESULTS + ELIDE_BATCH)
+    assert not loop._elide(many, size(many) * 2) and elided(many) == 0  # half full: what was read stays whole (NG-1212)
+    near = int(size(many) / 0.8)
     waiting = transcript(KEEP_RECENT_TOOL_RESULTS + ELIDE_BATCH - 1)
-    loop._elide(waiting, 10**9)
-    assert elided(waiting) == 0  # three old outputs wait: rewriting earlier text costs the cached prefix
-    due = transcript(KEEP_RECENT_TOOL_RESULTS + ELIDE_BATCH)
-    loop._elide(due, 10**9)
-    assert elided(due) == ELIDE_BATCH
+    assert not loop._elide(waiting, near) and elided(waiting) == 0  # three wait: a rewrite costs the cached prefix
+    assert loop._elide(many, near) and elided(many) == ELIDE_BATCH
+    kept = many[3].content  # its head and its tail, a sixth of the limit
+    assert near // 6 <= len(kept) <= near // 6 + 60 and kept.startswith("xxx") and "0\n[elided]" in kept
     over = transcript(KEEP_RECENT_TOOL_RESULTS + 1)
-    loop._elide(over, 100)
-    assert elided(over) == 1  # over the context budget: at once
+    assert loop._elide(over, 100) and elided(over) == 1  # over the limit: at once, and to the least
+    assert ELIDE_LEAST <= len(over[3].content) <= ELIDE_LEAST + 60
+    # a window of a million tokens is no reason to send it all at every turn, and a result keeps 5,000 at the most
+    long = transcript(KEEP_RECENT_TOOL_RESULTS + ELIDE_BATCH, chars=4 * ELIDE_FROM_TOKENS // KEEP_RECENT_TOOL_RESULTS)
+    assert loop._elide(long, 1_000_000) and ELIDE_KEEP <= len(long[3].content) <= ELIDE_KEEP + 60
 
 
 # -- context carries what the task names --------------------------------------------------------------------------
@@ -303,6 +310,237 @@ def test_a_fast_answer_that_fails_its_check_is_planned_after_all(make_engine) ->
     assert e.runs.graph(r.run_id)["graph"]["ops"][0]["name"] == "split"  # the plan's graph is the one kept
 
 
+def test_a_fast_answer_that_it_has_no_access_is_planned_after_all(make_engine) -> None:
+    """Regression: asked for today's weather in Telegram, with web search set up, the responder answered "Sorry, I
+    have no access to current weather information" and the run ended there, the planner and its search never asked.
+    The responder is now told the agent's tools and that anything current is a lookup, and an answer that it has no
+    access goes to the planner whatever the model says."""
+    for said in ("ANSWER: Извините, у меня нет доступа к актуальной информации о погоде.",
+                 "ANSWER: I'm sorry, I don't have access to real-time weather data."):
+        e, model = make_engine({**LIST_SCRIPT, "direct": said}, FAST)
+        r = e.run("какая сегодня погода на кипре")
+        assert r.mode == "plan" and model.purposes()[:2] == ["direct", "plan"]
+        assert events(e, r.run_id, "fast.escalated") == [{"reason": "no_access"}]
+        system = model.calls[0].messages[0].content
+        assert "today's weather" in system and "fs_read" in system and "http_get" in system
+    e, _ = make_engine({**LIST_SCRIPT, "direct": "ANSWER: 42"}, FAST)
+    assert e.run("What is 6 times 7?").mode == "direct"  # an answer it can give stays fast
+
+
+def test_a_fast_answer_that_there_is_no_information_is_planned_after_all(make_engine) -> None:
+    """Regression: asked about a company in Telegram, the responder answered that the data given held nothing
+    about it and the person should search LinkedIn and the registers; the planner, with web_search, was never
+    asked."""
+    for said in (("ANSWER: В предоставленных данных отсутствует информация о компании Acme Labs. Рекомендуется "
+                  "выполнить поиск в LinkedIn."),
+                 "ANSWER: There is no information about Acme Labs in the context. I recommend checking LinkedIn."):
+        e, model = make_engine({**LIST_SCRIPT, "direct": said}, FAST)
+        r = e.run("расскажи про компанию Acme Labs")
+        assert r.mode == "plan" and model.purposes()[:2] == ["direct", "plan"]
+        assert events(e, r.run_id, "fast.escalated") == [{"reason": "no_info"}]
+    for kept in ("ANSWER: Есть три способа.", "ANSWER: Acme Labs is a fictional company in cartoons."):
+        e, _ = make_engine({**LIST_SCRIPT, "direct": kept}, FAST)
+        assert e.run("расскажи про компанию Acme Labs").mode == "direct", kept
+
+
+def test_a_plan_that_found_nothing_without_searching_the_web_goes_on_in_the_tool_loop(make_engine) -> None:
+    """Regression: "find everything about" a company was planned as a look in memory, which held nothing, and the
+    answer was that there was no information; the web search the agent has was never tried. A plan that answers
+    so, where a web tool may be used and none was, goes on in the tool loop, which searches."""
+    nothing = "В памяти не найдено ответа на этот вопрос."
+    answer = {"steps": [{"id": "s1", "kind": "llm", "name": "answer", "prompt": "{{task}}"}], "output": "s1"}
+    e, model = make_engine({"plan": answer, "thought.cot": nothing, "loop": "Acme Labs: registered in 2024 [1].",
+                            "verify": VERIFIED}, NO_EXPLORE)
+    r = e.run("найди всю информацию про Acme Labs")
+    assert r.ok and r.mode == "loop" and "registered in 2024" in r.text()
+    assert events(e, r.run_id, "solve.retried") == [{"reason": "found_nothing", "said": nothing}]
+    assert [d["mode"] for d in events(e, r.run_id, "solve.mode")] == ["plan", "loop"]
+    loop = next(c for c in model.calls if c.purpose == "loop")
+    assert prompts.search_after_all(nothing) in "\n".join(m.content for m in loop.messages)
+    # a plan that did search the web, or an answer that found something, or no web tool: the plan's answer stands
+    searched = {"steps": [{"id": "s1", "kind": "tool", "name": "open", "tool": "http_get",
+                           "args": {"url": "https://example.org"}},
+                          {"id": "s2", "kind": "llm", "name": "answer", "prompt": "{{s1}}", "after": ["s1"]}],
+                "output": "s2"}
+    e, _ = make_engine({"plan": searched, "thought.cot": nothing, "verify": VERIFIED},
+                       {**NO_EXPLORE, "permissions": {"mode": "auto"}})
+    e.tools.get("http_get").fn = lambda args, t: "nothing about it here"
+    r = e.run("найди всю информацию про Acme Labs")
+    assert r.ok and r.mode == "plan" and r.text() == nothing
+    e, _ = make_engine({"plan": answer, "thought.cot": "Acme Labs: 3 people.", "verify": VERIFIED}, NO_EXPLORE)
+    assert e.run("найди всю информацию про Acme Labs").mode == "plan"
+    e, _ = make_engine({"plan": answer, "thought.cot": nothing, "verify": VERIFIED}, NO_EXPLORE)
+    assert e.run("найди всю информацию про Acme Labs", harness={"_tools": ["calc"]}).mode == "plan"
+
+
+def test_a_strategy_or_engine_the_bandit_tries_leaves_the_fast_path_open(make_engine) -> None:
+    """Regression: on the owner's bot the self-tuning harness tried a tree of thoughts for a task type, and every
+    task of that type skipped the fast path ("strategy"): "what can you do" went to a plan. A strategy or an engine
+    the bandit tries applies to a plan's steps; only one the person chose keeps a task from the fast path."""
+    e, model = make_engine({"direct": "ANSWER: 42"}, FAST)
+    tried = {"strategy": "tot", "engine": "plan"}
+    arm = e.harness.set("general", tried)
+    e.harness.choose = lambda task_type: (arm, dict(tried))
+    r = e.run("What is 6 times 7?")
+    assert r.mode == "direct" and r.text() == "42" and not events(e, r.run_id, "fast.skipped")
+    assert e.runs.get(r.run_id)["arm"] == arm  # the run still counts for the arm it pulled
+    assert e.run("What is 6 times 7?", harness={"strategy": "tot"}).mode != "direct"  # the person's choice holds
+
+
+def test_a_step_whose_kind_is_a_tools_name_is_mended_into_a_tool_step(make_engine) -> None:
+    """Regression: the planner wrote "kind": "memory_search" and "kind": "web_search" in its plan, and again in the
+    corrected one; both were refused and the task ran without its tools. Such a step is a tool step, as meant."""
+    plan = {"steps": [{"id": "s1", "kind": "calc", "name": "multiply", "args": {"expression": "6*7"}},
+                      {"id": "s2", "kind": "llm", "name": "say", "prompt": "Say: {{s1}}", "after": ["s1"]}],
+            "output": "s2"}
+    e, model = make_engine({"plan": plan, "thought.cot": first_line, "verify": VERIFIED}, NO_EXPLORE)
+    r = e.run("multiply six by seven", mode="plan")
+    assert r.ok and len([c for c in model.calls if c.purpose == "plan"]) == 1
+    assert events(e, r.run_id, "plan.mended") == [{"steps": ["s1"]}]
+    assert [d["tool"] for d in events(e, r.run_id, "tool.call")] == ["calc"] and "42" in r.text()
+
+
+def test_an_answer_from_the_web_links_each_fact_to_its_page(make_engine) -> None:
+    """Regression: an answer about a company listed eight facts taken from its site and its LinkedIn page and named
+    the two only at the end. An answer drawn from the web that links too few of its facts is given its links in one
+    call, from the pages the run read; a link to a page the run never saw keeps the answer as it was."""
+    plain = ("Acme Labs:\n- it was registered in 2024 in Cyprus\n- three people work there today\n"
+             "- it builds an operating system for agents\n- its office is in Larnaca, Cyprus")
+    linked = plain.replace("Cyprus\n", "Cyprus ([Acme](https://example.org/about))\n").replace(
+        "today", "today ([Acme](https://example.org/about))").replace(
+        "agents", "agents ([Acme](https://example.org/about/))")
+    read = {"tool_calls": [{"name": "http_get", "arguments": {"url": "https://example.org/about"}}]}
+
+    def engine(refined):
+        e, model = make_engine({"loop": [read, plain], "refine": refined, "verify": VERIFIED},
+                               {**NO_EXPLORE, "permissions": {"mode": "auto"}})
+        e.tools.get("http_get").fn = lambda args, t: "Acme Labs, registered in 2024, three people, Larnaca."
+        return e, model
+
+    e, model = engine(linked)
+    r = e.run("find everything about Acme Labs", mode="loop")
+    assert r.ok and r.text() == linked
+    assert events(e, r.run_id, "answer.linked") == [{"kept": True, "links": 1}]
+    ask = next(c for c in model.calls if c.purpose == "refine").messages[-1].content
+    assert ask.startswith("Put links to the sources") and "https://example.org/about" in ask
+    e, _ = engine(plain.replace("Cyprus\n", "Cyprus ([x](https://invented.example/a))\n").replace(
+        "today", "today ([x](https://invented.example/a))").replace("agents", "agents ([x](https://invented.example/a))"))
+    r = e.run("find everything about Acme Labs", mode="loop")
+    assert r.text() == plain
+    assert events(e, r.run_id, "answer.linked") == [{"kept": False, "links": 1, "why": "an address the run never saw"}]
+    e, model = make_engine({"loop": plain, "verify": VERIFIED}, NO_EXPLORE)
+    assert e.run("describe Acme Labs", mode="loop").text() == plain  # no page read: nothing to link
+    assert "refine" not in model.purposes()
+    assert "gets a link to that page right after it" in prompts.CHAT_STYLE and "links each fact" in prompts.RESEARCH
+
+
+def test_an_answer_links_the_pages_a_sub_agent_read(make_engine) -> None:
+    """Regression: prices of a phone in three shops, found by a skill learned from the tool loop (a step that runs
+    the loop again, as a sub-run), came with no link at all: only the top run's own web calls were looked at."""
+    plan = {"steps": [{"id": "a", "kind": "agent", "task": "Find the shop prices of {{task}}", "mode": "loop"},
+                      {"id": "b", "kind": "llm", "prompt": "Report: {{a}}", "after": ["a"]}], "output": "b"}
+    plain = "Phone X:\n- Shop A: 100\n- Shop B: 120\n- Shop C: 110"
+    linked = plain.replace("100", "100 ([A](https://shop.example/x))").replace(
+        "120", "120 ([A](https://shop.example/x))").replace("110", "110 ([A](https://shop.example/x))")
+    read = {"tool_calls": [{"name": "http_get", "arguments": {"url": "https://shop.example/x"}}]}
+    e, model = make_engine({**LIST_SCRIPT, "plan": plan, "loop": [read, "A 100, B 120, C 110"],
+                            "thought.cot": plain, "refine": linked, "verify": VERIFIED},
+                           {**NO_EXPLORE, "permissions": {"mode": "auto"}, "learn": {"auto_skills": False}})
+    e.tools.get("http_get").fn = lambda args, t: "Phone X: Shop A 100, Shop B 120, Shop C 110."
+    r = e.run("phone X", mode="plan")
+    assert [c["kind"] for c in e.runs.children(r.run_id)] == ["agent"]
+    assert r.ok and r.text() == linked
+    assert events(e, r.run_id, "answer.linked") == [{"kept": True, "links": 1}]
+    assert "https://shop.example/x" in next(c for c in model.calls if c.purpose == "refine").messages[-1].content
+
+
+def test_the_responder_does_not_copy_an_earlier_answer(make_engine) -> None:
+    """Regression: asked what it can do, the bot gave the same general answer each time ("I understand text,
+    translate, suggest gift ideas"), copied from its first one: the responder saw that answer among similar past
+    tasks and in memory as an episode, and never named the tools it has. Earlier answers stay the planner's
+    experience; the responder is told to say what its tools let it do."""
+    e, model = make_engine({**LIST_SCRIPT, "direct": "ANSWER: I can suggest gift ideas."}, FAST)
+    first = e.run("what are your abilities?")
+    assert first.mode == "direct"
+    second = e.run("what are your abilities?")
+    assert events(e, second.run_id, "context")[0]["cases"]  # the first run is a similar past task
+    direct = [c for c in model.calls if c.purpose == "direct"][-1]
+    assert "gift ideas" not in direct.messages[-1].content and "Similar past tasks" not in direct.messages[-1].content
+    assert "not what an earlier answer said" in direct.messages[0].content and "fs_read" in direct.messages[0].content
+
+
+def test_what_the_agent_can_do_is_said_from_its_tools_by_the_responder_and_by_a_plans_steps(make_engine) -> None:
+    """Regression: asked what it can do, the bot answered "I help with texts, ideas and explanations", never naming
+    the web search, the files or the commands it has: the question went to a plan, and its step knew nothing of
+    the tools. The responder and every reasoning step of a plan are told what the agent can do, in plain words."""
+    said = prompts.abilities([("web_search", ""), ("fs_read", ""), ("fs_write", ""), ("shell", ""),
+                              ("mcp__notion__search", "mcp"), ("click", "desktop"), ("odd_tool", "")])
+    assert said.startswith("search the web; ") and "read, write, edit and search files" in said
+    assert "run commands" in said and "connected services (notion)" in said and "apps on this computer's screen" in \
+        said and said.endswith("and use these tools: odd_tool")
+    e, model = make_engine({"direct": "ANSWER: I can read files."}, FAST)
+    assert e.run("what are your abilities?").mode == "direct"
+    can = e.agent.abilities(e.open_run("x", record=False))
+    assert "read, write, edit and search files" in can
+    assert prompts.can_line(can) in model.calls[0].messages[0].content
+    e, model = make_engine({**LIST_SCRIPT, "verify": VERIFIED}, NO_EXPLORE)
+    assert e.run("apples, pears, plums", mode="plan").ok
+    steps = [c for c in model.calls if c.messages[-1].content.startswith(("Describe:", "Combine"))]
+    assert steps and all(prompts.can_line(can) in c.messages[0].content for c in steps)
+
+
+def test_a_plans_steps_see_the_conversation_and_research_is_planned_in_parts(make_engine) -> None:
+    """Regression: after a question about a company, "search the web, then" went to a plan whose step was to write
+    the search query; it saw those words alone, not the conversation, and asked the person what to search for. A
+    step now reads the context given with the task (a conversation, a policy), and the language of a request that is
+    only a name is the language of what the person said before it. The planner plans research in parts: it sees
+    what the first searches found, searches again when that is thin, and checks key facts in a second source."""
+    e, model = make_engine({**LIST_SCRIPT, "verify": VERIFIED}, NO_EXPLORE)
+    said = "Person: найди всё про компанию Acme Labs\nAssistant: Ничего не нашлось."
+    r = e.run("apples, pears, plums", mode="plan", context=said,
+              harness={"_request": "Acme Labs", "_earlier": ["найди всё про компанию Acme Labs"]})
+    assert r.ok
+    steps = [c for c in model.calls if c.messages[-1].content.startswith(("Describe:", "Combine"))]
+    language = prompts.person_language("Acme Labs", ["найди всё про компанию Acme Labs"])
+    assert "What they said before it" in language
+    assert steps and all("## Context given with the task\n" + said in c.messages[0].content and
+                         language in c.messages[0].content for c in steps)
+    plan = next(c for c in model.calls if c.purpose == "plan")
+    assert prompts.RESEARCH in plan.messages[0].content and "second, independent source" in prompts.RESEARCH
+    for run in e.runs.list(limit=5):
+        assert "_earlier" not in str(e.runs.get(run["id"])["harness"])  # private: not kept with the run
+
+
+def test_a_plans_steps_write_in_the_language_of_the_persons_request(make_engine) -> None:
+    """Regression: a Russian question about the weather was planned, and the last step, whose instructions the
+    planner wrote in English, answered in English: "the language of the task" was read as the step's own."""
+    e, model = make_engine({**LIST_SCRIPT, "verify": VERIFIED}, NO_EXPLORE)
+    r = e.run("яблоки, груши, сливы", mode="plan")
+    assert r.ok
+    steps = [c for c in model.calls if c.messages[-1].content.startswith(("Describe:", "Combine"))]
+    assert steps and all(prompts.person_language("яблоки, груши, сливы") in c.messages[0].content for c in steps)
+
+
+def test_a_plan_knows_todays_date_and_the_persons_own_words(make_engine) -> None:
+    """Regression: "what is the weather in Cyprus today" went to a plan, and with no date anywhere in it the answer
+    took summer's +32°C from the search results on 18 December. The planner, the responder and each step are told
+    today's date (harness.environment false: none, as for τ²), and a channel's ``_request`` sets the language."""
+    told = "Today is " + __import__("datetime").date.today().strftime("%A")
+    e, model = make_engine({"direct": "ANSWER: 42"}, FAST)
+    assert e.run("What is 6 times 7?").mode == "direct" and told in model.calls[0].messages[-1].content
+    e, model = make_engine({**LIST_SCRIPT, "verify": VERIFIED}, NO_EXPLORE)
+    r = e.run("apples, pears, plums", mode="plan", harness={"_request": "яблоки"})
+    assert r.ok
+    plan = next(c for c in model.calls if c.purpose == "plan")
+    assert told in plan.messages[-1].content
+    steps = [c for c in model.calls if c.messages[-1].content.startswith(("Describe:", "Combine"))]
+    assert steps and all(prompts.person_language("яблоки") in c.messages[0].content and told in
+                         c.messages[0].content for c in steps)
+    e, model = make_engine({**LIST_SCRIPT, "verify": VERIFIED}, NO_EXPLORE)
+    assert e.run("apples, pears, plums", mode="plan", harness={"environment": False}).ok
+    assert not any("Today is " in m.content for c in model.calls for m in c.messages)
+
+
 def test_the_fast_path_steps_aside_where_a_plan_is_needed(make_engine, engine) -> None:
     e, _ = make_engine({}, FAST)
     with_records(e)
@@ -323,6 +561,11 @@ def test_the_fast_path_steps_aside_where_a_plan_is_needed(make_engine, engine) -
     assert why("Which invoices are overdue?") == "records"
     assert why("Summarize notes.txt") == "files or links"
     assert why("What does https://example.org say?") == "files or links"
+    # Regression: "find everything about" a company was answered "there is no information in the data given; search
+    # LinkedIn", with web_search among the agent's tools; "search the web, then" was asked what to search for
+    for lookup in ("найди всю инфу про Acme Labs", "так ты в инете поищи", "Search the web for Acme Labs",
+                   "Can you look up the opening hours?", "выясни, кто владелец"):
+        assert why(lookup) == "lookup", lookup
     assert why("What is 6 times 7?", on=engine) == "offline"
 
 

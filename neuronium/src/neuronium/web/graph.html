@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; form-action 'none'; base-uri 'none'">
+<title>Graph of operations</title>
+<style>
+/*style*/
+</style>
+</head>
+<body>
+<div id="plain"><!--plain--></div>
+<main id="app" hidden>
+  <section id="stage" tabindex="0">
+    <div id="world">
+      <div id="beds"></div>
+      <svg id="wires" aria-hidden="true">
+        <defs>
+          <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="8.5" markerHeight="8.5" orient="auto"><path d="M0,0.5 L9,5 L0,9.5 z"/></marker>
+          <radialGradient id="light"><stop offset="0%"/><stop offset="100%"/></radialGradient>
+        </defs>
+        <g id="lines"></g><g id="flows"></g><g id="labels"></g>
+      </svg>
+      <div id="ops"></div>
+    </div>
+    <canvas id="map" hidden></canvas>
+    <div id="empty" hidden></div>
+  </section>
+  <section id="files" hidden>
+    <header><h2></h2></header>
+    <label class="field"><input id="find" type="search" autocomplete="off"></label>
+    <div id="tree" role="tree"></div>
+  </section>
+  <header id="top">
+    <button id="pick" type="button"><b id="task"></b></button>
+    <span id="state" class="chip" hidden></span>
+    <div id="views" role="group"><button id="see-ops" type="button" aria-pressed="true"></button><button id="see-files" type="button" aria-pressed="false"></button></div>
+    <nav class="tools">
+      <button id="ghosts" class="tool wide" type="button" aria-pressed="true"></button>
+      <button id="save" class="tool wide" type="button"></button>
+      <button id="lang" class="tool wide" type="button"></button>
+      <button id="sheet" class="tool" type="button"></button>
+    </nav>
+  </header>
+  <div id="banner" role="status" hidden></div>
+  <article id="paper" hidden></article>
+  <div id="zoom"><button id="more" class="tool" type="button" aria-label="+"></button><button id="less" class="tool" type="button" aria-label="−"></button><button id="all" class="tool" type="button"></button><button id="follow" class="tool" type="button" hidden></button></div>
+  <aside id="side">
+    <div id="card">
+      <header><span class="disc" aria-hidden="true"></span><b>Neuronium</b><button id="fold" class="tool" type="button"></button></header>
+      <div id="body"><div id="story"></div><p id="doing" class="gleam" hidden></p><div id="one" hidden></div><p id="facts" class="note"></p></div>
+    </div>
+    <form id="say" hidden>
+      <input id="words" autocomplete="off" enterkeyhint="send">
+      <button id="stop" type="button"></button>
+      <button id="send" type="submit"></button>
+    </form>
+  </aside>
+  <footer id="time">
+    <button id="play" type="button"></button>
+    <div id="track"><div id="marks"></div><div id="bars"></div><div id="later"></div><div id="head"></div><div id="scale"></div></div>
+    <div class="speed"><button id="speed" class="tool" type="button">×1</button><button id="now" class="tool" type="button"></button></div>
+  </footer>
+  <div id="runs" hidden></div>
+</main>
+<div id="door" hidden><form><b></b><p class="note"></p><input id="token" type="password" autocomplete="off" aria-label="token"><button class="btn go" type="submit"></button></form></div>
+<div id="hint" hidden></div>
+<script type="application/json" id="record">null</script>
+<script>
+/*script*/
+</script>
+</body>
+</html>

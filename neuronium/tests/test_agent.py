@@ -250,6 +250,32 @@ def test_cancel_stops_the_tree(make_engine) -> None:
     assert not e.cancel("run_cancelme")  # no longer running
 
 
+def test_a_plan_that_does_not_add_up_is_asked_for_once_more(make_engine) -> None:
+    """Regression (Qwen3-4B, a live run): a plan with five of its six steps beside the list ran as one step; and a
+    result no step makes (``{{s1_result}}``) was read as those very words."""
+    stray = {"steps": [{"id": "s1", "kind": "llm", "name": "one", "prompt": "one"}],
+             "s2": {"kind": "llm", "name": "two", "prompt": "two after {{s1_result}}"}, "output": "s2"}
+    good = {"steps": [{"id": "s1", "kind": "llm", "name": "one", "prompt": "one"},
+                      {"id": "s2", "kind": "llm", "name": "two", "prompt": "two after {{s1}}"}], "output": "s2"}
+    e, model = make_engine({"plan": [stray, good], "thought.cot": first_line, "verify": LIST_SCRIPT["verify"]}, NO_EXPLORE)
+    r = e.run("say one, then two", mode="plan")
+    assert r.passed and r.text() == "two after one"
+    assert model.purposes() == ["plan", "plan", "thought.cot", "thought.cot", "verify"]
+    asked = model.calls[1].messages[-1].content
+    assert "s2: written beside" in asked and "{{s1_result}} is read, but no step makes it" in asked
+    # one that says it again is taken as it is read: with every step it has
+    e, model = make_engine({"plan": stray, "thought.cot": first_line, "verify": LIST_SCRIPT["verify"]}, NO_EXPLORE)
+    r = e.run("say one, then two", mode="plan")
+    assert model.purposes().count("plan") == 2 and list(e.runs.graph(r.run_id)["states"]) == ["s1", "s2"]
+
+
+def test_a_plan_may_read_the_inputs_its_run_was_given(make_engine) -> None:
+    plan = {"steps": [{"id": "s1", "kind": "llm", "name": "sum", "prompt": "Sum up {{notes}}"}], "output": "s1"}
+    e, model = make_engine({"plan": plan, "thought.cot": first_line, "verify": LIST_SCRIPT["verify"]}, NO_EXPLORE)
+    r = e.run("sum up the notes", mode="plan", inputs={"notes": "a, b"})
+    assert r.text() == "Sum up a, b" and model.purposes().count("plan") == 1
+
+
 def test_context_given_with_the_task_reaches_the_planner(make_engine) -> None:
     e, model = make_engine({**LIST_SCRIPT, "plan": {"steps": [{"id": "s1", "kind": "llm", "prompt": "{{task}}"}],
                                                     "output": "s1"}}, NO_EXPLORE)

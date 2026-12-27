@@ -7,7 +7,7 @@ between a model and their stated heuristic.
 from __future__ import annotations
 
 import dataclasses
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from . import prompts
@@ -21,6 +21,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 
 CONTEXT_TOKENS = 24000  # tokens a context is kept to when harness.context_tokens is not set
+RESULT_CHARS = 12_000  # characters of a result its judge is shown at the least, however small its window
 
 
 @dataclass
@@ -36,18 +37,55 @@ class Ctx:
     # the calls of the run's tools that worked, {"tool", "args", "result"}, oldest first, kept while
     # harness.guard_code is on: the records a rule's test reads (agent/rulecode.py); shared with the run's nodes
     reads: list[dict[str, Any]] = field(default_factory=list)
+    # what a run of the tool loop has read of each file (tools.builtin.FileLedger, NG-302): a change of a file that
+    # exists needs a read first; None outside the loop (a plan's steps write as planned) or when it is off
+    files: Any = None
+    # whether the model of this run's tool loop sees pictures (NG-905): ``fs_read`` then shows an image file to it;
+    # False outside the loop (a plan's steps read text)
+    vision: bool = False
+    # the questions a run of the tool loop asked a person and still waits on (agent.questions.Questions, NG-803):
+    # their late answers reach its next turn; None outside the loop
+    questions: Any = None
+    # what the run tree changes in the working folder (changes.Changes, NG-306), shared by every run in the tree;
+    # None when it is not kept
+    changes: Any = None
+    # the transcript a run of the tool loop writes before each request, and its calls that act
+    # (transcript.Transcript, NG-501…504); None outside the loop or when it is not kept
+    transcript: Any = None
+    # the tools this run tree sees when its caller brought its own (caller.RunTools, NG-1201), shared by every
+    # run in the tree; None: the workspace's
+    registry: Any = None
+    # whether what is written here is the run's answer, for the person who reads it, and not a step on the way to it
+    # (``wishes``, NG-1341)
+    final: bool = True
+    # what the tool loop's own check said of its last answer (agent.recursive.Judged, NG-1207): the run is judged by
+    # it, and the answer is not checked twice; None when the loop checked nothing (``harness.check_rounds`` 0)
+    judged: Any = None
+
+    @property
+    def tools(self) -> Any:
+        """The tools of this run: the workspace's, or, where its caller brought its own, those over them."""
+        return self.registry if self.registry is not None else self.engine.tools
 
     # -- tracing ---------------------------------------------------------------------------------
     def emit(self, type: str, **data: Any) -> dict[str, Any]:
         data.setdefault("depth", self.depth)
         return self.engine.events.emit(self.run_id, type, self.node, **data)
 
-    def with_node(self, node: str | None) -> "Ctx":
-        return dataclasses.replace(self, node=node)
+    def with_node(self, node: str | None, *, final: bool = True) -> "Ctx":
+        return dataclasses.replace(self, node=node, final=self.final and final)
 
     def child(self, run_id: str, depth: int | None = None, harness: dict[str, Any] | None = None) -> "Ctx":
         return dataclasses.replace(self, run_id=run_id, depth=self.depth if depth is None else depth,
-                                   node=None, harness=harness if harness is not None else self.harness)
+                                   node=None, harness=harness if harness is not None else self.harness,
+                                   vision=False)  # a run's own loop says whether its model sees
+
+    @property
+    def wishes(self) -> list[str]:
+        """How the person who reads the answer likes answers (``harness._preferences``, NG-1341), where the answer is
+        written, planned or checked; nothing for a step on the way to it: what that writes (a letter it is to save, say)
+        may be for somebody else."""
+        return [str(w) for w in self.harness.get("_preferences") or ()] if self.final else []
 
     def h(self, key: str, default: Any = None) -> Any:
         """A harness setting for this run (the run's arm over the workspace defaults)."""
@@ -61,9 +99,32 @@ class Ctx:
         when this is not set (``ToolLoop._context_limit``)."""
         return int(self.h("context_tokens", 0) or CONTEXT_TOKENS)
 
+    def window(self, purpose: str) -> int:
+        """The context window, in tokens, of the model that serves ``purpose`` (``context_window`` in its model or
+        role section); 0 when it is not said."""
+        try:
+            return max(0, int(self.engine.router.settings(self.role_for(purpose), self.preset).get("context_window")
+                              or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def result_chars(self, purpose: str) -> int:
+        """How many characters of a result its judge (``purpose``) is shown at once (NG-1210): a third of its
+        model's window at 2.5 characters a token, the task and the evidence fill the rest; with the window not
+        said, or ``harness.context_tokens`` set, what the context given with a task may fill (twice
+        ``context_tokens``). Never less than ``RESULT_CHARS``."""
+        window = 0 if self.h("context_tokens", 0) else self.window(purpose)
+        return max(RESULT_CHARS, window * 5 // 6 if window else 2 * self.context_tokens())
+
     # -- models ------------------------------------------------------------------------------------
     def offline(self, purpose: str = "answer") -> bool:
-        return self.engine.router.for_purpose(purpose).offline
+        return self.engine.router.for_purpose(purpose, self.preset).offline
+
+    @property
+    def preset(self) -> str | None:
+        """The model this run chose from the config's ``models`` (``_model``: a chat's /model), None for the
+        default."""
+        return str(self.harness.get("_model") or "") or None
 
     def role_for(self, purpose: str, role: str | None = None) -> str:
         """The role a call is made in: the one given, else the purpose's (a sub-agent routed to another model
@@ -78,7 +139,8 @@ class Ctx:
         """The output limit a call of this purpose runs under: its role's parameter, else its model's own."""
         role = self.role_for(purpose, role)
         router = self.engine.router
-        return int(router.params(role).get("max_tokens") or getattr(router.for_role(role), "max_tokens", 0) or 2048)
+        return int(router.params(role, self.preset).get("max_tokens")
+                   or getattr(router.for_role(role, self.preset), "max_tokens", 0) or 2048)
 
     def call(self, purpose: str, *, system: str | None = None, user: str | None = None,
              messages: list[Message] | None = None, tools: list[ToolSpec] | None = None, json: bool = False,
@@ -86,13 +148,15 @@ class Ctx:
              ) -> ModelResponse:
         router = self.engine.router
         role = self.role_for(purpose, role)
-        model = router.for_role(role)
-        params = router.params(role)  # the role's own parameters; what the code passes wins
+        model = router.for_role(role, self.preset)
+        params = router.params(role, self.preset)  # the role's own parameters; what the code passes wins
         msgs = list(messages or [])
         if system is not None:
             msgs.insert(0, Message("system", system))
         if user is not None:
             msgs.append(Message("user", user))
+        if any(m.images for m in msgs) and not router.vision(role, self.preset):  # NG-905: its name, never the picture
+            msgs = [unseen(m) if m.images else m for m in msgs]
         self.budget.charge_llm(0)
         request = ModelRequest(messages=msgs, tools=list(tools or []), json=json,
                                temperature=temperature if temperature is not None else params.get("temperature"),
@@ -114,7 +178,7 @@ class Ctx:
                 if getattr(request, k) is not None}
         if sent:  # the parameters this call carries (the role's, or what the code gave): none means the provider's
             call_data["params"] = sent
-        tools_reg = getattr(self.engine, "tools", None)
+        tools_reg = self.registry if self.registry is not None else getattr(self.engine, "tools", None)
         hide = (lambda m: m.role == "tool" and tools_reg.sensitive(m.name)) if tools_reg is not None else \
             (lambda m: False)
         if msgs and hide(msgs[-1]):
@@ -171,25 +235,37 @@ class Ctx:
     def ask_json(self, purpose: str, system: str | None, user: str, **kw: Any) -> Any:
         """A model's JSON answer. One cut off at the output limit is asked again once with twice the limit (up to
         ``max_tokens_cap``), and raises ``Truncated`` if it is cut off again: half a JSON document is not an
-        answer. One that does not parse gets one corrective retry, then ``ValueError``."""
+        answer. One that does not parse gets one corrective retry, then ``ValueError``. An empty object, which no
+        prompt asks for, is asked for once more in plain text.
+        Regression (Qwen3-4B on llama.cpp's server, a live run): held to JSON by the server, the model closed the
+        object at once, for the plan, for the corrected plan and for the skill's name: ``{}`` each time."""
         text = self._whole(purpose, system, user, kw).text
         try:
-            return extract_json(text)
+            data = extract_json(text)
         except ValueError:
             fix = (user + "\n\nYour previous answer was not valid JSON:\n" + clip(text, 800)
                    + "\n\nReturn ONLY the JSON.")
             return extract_json(self._whole(purpose, system, fix, kw).text)
+        if data == {}:
+            self.emit("output.empty", purpose=purpose)
+            try:
+                return extract_json(self._whole(purpose, system, user, kw, held=False).text)
+            except ValueError:
+                pass
+        return data
 
-    def _whole(self, purpose: str, system: str | None, user: str, kw: dict[str, Any]) -> ModelResponse:
-        """A JSON call whose answer the output limit did not cut off."""
-        response = self.call(purpose, system=system, user=user, json=True, **kw)
+    def _whole(self, purpose: str, system: str | None, user: str, kw: dict[str, Any], *, held: bool = True
+               ) -> ModelResponse:
+        """A JSON call whose answer the output limit did not cut off. ``held``: a provider that can hold the model to
+        JSON does."""
+        response = self.call(purpose, system=system, user=user, json=held, **kw)
         if not response.cut_off:
             return response
         limit = int(kw.get("max_tokens") or self.max_tokens_for(purpose, kw.get("role")))
         larger = min(2 * limit, max(limit, int(self.h("max_tokens_cap", 8192))))
         if larger > limit:
             self.emit("output.retried", purpose=purpose, max_tokens=limit, retry=larger)
-            response = self.call(purpose, system=system, user=user, json=True, **{**kw, "max_tokens": larger})
+            response = self.call(purpose, system=system, user=user, json=held, **{**kw, "max_tokens": larger})
             if not response.cut_off:
                 return response
             limit = larger
@@ -205,7 +281,17 @@ def _message_dict(m: Message, limit: int, *, hidden: bool = False) -> dict[str, 
         d["tool_call_id"] = m.tool_call_id
     if m.name:
         d["name"] = m.name
+    if m.images:  # the trace names the pictures and their size, never their bytes
+        d["images"] = [{"name": i.name, "media_type": i.media_type, "width": i.width, "height": i.height}
+                       for i in m.images]
     return d
+
+
+def unseen(m: Message) -> Message:
+    """A copy of ``m`` with each picture's name in its text in place of the picture, for a model that does not see
+    pictures (NG-905)."""
+    notes = "\n".join(prompts.picture_unseen(i.name) for i in m.images)
+    return replace(m, content=f"{m.content}\n{notes}" if m.content else notes, images=[])
 
 
 PREFIX_MESSAGES = 2  # the system message and the task: what a provider's prompt cache serves turn after turn

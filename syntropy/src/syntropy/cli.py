@@ -100,15 +100,9 @@ def cmd_synth(a: argparse.Namespace) -> None:
 
 def cmd_build(a: argparse.Namespace) -> None:
     entries = _read_jsonl(a.journal)
-    people: list[dict[str, Any]] = []
-    if entries:
-        j = real.from_journal(entries)
-        people += j["sft"] + j["pairs"] + j["binary"]
-        if a.trajectories:
-            t = real.from_trajectories(_read_jsonl(a.trajectories), entries)
-            people += t["cortex"] + t["reflex"]
-    elif a.trajectories:
+    if a.trajectories and not entries:
         raise ValueError("trajectories are used only with the journal that says which runs people accepted")
+    people = real.records(entries, _read_jsonl(a.trajectories))
     s = json.loads(Path(a.synthesis).read_text(encoding="utf-8")) if a.synthesis else None
     summary = build.build(a.role, a.output, real=people, reference=_read_jsonl(a.reference), synthesis=s,
                           held_out=_read_jsonl(a.held_out), min_real=a.min_real, eval_share=a.eval_share,

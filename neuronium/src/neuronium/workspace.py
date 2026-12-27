@@ -25,14 +25,15 @@ LEGACY_DIRNAME = ".neurograd"  # the engine's name before Neuronium
 LEGACY_PREFIX = ("NEURONIUM_", "NEUROGRAD_")
 
 DEFAULT_CONFIG: dict[str, Any] = {
+    # model.timeout: seconds one answer is waited for; 0: 600 from a server of the person's, 120 from others
     "model": {"provider": "offline", "name": "", "base_url": "", "api_key_env": "",
-              "timeout": 120, "json_mode": True, "max_tokens": 2048},
+              "timeout": 0, "json_mode": True, "max_tokens": 2048},
     "roles": {},
     "embeddings": {"provider": "hashing", "dim": 1024, "name": "", "base_url": "", "api_key_env": "",
                    "min_similarity": None},
     "harness": {
         "engine": "auto", "strategy": "cot", "k": 3, "verify": True, "max_depth": 1, "max_ops": 12,
-        "max_total_ops": 60, "max_llm_calls": 80, "max_seconds": 900, "max_replans": 1,
+        "max_total_ops": 60, "max_llm_calls": 80, "max_seconds": 900, "max_total_tokens": 0, "max_replans": 1,
         "max_edits": 3, "max_turns": 0, "parallel": 4, "tool_top_k": 12, "tool_show_all": 24,
         "use_memory": True, "use_cases": True, "use_playbook": True, "skill_threshold": 0.55, "context_tokens": 0,
         "max_foreach": 20, "refine": True,
@@ -63,6 +64,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # which results the check after a run judges: "any", "tools" (the run called a tool), "writes" (it called
         # one that acts: one the guard names, else one whose risk is not "read")
         "verify_after": "any",
+        # how many times an answer its check fails goes back to work, with the tools and what the check found: the tool
+        # loop goes on (NG-1207), the planner plans the steps a plan still needs (NG-1401); 0: the answer is only
+        # rewritten, once, as text (refine)
+        "check_rounds": 1,
         # a loop turn whose calls change something is asked again of the ``writer`` role's model (roles.writer),
         # and its answer is the turn: the stronger model where an error costs most, the cheaper one elsewhere
         "write_model": False,
@@ -74,6 +79,28 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # web search, HTTP APIs and MCP); a tool's own entry wins, 0 means none. A call past it is an error the model
         # reads, and the call is left to finish on its own
         "tool_timeouts": {"default": 300},
+        # the tool loop's system message ends with the project's instructions: these files in each folder from the
+        # repository's root down to the project's folder, the root's first, instructions_chars at most ([]: none);
+        # its first user turn states today's date, the working folder, the system and the permission mode
+        "instructions": ["AGENTS.md", "NEURONIUM.md"], "instructions_chars": 32000, "environment": True,
+        # in the tool loop a file that exists is changed (fs_write over it, fs_edit) only after the run read it, and
+        # while it is as the run read it: another program's change since is read again first
+        "read_before_edit": True,
+        # the times a subscription's on_stop may send the tool loop on for another turn, per run (loop_hooks)
+        "hook_continues": 3,
+        # a tool loop step whose model call failed in a way a later attempt may fix (the network, a rate limit, a
+        # server's error), once the request's own retries are spent, is asked again this many times, with a pause
+        "step_retries": 5,
+        # the tool loop's top run may ask the person a question (ask_person) when an approver can answer one; it
+        # waits ask_wait seconds (a plan's human step too), then goes on, and a later answer reaches its next turn
+        "ask_person": True, "ask_wait": 120,
+        # a run's answer says what it changed in the working folder (workspace.changes): the files added, modified
+        # and deleted, by any tool, and the lines the file tools changed; the folder is walked before the run's
+        # first call that may change it, and again at its end
+        "changes": True,
+        # the tool loop writes its conversation before each request to its model, and each call that may act before
+        # it runs (the transcript), so a run whose process died can go on (`neuronium resume`)
+        "transcript": True,
     },
     "ingest": {"extract": "auto", "chunk_chars": 1200, "overlap": 150, "max_llm_chunks": 200,
                "max_file_bytes": 5_000_000},
@@ -84,9 +111,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # in the variable dsn_env names); min_similarity: the floor of a vector hit (the embedder's own when unset)
     "passages": {"backend": "sqlite", "path": "passages.db", "dsn_env": "NEURONIUM_PG_DSN", "min_similarity": None},
     "trace": {"full": True, "max_chars": 20000},
+    # a run of the tool loop whose process died is "interrupted" when `neuronium serve` starts; auto: the server
+    # continues it, once, and again only after a continuation that finished a turn, max_auto times at most
+    "resume": {"auto": False, "max_auto": 3},
     "permissions": {"mode": "ask", "allow": [], "deny": []},
     "mcp_servers": {},
     "apis": {},
+    # subscriptions to the agent's events, in order: [{"name", "use": "module:attr", "options", "required"}]
+    # (agent/hooks.py): code between the model and the tools that may refuse, ask, rewrite or shorten
+    "loop_hooks": [],
     # web_search: provider "tavily" (TAVILY_API_KEY), "brave" (BRAVE_API_KEY) or "searxng" (a server of your own at
     # base_url); none: no web_search tool. api_key_env names another variable; k: results a search returns
     "search": {"provider": "", "api_key_env": "", "base_url": "", "k": 5, "timeout": 20},
@@ -106,14 +139,26 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # the agent from a chat (`neuronium telegram`): the bot's token stays in the variable token_env names; only
     # the Telegram user ids in allow_users may use it (none: nobody; `neuronium telegram pair` adds one); admins
     # may change a chat's mode (none: every allowed user); mode "ask" asks before an action with buttons,
-    # "auto" allows it, "read-only" refuses it (asked only when permissions.mode is "ask"); history: the exchanges
-    # a run reads; engine: "auto", "plan" or "loop" (as `neuronium run --engine`); language: "en" or "ru";
+    # "auto" allows it, "read-only" refuses it (asked only when permissions.mode is "ask"); history: the latest
+    # exchanges a run reads word for word, within about six tenths of context_tokens (the older ones since 🆕 as a
+    # summary); engine: "auto", "plan" or "loop" (as `neuronium run --engine`); language: "en" or "ru";
     # api_url: Telegram's Bot API, or a Bot API server of your own; status_every: seconds between updates of the
     # message that says what a task is doing (0: none, "typing…" alone)
+    # slack (`neuronium slack`): the same over Socket Mode. token_env: the bot's token (xoxb-…), app_token_env: the
+    # app's (xapp-…, with connections:write); allow_users: "T…:U…", a workspace and a user in it; language: "auto"
+    # answers in the one a person writes in; api_url: Slack's own, or a test's server on this computer
     "channels": {"telegram": {"token_env": "TELEGRAM_BOT_TOKEN", "allow_users": [], "admins": [], "mode": "ask",
-                              "history": 3, "max_runs_per_hour": 30, "approval_timeout": 300,
+                              "history": 20, "context_tokens": 6000, "max_runs_per_hour": 30,
+                              "approval_timeout": 300,
                               "deny_reply": True, "engine": "auto", "language": "en", "status_every": 3,
-                              "api_url": "https://api.telegram.org"}},
+                              "api_url": "https://api.telegram.org"},
+                 "slack": {"token_env": "SLACK_BOT_TOKEN", "app_token_env": "SLACK_APP_TOKEN", "allow_users": [],
+                           "admins": [], "history": 20, "context_tokens": 6000, "deny_reply": True, "engine": "auto",
+                           "language": "auto", "status_every": 5, "api_url": "https://slack.com/api"}},
+    # AI employees and the people who use them (``neuronium.company``, docs/COMPANY.md): who they are is kept in the
+    # workspace's company.db, not here; approval_timeout: seconds an employee's action waits for a person's yes;
+    # keep_days: what was said to them, and the files sent, are deleted after so many days (0: never)
+    "company": {"approval_timeout": 1800, "keep_days": 30},
     # who decides in this workspace: opaque ids only (never a name or an e-mail address)
     "identity": {"person": "local", "team": "", "company": ""},
     # Computer Use (neuronium.desktop): off unless enabled. backend "mock" (a fixture desktop, fixture its JSON) or a
@@ -233,7 +278,7 @@ class Workspace:
         ignore = home / ".gitignore"
         if not ignore.exists():
             ignore.write_text("# the memory database holds what you paste — keep it out of git\n"
-                              f"neuronium.db*\n{SECRETS_FILE}\n", encoding="utf-8")
+                              f"neuronium.db*\ncompany.db*\nstaff/\n{SECRETS_FILE}\n", encoding="utf-8")
         return cls(home, root, env=env)
 
     def save_secret(self, name: str, value: str) -> Path:

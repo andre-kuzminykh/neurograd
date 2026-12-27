@@ -14,7 +14,9 @@ published and moved out on its own. They work together only through shared **con
 Read the framework's own `AGENTS.md` before changing it. Neuronium's is
 [neuronium/AGENTS.md](neuronium/AGENTS.md).
 
-Picking up the work in progress? [HANDOFF.md](HANDOFF.md) says where it stands, on which branch, and what comes next.
+Picking up the work in progress? Start with [NEXT-AGENT.md](NEXT-AGENT.md) (in Russian, the owner's language): the goal, what
+is done, what to build and in which order, each step with what "done" means. [HANDOFF.md](HANDOFF.md) has the details:
+branches, commands, facts of the code, history.
 
 ## Rules for the whole family
 

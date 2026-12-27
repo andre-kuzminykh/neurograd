@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .base import Tool, ToolCtx, ToolError, schema
+from ..changes import MAX_FILES, snapshot as walk
 from ..util import head_tail
 from .builtin import SAFE_ENV, SECRET_NAME, _stop_group, confine
 
@@ -48,9 +49,7 @@ LEVELS = ("read", "edit", "full")
 PASS_ENV = SAFE_ENV | {"CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
                        "XDG_STATE_HOME", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "HTTP_PROXY",
                        "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"}
-SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".neuronium", ".mypy_cache",
-             ".pytest_cache", ".ruff_cache", ".tox", ".next", "dist", "build", "target"}
-SCAN_LIMIT = 20_000  # files looked at for what changed; a bigger tree is reported as such
+SCAN_LIMIT = MAX_FILES  # files looked at for what changed; a bigger tree is reported as such
 ANSWER_LIMIT = 12_000
 MARGIN = 60.0  # seconds kept for the run to answer after the agent
 FILES_SHOWN = 30
@@ -71,21 +70,10 @@ def codex_argv(cmd: list[str], task: str, level: str, model: str, extra: list[st
 
 
 def snapshot(folder: Path, limit: int = SCAN_LIMIT) -> dict[str, tuple[int, int]] | None:
-    """Every file under ``folder`` (the usual build, cache and version-control folders left out) with its time and
-    size; None past ``limit`` files."""
-    seen: dict[str, tuple[int, int]] = {}
-    for top, dirs, files in os.walk(folder):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
-        for name in files:
-            path = Path(top) / name
-            try:
-                st = path.stat()
-            except OSError:
-                continue
-            seen[path.relative_to(folder).as_posix()] = (st.st_mtime_ns, st.st_size)
-            if len(seen) > limit:
-                return None
-    return seen
+    """Every file under ``folder`` (the usual build, cache and version-control folders left out, as a run's summary
+    of changes leaves them, ``changes.SKIP_DIRS``) with its time and size; None past ``limit`` files."""
+    seen = walk(folder, limit)
+    return seen.files if seen.complete else None
 
 
 def changes(before: dict[str, tuple[int, int]] | None, after: dict[str, tuple[int, int]] | None) -> str:

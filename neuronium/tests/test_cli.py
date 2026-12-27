@@ -190,6 +190,21 @@ def test_config_rejects_secrets_and_sets_values(ws, capsys) -> None:
     with pytest.raises(SystemExit, match="environment"):
         main(["-w", str(ws), "config", "set", "model.api_key", "sk-123"])
     assert cli(capsys, "-w", str(ws), "config", "set", "model.api_key_env", "MY_KEY")[0] == 0
+    for held in ("channels.telegram.token", "mcp_servers.git.env.GITHUB_TOKEN", "apis.crm.password"):
+        with pytest.raises(SystemExit, match="secrets stay in environment variables"):
+            main(["-w", str(ws), "config", "set", held, "abc-123"])
+
+
+@pytest.mark.parametrize("key, value, kept", [
+    ("model.max_tokens", "1500", 1500), ("harness.context_tokens", "24000", 24000),
+    ("harness.max_tokens_cap", "8192", 8192), ("mcp_servers.git.env.GITHUB_TOKEN", "${GITHUB_TOKEN}", "${GITHUB_TOKEN}"),
+    ("apis.crm.headers.token", "Bearer ${CRM_KEY}", "Bearer ${CRM_KEY}")])
+def test_config_sets_what_only_counts_tokens_or_names_a_variable(ws, capsys, key, value, kept) -> None:
+    """Regression: `neuronium config set model.max_tokens 1500` was refused as a secret, since "tokens" has "token" in
+    it; and so was the name of the variable a token is in."""
+    assert cli(capsys, "-w", str(ws), "config", "set", key, value)[0] == 0
+    code, out, _ = cli(capsys, "-w", str(ws), "config", "get", key)
+    assert code == 0 and (json.loads(out) if isinstance(kept, int) else out.strip()) == kept
 
 
 def test_doctor_tools_harness_export(ws, capsys) -> None:
@@ -234,6 +249,23 @@ def test_printer_shows_a_call_that_failed_outside_its_tool() -> None:
     assert "send: ModelError: HTTP 503" in buf.getvalue()
 
 
+def test_printer_says_when_a_plan_changes_while_it_runs() -> None:
+    """Regression: a plan rebuilt after the person's words, or sent back by the check, changed without a word in the
+    terminal: the next steps just appeared."""
+    buf = io.StringIO()
+    p = Printer(buf, style=Style(buf, color=False))
+    p({"type": "person.heard", "run_id": "r1", "data": {"text": "add the delivery"}})
+    p({"type": "plan.revised", "run_id": "r1", "data": {"dropped": ["s3"], "steps": [
+        {"id": "s4", "kind": "tool", "name": "price of delivery"}, {"id": "s5", "kind": "llm", "name": "letter"}]}})
+    p({"type": "plan.sent_back", "run_id": "r1", "data": {"n": 1, "of": 2, "issues": ["no delivery date"]}})
+    p({"type": "output.empty", "run_id": "r1", "data": {"purpose": "plan"}})
+    out = buf.getvalue()
+    assert "you: add the delivery" in out
+    assert "plan rebuilt after your words: −1 +2 price of delivery, letter" in out
+    assert "the check sends the work back (1 of 2): no delivery date" in out
+    assert "plan: an empty object came back" in out
+
+
 def test_learning_lines_name_the_step_and_count_the_gradients(engine) -> None:
     """Regression: the printer read fields the backward pass never wrote, so every `feedback` and `accept` printed
     "diagnosis: step s1 — null" and "None textual gradient(s)"."""
@@ -263,3 +295,31 @@ def test_prompter_answers() -> None:
     silent = Prompter(interactive=False)
     assert silent({"kind": "tool"}) is False and silent({"kind": "question"}) is None
     assert Prompter(yes=True, interactive=False)({"kind": "tool"}) is True
+
+
+def test_resume_goes_on_with_a_run_whose_process_died(ws, capsys) -> None:
+    """``neuronium resume`` (NG-504): the run is found interrupted, goes on from its transcript and answers; a run
+    that finished is refused in words."""
+    import socket
+    import subprocess
+    import sys
+
+    from neuronium import Engine
+    from neuronium.models.base import Message
+    from neuronium.transcript import Transcript
+    from neuronium.workspace import Workspace
+
+    e = Engine(workspace=Workspace.find(None, str(ws)))
+    ctx = e.open_run("Say hello")
+    Transcript(e.store, ctx.run_id).sync([Message("system", "You work with tools."), Message("user", "Say hello")])
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    e.runs.set(ctx.run_id, owner=f"{socket.gethostname()}:{gone.pid}")
+    e.close()
+    code, out, err = cli(capsys, "-w", str(ws), "resume", ctx.run_id)
+    assert code == 0 and out.strip() and f"interrupted when their process died: {ctx.run_id}" in err
+    code, out, err = cli(capsys, "-w", str(ws), "runs")
+    assert ctx.run_id in out and " ok " in out
+    code, out, err = cli(capsys, "-w", str(ws), "resume", ctx.run_id)
+    assert code == 1 and "finished" in err and not out
+    assert cli(capsys, "-w", str(ws), "resume", "run_nothing")[0] == 1

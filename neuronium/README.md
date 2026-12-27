@@ -14,6 +14,10 @@ Neuronium is the first framework of the [Neurograd family](../README.md). The ot
 contracts and are never imported: [Syntropy](../syntropy/) learns from people's corrections,
 [Pygmalion](../pygmalion/) simulates personas that live in time.
 
+* **AI employees for a company, in Telegram and Slack.** Each with a job, a model, tools and a memory of its own;
+  people with roles, limits and approvals; a record of who was let in and what was refused; answers in the form each
+  person likes; your own open model, tuned on the work people accepted
+  ([below](#ai-employees-for-your-company-in-telegram-and-slack)).
 * **A skill graph, searched as a graph.** Skills are versioned graphs of operations: `llm` (each one a small
   reasoning graph), `tool` (built-ins, MCP servers, HTTP APIs), `code`, `skill`, `agent` (a sub-agent) and
   `human`. They declare typed inputs and outputs and the skills they require. A task finds its methods through
@@ -24,6 +28,9 @@ contracts and are never imported: [Syntropy](../syntropy/) learns from people's 
   before it produced. A tool loop runs until the work is done or the budget is nearly spent, and then answers
   with what is unfinished. A **static process** runs one pinned skill version without repairs; a new version runs in
   shadow on the same inputs and goes live only with a person's approval.
+* **You see it work.** A task is a graph of operations, live on a page of its own: steps appear, run side by side, open
+  into sub-agents, ask for your yes, and the graph is rebuilt before your eyes when a step fails, a check finds a gap or
+  you add a word ([below](#watch-the-work-as-a-graph)).
 * **Done means a checklist.** Items are *must* or *want*, verdicts *yes*, *no* or *unknown*, judged one question
   at a time. Unknown is never yes. `redo` makes one more attempt with your note, `auto` improves until the target
   is met, `accept` is your verdict.
@@ -41,9 +48,10 @@ contracts and are never imported: [Syntropy](../syntropy/) learns from people's 
   bench with case classes and a response cache, and experiments decided by people's verdicts.
 * **Security.** Eight prompt-injection probes measure the attack success rate; content that addresses the agent
   is flagged and teaches nothing by itself; nothing that learns may loosen its own yardstick.
-* **Open core.** Pure Python ≥ 3.10 with no dependencies, offline and deterministic by default, everything in
-  one SQLite file. A CLI, an HTTP JSON API (with SSE and an approval queue) for user interfaces, and an MCP
-  server for other agents. Apache-2.0.
+* **Open core.** Pure Python ≥ 3.10 with no required third-party dependencies (PDF reading and pgvector are
+  optional extras), offline and deterministic by default, a workspace's records in one SQLite file. A CLI, an
+  HTTP JSON API (with SSE and an approval queue) for user interfaces, and an MCP server for other agents.
+  Apache-2.0.
 
 ```mermaid
 flowchart LR
@@ -85,6 +93,43 @@ neuronium --version      # also available as `nrn`
 
 Optional: `pip install '.[pdf]'` adds PDF ingestion; `pip install '.[pgvector]'` keeps plug-ins' passages in PostgreSQL.
 
+## AI employees for your company in Telegram and Slack
+
+An **AI employee** is an agent with a job: a name, what it does, its own instructions, model, tools, folder and memory.
+Your colleagues write to it in Telegram or Slack, and your own products call it over the HTTP API. You decide who may
+talk to it, what it may do, and who says yes before it acts. Nobody is known until you let them in.
+
+**Five minutes**, in the folder you work in, with [a model connected](#connect-a-model):
+
+```bash
+neuronium init
+neuronium employee add Suppliers --does "answers suppliers about their orders" --tools files --approvers role:owner
+neuronium employee run suppliers "Write to Nordfrost that order 17 is late, and save the letter"   # asks you first
+
+neuronium setup telegram        # asks for your bot's token (from @BotFather, /newbot) and lets you in
+neuronium people invite --role member --name Anna       # a code: Anna sends it to the bot and is in
+neuronium telegram run
+```
+
+For Slack: `neuronium setup slack`, then `neuronium slack run`. It needs no public address, and `neuronium slack manifest`
+prints the app to paste at api.slack.com. Now Anna writes to the bot *"Suppliers: ask Nordfrost for a new date"* and
+reads the answer. When the employee wants to save a file, the button **Allow** comes to you, not to her.
+`neuronium audit` shows who was let in, who said yes, and what was refused.
+
+* **Hire in words.** Write to the bot *"I need someone who answers customers that pay late"*: the model drafts an
+  employee, you read it and press **Create**. A draft never gets commands or programs.
+* **Access in one place.** One function decides for every chat, the API and the terminal: closed by default, a denial
+  wins, and an employee never does more than the person who asks it may cause. Roles, groups, limits for a day, a second
+  person's yes, one-time invitations, API tokens with an end, a record you can export.
+* **Answers fit the person.** *"Always give me prices with VAT"* is kept with a line that says so and an **Undo**. It
+  shapes every answer that person gets, from every employee, and nobody else's; it never changes the facts or the rules.
+* **Your own open model.** Run Qwen or another open model on your computer, give it to one employee, tune it on the
+  answers people accepted and put right, compare the old and the new on that employee's own cases, and switch only when
+  it is not worse: [docs/OWN-MODELS.md](docs/OWN-MODELS.md).
+
+Everything about it, with an invented company to load and try, is in **[docs/COMPANY.md](docs/COMPANY.md)**; the 46 routes
+are in [docs/API.md](docs/API.md#the-company).
+
 ## Five minutes, offline
 
 With no model configured, Neuronium runs on a deterministic placeholder model. Use this mode to see the
@@ -99,10 +144,40 @@ neuronium learn --list               # what the learner proposed, and what the g
 neuronium journal                    # every decision so far
 neuronium ingest docs/               # files and folders into the data graph
 neuronium ask "What does the data graph store?"     # answers with [n] citations
+neuronium watch                      # the work as a live graph, in a browser
 neuronium trace --mermaid            # the run tree and its realized graphs
+neuronium resume                     # go on with the last run of the tool loop if its process died mid-task
 ```
 
 The answer goes to stdout and the trace to stderr, so `neuronium run -q "…" > answer.md` works in scripts.
+
+## Watch the work as a graph
+
+```bash
+neuronium watch                      # a page on this computer: give a task and see it done, or look at an earlier one
+neuronium watch last --html run.html # one run in one file: it plays the work again, with no server
+neuronium watch last --text          # the same graph as lines of text, live too
+```
+
+Everything the engine does for a task is an operation of one graph: what it recalled, the plan and its steps, each turn
+of the model and the tools it called, the sub-agents with their graphs inside their steps, the check, the answer, the
+lesson kept. The graph is **rebuilt as it goes**, and the page says why each time: a failed step is repaired or replaced,
+the next part of a long task is planned from what the first one gave, the check sends the work back for what is missing,
+your words change the steps that have not begun. Click an operation to read its prompt, its result and its cost; drag
+the time line to any moment; allow a call that waits for you right there.
+
+![A task as a graph of operations: the preparation, the work, the plan rebuilt after the person's words](docs/img/graph-operations.png)
+
+The second view is **the files**: the project's folder as a living map. What the task reads lights up as it is read, a
+trail shows in what order, what it writes gets a ring. Press a file, on the map or in the tree, and it opens as a paper.
+
+![The project's files as a map while a task reads them](docs/img/graph-files.png)
+
+*Both pictures: the real engine with a scripted model (`tests/page/demo.py`), not a measure of any model.*
+
+It works for every way a task is done (a plan, the tool loop, a skill, [other ways](docs/ARCHITECTURE.md#other-ways)) and
+for runs of other processes: work given in Telegram or in a terminal is seen live. The page is one file with no libraries
+and talks to nothing but your own server. How it is made: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-graph-of-operations).
 
 ## Connect a model
 
@@ -140,18 +215,33 @@ Qwen3-1.7B and Qwen3-4B on llama.cpp's server, on a CPU: the 4B read files, wrot
 sometimes read too little, and the check said so. A reasoning model
 spends tokens on thinking: give its roles a larger `max_tokens`. The runs it does well become its training data:
 `neuronium export trajectories` writes every model call of the runs a person rated or the check passed (the
-messages, the tools offered with their descriptions, the answer and the tool calls) as JSON lines.
+messages, the tools offered with their descriptions, the answer and the tool calls) as JSON lines. From an open model
+to one tuned on an employee's work, step by step: [docs/OWN-MODELS.md](docs/OWN-MODELS.md).
 
 Different roles can use different models (`planner`, `critic`, `learner`, `worker`, `extractor`,
 `summarizer`). For example, a strong model can plan and judge while a cheap local model does the leaves. Each
 role can also set its own `temperature`, `max_tokens`, `top_p`, `seed`, `stop`, `reasoning_effort` and `extra`
-(provider-specific fields), and its own `timeout`, `retries` and `cache`:
+(provider-specific fields), and its own `timeout`, `retries` and `cache`. One answer is waited for up to 10 minutes
+from a model on your own server (on a processor a plan can take minutes) and up to 2 from others; `timeout`, in seconds,
+changes it:
 
 ```jsonc
 "model": {"provider": "openai", "name": "<model>"},
 "roles": {"planner": {"temperature": 0.2, "max_tokens": 1200},           // the default model, its own settings
           "worker":  {"provider": "ollama", "name": "<local model>"},    // another provider inherits nothing
           "critic":  {"provider": "anthropic", "name": "<model>", "max_tokens": 800}}
+```
+
+**Several models.** The `models` section names models a run may take instead of `model`, each a model section of
+its own with a `note` that says what it is for: an AI employee has one of its own, a Telegram chat chooses one with
+`/model`, an API caller names one in `model` (the command line keeps the config's `model`). An entry on the same
+provider inherits the rest of `model`; a role that names its own model keeps it; `harness` and `roles` in an entry say
+how work is done on it:
+
+```bash
+neuronium config set models.fast '{"name": "<cheap model>", "note": "quick answers"}'
+neuronium config set models.strong '{"name": "<strong model>", "note": "research and long documents"}'
+neuronium config set models.reasoning '{"provider": "anthropic", "name": "<model>", "api_key_env": "ANTHROPIC_API_KEY", "note": "hard problems"}'
 ```
 
 A task that needs no tools is answered in one call, and the planner is asked only when the answer needs more
@@ -238,12 +328,19 @@ its successes, not a bare ratio. `neuronium skills calibrate` recommends the sel
 neuronium run "Draft a two-line reply to the supplier" --must "confirms the May pilot" --want "under 300 characters"
 neuronium redo -m "warmer, and name the budget"     # one more attempt at what failed
 neuronium auto --target 1.0 --max-iter 3            # attempts until every must and the wants' target pass
+neuronium ways                                      # the task again in other ways, the best answer kept
 neuronium accept -m "sent as is"                    # your verdict: counted, learned from, journaled
 ```
 
 `auto` stops on a plateau, at the attempt limit or when the budget ends, and discards an attempt that loses a
 must that passed; the best attempt becomes the result. Without a checklist it refuses: it would not know when to
-stop. In `neuronium chat` the same verbs are `/redo`, `/auto`, `/accept` and `/check`.
+stop. In `neuronium chat` the same verbs are `/redo`, `/auto`, `/ways`, `/accept` and `/check`.
+
+`redo` and `auto` rewrite the answer; `ways` changes how the work is done. From the record of the run it proposes one
+change of the method and one of the knowledge used, tries each on its own, compares what they did, and chooses between
+the answers without knowing which is which ([how](docs/ARCHITECTURE.md#other-ways)). It costs up to three more runs,
+only reads while it tries, and refuses a run that changed something. The lesson is learned only when you say that the
+new answer is good.
 
 ## Typed records, as of a date
 
@@ -288,7 +385,8 @@ the skill's record. Every change of a process is a journal entry.
 3. **Backward pass.** A diagnosis names the operation that *caused* the problem. Feedback then flows back
    through the graph as textual gradients, and into the child runs of sub-agents and sub-skills.
 4. **Proposals.** These are `eval_add` (your correction becomes a regression case), `playbook_add` (a lesson),
-   `skill_edit` (one bounded edit, which makes a new version) and `skill_new`.
+   `skill_edit` (one bounded edit, which makes a new version) and `skill_new`. A lesson must name what in the run
+   showed it, or it is dropped; keeping an instruction as it is is an answer too.
 5. **The gate.** Low-risk, additive changes are applied. A skill edit must first resist every injection probe its
    current version resisted; then the old and the new version run on the same eval cases: no case that passed may
    fail, the mean may not drop, coverage may not fall, and the cases an accepted version passed join the next
@@ -367,7 +465,7 @@ curl -s localhost:8765/v1/runs -H "Authorization: Bearer $NEURONIUM_API_TOKEN" \
 ```
 
 The server binds to 127.0.0.1 by default. A non-loopback address needs `--allow-remote` *and* a token. Tool calls
-that need approval wait in a queue (`GET /v1/approvals`, `POST /v1/approvals/{id}`). All 103 routes are
+that need approval wait in a queue (`GET /v1/approvals`, `POST /v1/approvals/{id}`). All 161 routes are
 documented in [docs/API.md](docs/API.md).
 
 To use Neuronium from another agent or an IDE, run it as an MCP server over stdio:
@@ -410,15 +508,32 @@ Keys are typed without echo and kept in `.neuronium/secrets.env`, which only you
 in `config.json`. A variable set in the environment wins over the file. Already have it cloned? `pip install .`
 in `neuronium/`, then `neuronium setup` in the folder the agent should work in.
 
-**In the chat.** A message is a task. While it runs, one message shows what the agent is doing (searching, reading
-a file, running a command), with the time and the number of actions; when the answer comes, that message goes. The
-bot remembers the chat's last three exchanges.
+**In the chat.** A message is a task. While it runs, one message shows its graph of operations: the plan's steps, done,
+working and to come, what each sub-agent is at (searching, reading a file, running a command), what was rebuilt and
+why, with the time and **⏹ Stop**; when the answer comes, that message goes. The chat is one conversation until 🆕: a task sees the latest exchanges word for word and a summary of the
+older ones, made a few turns at a time (`channels.telegram.history`, 20, and `context_tokens`, 6,000), and an
+answer replied to. Two buttons stay at the bottom of the chat: **🆕 New conversation** and **⚙️ Settings**, a menu
+of the chat's model, tools, skills, folder, actions and memory, each a screen with ⬅️ Back
+([the design](docs/TELEGRAM-UX.md)).
+
+* **Under an answer:** 👍 and 👎 (the next message says what was wrong, kept with the run for learning, and
+  🔁 redoes the task with it in mind, 🔀 does it in other ways and keeps the best answer), 🔁 **Another model** when
+  the config lists models, 🧩 **Make a skill** when the method is worth repeating (for what the whole conversation
+  asked), 🗑 when the agent learned a skill from it and it is not needed, 🕸 **Graph** for how it was done: a file that
+  plays the work again in a browser, and 🔁 **Try again** under a failure. A question the agent asks with choices comes
+  with them as buttons.
+* **Writing while it works:** what you write while your task runs goes into it ("➕ I will take this into account"):
+  the agent reads it at its next step, keeps what still fits, redoes only what it changes, and the answer is
+  checked against the task with it. Under the ➕: ⏭ **Separately** (a task of its own, after this one) and
+  🔄 **Start over with this**. ⏹ answers with what was done so far and ▶️ **Continue**, which goes on from there
+  (`channels.telegram.steer: false`: every message waits its turn instead).
 
 * **Voice:** a voice message is heard, shown in the status, and run as a task.
 * **Files:** send a document, a table or a photo, with a caption saying what to do, or alone and the task in the
   next message. They are kept in the agent's folder under `telegram-files/` for 30 days
   (`channels.telegram.keep_files_days`); the agent reads text, PDF, Word, Excel and PowerPoint files. A photo is
-  kept, but the model does not see images yet. Files the agent makes (a report, a table) it sends back to you.
+  kept; a model marked `vision: true` in the config sees it, any other is told it cannot. Files the agent makes (a
+  report, a table) it sends back to you.
 * **Long answers** come as several messages, or as a file when they are longer than three.
 
 | In the chat | |
@@ -427,7 +542,11 @@ bot remembers the chat's last three exchanges.
 | `/stop` | stop the task that is running |
 | `/status` | what is running, what waits, the mode and the model |
 | `/files` · `/files clear` | the files sent here · delete them |
-| `/mode ask` · `auto` · `read-only` | how actions are allowed in this chat |
+| `/settings` | the chat's settings, with buttons (the same as ⚙️ Settings) |
+| `/model` | the model this chat uses: the config's `model`, or one of its `models` |
+| `/tools` · `/skills` | switch this chat's tools and skills on and off, with buttons (◀️ ▶️ page through them); ▶️ beside a skill uses it: the next message goes to it, or it runs as it is |
+| `/folder` · `/folder <path>` · `/folder off` | the folder this chat works in: go into its subfolders with buttons and choose one; files sent here are saved in it, memory search reads its documents, 📚 reads it into memory |
+| `/mode` · `/mode ask` · `auto` · `read-only` | how actions are allowed in this chat (with buttons, or in words) |
 
 **Your yes.** The agent acts on the computer it runs on. A tool call that changes something (writing a file, a
 shell command, Python, a web request) waits for a button under its message: **Allow**, **Always** (this tool from
@@ -468,15 +587,19 @@ loginctl enable-linger "$USER"      # keep it running after you log out
 On macOS, keep `neuronium telegram run` open in a terminal, or use the container. Run one copy per bot: a second
 one is refused.
 
+The same bot serves your colleagues, when you have [AI employees](#ai-employees-for-your-company-in-telegram-and-slack):
+they reach the employees you opened to them and never this agent, which is yours. In Slack: `neuronium setup slack`.
+
 ## Open core
 
 The engine is everything in this folder: the CLI, the HTTP API, the MCP server, the learning loop, both graphs,
 the records, the journal and the gates. It is Apache-2.0, it is complete, and it runs anywhere Python runs,
 including closed networks with a local model.
 
-A visual workspace built on this engine is a separate commercial product. It talks to the same HTTP API
-documented in [docs/API.md](docs/API.md): chat, run trees, both graphs, checklists, approvals, the journal and
-learning review. Nothing in the engine depends on it, and you are welcome to build your own interface.
+The page that shows the work as a graph (`neuronium watch`) is part of the engine. A whole visual workspace built on it
+is a separate commercial product. It talks to the same HTTP API documented in [docs/API.md](docs/API.md): chat, run
+trees, both graphs, checklists, approvals, the journal and learning review. Nothing in the engine depends on it, and you
+are welcome to build your own interface.
 
 ## Commands
 
@@ -484,7 +607,7 @@ learning review. Nothing in the engine depends on it, and you are welcome to bui
 |---|---|
 | `setup` · `init` · `info` · `doctor` · `config` | set up by questions · workspace, model and setup |
 | `run` · `chat` · `think` | solve a task (`--must`/`--want` give its checklist) · an interactive session · one reasoning graph |
-| `checklist` · `redo` · `auto` · `accept` | a result's checklist · one more attempt · improve to a target · accept it |
+| `checklist` · `redo` · `auto` · `ways` · `accept` | a result's checklist · one more attempt · improve to a target · do the task in other ways · accept it |
 | `ingest` · `ask` · `remember` · `graph` | the data graph: add, ask with citations, store a fact, inspect |
 | `records` | typed records: schema, put, update, end, retract, confirm, link, get, find, history, ask, audit, alarms |
 | `skills` · `flow` | the skill graph: list, search, map, io, accept, calibrate, run, add, import/export (SKILL.md), promote, retire, rollback |
@@ -492,9 +615,14 @@ learning review. Nothing in the engine depends on it, and you are welcome to bui
 | `feedback` · `good` · `bad` · `learn` · `playbook` · `eval` | feedback, learning review, lessons, eval suites |
 | `journal` · `plugins` | the decision journal · plug-ins and their artifacts |
 | `bench` · `experiment` · `security` | harness variants with intervals · slow metrics from people's verdicts · injection probes and the scan |
+| `watch` | the work as a live graph of operations: a page, one file that plays it again (`--html`), lines of text (`--text`) |
 | `runs` · `trace` · `harness` · `tools` · `export` | history, traces, harness arms, tools, trajectories (JSONL) |
 | `serve` · `mcp serve` · `mcp list` | the HTTP API · neuronium as an MCP server · configured MCP clients |
 | `telegram check` · `pair` · `run` | your agent in Telegram: check the token · a one-time code to let a person in · the bot |
+| `slack manifest` · `check` · `run` | the company in Slack: the app to paste at api.slack.com · its tokens and rights · the bot |
+| `employee` | AI employees: list, show, add, draft (from words), set, on, off, remove, run, runs, rate, read (its folder), export, compare, model, rollback |
+| `people` · `roles` · `tokens` | who may use them: add, invite, set, on, off, remove, can (what would be decided) · roles and limits · tokens for programs |
+| `approvals` · `audit` · `preferences` · `company` | what waits for a yes · the record of access · how you like answers · usage, and the company in a file |
 | `desktop` | Computer Use: status · stop (the kill switch) · reset · demo (the mock desktop) |
 
 `-w PATH` picks a workspace, `-v`/`-vv` shows more of the trace, `-q` prints only the answer, and `--json`
@@ -521,12 +649,20 @@ gives machine-readable output.
   `neuronium eval add`, or every `--fix` you give becomes one. Small samples get wide intervals, honestly.
 * **Computer Use has run on a mock desktop only.** No real backend ships, and the runtime shares the agent's
   process; see [docs/COMPUTER-USE.md](docs/COMPUTER-USE.md#status).
+* **The company lives on one computer**, whose owner can read and change everything on it. Commands and coding agents are
+  not sandboxed, so employees do not get them unless you give them by hand. Slack was tried against a training server
+  built from Slack's published libraries, not yet against Slack itself; see
+  [what it does not do](docs/COMPANY.md#what-it-does-not-do).
 * Most results this design draws on are recent single-lab preprints; see [docs/RESEARCH.md](docs/RESEARCH.md).
 
 ## Documentation
 
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): modules, the life of a run, checklists, both graphs, typed
   records, learning and its gate, measuring, the journal, plug-ins, processes and security
+* [docs/COMPANY.md](docs/COMPANY.md): AI employees, people, roles and access, the record, how a person likes answers,
+  Telegram and Slack
+* [docs/OWN-MODELS.md](docs/OWN-MODELS.md): an employee on your own open model, tuned on its accepted work
+* [docs/TELEGRAM-UX.md](docs/TELEGRAM-UX.md): how the chat behaves, screen by screen
 * [docs/API.md](docs/API.md): the HTTP API, Server-Sent Events, approvals and the MCP server
 * [docs/RESEARCH.md](docs/RESEARCH.md): the research, mapped to code, with what we did not do
 * [docs/COMPUTER-USE.md](docs/COMPUTER-USE.md): Computer Use: the checks, the person's yes, stop, privacy, the

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .store import Store, loads
-from .util import as_text, clip, new_id, now
+from .util import as_text, clip, new_id, now, now_ms
 
 Listener = Callable[[dict[str, Any]], None]
 
@@ -36,7 +36,7 @@ class Events:
         return unsubscribe
 
     def emit(self, run_id: str | None, type: str, node: str | None = None, **data: Any) -> dict[str, Any]:
-        event = {"run_id": run_id, "ts": now(), "type": type, "node": node, "data": data}
+        event = {"run_id": run_id, "ts": now_ms(), "type": type, "node": node, "data": data}
         event["id"] = self.store.insert("events", {"run_id": run_id, "ts": event["ts"], "type": type, "node": node,
                                                    "data": data})
         with self._lock:
@@ -76,7 +76,8 @@ class Runs:
 
     def start(self, task: str, *, kind: str, parent_id: str | None = None, depth: int = 0,
               task_type: str = "general", skill: str | None = None, harness: dict | None = None,
-              arm: str | None = None, run_id: str | None = None) -> str:
+              arm: str | None = None, run_id: str | None = None, owner: str | None = None,
+              lease_until: str | None = None) -> str:
         run_id = run_id or new_id("run")
         root_id = run_id
         if parent_id:
@@ -85,7 +86,8 @@ class Runs:
         self.store.insert("runs", {
             "id": run_id, "parent_id": parent_id, "root_id": root_id, "kind": kind, "task": task,
             "task_type": task_type, "skill": skill, "status": "running", "harness": harness or {},
-            "arm": arm, "depth": depth, "started": now(), "tokens": 0, "calls": 0})
+            "arm": arm, "depth": depth, "started": now(), "tokens": 0, "calls": 0, "owner": owner,
+            "lease_until": lease_until})
         self.events.emit(run_id, "run.start", kind=kind, task=clip(task, 400), depth=depth,
                          parent=parent_id, skill=skill)
         return run_id
@@ -167,6 +169,7 @@ class Budget:
     max_llm_calls: int = 80
     max_ops: int = 60
     max_seconds: float = 900.0
+    max_tokens: int = 0  # tokens the tree may use (``harness.max_total_tokens``: a day's limit, NG-1311); 0: no limit
     llm_calls: int = 0
     ops: int = 0
     tokens: int = 0
@@ -175,11 +178,56 @@ class Budget:
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     # set by ``cancel``: what a wait inside a model call (before a retry) wakes on
     stopped: threading.Event = field(default_factory=threading.Event, repr=False)
+    # what the person said while the tree ran (``Engine.steer``), in order: {"text"} an addition, {"text", "takes"}
+    # the taking back of one the tree had read already. Each tool loop of the tree and its top plan read it at their
+    # next boundary, each from where it last read; ``heard`` is what some part read, ``withdrawn`` what was taken
+    # back before anything read it (no part ever sees it)
+    said: list[dict[str, Any]] = field(default_factory=list)
+    heard: set[int] = field(default_factory=set)
+    withdrawn: set[int] = field(default_factory=set)
+    planned: int = 0  # what was said before the top plan was made: the task it was made for has it
+    # the calls a person did not allow anywhere in the tree, in words: the check is told, and nothing is sent back to
+    # work over them (a person's no is final, NG-1209)
+    refused: list[str] = field(default_factory=list)
 
     def cancel(self, reason: str = "cancelled by a person") -> None:
         """Stop the whole tree at its next model call or operation, and end a wait before a retry at once."""
         self.cancelled = reason or "cancelled"
         self.stopped.set()
+
+    def say(self, text: str, takes: int | None = None) -> int:
+        """Adds what the person said (``takes``: the number of an addition they take back); returns its number."""
+        with self._lock:
+            self.said.append({"text": text} if takes is None else {"text": text, "takes": takes})
+            return len(self.said) - 1
+
+    def news(self, since: int) -> tuple[list[tuple[int, dict[str, Any]]], int]:
+        """What was said from number ``since`` on, less what was withdrawn: (number, entry) pairs, and where the
+        next reading starts."""
+        with self._lock:
+            return ([(n, dict(e)) for n, e in enumerate(self.said[since:], since) if n not in self.withdrawn],
+                    len(self.said))
+
+    def hear(self, numbers: Any) -> None:
+        with self._lock:
+            self.heard.update(numbers)
+
+    def withdraw(self, n: int) -> bool:
+        """Takes back addition ``n`` before anything read it: True; False when some part of the tree read it
+        already (the caller then says it is taken back, ``say(..., takes=n)``) or there is no such addition."""
+        with self._lock:
+            if n < 0 or n >= len(self.said) or n in self.heard or "takes" in self.said[n]:
+                return False
+            self.withdrawn.add(n)
+            return True
+
+    def additions(self, since: int = 0, *, heard: bool = False) -> list[str]:
+        """The additions that stand, from number ``since`` on: neither withdrawn nor taken back; ``heard``: only
+        those some part of the tree read."""
+        with self._lock:
+            taken = {e["takes"] for e in self.said if "takes" in e}
+            return [e["text"] for n, e in enumerate(self.said) if n >= since and "takes" not in e
+                    and n not in self.withdrawn and n not in taken and (not heard or n in self.heard)]
 
     def charge_llm(self, tokens: int = 0) -> None:
         with self._lock:
@@ -187,6 +235,8 @@ class Budget:
             self.tokens += int(tokens)
             if self.llm_calls > self.max_llm_calls:
                 raise BudgetExceeded(f"model-call budget of {self.max_llm_calls} calls used up")
+            if self.max_tokens and self.tokens >= self.max_tokens:
+                raise BudgetExceeded(f"token budget of {self.max_tokens} tokens used up")
         self._check_time()
 
     def add_tokens(self, tokens: int) -> None:
@@ -211,10 +261,18 @@ class Budget:
             self.ops += 1
             return True
 
+    def give_back(self, seconds: float) -> None:
+        """Time that was not the run's: its caller waited for a person before it could answer a call (NG-1202). The
+        time budget goes on from there; calls that waited side by side never give back more than has passed."""
+        if seconds > 0:
+            with self._lock:
+                self.started = min(time.monotonic(), self.started + float(seconds))
+
     def left(self) -> dict[str, float]:
-        """What the tree may still spend: model calls, operations and seconds."""
+        """What the tree may still spend: model calls, operations, seconds and tokens."""
         return {"llm_calls": self.max_llm_calls - self.llm_calls, "ops": self.max_ops - self.ops,
-                "seconds": self.max_seconds - (time.monotonic() - self.started)}
+                "seconds": self.max_seconds - (time.monotonic() - self.started),
+                "tokens": self.max_tokens - self.tokens if self.max_tokens else float("inf")}
 
     def _check_time(self) -> None:
         if self.cancelled:

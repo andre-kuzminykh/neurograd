@@ -1,9 +1,12 @@
 """Provider-neutral model types and the one HTTP helper every live adapter uses."""
 from __future__ import annotations
 
+import base64
+import http.client
 import json
 import random
 import re
+import struct
 import threading
 import time
 import urllib.error
@@ -12,8 +15,9 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-__all__ = ["ToolCall", "Message", "ToolSpec", "ModelRequest", "Usage", "ModelResponse", "Model",
-           "ModelError", "post_json", "strip_think", "merge_extra", "REQUEST_PARAMS"]
+__all__ = ["ToolCall", "Image", "Message", "ToolSpec", "ModelRequest", "Usage", "ModelResponse", "Model",
+           "ModelError", "post_json", "strip_think", "merge_extra", "REQUEST_PARAMS", "image_of", "IMAGE_TYPES",
+           "MAX_IMAGE_BYTES"]
 
 
 @dataclass
@@ -23,6 +27,90 @@ class ToolCall:
     arguments: dict[str, Any]
 
 
+# the pictures every provider with vision takes (OpenAI, Anthropic, vLLM's and llama.cpp's multimodal servers)
+IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
+# the largest picture sent: Anthropic refuses one over 5 MB, and base64 adds a third
+MAX_IMAGE_BYTES = 3_750_000
+
+
+@dataclass
+class Image:
+    """A picture a model that sees is shown (NG-905): its media type, its bytes in base64 and the name it goes by
+    (a file's path). The text a message carries is what every model reads; a model without vision is told the name
+    instead of the picture (``Ctx.call``)."""
+
+    media_type: str
+    data: str  # base64
+    name: str = ""
+    width: int = 0
+    height: int = 0
+
+    @property
+    def tokens(self) -> int:
+        """An estimate of what the picture costs in a prompt: about one token per 750 pixels, as Anthropic counts,
+        and providers scale a large one down to about 1,600; a size that could not be read counts as that."""
+        if self.width <= 0 or self.height <= 0:
+            return 1600
+        return max(85, min(1600, self.width * self.height // 750))
+
+    def url(self) -> str:
+        """The picture as a ``data:`` URL (OpenAI's ``image_url``)."""
+        return f"data:{self.media_type};base64,{self.data}"
+
+
+def image_of(data: bytes, name: str = "") -> Image | None:
+    """The picture in ``data`` when it is a PNG, a JPEG, a WebP or a GIF, with its size read from its header; None
+    for anything else."""
+    kind, size = _picture(data)
+    if kind is None:
+        return None
+    return Image(kind, base64.b64encode(data).decode("ascii"), name, *size)
+
+
+def _picture(data: bytes) -> tuple[str | None, tuple[int, int]]:
+    try:
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "image/png", struct.unpack(">II", data[16:24])
+        if data[:6] in (b"GIF87a", b"GIF89a"):
+            return "image/gif", struct.unpack("<HH", data[6:10])
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            chunk = data[12:16]
+            if chunk == b"VP8X":
+                return "image/webp", (int.from_bytes(data[24:27], "little") + 1,
+                                      int.from_bytes(data[27:30], "little") + 1)
+            if chunk == b"VP8L":
+                bits = int.from_bytes(data[21:25], "little")
+                return "image/webp", ((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
+            if chunk == b"VP8 ":
+                w, h = struct.unpack("<HH", data[26:30])
+                return "image/webp", (w & 0x3FFF, h & 0x3FFF)
+            return "image/webp", (0, 0)
+        if data.startswith(b"\xff\xd8\xff"):
+            return "image/jpeg", _jpeg_size(data)
+    except struct.error:
+        pass
+    return None, (0, 0)
+
+
+def _jpeg_size(data: bytes) -> tuple[int, int]:
+    """A JPEG's size from its first start-of-frame marker; (0, 0) when none is found."""
+    i = 2
+    while i + 9 < len(data):
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        marker = data[i + 1]
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7 or marker == 0xFF:
+            i += 1 if marker == 0xFF else 2
+            continue
+        length = struct.unpack(">H", data[i + 2:i + 4])[0]
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            h, w = struct.unpack(">HH", data[i + 5:i + 9])
+            return w, h
+        i += 2 + length
+    return 0, 0
+
+
 @dataclass
 class Message:
     role: str  # system | user | assistant | tool
@@ -30,6 +118,7 @@ class Message:
     tool_calls: list[ToolCall] = field(default_factory=list)
     tool_call_id: str | None = None
     name: str | None = None
+    images: list[Image] = field(default_factory=list)  # a user's or a tool's pictures, for a model that sees (NG-905)
 
 
 @dataclass
@@ -100,7 +189,15 @@ class ModelResponse:
 
 
 class ModelError(RuntimeError):
-    """A provider call failed in a way retries could not fix."""
+    """A provider call failed in a way retries could not fix. ``status``: the provider's HTTP status, when it
+    answered; ``transient``: a later attempt may work (the network, a rate limit, a server's error, an answer that
+    was not JSON), which the tool loop's step retry reads (NG-505); a key, a request or a model the provider refuses
+    is not."""
+
+    def __init__(self, message: str = "", *, status: int | None = None, transient: bool = False) -> None:
+        super().__init__(message)
+        self.status = status
+        self.transient = transient
 
 
 class ContextOverflow(ModelError):
@@ -112,6 +209,22 @@ class ContextOverflow(ModelError):
 # what OpenAI, vLLM, SGLang, llama.cpp's server, LM Studio, Anthropic and DeepSeek answer to a prompt over the window
 _OVERFLOW = re.compile(r"context[_ ]length|maximum context|context window|context size|too many tokens|"
                        r"prompt is too long|input is too long|exceeds? the (?:available )?context", re.I)
+
+
+class Declined(ModelError):
+    """The provider's own safeguard would not answer this request. The same request gets the same answer, so it is not
+    sent again: what it asks for has to change. A prompt that has a model write out its reasoning is one that some
+    providers decline (Anthropic calls it ``reasoning_extraction``)."""
+
+
+# what a safeguard says, whatever the status it comes with (Anthropic itself answers 200 with a ``stop_reason``)
+_DECLINED = re.compile(r"safeguards? flagged|content[_ ]filter|content[_ ]policy|usage polic|reasoning_extraction", re.I)
+
+
+class CallCut(ModelError):
+    """The answer reached the model's output limit in the middle of a call of a tool: no whole call is there to
+    make, and the same request would be cut at the same place. The tool loop says so to the model and asks for a
+    smaller call (NG-1211). A provider that returns what was written of the call says it with ``cut_off``."""
 
 
 class Truncated(ValueError):
@@ -147,12 +260,15 @@ def _urllib_transport(url: str, headers: dict, body: bytes, timeout: float) -> t
 
 def post_json(url: str, headers: dict[str, str], payload: dict[str, Any], *, timeout: float = 120.0,
               retries: int = 3, transport: Transport | None = None, sleep: Callable[[float], None] = time.sleep,
-              cancel: threading.Event | None = None) -> dict[str, Any]:
+              cancel: threading.Event | None = None, own: bool = False) -> dict[str, Any]:
     """POST JSON and decode the JSON answer; retry rate limits and server errors with backoff.
 
     With ``cancel`` (the calling run's, ``ModelRequest.cancel``), the wait before a retry, up to a minute on a
     provider's ``Retry-After``, ends as soon as the run is cancelled, with ``ModelError("cancelled")``, and no
-    request is sent after that. A request already on the wire runs to its answer or its ``timeout``."""
+    request is sent after that. A request already on the wire runs to its answer or its ``timeout``.
+
+    ``own``: the model runs on a server of the person's. One that gave no answer in time is still at work on it, and
+    asking again would only make it slower, so the error says what to change instead."""
     send = transport or _urllib_transport
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     hdrs = {"Content-Type": "application/json", "Accept": "application/json", **headers}
@@ -161,26 +277,50 @@ def post_json(url: str, headers: dict[str, str], payload: dict[str, Any], *, tim
     for attempt in range(retries + 1):
         try:
             status, raw, resp_headers = send(url, hdrs, body, timeout)
-        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-            last = f"cannot reach {host}: {exc}"
+        except (OSError, http.client.HTTPException) as exc:  # the second: an answer cut off on the way
+            late = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+            last = f"{host} gave no answer in {timeout:g} seconds" if late else f"cannot reach {host}: {exc}"
+            if late and own:
+                raise ModelError(f"{last}: the model is too slow for this. Give it longer (`model.timeout`, in seconds) or "
+                                 "take a smaller one") from exc
             if attempt < retries:
                 _pause(_backoff(attempt, None), sleep, cancel)
                 continue
-            raise ModelError(last) from exc
+            raise ModelError(last, transient=True) from exc
         if 200 <= status < 300:
             try:
                 return json.loads(raw.decode("utf-8") or "{}")
             except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                raise ModelError(f"{host} answered with something that is not JSON") from exc
+                raise ModelError(f"{host} answered with something that is not JSON", status=status,
+                                 transient=True) from exc
         text = raw.decode("utf-8", errors="replace")[:600]
-        last = f"{host} answered {status}: {text}"
+        last = f"{host} answered {status}: {_in_words(raw) or text}"
+        if _DECLINED.search(text):
+            raise Declined(last, status=status)
         if status in _RETRY_STATUS and attempt < retries:
             _pause(_backoff(attempt, _retry_after(resp_headers)), sleep, cancel)
             continue
         if status in (400, 413, 422) and _OVERFLOW.search(text):
-            raise ContextOverflow(last)
-        raise ModelError(last)
-    raise ModelError(last)
+            raise ContextOverflow(last, status=status)
+        raise ModelError(last, status=status, transient=status in _RETRY_STATUS)
+    raise ModelError(last, transient=True)
+
+
+def _in_words(raw: bytes) -> str:
+    """What a provider says went wrong, out of the JSON it says it in, with its own word for the kind; "" when there is
+    no such message."""
+    try:
+        said = json.loads(raw.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+        return ""
+    if isinstance(said, dict) and isinstance(said.get("error"), (dict, str)):
+        said = said["error"]
+    if isinstance(said, str):
+        return " ".join(said.split())[:600]
+    if not isinstance(said, dict) or not isinstance(said.get("message"), str) or not said["message"].strip():
+        return ""
+    kind = next((str(said[k]) for k in ("type", "code") if isinstance(said.get(k), str) and said[k]), "")
+    return " ".join(said["message"].split())[:600] + (f" ({kind[:60]})" if kind else "")
 
 
 def _pause(seconds: float, sleep: Callable[[float], None], cancel: threading.Event | None) -> None:

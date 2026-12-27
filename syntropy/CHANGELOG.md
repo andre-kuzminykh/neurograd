@@ -5,6 +5,32 @@ until 1.0, minor versions may change the pack's payload and the export files, an
 
 ## Unreleased
 
+### Fixed
+
+* **Runs that used tools can be trained on.** `real.from_trajectories` handed on the names of the tools a call was
+  offered, where a chat template takes their schemas: training stopped at the first such run. It now reads the
+  descriptions the trajectory carries beside its calls.
+* **A correction is learned where it was made.** Of a run whose answer a person corrected, training got the bare task
+  and the correction, never the instructions the model works under. With its trajectory, the call that gave the answer
+  now makes an example with the correction in its place, and a preference pair. The bare task and answer are left out
+  for runs whose calls are there (`real.records`): they taught the model to answer so to everybody, and measured the
+  untrained one on what it was never told.
+* **What came of one run is on one side of the split.** Its calls were divided between training and evaluation one by
+  one, so an answer could be trained on in one record and measured in another.
+* **A model is served as it was trained.** `serve.sh` started the server with the chat template's own reasoning, which
+  Qwen3's has on, though a reflex is trained with it off. A Qwen3-0.6B tuned on short answers thought aloud before each
+  of them: 96 to 186 tokens in place of 19. The recipe's switch now goes to the server (`--reasoning`,
+  `--default-chat-template-kwargs`), and into the requests of `neuronium_roles()`, where one server holds two models.
+* **Nothing measured is not "no difference".** Where every held-out answer was free text, which code cannot score, the
+  report said so all the same.
+
+### Changed
+
+* The README says how one AI employee of Neuronium gets a model of its own, step by step
+  ([OWN-MODELS.md](../neuronium/docs/OWN-MODELS.md)), and `serve.sh` what llama.cpp's converter needs.
+* The host's new purposes for doing a task in other ways are in the copy of its purpose → role table
+  (`ways` → learner, `ways.choose` → critic); no few-shot pack is compiled for them, as for the rest of the yardstick.
+
 ## 0.2.0 — Work Models
 
 Syntropy now trains the two models Neuronium's Work Graphs run on — **cortex** (thinks: plans, re-plans, repairs)

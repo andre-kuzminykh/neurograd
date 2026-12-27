@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from neuronium.agent.recursive import inherited
 from neuronium.learn.evals import coverage
 from neuronium.learn.harness import Harness, classify
 from neuronium.learn.memory import reward_of
@@ -16,7 +17,8 @@ LEARN_SCRIPT = {
     "diagnose": {"step": "s3", "evidence": "the list is not numbered", "argument": "the combine step formats it",
                  "edit": {"target": "prompt", "text": "number the items"}},
     "gradient": {"blame": 0.8, "gradient": "Number the items and keep every one."},
-    "reflect": {"lessons": [{"section": "format", "text": "Number the items in list answers."}]},
+    "reflect": {"lessons": [{"section": "format", "text": "Number the items in list answers.",
+                             "evidence": "the list came without numbers"}]},
     "update": {"text": "Combine into one numbered list, keeping every item: {{s2}}",
                "change": "number and keep every item"},
 }
@@ -57,6 +59,89 @@ def test_feedback_can_wait_for_learn(engine) -> None:
     assert out["learn"] is None and engine.feedbacks.pending()
     report = engine.learn()
     assert report["feedback"] == 1 and not engine.feedbacks.pending()
+
+
+LETTER = "Sort this letter from Kestrel Media: the bill was taken twice"
+ALIKE = "Sort this letter from Delta Foods: the bill was taken twice"
+
+
+def shown(model) -> str:
+    """What the newest run of the tool loop was given."""
+    return str([m.content for m in [c for c in model.calls if c.purpose == "loop"][-1].messages])
+
+
+@pytest.mark.parametrize("learn, whose", [(True, {}), (False, {"_person": "p_anna"})])
+def test_the_next_similar_task_is_shown_the_right_answer_not_the_refused_one(make_engine, learn, whose) -> None:
+    """Regression: where nothing is learned (an employee that does not learn), an answer a person had put right stayed
+    "✓ … result: <the wrong answer>" in the prompt of the next similar task."""
+    e, model = make_engine({"loop": "queue: product", "reflect": {"lessons": []}}, {**NO_EXPLORE, "harness": {
+        "engine": "loop", "fast_path": False, "verify": False}})
+    r = e.run(LETTER, harness=whose)
+    e.run(ALIKE, harness=whose)
+    assert "✓" in shown(model) and "result: queue: product" in shown(model)
+    e.feedback(r.run_id, "-", correction="queue: billing", learn=learn)
+    e.run(ALIKE.replace("Delta Foods", "Fjord Travel"), harness=whose)
+    said = next(line for line in shown(model).split("\\n") if "Kestrel" in line and "→" in line)
+    assert "✗ 0.00" in said and said.endswith("llm:final answer | the right answer, from a person: queue: billing")
+    kept = next(n["text"] for n in e.graph.nodes("episode") if "Kestrel" in n["text"])
+    assert kept == f"Task: {LETTER}\nOutcome: a person gave the right answer\nResult: queue: billing"
+    # the person changes their mind: the last word counts, and the episode is not kept twice
+    e.feedback(r.run_id, "-", comment="too short", learn=learn)
+    assert e.cases.get(r.run_id)["said"] == "llm:final answer | a person refused it: too short | result: queue: product"
+    e.feedback(r.run_id, "+", learn=learn)
+    case = e.cases.get(r.run_id)
+    assert (case["outcome"], case["score"], case["said"]) == ("ok", 1.0, None) and case["summary"].endswith("queue: product")
+    kept = [n["text"] for n in e.graph.nodes("episode") if "Kestrel" in n["text"]]
+    assert kept == [f"Task: {LETTER}\nOutcome: ok, a person accepted it\nResult: queue: product"]
+
+
+def test_a_correction_nobody_learns_from_is_told_to_nobody(make_engine) -> None:
+    """Regression: a correction given with ``learn=False`` stood in the prompts of the next similar tasks at once, the
+    planner's among them. The refused answer is not shown as one that worked either; when it is learned, it is told."""
+    e, model = make_engine({"loop": "queue: product", "reflect": {"lessons": []}}, {**NO_EXPLORE, "harness": {
+        "engine": "loop", "fast_path": False, "verify": False}})
+    r = e.run(LETTER)
+    e.feedback(r.run_id, "-", correction="queue: billing", learn=False)
+    e.run(ALIKE)
+    said = next(line for line in shown(model).split("\\n") if "Kestrel" in line and "→" in line)
+    assert "✗ 0.00" in said and said.endswith("llm:final answer | a person refused it and gave another answer")
+    assert "billing" not in shown(model) and "billing" not in str(e.graph.nodes("episode"))
+    assert "Outcome: a person refused it and gave another answer" in str(e.graph.nodes("episode"))
+    e.learner.learn(r.run_id)
+    e.run(ALIKE.replace("Delta Foods", "Fjord Travel"))
+    assert "the right answer, from a person: queue: billing" in shown(model)
+
+
+def test_a_step_put_right_is_not_taken_for_the_answer(engine) -> None:
+    r = engine.run("Summarize the plan")
+    engine.feedback(r.run_id, "-", node="s1", correction="read the whole plan", learn=False)
+    assert "a person corrected the step s1 | result: " in engine.cases.get(r.run_id)["said"]
+    engine.learner.learn(r.run_id)
+    case, episode = engine.cases.get(r.run_id), engine.graph.nodes("episode")[0]["text"]
+    assert "a person corrected the step s1: read the whole plan | result: " in case["said"]
+    assert "Outcome: a person corrected the step s1: read the whole plan\nResult: " in episode and r.text()[:40] in episode
+
+
+def test_an_evaluation_asks_as_if_for_the_first_time(make_engine) -> None:
+    """Regression: a case made of a person's correction found that very answer among the "similar past tasks", so it
+    passed whatever was being measured."""
+    e, model = make_engine({"loop": lambda req: "queue: billing" if "from a person: queue: billing" in str(
+        req.messages[-1].content) else "queue: product"}, {**NO_EXPLORE, "harness": {
+            "engine": "loop", "fast_path": False, "verify": False}})
+    r = e.run(LETTER)
+    e.feedback(r.run_id, "-", correction="queue: billing")
+    e.run(ALIKE)  # at work the right answer is shown, that is what it is kept for
+    assert "from a person: queue: billing" in shown(model)
+    case = e.evals.load("feedback")[0]
+    assert case["task"] == LETTER
+    assert e.evals.run_case({**case, "checks": [{"type": "contains", "value": "billing"}]})["score"] == 0.0
+    assert "Similar past tasks" in shown(model) and "from a person" not in shown(model)  # the other letter is
+    # nor does the tool that searches memory find it, for the run or for a sub-agent of it
+    case = {"_unseen": "sort  THIS letter from Kestrel Media: the bill was taken twice", "_checklist": []}
+    for harness in (case, inherited(case)):
+        found = e.tools.call("memory_search", {"query": LETTER}, ctx=e.open_run("t", harness=harness)).text()
+        assert "Delta Foods" in found and "Kestrel" not in found
+    assert "Kestrel" in e.tools.call("memory_search", {"query": LETTER}, ctx=e.open_run("t")).text()
 
 
 def test_the_backward_pass_edits_the_blamed_skill_step(make_engine) -> None:

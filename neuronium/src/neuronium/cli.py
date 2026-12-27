@@ -5,6 +5,7 @@
     neuronium bad -m "cite the file each bullet comes from"      # feedback → the engine learns
     neuronium ingest docs/ && neuronium ask "Who owns the billing service?"
     neuronium skills                       # what it has learned
+    neuronium watch                        # a run as a graph of operations, live, on a page of this computer
     neuronium serve                        # the HTTP API a UI talks to
     neuronium mcp serve                    # neuronium as an MCP server for other agents
 
@@ -13,8 +14,10 @@ The answer goes to stdout (pipe it); the live trace, prompts and hints go to std
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -23,6 +26,8 @@ from typing import Any, Callable, Sequence
 
 from ._version import __version__
 from .checklist import render as render_check
+from .cli_company import add_commands, first_code, heard_wish, in_channel, my_wishes, own_tokens
+from .cli_watch import add_command as add_watch
 from .records.schema import show
 from .util import clip
 
@@ -165,7 +170,8 @@ class Printer:
                     pass
         elif t == "plan.invalid":
             where = f"part {d['part']} of the plan" if d.get("part") else "plan"
-            then = " — running the task as one step" if d.get("fallback") else ""
+            then = {"loop": " — the tool loop takes the task", "one step": " — running the task as one step"}.get(
+                str(d.get("fallback") or ""), "")
             self.write(s.yellow(f"{g('warn')} {where} invalid: {_one_line(d.get('problems'))}{then}"), level)
         elif t == "plan.extended":
             if d.get("ops"):
@@ -174,6 +180,16 @@ class Printer:
                            level)
             else:
                 self.write(s.dim(f"{g('dot')} plan complete after part {int(d.get('part') or 1) - 1}"), level)
+        elif t == "plan.revised":
+            names = [_one_line(o.get("name") or o.get("id"), 40) for o in d.get("steps") or [] if isinstance(o, dict)]
+            gone = f"−{len(d.get('dropped') or [])} " if d.get("dropped") else ""
+            self.write(s.yellow(f"{g('repair')} plan rebuilt after your words: {gone}+{len(names)}")
+                       + s.dim(f" {', '.join(names)}" if names else ""), level)
+        elif t in ("plan.sent_back", "loop.sent_back"):
+            self.write(s.yellow(f"{g('repair')} the check sends the work back ({d.get('n')} of {d.get('of')}): "
+                                f"{_one_line('; '.join(map(str, d.get('issues') or [])), 110)}"), level)
+        elif t == "person.heard":
+            self.write(s.cyan(f"{g('add')} you: {_one_line(d.get('text'), 110)}"), level)
         elif t == "plan.extend_failed":
             self.write(s.red(f"{g('fail')} part {d.get('part')} of the plan not planned: "
                              f"{_one_line(d.get('error'), 120)}"), level)
@@ -191,6 +207,9 @@ class Printer:
         elif t == "output.retried":
             self.write(s.yellow(f"{g('repair')} {d.get('purpose')}: cut off at {d.get('max_tokens')} tokens, "
                                 f"asking again with {d.get('retry')}"), level)
+        elif t == "output.empty":
+            self.write(s.yellow(f"{g('repair')} {d.get('purpose')}: an empty object came back, asking again without "
+                                f"JSON mode"), level)
         elif t == "output.continued":
             self.write(s.dim(f"{g('repair')} {d.get('purpose')}: continued {d.get('continues')}× past the "
                              f"output limit"), level)
@@ -267,6 +286,23 @@ class Printer:
             mark = g("same") if d.get("unchanged") else g("add")
             self.write(s.dim(f"{mark} {d.get('source')}" + ("" if d.get("unchanged") else f": {d.get('chunks')} chunk(s)")),
                        level)
+        elif t == "ways.proposed":
+            if not d.get("ways"):
+                self.write(s.dim(f"{g('dot')} nothing in the run's record calls for another way"), level)
+        elif t == "ways.try":
+            sets = ", ".join(f"{k}={v}" for k, v in (d.get("settings") or {}).items())
+            self.write(s.cyan(f"{g('dot')} another way ({d.get('id')}): {_one_line(d.get('change'), 110)}")
+                       + s.dim(f" {sets}" if sets else ""), level)
+        elif t == "ways.composed":
+            said = "; ".join(f"{k}: {v}" for k, v in (d.get("verdicts") or {}).items())
+            self.write(s.dim(f"{g('dot')} compared: {said or 'nobody could'} → {d.get('decision')}"), level)
+        elif t == "ways.chosen":
+            how = f"chosen blind among {d.get('of')}" if d.get("blind") else "the answers could not be compared"
+            self.write(s.dim(f"{g('dot')} answer: {d.get('id')} ({how})"), level)
+        elif t == "learn.lesson_dropped":
+            self.write(s.dim(f"{g('dot')} lesson dropped ({d.get('reason')}): {_one_line(d.get('text'), 90)}"), level)
+        elif t == "learn.kept":
+            self.write(s.dim(f"{g('dot')} {d.get('target')} stays as it is: {_one_line(d.get('reason'), 100)}"), level)
         elif t == "learn.diagnosis":
             why = _one_line(d.get("argument"), 100)
             self.write(s.dim(f"{g('dot')} diagnosis: step {d.get('step')}" + (f" — {why}" if why else "")), level)
@@ -302,6 +338,8 @@ class Prompter:
         self.read = reader or (lambda: sys.stdin.readline())
         self.stream = stream or sys.stderr
         self.lock = threading.Lock()
+        # with no terminal nobody answers a question, so the loop does not offer to ask one (ask_person)
+        self.answers_questions = self.interactive
 
     def __call__(self, req: dict[str, Any]) -> Any:
         kind = req.get("kind")
@@ -463,6 +501,23 @@ def _checklist_args(a: argparse.Namespace) -> list[str] | None:
     return items or None
 
 
+def _changes_line(app: App, changes: dict[str, Any] | None) -> str:
+    """'changed: a.txt (new) · b.txt (+2 −1) · c.txt (deleted)' for what the run changed in the folder; '' when it
+    changed nothing."""
+    files = (changes or {}).get("files") or []
+    if not files:
+        return ""
+    shown = []
+    for f in files[:6]:
+        if f["change"] != "modified":
+            shown.append(f"{f['path']} ({'new' if f['change'] == 'added' else 'deleted'})")
+        else:
+            lines = f" (+{f['added']} −{f['removed']})" if "added" in f else ""
+            shown.append(f"{f['path']}{lines}")
+    more = len(files) - len(shown) + int((changes or {}).get("more") or 0)
+    return "  " + app.style.dim("changed: " + " · ".join(shown) + (f" · {more} more" if more else ""))
+
+
 def _checklist_line(app: App, verdict: dict[str, Any]) -> str:
     """'checklist: 6 of 8 · musts 3/3 · wants 3/5 · …' coloured by its status."""
     s = app.style
@@ -513,9 +568,42 @@ def cmd_run(app: App) -> int:
     e = app.open()
     app.offline_hint()
     started = time.time()
-    result = e.run(task, skill=a.skill, inputs=_pairs(a.input), harness=_harness_overrides(a), mode=a.engine,
+    harness = {**(_harness_overrides(a) or {}), **my_wishes(app)}
+    result = e.run(task, skill=a.skill, inputs=_pairs(a.input), harness=harness or None, mode=a.engine,
                    context=Path(a.context).read_text(encoding="utf-8") if a.context else None,
                    checklist=_checklist_args(a))
+    _report(app, result, started)
+    if a.rate and sys.stdin.isatty() and not a.json:
+        _rate_interactively(app, result.run_id)
+    return 0 if result.ok else 1
+
+
+def cmd_resume(app: App) -> int:
+    """Goes on with a run of the tool loop that stopped (NG-504): its process died, it failed or was cancelled."""
+    from .transcript import ResumeRefused
+
+    a = app.args
+    e = app.open()
+    app.offline_hint()
+    started = time.time()
+    found = e.recover(auto=False)  # a run whose process died is "interrupted" first
+    if found["interrupted"] and not a.quiet and not a.json:
+        _err(app.style.dim(f"  interrupted when their process died: {', '.join(found['interrupted'])}"))
+    try:
+        result = e.resume(a.run)
+    except LookupError:
+        _err(f"no run {a.run!r}")
+        return 1
+    except ResumeRefused as exc:
+        _err(f"neuronium: {exc}")
+        return 1
+    _report(app, result, started)
+    return 0 if result.ok else 1
+
+
+def _report(app: App, result: Any, started: float) -> None:
+    """A run's answer on stdout and what came of it on stderr (or the whole result as JSON)."""
+    a, e = app.args, app.engine
     if a.json:
         _json({**result.to_dict(), "usage": _tree_usage(e, result.run_id)})
     else:
@@ -529,6 +617,8 @@ def cmd_run(app: App) -> int:
                 _err(app.style.yellow(f"  {'; '.join(_one_line(i) for i in result.issues[:3])}"))
             if result.checklist:
                 _err(_checklist_line(app, result.checklist))
+            if _changes_line(app, result.changes):
+                _err(_changes_line(app, result.changes))
             for note in result.notes:
                 _err(app.style.yellow(f"  {app.style.g('warn')} {note}"))
             if result.created_skill:
@@ -541,10 +631,7 @@ def cmd_run(app: App) -> int:
                                    "· `neuronium accept`"))
             elif result.ok:
                 _err(app.style.dim("  rate it: `neuronium good` or `neuronium bad -m \"what was wrong\" "
-                                   "[--fix \"the right answer\"]`"))
-    if a.rate and sys.stdin.isatty() and not a.json:
-        _rate_interactively(app, result.run_id)
-    return 0 if result.ok else 1
+                                   "[--fix \"the right answer\"]` · see how it went: `neuronium watch last`"))
 
 
 def _rate_interactively(app: App, run_id: str) -> None:
@@ -590,6 +677,7 @@ def cmd_chat(app: App) -> int:
             if cmd == "help":
                 _err("/good [comment]  /bad [what was wrong]  /fix <the right answer>  /learn  /skills  /runs\n"
                      "/redo [what to change]  /auto [target]  /accept  /check (the last answer's checklist)\n"
+                     "/ways (the task done again in other ways, the best answer kept: up to three more runs)\n"
                      "/ask <question> (answer from memory)  /think <problem>  /remember <fact>  /clear  /exit")
             elif cmd in ("good", "bad", "fix"):
                 if not last:
@@ -626,6 +714,24 @@ def cmd_chat(app: App) -> int:
                             history[-1] = (history[-1][0], report["output"])
                 except (KeyError, ValueError) as exc:
                     _err(s.red(str(exc).strip("'\"")))
+            elif cmd == "ways":
+                from .learn.ways import WaysRefused
+
+                if not last:
+                    _err("no answer yet")
+                    continue
+                earlier = "\n\n".join(f"User: {q}\nAssistant: {clip(ans, 1500)}" for q, ans in history[:-1][-3:])
+                try:
+                    result = e.ways.run(last, context=earlier or None)
+                except WaysRefused as exc:
+                    _err(s.red(str(exc)))
+                    continue
+                _out(result.text() if result.ok else f"failed: {result.error}")
+                _print_ways(app, e.ways.report(result.run_id))
+                if result.ok:
+                    last = result.run_id
+                    if history:
+                        history[-1] = (history[-1][0], result.text())
             elif cmd == "learn":
                 _print_learn(app, e.learn())
             elif cmd == "skills":
@@ -646,13 +752,17 @@ def cmd_chat(app: App) -> int:
             else:
                 _err(f"unknown command /{cmd}; /help lists them")
             continue
+        if heard_wish(app, line):
+            continue
         context = "\n\n".join(f"User: {q}\nAssistant: {clip(ans, 1500)}" for q, ans in history[-3:])
         started = time.time()
-        result = e.run(line, context=context or None, mode=a.engine)
+        result = e.run(line, context=context or None, mode=a.engine, harness=my_wishes(app) or None)
         _out(result.text() if result.output is not None else (result.error or ""))
         _err(_summary_line(app, result, started))
         if result.checklist:
             _err(_checklist_line(app, result.checklist))
+        if _changes_line(app, result.changes):
+            _err(_changes_line(app, result.changes))
         for note in result.notes:
             _err(app.style.yellow(f"  {app.style.g('warn')} {note}"))
         last = result.run_id
@@ -1076,6 +1186,43 @@ def _improve(app: App, mode: str) -> int:
     return 0
 
 
+def cmd_ways(app: App) -> int:
+    """`neuronium ways [RUN]`: the task of a finished run done again in other ways, and the best answer kept."""
+    from .learn.ways import WaysRefused
+
+    a = app.args
+    e = app.open()
+    app.offline_hint()
+    started = time.time()
+    try:
+        result = e.ways.run(a.run)
+    except WaysRefused as exc:
+        _err(app.style.red(str(exc)))
+        return 1
+    if a.json:
+        _json({**result.to_dict(), "ways": e.ways.report(result.run_id)})
+        return 0 if result.ok else 1
+    _out(result.text() if result.ok else f"failed: {result.error}")
+    _print_ways(app, e.ways.report(result.run_id))
+    _err(_summary_line(app, result, started))
+    if result.ok:
+        _err(app.style.dim(f"  `neuronium good {result.run_id}` when it is right: only then is anything learned from it"))
+    return 0 if result.ok else 1
+
+
+def _print_ways(app: App, done: dict[str, Any] | None) -> None:
+    """What each way changed and did, and which answer was kept."""
+    s = app.style
+    for t in (done or {}).get("tries") or []:
+        mark = s.green(s.g("ok")) if t["id"] == done["chosen"] else s.dim(s.g("dot"))  # type: ignore[index]
+        why = t.get("out") or t.get("why") or ""
+        _err(f"  {mark} {t['id']}: {t.get('change') or ''} — {t.get('verdict') or 'not compared'}"
+             + s.dim(f" ({clip(why, 160)})" if why else "") + s.dim(f"  [{t['run']}]"))
+    if done and not done.get("changed"):
+        _err(s.yellow(f"  the first answer is kept: {done.get('why')}") if done.get("chosen") else
+             s.red(f"  {done.get('why')}"))
+
+
 def cmd_accept(app: App) -> int:
     a = app.args
     e = app.open()
@@ -1251,7 +1398,7 @@ def cmd_eval(app: App) -> int:
 def _print_runs(runs: list[dict[str, Any]]) -> None:
     for r in runs:
         score = "" if r.get("score") is None else f"{float(r['score']):.2f}"
-        _out(f"{r['id']}  {_ago(r.get('started'))}  {r['kind']:6} {r['status']:8} {score:>5}  "
+        _out(f"{r['id']}  {_ago(r.get('started'))}  {r['kind']:6} {r['status']:11} {score:>5}  "
              f"{clip(' '.join((r.get('task') or '').split()), 70)}")
     if not runs:
         _out("no runs yet")
@@ -1340,13 +1487,13 @@ def cmd_serve(app: App) -> int:
 
 def cmd_telegram(app: App) -> int:
     """`telegram check` (the token, the bot's name, who may write), `telegram pair` (a one-time code that adds
-    whoever sends `/start <code>`), `telegram run` (the bot, until Ctrl-C)."""
-    from .channels.telegram import (API, Store, TelegramApi, TelegramBot, TelegramError, new_pairing_code,
-                                    pairing_pending)
+    whoever sends `/start <code>`), `telegram run` (the bot, with the company's employees beside the workspace's own
+    agent, and the bots of employees that have one, until Ctrl-C)."""
+    from .channels.telegram import Store, new_pairing_code
+    from .company import Company, has_company
     from .workspace import Workspace
 
     a = app.args
-    s = app.style
     workspace = Workspace.find(None, a.workspace)
     cfg = (workspace.config.get("channels") or {}).get("telegram") or {}
     var = str(cfg.get("token_env") or "TELEGRAM_BOT_TOKEN")
@@ -1356,50 +1503,182 @@ def cmd_telegram(app: App) -> int:
         code = new_pairing_code(store)
         store.close()
         _out(f"send this to your bot in Telegram within 10 minutes:  /start {code}")
-        _err(s.dim("(a running `neuronium telegram run` picks it up; the code works once)"))
+        _err(app.style.dim("(a running `neuronium telegram run` picks it up; the code works once)"))
         return 0
-    if not token:
-        _err(f"no bot token: create a bot with @BotFather in Telegram, then `export {var}=<its token>` "
-             f"(the variable is channels.telegram.token_env)")
-        return 2
-    api = TelegramApi(token, base=str(cfg.get("api_url") or API))
+    company = Company(app.open(trace=a.verbose > 0)) if has_company(workspace.home) or (a.what == "run" and token) \
+        else None
     try:
-        me = api.get_me()
-    except TelegramError as exc:
-        _err(f"telegram: {exc}")
-        return 1
-    users = cfg.get("allow_users") or []
-    if a.what == "check":
-        _out(f"bot:        @{me.get('username')}")
-        _out(f"may write:  {', '.join(map(str, users)) if users else 'nobody yet (run `neuronium telegram pair`)'}")
-        _out(f"mode:       {cfg.get('mode', 'ask')} (permissions.mode: {workspace.config['permissions']['mode']})")
+        own = own_tokens(company, "telegram", but=token) if company is not None else []
+        if not token and not own:
+            _err(f"no bot token: create a bot with @BotFather in Telegram, then `export {var}=<its token>` "
+                 f"(the variable is channels.telegram.token_env)")
+            return 2
+        return _telegram(app, workspace.config, company, [*([(None, token)] if token else []), *own])
+    finally:
+        if company is not None:
+            company.close()
+
+
+def _telegram(app: App, config: dict[str, Any], company: Any, bots: list[tuple[Any, str]]) -> int:
+    """`telegram check | run` for the bots there are: ``(whose, token)``, the workspace's first (nobody's)."""
+    from .channels.telegram import API, TelegramApi, TelegramError, new_pairing_code, pairing_pending
+    from .channels.telegram_office import CompanyBot, OfficeBot
+
+    cfg, mode = (config.get("channels") or {}).get("telegram") or {}, config["permissions"]["mode"]
+    apis, names = [TelegramApi(token, base=str(cfg.get("api_url") or API)) for _, token in bots], []
+    main = bots[0][0] is None
+    for (employee, _), api in zip(bots, apis):
+        try:
+            names.append(f"@{api.get_me().get('username')}")
+        except TelegramError as exc:
+            _err(f"telegram: {exc}" if employee is None else f"telegram: the bot of {employee.id}: {exc}")
+            return 1
+    if app.args.what == "check":
+        if main:
+            users = cfg.get("allow_users") or []
+            _out(f"bot:        {names[0]}")
+            _out(f"may write:  {', '.join(map(str, users)) if users else 'nobody yet (run `neuronium telegram pair`)'}")
+            _out(f"mode:       {cfg.get('mode', 'ask')} (permissions.mode: {mode})")
+        for line in in_channel(company, "telegram") if company is not None else ():
+            _out(line)
+        for (employee, _), name in zip(bots, names):
+            if employee is not None:
+                _out(f"own bot:    {name} of {employee.name or employee.id}")
         return 0
-    e = app.open(trace=a.verbose > 0)
     app.offline_hint()
-    bot = TelegramBot(e, api)
-    if not users and pairing_pending(bot.store):  # a code `setup` or `pair` printed: a new one would undo it
-        _err("nobody may write to the bot yet: send it the /start code you were given (or run `neuronium telegram "
-             "pair` for a new one)")
-    elif not users:
-        code = new_pairing_code(bot.store)
-        _err(f"nobody may write to the bot yet: send it  /start {code}  in Telegram within 10 minutes")
-    _err(s.dim(f"@{me.get('username')} is listening (Ctrl-C stops it); workspace {workspace.home}"))
+    serving = [CompanyBot(company, api) if employee is None else OfficeBot(company, api, employee.id)
+               for (employee, _), api in zip(bots, apis)]
+    if main and not any(company.handle(p.id, "telegram") for p in company.everyone()):
+        if pairing_pending(serving[0].store):  # a code `setup` or `pair` printed: a new one would undo it
+            _err("nobody may write to the bot yet: send it the /start code you were given (or run `neuronium telegram "
+                 "pair` for a new one)")
+        else:
+            code = new_pairing_code(serving[0].store)
+            _err(f"nobody may write to the bot yet: send it  /start {code}  in Telegram within 10 minutes")
     try:
-        bot.serve_forever()
+        return serve_bots(app, "telegram", list(zip(names, serving)), TelegramError)
+    finally:
+        if main:
+            serving[0].store.close()
+
+
+def cmd_slack(app: App) -> int:
+    """`slack manifest` (what to paste at api.slack.com/apps to make the app), `slack check` (its two tokens, what it may
+    do, who may write), `slack run` (the company's employees and the workspace's own agent in Slack, until Ctrl-C)."""
+    from .channels.slack import manifest
+    from .company import Company, has_company
+    from .workspace import Workspace
+
+    a = app.args
+    if a.what == "manifest" and not a.employee:
+        _json(manifest())
+        return 0
+    workspace = Workspace.find(None, a.workspace)
+    cfg = (workspace.config.get("channels") or {}).get("slack") or {}
+    needs = [str(cfg.get("token_env") or "SLACK_BOT_TOKEN"), str(cfg.get("app_token_env") or "SLACK_APP_TOKEN")]
+    has = [workspace.secret(var) for var in needs]
+    company = Company(app.open(trace=a.verbose > 0)) if has_company(workspace.home) or (a.what == "run" and all(has)) \
+        else None
+    try:
+        if a.what == "manifest":
+            if company is None:
+                raise KeyError(f"no employee {a.employee!r}: there is none here yet")
+            employee = company.find_employee(a.employee)
+            _json(manifest(employee.name or employee.id, employee.does))
+            return 0
+        bots: list[tuple[Any, str, str]] = [(None, has[0], has[1])] if all(has) else []
+        for employee, token in own_tokens(company, "slack", but=has[0]) if company is not None else []:
+            var = employee.slack_app_token_env
+            if var and workspace.secret(var):
+                bots.append((employee, token, workspace.secret(var)))
+            else:
+                _err(f"the app of {employee.name or employee.id} has a second token, its own (xapp-…): "
+                     + (f"{var} is not set" if var else "name its variable in slack_app_token_env"))
+        if any(has) and not all(has):
+            _err(f"{needs[has.index('')]} is not set: an app has two tokens, the bot's (xoxb-…) in {needs[0]} and its own "
+                 f"(xapp-…) in {needs[1]}")
+        elif not bots:
+            _err("no Slack app here yet: `neuronium setup slack` makes one by questions. Or by hand: paste what `neuronium "
+                 "slack manifest` prints at https://api.slack.com/apps (Create New App, From a manifest), install it, and "
+                 f"set {needs[0]} (Install App) and {needs[1]} (Basic Information, App-Level Tokens, connections:write)")
+        if not bots:
+            return 2
+        return _slack(app, str(cfg.get("api_url") or ""), company, bots)
+    finally:
+        if company is not None:
+            company.close()
+
+
+def _slack(app: App, base: str, company: Any, bots: list[tuple[Any, str, str]]) -> int:
+    """`slack check | run` for the apps there are: ``(whose, the bot's token, the app's)``, the workspace's first."""
+    from .channels.slack import SCOPES, SlackApi, SlackBot, SlackError
+
+    lines, serving, check, whole = [], [], app.args.what == "check", True
+    for employee, *tokens in bots:
+        whose = "slack" if employee is None else f"slack: the app of {employee.id}"
+        try:
+            api, own = SlackApi(tokens[0], base=base), SlackApi(tokens[1], app=True, base=base)
+            if check:
+                me = api.me()
+                own.socket()
+            else:
+                bot = SlackBot(company, api, own, employee=employee.id if employee is not None else "",
+                               warn=lambda text, whose=whose: _err(f"{whose}: {text}"))
+                me = bot.line.me
+        except SlackError as exc:
+            _err(f"{whose}: {exc}")
+            return 1
+        name = f"@{me.get('user')} in {me.get('team')}"
+        lacks = [s for s in SCOPES if api.scopes is not None and s not in api.scopes]
+        if lacks:
+            whole = False
+            _err(f"{whose}: the app lacks {', '.join(lacks)}: give it the manifest of `neuronium slack manifest`, and "
+                 "install it again")
+        lines.append(f"bot:        {name}, and its connection opens" if employee is None else
+                     f"own bot:    {name} of {employee.name or employee.id}, and its connection opens")
+        if not check:
+            serving.append((name, bot))
+    if check:
+        for line in [*lines, *(in_channel(company, "slack") if company is not None else ())]:
+            _out(line)
+        return 0 if whole else 1
+    app.offline_hint()
+    if bots[0][0] is None and not any(company.handle(p.id, "slack") for p in company.everyone()):
+        code = first_code(company)
+        _err("nobody may write to the bot yet: " + (
+            f"send it this in a direct message in Slack, within a day:  {code}" if code else
+            "send it the code you were given (or run `neuronium people invite --role owner` for a new one)"))
+    return serve_bots(app, "slack", serving, SlackError)
+
+
+def serve_bots(app: App, channel: str, bots: list[tuple[str, Any]], error: type[Exception]) -> int:
+    """Serves the bots of a messenger until Ctrl-C: the first one here, the others in threads of their own."""
+    ended: list[str] = []
+
+    def serve(name: str, bot: Any) -> None:
+        try:
+            bot.serve_forever()
+        except error as exc:
+            ended.append(name)
+            _err(f"{channel}: {name}: {exc}")
+    one = len(bots) == 1
+    _err(app.style.dim(f"{', '.join(name for name, _ in bots)} {'is' if one else 'are'} listening (Ctrl-C stops "
+                       f"{'it' if one else 'them'}); workspace {app.engine.workspace.home}"))
+    try:
+        for name, bot in bots[1:]:
+            threading.Thread(target=serve, args=(name, bot), daemon=True).start()
+        serve(*bots[0])
     except KeyboardInterrupt:
         _err("stopping")
-    except TelegramError as exc:
-        _err(f"telegram: {exc}")
-        return 1
     finally:
-        bot.stop()
-        bot.store.close()
-    return 0
+        for _, bot in bots:
+            bot.stop()
+    return 1 if bots[0][0] in ended else 0
 
 
 def cmd_setup(app: App) -> int:
-    """`setup`: the model, web search, voice and the Telegram bot, by questions (in a folder with no workspace,
-    one is made here first)."""
+    """`setup`: the model, web search, voice and the Telegram bot, by questions; `setup slack` (or `telegram`): that
+    messenger alone (in a folder with no workspace, one is made here first)."""
     from .wizard import Wizard
     from .workspace import DIRNAME, LEGACY_DIRNAME, Workspace
 
@@ -1409,7 +1688,7 @@ def cmd_setup(app: App) -> int:
         Workspace.init(".")
     workspace = Workspace.find(None, a.workspace)
     try:
-        return Wizard(workspace).run()
+        return Wizard(workspace).run(a.part or "")
     except KeyboardInterrupt:
         _err("\nstopped: what was set so far is kept")
         return 130
@@ -1455,6 +1734,12 @@ def cmd_export(app: App) -> int:
     return 0
 
 
+# a setting that would hold a secret itself (``model.api_key``, ``channels.telegram.token``), not one that counts tokens
+# (``model.max_tokens``), and a value that only names the variable it is in (``${GITHUB_TOKEN}``, ``Bearer ${KEY}``)
+SECRET_KEY = re.compile(r"(?:^|[._-])(?:api_?key|token|secret|password)(?:$|[._-])", re.I)
+REFERENCE = re.compile(r"(?:\w+ )?\$\{\w+\}")
+
+
 def cmd_config(app: App) -> int:
     from .workspace import Workspace
 
@@ -1474,7 +1759,7 @@ def cmd_config(app: App) -> int:
         if len(a.args) < 2:
             raise SystemExit("neuronium: config set KEY VALUE")
         key, value = a.args[0], _parse_value(" ".join(a.args[1:]))
-        if any(word in key.lower() for word in ("api_key", "token", "secret", "password")) and not key.endswith("_env"):
+        if SECRET_KEY.search(key) and not key.endswith("_env") and not REFERENCE.fullmatch(str(value)):
             raise SystemExit("neuronium: secrets stay in environment variables; set the *_env key to the "
                              "variable's NAME instead")
         ws.set(key, value)
@@ -2266,6 +2551,11 @@ def build_parser() -> argparse.ArgumentParser:
     check_flags(sp)
     run_flags(sp)
 
+    sp = add("resume", cmd_resume, "go on with a run of the tool loop that stopped (its process died, it failed "
+                                   "or was cancelled)")
+    sp.add_argument("run", nargs="?", default="last")
+    sp.add_argument("-y", "--yes", action="store_true", help="approve every tool call (careful)")
+
     sp = add("chat", cmd_chat, "an interactive session: tasks, feedback and learning in one place")
     run_flags(sp)
 
@@ -2355,6 +2645,9 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--target", type=float, help="the share of wants to reach once every must passes (0…1)")
         sp.add_argument("--max-iter", type=int, dest="max_iter", help="attempts at most")
         check_flags(sp)
+    sp = add("ways", cmd_ways, "do the task of the last (or a given) run again in other ways and keep the best "
+             "answer (costs up to three more runs)")
+    sp.add_argument("run", nargs="?", default="last")
     sp = add("accept", cmd_accept, "accept the last (or a given) result as right")
     sp.add_argument("run", nargs="?", default="last")
     sp.add_argument("-m", "--message", help="why")
@@ -2399,17 +2692,26 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--events", action="store_true", help="every event")
     sp.add_argument("--thoughts", action="store_true", help="the reasoning graphs")
 
+    add_watch(add)
+
     sp = add("serve", cmd_serve, "serve the HTTP API (for a UI or a service)")
     sp.add_argument("--host")
     sp.add_argument("--port", type=int)
     sp.add_argument("--cors", help="allowed origin for browsers (e.g. http://localhost:5173)")
     sp.add_argument("--allow-remote", action="store_true", help="bind a non-loopback address (needs a token)")
 
-    add("setup", cmd_setup, "set up the agent by questions: a model, web search, voice messages and a Telegram bot")
+    sp = add("setup", cmd_setup, "set up the agent by questions: a model, web search, voice messages and a Telegram bot; "
+                                 "`setup slack`: a Slack app")
+    sp.add_argument("part", nargs="?", choices=["slack", "telegram"], help="only this messenger")
 
     sp = add("telegram", cmd_telegram, "the agent in your Telegram: check | pair | run (long polling, no public "
                                        "address; the token from @BotFather in TELEGRAM_BOT_TOKEN)")
     sp.add_argument("what", choices=["check", "pair", "run"])
+
+    sp = add("slack", cmd_slack, "the company's employees in your Slack: manifest | check | run (Socket Mode, no public "
+                                 "address; an app's two tokens in SLACK_BOT_TOKEN and SLACK_APP_TOKEN)")
+    sp.add_argument("what", choices=["manifest", "check", "run"])
+    sp.add_argument("--employee", metavar="ID", help="manifest: for an employee's own bot, with its name")
 
     sp = add("mcp", cmd_mcp, "MCP: `mcp serve` runs neuronium as an MCP server on stdio; `mcp list` shows clients")
     sp.add_argument("what", choices=["serve", "list"])
@@ -2524,6 +2826,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--approve", choices=["ask", "yes", "no"], default="ask",
                     help="demo: who answers the person's questions (yes or no: for the mock desktop only)")
 
+    add_commands(add)
     add("info", cmd_info, "workspace, model and memory at a glance")
     return p
 
@@ -2540,10 +2843,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         _err("interrupted")
         return 130
-    except (KeyError, ValueError, FileNotFoundError) as exc:
+    except (KeyError, ValueError, FileNotFoundError, PermissionError) as exc:  # the last: ``company.Refused`` too
         message = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
         _err(f"neuronium: {message}")
         return 1
+    except BrokenPipeError:  # whoever read the output has enough of it (``| head``): an end, not an error
+        with contextlib.suppress(OSError, ValueError):  # and nothing more is written there as Python ends
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 141  # what a shell shows for a program that ends this way
     finally:
         app.close()
 

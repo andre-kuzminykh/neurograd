@@ -229,7 +229,7 @@ class Processes:
         if not self.cfg.get("repair", False):  # static: the pinned graph runs as it is; a failure fails
             harness.update({"max_edits": 0, "max_replans": 0})
         if role == "shadow":
-            harness["_shadow"] = True
+            harness.update({"_shadow": True, "_unseen": task})  # (nor is it shown what the active version answered)
         result = self.engine.run(task, skill=proc["skill"], inputs=inputs, harness=harness, kind="process",
                                  record=role == "active")
         ok = result.passed

@@ -325,7 +325,8 @@ LEARN = {**LIST_SCRIPT,
          "diagnose": {"step": "s3", "evidence": "the list is not numbered", "argument": "the combine step formats it",
                       "edit": {"target": "prompt", "text": "number the items"}},
          "gradient": {"blame": 0.8, "gradient": "Number the items and keep every one."},
-         "reflect": {"lessons": [{"section": "format", "text": "Number the items in list answers."}]}}
+         "reflect": {"lessons": [{"section": "format", "text": "Number the items in list answers.",
+                                  "evidence": "the list came without numbers"}]}}
 
 
 def test_the_learner_refuses_an_edit_that_reads_like_an_injection(make_engine) -> None:

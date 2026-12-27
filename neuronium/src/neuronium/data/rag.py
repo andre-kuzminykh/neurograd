@@ -15,10 +15,11 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from .. import prompts
+from ..files import places
 from ..util import _stem, clip, similarity, stems, tokenize
 from .graph import TEXT_TYPES, DataGraph, norm
 from .links import TitleIndex, bridges
-from .search import Search, hit, rrf
+from .search import Search, hidden, hit, in_scope, rrf
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..runctx import Ctx
@@ -53,8 +54,10 @@ class GraphRAG:
         self.titles = TitleIndex(graph)
 
     # -- one retrieval step -----------------------------------------------------------------------------
-    def retrieve(self, query: str, *, k: int = 8) -> list[dict[str, Any]]:
-        hits = self.search.hybrid(query, k=k)
+    def retrieve(self, query: str, *, k: int = 8, within: str | None = None, person: str = "") -> list[dict[str, Any]]:
+        """One step: the hits, the walk and the names, fused. With ``within`` (a folder of the project), only that
+        folder's documents and passages are found, walked to or followed by name (``search.in_scope``)."""
+        hits = self.search.hybrid(query, k=k, within=within, person=person)
         seeds: dict[str, float] = {}
         for rank, h in enumerate(hits):
             w = 1.0 / (rank + 1)
@@ -75,7 +78,7 @@ class GraphRAG:
             text_ids = [nid for nid, _ in sorted(rank.items(), key=lambda x: -x[1])]
             for nid in text_ids:
                 node = self.graph.node(nid)
-                if node and node["type"] in self.types:
+                if node and node["type"] in self.types and in_scope(node, within) and not hidden(node, person):
                     walked.append(nid)
                 if len(walked) >= k:
                     break
@@ -86,6 +89,8 @@ class GraphRAG:
         linked: list[str] = []
         if self.links and "chunk" in self.types:
             order, named, linked = self.follow_names(query, order)
+            if within:
+                order = [nid for nid in order if in_scope(self.graph.node(nid), within)]
         by_id = {h["id"]: h for h in hits}
         out = []
         for nid in order[:k]:
@@ -144,7 +149,8 @@ class GraphRAG:
         return rrf([order, named, linked], weights=[1.0, 2.0, 1.0]), named, linked
 
     # -- the agentic loop ----------------------------------------------------------------------------------
-    def ask(self, question: str, ctx: "Ctx", *, k: int = 8, max_rounds: int | None = None) -> dict[str, Any]:
+    def ask(self, question: str, ctx: "Ctx", *, k: int = 8, max_rounds: int | None = None,
+            within: str | None = None, person: str = "") -> dict[str, Any]:
         online = not ctx.offline("rag.answer")
         rounds = max_rounds or (3 if online else 2)
         queries = [question]
@@ -165,18 +171,19 @@ class GraphRAG:
             todo = [q for q in dict.fromkeys(queries) if q not in asked]
             if not todo:
                 break
-            new = 0
+            new, had = 0, len(evidence)
             found: list[list[str]] = []  # each query's hits, best first
             for q in todo:
                 asked.append(q)
                 ids = []
-                for h in self.retrieve(q, k=k):
+                for h in self.retrieve(q, k=k, within=within, person=person):
                     if h["id"] not in evidence:
                         evidence[h["id"]] = h
                         new += 1
                     ids.append(h["id"])
                 found.append(ids)
-            ctx.emit("rag.round", round=r + 1, queries=todo, new=new, total=len(evidence))
+            ctx.emit("rag.round", round=r + 1, queries=todo, new=new, total=len(evidence),
+                     **_files(ctx, list(evidence.values())[had:], "found"))
             if not evidence:
                 break
             if online:
@@ -217,7 +224,7 @@ class GraphRAG:
         found = not said_not_found(answer)
         if not found:
             check["grounded"] = 1.0  # nothing is claimed
-        ctx.emit("rag.answer", evidence=len(final), grounded=check["grounded"], mode=mode)
+        ctx.emit("rag.answer", evidence=len(final), grounded=check["grounded"], mode=mode, **_files(ctx, final, "read"))
         return {"answer": answer, "mode": mode, "found": found, "sufficient": sufficient, "missing": missing, "queries": asked,
                 "evidence": [{"n": i + 1, **{k2: h[k2] for k2 in ("id", "type", "name", "source", "via")},
                               "text": clip(h["text"], 700)} for i, h in enumerate(final)],
@@ -347,6 +354,13 @@ def ground(answer: str, n_evidence: int) -> tuple[str, dict[str, Any]]:
     grounded = round(len(cited) / len(sentences), 3) if sentences else 1.0
     uncited = [clip(s.strip(), 160) for s in sentences if not _CITE.search(s)][:5]
     return answer.strip(), {"grounded": grounded, "uncited": uncited, "invalid_citations": invalid}
+
+
+def _files(ctx: "Ctx", hits: list[dict[str, Any]], how: str) -> dict[str, Any]:
+    """The files and pages passages are from, for the graph of the run (NG-1404)."""
+    root = getattr(getattr(getattr(ctx, "engine", None), "tools", None), "root", None)
+    found = places(root, (h.get("source") for h in hits), how) if root is not None else []
+    return {"files": found} if found else {}
 
 
 def _candidate_names(text: str) -> list[str]:

@@ -3,6 +3,17 @@ feedback, the playbook, cases, harness arms and learning proposals.
 
 SQLite ships with Python, works offline and copies as one file — the right default for a CLI that
 must also run inside closed perimeters. Writes are serialized by a lock; WAL lets readers proceed.
+
+The file says which shape it has (``meta.schema_version``, NG-506). Opening a file of an older shape copies it
+beside itself first (``<file>.v<n>.bak``) and then brings it to ``SCHEMA_VERSION`` one step at a time, each step a
+migration of ``MIGRATIONS`` in a transaction of its own; a step that fails leaves the file at the step before. A
+file of a newer shape than this code knows is not opened (``SchemaTooNew``): an older Neuronium would otherwise
+write into tables it does not understand. A file from before versions has the first shape.
+
+Version 2 keeps what a run needs to go on after its process died (NG-501…504): the tool loop's conversation
+(``transcript``), the calls that act (``tool_calls``) and, in ``runs``, who runs it (``owner``, ``lease_until``) and
+how its continuations went (``resumes``, ``settled``, ``carried``). Version 3 keeps the pictures a message of that
+conversation carries (``transcript.images``, NG-905).
 """
 from __future__ import annotations
 
@@ -10,7 +21,9 @@ import json
 import sqlite3
 import threading
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
+
+SCHEMA_VERSION = 3  # the shape this code writes; raise it together with a migration in MIGRATIONS
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -18,8 +31,16 @@ CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, parent_id TEXT, root_id TEXT, kind TEXT, task TEXT, task_type TEXT,
     skill TEXT, status TEXT, output TEXT, error TEXT, harness TEXT, arm TEXT, score REAL,
     tokens INTEGER DEFAULT 0, calls INTEGER DEFAULT 0, depth INTEGER DEFAULT 0,
-    started TEXT, ended TEXT);
+    started TEXT, ended TEXT, owner TEXT, lease_until TEXT, resumes INTEGER DEFAULT 0, settled INTEGER DEFAULT 0,
+    carried TEXT);
 CREATE INDEX IF NOT EXISTS runs_parent ON runs(parent_id);
+CREATE INDEX IF NOT EXISTS runs_status ON runs(status);
+CREATE TABLE IF NOT EXISTS transcript (
+    run_id TEXT, seq INTEGER, role TEXT, content TEXT, tool_calls TEXT, tool_call_id TEXT, name TEXT, images TEXT,
+    PRIMARY KEY (run_id, seq));
+CREATE TABLE IF NOT EXISTS tool_calls (
+    run_id TEXT, seq INTEGER, n INTEGER, call_id TEXT, tool TEXT, risk TEXT, args TEXT, status TEXT,
+    result TEXT, ok INTEGER, started TEXT, ended TEXT, PRIMARY KEY (run_id, seq, n));
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, ts TEXT, type TEXT, node TEXT, data TEXT);
 CREATE INDEX IF NOT EXISTS events_run ON events(run_id);
@@ -71,6 +92,30 @@ CREATE TABLE IF NOT EXISTS artifacts (
 """
 
 
+# from version n to n + 1: fn(store), run in a transaction before the schema's CREATE statements, so a step may
+# add a column the schema's indexes then use; a table it changes may not exist yet in an old file (ensure_columns
+# then does nothing, and the schema creates the table whole)
+RUN_COLUMNS_V2 = {"owner": "TEXT", "lease_until": "TEXT", "resumes": "INTEGER DEFAULT 0",
+                  "settled": "INTEGER DEFAULT 0", "carried": "TEXT"}
+
+
+def _to_v2(store: "Store") -> None:
+    """Version 2: a run's owner and lease, and how its continuations went (the new tables come with the schema)."""
+    store.ensure_columns("runs", RUN_COLUMNS_V2)
+
+
+def _to_v3(store: "Store") -> None:
+    """Version 3: the pictures a message of a run's conversation carries (NG-905)."""
+    store.ensure_columns("transcript", {"images": "TEXT"})
+
+
+MIGRATIONS: dict[int, Callable[["Store"], None]] = {1: _to_v2, 2: _to_v3}
+
+
+class SchemaTooNew(ValueError):
+    """The file was written by a newer Neuronium, in a shape this code does not know."""
+
+
 class Store:
     """A thin, thread-safe wrapper over one SQLite database."""
 
@@ -79,12 +124,64 @@ class Store:
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self.closed = False
         self.db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         if self.path != ":memory:":
             self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=OFF")
+        self.migrated: list[int] = []  # the versions this opening brought the file to
+        try:
+            self._upgrade()
+        except BaseException:
+            self.db.close()
+            raise
+
+    # -- the file's shape ------------------------------------------------------------------------
+    def schema_version(self) -> int | None:
+        """The file's ``meta.schema_version``; None for a new file or one from before versions."""
+        if not self.query("SELECT name FROM sqlite_master WHERE type='table' AND name='meta'"):
+            return None
+        row = self.one("SELECT value FROM meta WHERE key='schema_version'")
+        try:
+            return int(row["value"]) if row else None
+        except (TypeError, ValueError):
+            return None
+
+    def _upgrade(self) -> None:
+        version = self.schema_version()
+        if version is None:  # a new file, or one from before versions: that has the first shape
+            existed = bool(self.query("SELECT name FROM sqlite_master WHERE type='table' AND name='runs'"))
+            version = 1 if existed else SCHEMA_VERSION
+        if version > SCHEMA_VERSION:
+            raise SchemaTooNew(f"{self.path} was written by a newer Neuronium (its schema is version {version}; this "
+                               f"one knows up to {SCHEMA_VERSION}): upgrade Neuronium to open it, or use another "
+                               "workspace")
+        if version < SCHEMA_VERSION and self.path != ":memory:":
+            self.backup(f"{self.path}.v{version}.bak")
+        while version < SCHEMA_VERSION:
+            step = MIGRATIONS.get(version)
+            if step is None:
+                raise RuntimeError(f"no migration from schema version {version} to {version + 1}")
+            with self.transaction():
+                step(self)
+                self.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+                self.set_meta("schema_version", str(version + 1))
+            version += 1
+            self.migrated.append(version)
         self.db.executescript(SCHEMA)
+        self.set_meta("schema_version", str(version))
+
+    def backup(self, target: str | Path) -> Path:
+        """A consistent copy of the database (what the write-ahead log holds included) at ``target``."""
+        target = Path(target)
+        with self._lock:
+            copy = sqlite3.connect(str(target))
+            try:
+                self.db.backup(copy)
+            finally:
+                copy.close()
+        return target
 
     # -- low level -------------------------------------------------------------------------------
     def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
@@ -118,14 +215,17 @@ class Store:
         ``CREATE TABLE IF NOT EXISTS`` leaves an existing table as it was, so new columns need this."""
         with self._lock:
             have = {r["name"] for r in self.query(f"PRAGMA table_info({table})")}
+            if not have:  # no such table yet: whoever creates it creates it whole
+                return []
             added = [c for c in columns if c not in have]
             for col in added:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {columns[col]}")
             return added
 
-    def transaction(self):
-        """``with store.transaction(): ...`` groups writes atomically."""
-        return _Tx(self)
+    def transaction(self, *, durable: bool = False):
+        """``with store.transaction(): ...`` groups writes atomically. ``durable``: a barrier, its commit on the disk
+        (``PRAGMA synchronous=FULL``) before the block returns, whatever the connection's setting otherwise is."""
+        return _Tx(self, durable)
 
     # -- meta key/value --------------------------------------------------------------------------
     def get_meta(self, key: str, default: str | None = None) -> str | None:
@@ -144,24 +244,42 @@ class Store:
 
     def close(self) -> None:
         with self._lock:
+            self.closed = True
             self.db.close()
 
 
 class _Tx:
-    def __init__(self, store: Store) -> None:
+    def __init__(self, store: Store, durable: bool = False) -> None:
         self.store = store
+        self.durable = durable
+        self.before: int | None = None
 
     def __enter__(self):
         self.store._lock.acquire()
-        self.store.db.execute("BEGIN")
+        try:
+            if self.durable:
+                self.before = int(self.store.db.execute("PRAGMA synchronous").fetchone()[0])
+                if self.before < 2:
+                    self.store.db.execute("PRAGMA synchronous=FULL")
+            self.store.db.execute("BEGIN")
+        except BaseException:
+            self._restore()
+            self.store._lock.release()
+            raise
         return self.store
 
     def __exit__(self, exc_type, exc, tb):
         try:
             self.store.db.execute("ROLLBACK" if exc_type else "COMMIT")
         finally:
+            self._restore()
             self.store._lock.release()
         return False
+
+    def _restore(self) -> None:
+        if self.before is not None and self.before < 2:
+            self.store.db.execute(f"PRAGMA synchronous={self.before}")
+        self.before = None
 
 
 def _cell(value: Any) -> Any:

@@ -35,6 +35,7 @@ MARKERS: list[tuple[str, str, str]] = [
     ("compact", "user", "Summarise this agent transcript"),
     ("replan", "user", "Re-plan the REMAINING work"),
     ("plan.extend", "user", "This task is planned in parts"),  # the planner's next part: same system prompt
+    ("plan.amend", "user", "This plan has run. Its steps"),  # what is still to do, after a check that failed
     ("plan", "system", "You are the PLANNER"),
     ("repair", "system", "You are the REPAIRER"),
     ("verify", "system", "You are the VERIFIER"),
@@ -66,9 +67,9 @@ MARKERS: list[tuple[str, str, str]] = [
 ]
 
 # purposes whose prompt demands a JSON answer: over the OpenAI API they must arrive in JSON mode
-JSON_PURPOSES = {"plan", "plan.extend", "replan", "repair", "verify", "diagnose", "gradient", "update", "judge", "reflect",
-                 "distill", "extract", "rag.plan", "rag.judge", "thought.expand", "thought.score", "checklist",
-                 "checklist.judge", "skill.judge"}
+JSON_PURPOSES = {"plan", "plan.extend", "plan.amend", "replan", "repair", "verify", "diagnose", "gradient", "update",
+                 "judge", "reflect", "distill", "extract", "rag.plan", "rag.judge", "thought.expand", "thought.score",
+                 "checklist", "checklist.judge", "skill.judge"}
 
 RULE = "Start the summary with 'Summary:'."  # the rule the optimizer learns from feedback
 SLOW = "slowly"  # a prompt with this word is answered after a pause (for cancellation)
@@ -93,6 +94,7 @@ class Call:
     model: str = ""
     reply: str = ""
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    images: list[str] = field(default_factory=list)  # the media type of each picture the request carried (NG-905)
 
 
 def purpose_of(system: str, user: str) -> str:
@@ -312,7 +314,8 @@ class Brain:
         if p == "judge":
             return json.dumps({"pass": True, "score": 1.0, "reason": "meets the criteria"}), []
         if p == "reflect":
-            return json.dumps({"lessons": [{"section": "format", "text": "Keep summaries to a single line."}]}), []
+            return json.dumps({"lessons": [{"section": "format", "text": "Keep summaries to a single line.",
+                                             "evidence": "the feedback asks for one line"}]}), []
         if p == "compact":
             return "Goal, steps and facts so far (compacted).", []
         if p == "loop":
@@ -352,6 +355,8 @@ class Brain:
             m = re.search(r"(\d+)\s*\*\s*(\d+)", task)
             if m and "calc" in call.tools:
                 calls.append({"name": "calc", "arguments": {"expression": m.group(0).replace(" ", "")}})
+            if "chart.png" in task and "fs_read" in call.tools:
+                calls.append({"name": "fs_read", "arguments": {"path": "chart.png"}})
             if "status report" in task.lower() and "fs_write" in call.tools:
                 calls.append({"name": "fs_write", "arguments": {"path": "report.txt", "content": work("status report")}})
             if calls:
@@ -360,6 +365,9 @@ class Brain:
         words = [w for w in ("alpha", "beta", "gamma") if w in joined]
         number = re.findall(r"\b\d{3,}\b", joined)
         parts = []
+        if "chart.png" in task:  # what it was shown, never what the text says of it
+            parts.append(f"chart.png: I see a picture ({call.images[-1]})" if call.images else
+                         "chart.png: I cannot see the picture")
         if "wrote" in joined.lower():
             parts.append("Saved the status report to report.txt")
         elif "denied" in joined.lower() or "not allowed" in joined.lower():
@@ -372,6 +380,27 @@ class Brain:
 
 
 # == the server =================================================================================================
+
+def _images(body: dict[str, Any]) -> list[str]:
+    """The media types of the pictures in a request, in order: OpenAI's ``image_url`` parts (a ``data:`` URL) and
+    Anthropic's ``image`` blocks, in a message or inside a tool's result."""
+    found: list[str] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, list):
+            for v in value:
+                walk(v)
+        elif isinstance(value, dict):
+            if value.get("type") == "image_url":
+                url = str((value.get("image_url") or {}).get("url") or "")
+                found.append(url.split(";", 1)[0].removeprefix("data:"))
+            elif value.get("type") == "image":
+                found.append(str((value.get("source") or {}).get("media_type") or ""))
+            else:
+                walk(value.get("content"))
+    walk(body.get("messages") or [])
+    return found
+
 
 def _openai_turns(messages: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
     system, turns = [], []
@@ -549,7 +578,8 @@ class FakeLLM:
         call = Call("openai", purpose_of(system, user), system, user,
                     json=(body.get("response_format") or {}).get("type") == "json_object",
                     tools=[t["function"]["name"] for t in body.get("tools") or []], headers=headers, turns=turns,
-                    model=str(body.get("model")), specs=[t["function"] for t in body.get("tools") or []])
+                    model=str(body.get("model")), specs=[t["function"] for t in body.get("tools") or []],
+                    images=_images(body))
         got = self.think(call)
         if got is None:
             return 400, {"error": {"message": "fake model: unrecognized prompt"}}
@@ -572,7 +602,8 @@ class FakeLLM:
                     tools=[t["name"] for t in body.get("tools") or []], headers=headers, turns=turns,
                     model=str(body.get("model")),
                     specs=[{"name": t["name"], "description": t.get("description", ""),
-                            "parameters": t.get("input_schema") or {}} for t in body.get("tools") or []])
+                            "parameters": t.get("input_schema") or {}} for t in body.get("tools") or []],
+                    images=_images(body))
         got = self.think(call)
         if got is None:
             return 400, {"type": "error", "error": {"type": "invalid_request_error",

@@ -18,15 +18,18 @@ import sys
 import time
 import traceback
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from . import prompts
 from ._version import __version__
 from .agent.recursive import Agent, Result
 from .bench import Bench
+from .caller import MAX_INSTRUCTIONS, Call, CallerModel, CallerTools, Exchange, check_model
+from .changes import Changes
 from .checklist import Checker, Checklist, better, issues_of, journal_form, meets, regressed, render
 from .data import DataGraph, GraphRAG, Ingestor, Search
 from .data.graph import TEXT_TYPES
+from .data.search import hidden
 from .data.passages import Passages, open_passages
 from .desktop.adapter import STOP_FILE, desktop_tools
 from .events import Budget, BudgetExceeded, Events, Listener, Runs
@@ -35,10 +38,14 @@ from .journal import Journal
 from .learn.evals import Evals
 from .learn.harness import Harness
 from .learn.learner import Learner
-from .learn.memory import Cases, Feedback, Playbook
+from .learn.memory import Cases, Feedback, Playbook, asked
+from .learn.ways import Ways
 from .models.base import Model
 from .models.embed import build_embedder
 from .models.router import Router
+from .agent import questions
+from .agent.hooks import LoopHooks
+from .agent.questions import Asked, Questions
 from .plugins import Plugins
 from .processes import Processes
 from .security import Security, scan
@@ -49,7 +56,7 @@ from .skills.ir import SkillGraph
 from .skills.library import SkillLibrary
 from .skills.rag import SkillRAG
 from .skills.ops import CodeOps
-from .store import Store
+from .store import Store, loads
 from .tools.base import Tool, ToolCtx, ToolError, ToolRegistry, remove_spill, schema
 from .tools.builtin import builtin_tools
 from .tools.http_api import api_tools
@@ -57,10 +64,24 @@ from .tools.agents import agent_tools
 from .tools.search import search_tools
 from .tools.mcp import McpClient, mcp_loader
 from .tools.policy import Policy
+from .transcript import ResumeRefused, Transcript, lease_until, owner, owner_alive, sweep
 from .util import as_text, clip, head_tail
 from .workspace import DIRNAME, Workspace
 
 Approver = Callable[[dict[str, Any]], Any]
+
+# NG-1201: a run that sees its caller's tools only has nothing of the engine's own around it: no folder, no project
+# files, no memory, no skills (its caller gives what it should know, with the task)
+CALLER_ONLY: dict[str, Any] = {"environment": False, "instructions": [], "changes": False, "use_memory": False}
+# what the store keeps of a run, by its id: ``Engine.forget`` deletes it
+RUN_TABLES = ("events", "transcript", "tool_calls", "graphs", "thoughts", "feedback", "cases", "approvals", "run_checks",
+              "arm_pulls")
+MEMORY_TOOLS = ["memory_search", "memory_ask", "records_ask", "records_find", "records_get"]
+
+
+def caller_model(run_id: str) -> str:
+    """The name a run's own model goes by in the router while the run lasts."""
+    return f"caller:{run_id}"
 
 
 class Engine:
@@ -124,6 +145,7 @@ class Engine:
         self.evals = Evals(self)
         self.checker = Checker(self)
         self.learner = Learner(self)
+        self.ways = Ways(self)  # a finished run's task done again in other ways, the best answer kept
         # the decision journal (every person's verdict, approval and rollback) and the family's plug-ins
         ident = cfg.get("identity") or {}
         self.journal = Journal(self.store, actor={"kind": "person", "id": str(ident.get("person") or "local")},
@@ -148,6 +170,11 @@ class Engine:
             self.tools.add_loader(mcp_loader(cfg["mcp_servers"], workspace.expand, str(workspace.project_root),
                                              on_error=self._mcp_error, clients=self.mcp_clients))
         self.approver = approve
+        # subscriptions to the agent's events (NG-101): the config's loop_hooks first, then what code adds
+        self.loop_hooks = LoopHooks()
+        self.loop_hooks.load(cfg.get("loop_hooks") or [], root=str(workspace.project_root))
+        for name, error in self.loop_hooks.errors.items():
+            self.events.emit(None, "hook.error", hook=name, point="load", error=error)
         self._passages: Passages | None = None  # plug-ins' own data in the search: opened when one asks for it
         self.plugins = Plugins(self)
         self.security = Security(self)  # injection probes, the integrity scan, the yardstick guard
@@ -155,6 +182,7 @@ class Engine:
         self.plugins.static_checks["yardstick"] = self.security.yardstick_check
         self.plugins.checks["security"] = self.security.plugin_check
         self.live: dict[str, Budget] = {}  # root run id → its budget, while it runs (for cancel)
+        self.exchanges: dict[str, Exchange] = {}  # root run id → the calls its caller answers (NG-1201), while it runs
         self._memory_version = -1
         self._memory_size = 0
 
@@ -174,14 +202,22 @@ class Engine:
             harness = harness or {}
             h = {**self.workspace.config["harness"], **harness}
             budget = budget or Budget(max_llm_calls=int(h.get("max_llm_calls", 80)),
-                                      max_ops=int(h.get("max_total_ops", 60)), max_seconds=float(h.get("max_seconds", 900)))
+                                      max_ops=int(h.get("max_total_ops", 60)), max_seconds=float(h.get("max_seconds", 900)),
+                                      max_tokens=int(h.get("max_total_tokens", 0) or 0))
             record = True if record is None else record
+        # a root run names its process and the time by which its budget ends: a run still "running" with neither
+        # alive is one whose process died (transcript.sweep)
         rid = self.runs.start(task, kind=kind, parent_id=parent.run_id if parent else None, depth=depth,
                               task_type=task_type or "general", skill=skill, arm=arm, run_id=run_id,
-                              harness={k: v for k, v in (harness or {}).items() if not k.startswith("_")})
+                              harness={k: v for k, v in (harness or {}).items() if not k.startswith("_")},
+                              **({} if parent is not None else {"owner": owner(),
+                                                                 "lease_until": lease_until(budget.max_seconds)}))
         ctx = Ctx(self, rid, depth, budget, harness or {}, record=bool(record))
         if parent is not None:
-            parent.emit("child.start", child=rid, kind=kind, task=clip(task, 200))
+            ctx.changes = parent.changes  # one summary of the folder's changes for the whole tree
+            ctx.registry = parent.registry  # and one view of the tools (NG-1201)
+            parent.emit("child.start", child=rid, kind=kind, task=clip(task, 200),
+                        **({"read_only": True} if ctx.harness.get("_read_only") else {}))
         else:
             self.live[rid] = budget
         return ctx
@@ -189,6 +225,8 @@ class Engine:
     def close_run(self, ctx: Ctx, status: str, *, output: Any = None, error: str | None = None,
                   score: float | None = None) -> None:
         self.live.pop(ctx.run_id, None)
+        self.exchanges.pop(ctx.run_id, None)
+        self.router.callers.pop(caller_model(ctx.run_id), None)
         self.runs.end(ctx.run_id, status, output=output, error=error, score=score)
         run = self.runs.get(ctx.run_id)
         if run is not None and run.get("root_id") in (None, run["id"]):  # the tree is done: its spilled outputs go
@@ -203,18 +241,84 @@ class Engine:
         budget.cancel(reason)
         return True
 
+    def steer(self, run_ref: str, text: str) -> int | None:
+        """What the person adds to a task while it runs (a chat message written while it works,
+        docs/TELEGRAM-UX.md, section 6): each tool loop of the run reads it before its next request and the top plan
+        at its next step, and the result is checked against the task with it. Its number in the run's stream; None
+        when the run is not running here or is stopping (the caller then makes it a task of its own)."""
+        run = self.runs.resolve(run_ref)
+        root = (run.get("root_id") or run["id"]) if run else ""
+        budget = self.live.get(root)
+        if budget is None or budget.cancelled or not text.strip():
+            return None
+        n = budget.say(text.strip())
+        self.events.emit(root, "person.said", n=n, text=clip(text.strip(), 300))
+        return n
+
+    def unsay(self, run_ref: str, n: int) -> str:
+        """Takes back addition ``n`` (the person wants it as a task of its own): "withdrawn" when nothing read it
+        yet, "taken back" when the run read it already and is now told to set it aside, "" when the run is over."""
+        run = self.runs.resolve(run_ref)
+        root = (run.get("root_id") or run["id"]) if run else ""
+        budget = self.live.get(root)
+        if budget is None or budget.cancelled or not 0 <= n < len(budget.said):
+            return ""
+        if budget.withdraw(n):
+            self.events.emit(root, "person.withdrew", n=n)
+            return "withdrawn"
+        if any(e.get("takes") == n for e in budget.said):
+            return "taken back"
+        budget.say(str(budget.said[n].get("text") or ""), takes=n)
+        self.events.emit(root, "person.took_back", n=n)
+        return "taken back"
+
+    def heard(self, run_ref: str) -> set[int]:
+        """The additions some part of a running task has read (``steer``); empty when it is not running here."""
+        run = self.runs.resolve(run_ref)
+        budget = self.live.get((run.get("root_id") or run["id"]) if run else "")
+        return set(budget.heard) if budget is not None else set()
+
+    def resumable(self, run_ref: str) -> bool:
+        """Whether ``resume`` can go on with a run: a top run of the tool loop that stopped and kept its
+        conversation."""
+        run = self.runs.resolve(run_ref)
+        if run is None or run.get("parent_id") or run["status"] in ("ok", "running"):
+            return False
+        return self.store.one("SELECT 1 AS x FROM transcript WHERE run_id=? LIMIT 1", [run["id"]]) is not None
+
     def run(self, task: str, *, skill: str | None = None, inputs: dict[str, Any] | None = None,
             graph: SkillGraph | None = None, harness: dict[str, Any] | None = None, mode: str | None = None,
             record: bool = True, kind: str = "agent", run_id: str | None = None,
-            context: str | None = None, checklist: Any = None) -> Result:
+            context: str | None = None, checklist: Any = None, tools: Any = None, call: Call | None = None,
+            toolset: str | None = None, instructions: str | None = None, model: Any = None) -> Result:
         """Solve a task: select a skill or plan a graph, run it, verify it, remember and learn.
 
         ``context`` is text the caller gives with the task (a conversation so far, a ticket); ``harness``
         overrides knobs for this run, which then explores no harness variant. ``checklist`` is what "done"
-        means for this result: items as text ("must: …", "want: …") or objects ({text, must, check})."""
+        means for this result: items as text ("must: …", "want: …") or objects ({text, must, check}).
+
+        ``tools``: tools the caller brings (``caller.CallerTools``), each ``{name, description, parameters, risk,
+        timeout}``, run by ``call(name, arguments)``, or, without one, over the run's stream. ``toolset``: ``all``
+        (the default: the caller's and the workspace's) or ``caller`` (its tools and nothing of the engine's own).
+        ``instructions``: the product's own, for the run's system message. ``model``: a name in the config's
+        ``models``, a ``models.base.Model``, or ``{"by": "caller", …}`` for one whose calls the caller answers."""
         task = (task or "").strip()
         if not task:
             raise ValueError("an empty task")
+        exchange = Exchange()
+        own = CallerTools(tools, call, exchange) if tools else None
+        self.check_brought(toolset, instructions, model)
+        if toolset == "caller":
+            harness = {**CALLER_ONLY, **(harness or {})}
+            alone = own.names if own else []
+            harness.update({"_tools": alone + (["delegate"] if int(harness.get("max_depth", self.workspace.config[
+                "harness"].get("max_depth", 1)) or 0) > 0 and alone else []),
+                "_tools_off": sorted({*(harness.get("_tools_off") or []), *MEMORY_TOOLS} - set(alone)),
+                "_skills_off": self.skills.names()})
+        if instructions:
+            harness = {**(harness or {}), "_instructions": clip(str(instructions), MAX_INSTRUCTIONS)}
+        if isinstance(model, str) and model:
+            harness = {**(harness or {}), "_model": model}
         task_type = self.harness.classify(task)
         arm, arm_config, trial = None, {}, None
         overrides = {k: v for k, v in (harness or {}).items() if not k.startswith("_")}
@@ -224,29 +328,108 @@ class Engine:
                 arm_config = trial[2]
             else:
                 arm, arm_config = self.harness.choose(task_type)
-        merged = {**self.workspace.config["harness"], **arm_config, **(harness or {})}
-        # the context given with the task (a conversation so far, a policy, a ticket) may fill two thirds of the
-        # context budget; a longer one loses its middle, never its start or its most recent end
-        limit = int(merged.get("context_tokens") or CONTEXT_TOKENS) * 2
-        if context:
-            merged.update({"_context": head_tail(context, limit), "_context_title": "Context given with the task"})
+        merged = {**self.workspace.config["harness"], **arm_config, **self.router.harness((harness or {}).get("_model")),
+                  **(harness or {})}
+        if arm is not None:  # the knobs the bandit tries in this run: no one chose them (``Agent.fast_skip``)
+            merged["_bandit"] = sorted(arm_config)
+        limit = self.give(merged, context)
         if checklist:
             merged["_checklist"] = Checklist.coerce(checklist, source="person").to_dict()["items"]
         ctx = self.open_run(task, kind=kind, task_type=task_type, harness=merged, arm=arm, record=record, run_id=run_id)
+        self._bring(ctx, own, model, exchange)
         if trial is not None:
             self.experiments.record(trial[0], ctx.run_id, trial[1])
             ctx.emit("experiment.assigned", experiment=trial[0], arm=trial[1])
-        if context and len(context) > limit:
-            ctx.emit("context.clipped", chars=len(context), limit=limit)
+        self.note_context(ctx, context, limit)
+        if merged.get("changes", True) and not merged.get("_shadow"):
+            ctx.changes = Changes(self.tools.root, person=str(merged.get("_person") or ""))  # NG-306: in the folder
+        if graph is not None:
+            return self._conclude(ctx, task_type, lambda: self.agent.run_graph(task, graph, ctx, inputs=inputs))
+        return self._conclude(ctx, task_type, lambda: self.agent.solve(task, ctx, inputs=inputs, skill=skill,
+                                                                       mode=mode))
+
+    @staticmethod
+    def give(harness: dict[str, Any], context: str | None) -> int:
+        """Puts the context given with a task (a conversation so far, a policy, a ticket) into a run's settings, and
+        says how long it may be: two thirds of the context budget; a longer one loses its middle, never its start or
+        its most recent end."""
+        limit = int(harness.get("context_tokens") or CONTEXT_TOKENS) * 2
         if context:
-            found = scan(context)
-            if found:  # content that addresses the agent: the run goes on, nothing is learned from it by itself
-                ctx.emit("integrity.suspect", source="context", findings=found[:3])
+            harness.update({"_context": head_tail(context, limit), "_context_title": "Context given with the task"})
+        return limit
+
+    @staticmethod
+    def note_context(ctx: Ctx, context: str | None, limit: int) -> None:
+        """What a run's trace says of the context it was given: that it was cut, that it addresses the agent."""
+        if not context:
+            return
+        if len(context) > limit:
+            ctx.emit("context.clipped", chars=len(context), limit=limit)
+        found = scan(context)
+        if found:  # content that addresses the agent: the run goes on, nothing is learned from it by itself
+            ctx.emit("integrity.suspect", source="context", findings=found[:3])
+
+    def forget(self, run_ref: str) -> dict[str, Any]:
+        """Deletes a run that is over, with everything kept of its tree (NG-1206): events, conversation, calls, graphs,
+        thoughts, verdicts, approvals, feedback, the case it left and its episode in memory. What was learned from it
+        (a skill, a lesson of the playbook, statistics) stays: it holds the method, not the run. ``RuntimeError``
+        while it runs, ``LookupError`` for no such run."""
+        run = self.runs.resolve(run_ref)
+        if run is None:
+            raise LookupError(f"no run {run_ref!r}")
+        root = run.get("root_id") or run["id"]
+        if root in self.live or (self.runs.get(root) or {}).get("status") == "running":
+            raise RuntimeError(f"run {root} is still running: cancel it first")
+        ids = [r["id"] for r in self.store.query("SELECT id FROM runs WHERE root_id=? OR id=?", [root, root])]
+        with self.store.transaction():
+            for rid in ids:
+                for table in RUN_TABLES:
+                    self.store.execute(f"DELETE FROM {table} WHERE run_id=?", [rid])
+                self.store.execute("DELETE FROM runs WHERE id=?", [rid])
+        for rid in ids:
+            self.graph.delete_notes(f"run:{rid}")
+            remove_spill(self.tools.root, rid)
+        return {"run_id": root, "runs": len(ids), "forgotten": True}
+
+    # -- what a run's caller brings (NG-1201…1206) --------------------------------------------------------------
+    def check_brought(self, toolset: str | None, instructions: str | None, model: Any) -> None:
+        """What is wrong with what a caller brings, before its run starts (``ValueError``)."""
+        if toolset not in (None, "", "all", "caller"):
+            raise ValueError(f'toolset must be "all" or "caller": {toolset!r}')
+        if instructions is not None and not isinstance(instructions, str):
+            raise ValueError("instructions must be text")
+        if model in (None, "") or isinstance(model, Model):
+            return
+        if isinstance(model, str):
+            if self.router.preset(model) is None:
+                named = ", ".join(sorted(self.router.presets())) or "none"
+                raise ValueError(f'no model named {model!r} in the config\'s "models" ({named})')
+            return
+        check_model(model)
+        if model.get("by") != "caller":
+            raise ValueError('model must be a name in the config\'s "models" or {"by": "caller", …}')
+
+    def _bring(self, ctx: Ctx, own: CallerTools | None, model: Any, exchange: Exchange) -> None:
+        """Gives a root run the tools and the model its caller brought: they are its own, and gone when it ends."""
+        brought: dict[str, Any] = {}
+        if own is not None:
+            ctx.registry = own.registry(self.tools)
+            brought["tools"] = own.names
+        if model not in (None, "") and not isinstance(model, str):
+            name = caller_model(ctx.run_id)
+            self.router.callers[name] = model if isinstance(model, Model) else CallerModel(
+                model, exchange, run_id=ctx.run_id, emit=ctx.emit, budget=ctx.budget)
+            ctx.harness["_model"] = name
+            brought["model"] = self.router.callers[name].name
+        if brought:
+            ctx.harness["_caller"] = brought  # a continuation needs them again: only the caller has them
+            self.exchanges[ctx.run_id] = exchange
+            ctx.emit("caller", **brought)
+
+    def _conclude(self, ctx: Ctx, task_type: str, work: Callable[[], Result]) -> Result:
+        """Runs a root run's work and closes the run, however the work ends."""
         try:
-            if graph is not None:
-                result = self.agent.run_graph(task, graph, ctx, inputs=inputs)
-            else:
-                result = self.agent.solve(task, ctx, inputs=inputs, skill=skill, mode=mode)
+            result = work()
         except BudgetExceeded as exc:
             ctx.emit("budget.exceeded", error=str(exc), **ctx.budget.snapshot())
             result = Result(ctx.run_id, "cancelled" if ctx.budget.cancelled else "failed", task_type=task_type,
@@ -254,12 +437,124 @@ class Engine:
         except Exception as exc:  # a crash is recorded with its traceback and reported, never swallowed silently
             ctx.emit("run.crash", error=f"{type(exc).__name__}: {exc}", traceback=traceback.format_exc()[-4000:])
             result = Result(ctx.run_id, "failed", task_type=task_type, error=f"{type(exc).__name__}: {exc}")
+        result.changes = self._changes(ctx)
         self.close_run(ctx, result.status, output=result.output, error=result.error or None, score=result.score)
         return result
 
+    def resume(self, run_ref: str, *, auto: bool = False, tools: Any = None, call: Call | None = None,
+               model: Any = None) -> Result:
+        """Goes on with a run of the tool loop that stopped before it finished (NG-504): one whose process died
+        (``interrupted``, or still ``running`` with its owner gone), or one that failed or was cancelled. Its
+        conversation is read back from the transcript, the calls of its last turn get their answers
+        (``ToolLoop._close_tail``), and the loop goes on under the same run id, with the settings it ran with
+        and a new budget of the workspace's size; the result is checked and recorded as a run's is. Raises
+        ``LookupError`` for no such run and ``ResumeRefused`` for one that is running, finished, a sub-run, or
+        kept no conversation (a plan, a skill, a shadow run, a run from before the transcript). A run whose caller
+        brought its tools or its model needs them again (``tools``, ``call``, ``model``)."""
+        return self.continuation(run_ref, auto=auto, tools=tools, call=call, model=model)()
+
+    def continuation(self, run_ref: str, *, auto: bool = False, tools: Any = None, call: Call | None = None,
+                     model: Any = None) -> Callable[[], Result]:
+        """``resume`` in two parts: the checks, and the run taken (it is "running" again under this process), now;
+        the work, when the returned function is called (a server calls it in a thread of its own)."""
+        run = self.runs.resolve(run_ref)
+        if run is None:
+            raise LookupError(f"no run {run_ref!r}")
+        rid = run["id"]
+        if run.get("parent_id"):
+            raise ResumeRefused(f"run {rid} is a sub-run: continue its root run {run.get('root_id')}")
+        if run["status"] == "running":
+            if rid in self.live or owner_alive(run) is not False:
+                raise ResumeRefused(f"run {rid} is still running" +
+                                    ("" if rid in self.live else f" ({run.get('owner') or 'in another process'})"))
+            sweep(self.store, self.events, self.live)
+            run = self.runs.get(rid) or run
+        if run["status"] == "ok":
+            raise ResumeRefused(f"run {rid} finished: there is nothing to go on with")
+        if run["status"] == "running":
+            raise ResumeRefused(f"run {rid} is still running")
+        transcript, messages = Transcript.load(self.store, rid, hide=self.tools.sensitive)
+        if not messages:
+            raise ResumeRefused(f"run {rid} kept no conversation to go on from: only a run of the tool loop can be "
+                                "continued (not a plan, a skill, a shadow run or a run from before the transcript)")
+        run = self.runs.get(rid) or run
+        carried = loads(run.get("carried"), {}) or {}
+        harness = {**self.workspace.config["harness"], **(run.get("harness") or {}),
+                   **(carried if isinstance(carried, dict) else {})}
+        exchange = Exchange()
+        own = CallerTools(tools, call, exchange) if tools else None
+        self.check_brought(None, None, model)
+        had = harness.pop("_caller", None) or {}
+        if (had.get("tools") and own is None) or (had.get("model") and model in (None, "")):
+            raise ResumeRefused(f"run {rid} worked with its caller's " + " and ".join(k for k in ("tools", "model") if had.get(
+                k)) + ": give them again to continue it")
+        budget = Budget(max_llm_calls=int(harness.get("max_llm_calls", 80)),
+                        max_ops=int(harness.get("max_total_ops", 60)), max_seconds=float(harness.get("max_seconds", 900)),
+                        max_tokens=int(harness.get("max_total_tokens", 0) or 0))
+        resumes = int(run.get("resumes") or 0) + 1
+        taken = self.store.execute(
+            "UPDATE runs SET status='running', error=NULL, ended=NULL, owner=?, lease_until=?, resumes=?, settled=0 "
+            "WHERE id=? AND status=?", [owner(), lease_until(budget.max_seconds), resumes, rid, run["status"]])
+        if taken.rowcount != 1:  # another call took it first
+            raise ResumeRefused(f"run {rid} is being continued already")
+        ctx = Ctx(self, rid, 0, budget, harness, record=True)
+        self.live[rid] = budget
+        self._bring(ctx, own, model, exchange)
+        ctx.emit("run.resumed", resumes=resumes, auto=auto, was=run["status"], messages=len(messages))
+        if harness.get("changes", True):
+            ctx.changes = Changes(self.tools.root, person=str(harness.get("_person") or ""))
+        task_type = run.get("task_type") or "general"
+        return lambda: self._conclude(ctx, task_type, lambda: self.agent.resume(run["task"], ctx, transcript,
+                                                                                messages))
+
+    def recover(self, *, auto: bool | None = None) -> dict[str, list[Any]]:
+        """At a server's start (NG-504): marks ``interrupted`` the runs whose process died while they ran
+        (``transcript.sweep``), and says which of them ``resume.auto`` continues: one not continued before, or whose
+        last continuation did a whole turn (``settled``), at most ``resume.max_auto`` times; a continuation that
+        stopped before its first turn ended is not tried again by itself (``run.resume_skipped``). The caller
+        continues those in ``resume`` (``Engine.resume(..., auto=True)``)."""
+        marked = sweep(self.store, self.events, self.live)
+        cfg = self.workspace.config.get("resume") or {}
+        auto = bool(cfg.get("auto", False)) if auto is None else auto
+        limit = int(cfg.get("max_auto", 3) or 0)
+        due: list[str] = []
+        skipped: list[dict[str, str]] = []
+        for rid in marked if auto else []:
+            run = self.runs.get(rid) or {}
+            resumes, settled = int(run.get("resumes") or 0), bool(run.get("settled"))
+            why = ""
+            if resumes and not settled:
+                why = "its last continuation stopped before it finished a turn"
+            elif resumes >= limit:
+                why = f"it was continued {resumes} times (resume.max_auto)"
+            elif not self.store.one("SELECT 1 AS x FROM transcript WHERE run_id=? LIMIT 1", [rid]):
+                why = "it kept no conversation to go on from"
+            elif (loads(run.get("carried"), {}) or {}).get("_caller"):
+                why = "its caller brought its tools or its model: only the caller can continue it"
+            if why:
+                self.events.emit(rid, "run.resume_skipped", reason=why, resumes=resumes)
+                skipped.append({"run_id": rid, "reason": why})
+            else:
+                due.append(rid)
+        return {"interrupted": marked, "resume": due, "skipped": skipped}
+
+    @staticmethod
+    def _changes(ctx: Ctx) -> dict[str, Any] | None:
+        """The summary of what the run changed in the folder (``workspace.changes``), once a call that could change
+        it was made; a failed run's too, since what it changed stays. Never fails the run."""
+        if ctx.changes is None or not ctx.changes.acted:
+            return None
+        try:
+            summary = ctx.changes.summary()
+        except Exception as exc:
+            ctx.emit("workspace.changes", error=clip(f"{type(exc).__name__}: {exc}", 300))
+            return None
+        ctx.emit("workspace.changes", **summary)
+        return summary
+
     # == the data graph ============================================================================================
     def ingest(self, target: str | Path | None = None, *, text: str | None = None, source: str | None = None,
-               title: str | None = None) -> dict[str, Any]:
+               title: str | None = None, leave_out: Callable[[Path], bool] | None = None) -> dict[str, Any]:
         cfg = self.workspace.config.get("ingest") or {}
         label = source or (str(target) if target is not None else "text")
         ctx = self.open_run(f"ingest {label}", kind="ingest",
@@ -272,7 +567,8 @@ class Engine:
                 path = Path(target or ".")
                 if not path.is_absolute():
                     path = (Path.cwd() / path).resolve()
-                report = self.ingestor.ingest_path(path, ctx, base=self.workspace.project_root.resolve())
+                report = self.ingestor.ingest_path(path, ctx, base=self.workspace.project_root.resolve(),
+                                                   leave_out=leave_out)
         except Exception as exc:
             self.close_run(ctx, "failed", error=f"{type(exc).__name__}: {exc}")
             raise
@@ -292,18 +588,46 @@ class Engine:
         res["run_id"] = ctx.run_id
         return res
 
-    def remember(self, text: str, *, source: str = "user", ctx: Ctx | None = None, title: str | None = None) -> str:
-        return self.ingestor.add_note(text, source=source, ctx=ctx, title=title)
+    def remember(self, text: str, *, source: str = "user", ctx: Ctx | None = None, title: str | None = None,
+                 person: str = "") -> str:
+        """A note in memory. ``person``: it is that person's alone (NG-1307), found in their own runs only."""
+        return self.ingestor.add_note(text, source=source, ctx=ctx, title=title, person=person)
 
-    def remember_episode(self, task: str, result: Result) -> None:
+    def remember_episode(self, task: str, result: Result, person: str = "") -> None:
         score = f", score {result.score:.2f}" if result.score is not None else ""
-        answer = re.sub(r"\[\d{1,3}\]", "", clip(result.text(), 800))  # citations point into another context
-        text = f"Task: {task}\nOutcome: {result.status}{score}\nResult: {answer}"
         try:
-            self.ingestor.add_note(text, source=f"run:{result.run_id}", type="episode", title=clip(task, 60),
-                                   attrs={"run_id": result.run_id, "score": result.score})
+            self._episode(result.run_id, task, f"{result.status}{score}", result.text(), result.score, person)
         except Exception:  # memory is best effort; the run already succeeded or failed on its own
             pass
+
+    def _episode(self, run_id: str, task: str, outcome: str, answer: str, score: float | None, person: str) -> None:
+        answer = re.sub(r"\[\d{1,3}\]", "", clip(answer, 800))  # citations point into another context
+        self.ingestor.add_note(f"Task: {task}\nOutcome: {outcome}\nResult: {answer}", source=f"run:{run_id}",
+                               type="episode", title=clip(task, 60), attrs={"run_id": run_id, "score": score},
+                               person=person)
+
+    def remember_verdict(self, run: Mapping[str, Any], *, reward: float, comment: str = "", correction: str = "",
+                         node: str | None = None, learned: bool = True) -> bool:
+        """What memory keeps of a run after a person's verdict on it: its case, and its episode, say what the person said,
+        with a corrected answer in place of the wrong one. ``learned`` False (nothing is to be learned from the verdict):
+        a refused answer is still not shown as one that worked, but the right one is not told, unless the run was for one
+        person (an AI employee's), who alone is shown it. Whose memory it is does not change. False when the run left no
+        case."""
+        kept = self.cases.judge(run["id"], reward=reward, comment=comment, correction=correction, node=node, learned=learned)
+        source = f"run:{run['id']}"
+        episodes = self.graph.notes_of(source, "episode")
+        if episodes:
+            person = str((episodes[0]["attrs"] or {}).get("person") or "")
+            learned = learned or bool(person)
+            right = correction if learned and not node else ""
+            said = "a person gave the right answer" if right else prompts.judged(
+                reward, clip(comment, 200), clip(correction, 200), node, learned=learned) or "ok, a person accepted it"
+            try:
+                self.graph.delete_notes(source)
+                self._episode(run["id"], str(run["task"] or ""), said, right or str(run.get("output") or ""), reward, person)
+            except Exception:  # memory is best effort: the verdict itself is stored
+                pass
+        return kept
 
     def has_memory(self) -> bool:
         version = self.graph.version()
@@ -314,10 +638,27 @@ class Engine:
             self._memory_version = version
         return self._memory_size > 0
 
-    def memory_snippets(self, task: str, k: int = 4) -> str:
+    def recall(self, query: str, k: int, types: tuple[str, ...] = TEXT_TYPES, *, within: str | None = None,
+               person: str = "", unseen: str = "") -> list[dict[str, Any]]:
+        """The ``k`` passages of memory nearest to a query. ``unseen``: the task of an evaluation's case, asked as if for
+        the first time, so the episodes of that very task are left out: its answer would stand in them."""
+        if not unseen:
+            return self.search.hybrid(query, k=k, types=types, within=within, person=person)
+        own = asked(f"Task: {unseen}\nOutcome:")
+        return [h for h in self.search.hybrid(query, k=3 * k + 10, types=types, within=within, person=person)
+                if h["type"] != "episode" or not asked(h["text"]).startswith(own)][:k]
+
+    def memory_snippets(self, task: str, k: int = 4, types: tuple[str, ...] = TEXT_TYPES, *,
+                        within: str | None = None, person: str = "", unseen: str = "",
+                        without: Iterable[str] = ()) -> str:
+        """What memory says about a task, a line a hit; ``within`` keeps documents to one folder's files; ``person``:
+        whose run it is, so their own notes and episodes are found too (another person's never are); ``unseen``: see
+        :meth:`recall`; ``without`` leaves out what is remembered of these runs."""
         if not self.has_memory():
             return ""
-        hits = self.search.hybrid(task, k=k, types=TEXT_TYPES)
+        left = {f"run:{r}" for r in without}
+        hits = self.recall(task, k + len(left), types, within=within, person=person, unseen=unseen)
+        hits = [h for h in hits if h.get("source") not in left][:k] if left else hits
         if getattr(self.embedder, "offline", False):
             hits = [h for h in hits if "bm25" in h["via"]]
         return "\n".join(f"- [{h.get('source') or h['type']}] {clip(' '.join(h['text'].split()), 300)}" for h in hits)
@@ -336,22 +677,29 @@ class Engine:
 
     def feedback(self, run_ref: str, rating: Any = None, *, comment: str = "", correction: str = "",
                  node: str | None = None, source: str = "user", learn: bool | None = None,
-                 scope: str | None = None, checklist: dict[str, Any] | None = None) -> dict[str, Any]:
+                 scope: str | None = None, checklist: dict[str, Any] | None = None,
+                 actor: str = "") -> dict[str, Any]:
         """Rate a run (``+``/``-``, -1…1 or 1…5), say why, give the right answer; learning follows.
 
         The verdict is also a decision-journal entry (accept, reject, edit or rate), which supersedes the same
-        person's earlier verdict on the run. ``scope`` (personal, team, company) says whom the lesson is for."""
+        person's earlier verdict on the run. ``scope`` (personal, team, company) says whom the lesson is for;
+        ``actor``: the opaque id of the person it is of, where several use the workspace (a company's, NG-1317)."""
         run = self.runs.resolve(run_ref)
         if run is None:
             raise KeyError(f"no run {run_ref!r}")
         self.scope_of(scope)  # a bad scope is refused before anything is stored, not after the rating
         fb = self.feedbacks.add(run["id"], rating=rating, comment=comment, correction=correction, node=node,
                                 source=source)
-        entry = self.journal_verdict(run, fb, scope=scope, checklist=checklist)
+        entry = self.journal_verdict(run, fb, scope=scope, checklist=checklist, actor=actor)
         if entry["origin"] == "human" and entry["action"] in ("accept", "reject", "edit"):
             self.alarms.settle_run(run["id"], accepted=entry["action"] == "accept")
         auto = str(self.workspace.config["learn"].get("on_feedback", "auto")) == "auto"
         report = self.learner.learn(run["id"]) if (learn if learn is not None else auto) else None
+        if report is None:
+            # Regression: where nothing is learned, an answer a person had refused or put right went on being shown to
+            # the next similar task as one that worked
+            self.remember_verdict(run, reward=fb["rating"], comment=fb["comment"], correction=fb["correction"], node=node,
+                                  learned=False)
         return {"feedback": fb, "journal": entry["id"], "learn": report}
 
     # == typed records ============================================================================================
@@ -588,13 +936,15 @@ class Engine:
         return summarize(items)
 
     def journal_verdict(self, run: dict[str, Any], fb: dict[str, Any], *, scope: str | None = None,
-                        checklist: dict[str, Any] | None = None) -> dict[str, Any]:
+                        checklist: dict[str, Any] | None = None, actor: str = "") -> dict[str, Any]:
         reward = float(fb["rating"] if fb["rating"] is not None else 0.5)
         action = "edit" if fb.get("correction") else ("accept" if reward >= 0.75 else "reject" if reward <= 0.25
                                                        else "rate")
         origin = "agent" if fb.get("source") in ("agent", "system", "check") else "human"
-        who = self.journal.actor if origin == "human" else {"kind": "agent", "id": str(fb.get("source"))}
-        return self.journal.verdict(action, run["id"], actor=who, origin=origin, scope=self.scope_of(scope),
+        person = {"kind": "person", "id": actor} if actor else self.journal.actor
+        who = person if origin == "human" else {"kind": "agent", "id": str(fb.get("source"))}
+        of = {"level": "personal", "id": actor} if actor and scope in (None, "", "personal") else self.scope_of(scope)
+        return self.journal.verdict(action, run["id"], actor=who, origin=origin, scope=of,
                                     task=run.get("task"), task_type=run.get("task_type"), output=run.get("output"),
                                     correction=fb.get("correction") or None, reason=fb.get("comment") or None,
                                     rating=reward, checklist=checklist,
@@ -638,22 +988,67 @@ class Engine:
     def agent_crystallize_run(self, run_id: str, ctx: Ctx | None = None) -> str | None:
         return self.agent.crystallize_run(run_id, ctx)
 
+    def skill_from_run(self, run_id: str, *, conversation: str = "") -> dict[str, Any]:
+        """A skill made of a past run a person chose to keep (Telegram's 🧩): the run's method, for the task the
+        conversation it ended asked for, restated in one call when there was a conversation. ``{"skill": name}``
+        when one was made, ``{"exists": name}`` when a skill for the same task is there already, ``{}`` when the
+        run has no method to keep (one answer, or nothing recorded)."""
+        run = self.runs.get(run_id)
+        if not run:
+            return {}
+        task = str(run.get("task") or "")
+        ctx = self.open_run(f"skill from {run_id}", kind="learn", record=False)
+        out: dict[str, Any] = {}
+        try:
+            if conversation.strip() and not ctx.offline("distill"):
+                try:
+                    restated = ctx.text("distill.task", *prompts.task_of_exchange(clip(conversation, 12000), task))
+                except Exception:  # noqa: BLE001 - the run's own task stands
+                    restated = ""
+                task = restated.strip() or task
+            near = [s for s, _, relevance in self.skills.match(task, k=3) if relevance >= 0.8]
+            if near:
+                out = {"exists": near[0].name}
+            else:
+                name = self.agent.crystallize_run(run_id, ctx, task=task)
+                out = {"skill": name} if name else {}
+        finally:
+            self.close_run(ctx, "ok", output=out.get("skill") or out.get("exists") or "nothing to keep")
+        return out
+
+    def summarize_chat(self, summary: str, turns: str) -> str:
+        """The older part of a conversation, in a few paragraphs (a Telegram chat's context): the summary so far
+        with the turns that leave the window, in one call of the summarizer. Offline, the end of the two, cut."""
+        fallback = clip(f"{summary}\n{turns}".strip()[-4000:], 4000)
+        ctx = self.open_run("summarize a conversation", kind="learn", record=False)
+        text = ""
+        try:
+            if not ctx.offline("compact"):
+                text = ctx.text("compact", None, prompts.chat_summary(summary, turns[-40000:])).strip()
+        except Exception:  # noqa: BLE001 - a summary that failed is the fallback, never a lost conversation
+            text = ""
+        finally:
+            self.close_run(ctx, "ok", output="summary" if text else "fallback")
+        return text or fallback
+
     # == people in the loop ============================================================================================
+    def ask_person(self, question: str, ctx: Ctx, *, options: list[str] | None = None, wait: float | None = None,
+                   keep: Questions | None = None) -> Asked:
+        """Asks a person through the approver and waits up to ``wait`` seconds (``harness.ask_wait``); ``keep``
+        holds a question with no answer yet for a later one (the tool loop's), and without it such a question is
+        withdrawn. A shadow run asks nobody. See ``agent.questions`` (NG-803)."""
+        return questions.ask(ctx, question, options=options, wait=wait, keep=keep)
+
     def ask_human(self, question: str, ctx: Ctx) -> str | None:
-        if ctx.harness.get("_shadow"):  # a shadow run (and an injection probe) never asks a person
-            ctx.emit("human.dry_run", question=clip(question, 2000))
-            return f"(shadow run: no person was asked: {clip(question, 300)})"
-        if self.approver is None:
-            return None
-        answer = self.approver({"kind": "question", "prompt": question, "run_id": ctx.run_id, "node": ctx.node})
-        if answer is None or answer is False:
-            return None
-        return as_text(answer)
+        """The person's answer to ``question``, or None when none came within ``harness.ask_wait``; in a shadow run,
+        a line that says nobody was asked."""
+        return self.ask_person(question, ctx).answer
 
     # == introspection =================================================================================================
-    def model_name(self) -> str:
+    def model_name(self, preset: str | None = None) -> str:
+        """The name of the model that answers (of a ``models`` entry, when one is named)."""
         try:
-            return self.router.for_role("worker").name
+            return self.router.for_role("worker", preset).name
         except ValueError:
             return str(self.workspace.config["model"].get("name") or "")
 
@@ -793,34 +1188,44 @@ class Engine:
 
     # == the engine's own tools ==========================================================================================
     def _engine_tools(self) -> list[Tool]:
+        def within(t: ToolCtx) -> str | None:  # the folder a chat chose: its documents are the ones searched
+            return str((t.ctx.harness.get("_within") if t.ctx is not None else "") or "") or None
+
+        def person(t: ToolCtx) -> str:  # whose run it is, for an AI employee's (NG-1307)
+            return str((t.ctx.harness.get("_person") if t.ctx is not None else "") or "")
+
         def memory_search(args: dict[str, Any], t: ToolCtx) -> str:
-            hits = self.search.hybrid(str(args["query"]), k=int(args.get("k") or 6), types=TEXT_TYPES)
+            hits = self.recall(str(args["query"]), int(args.get("k") or 6), within=within(t), person=person(t),
+                               unseen=str((t.ctx.harness.get("_unseen") if t.ctx is not None else "") or ""))
             if not hits:
                 return "nothing found in memory"
+            t.found += [h.get("source") for h in hits]
             return "\n\n".join(f"[{i + 1}] ({h.get('source') or h['type']}) {clip(h['text'], 700)}"
                                for i, h in enumerate(hits))
 
         def memory_ask(args: dict[str, Any], t: ToolCtx) -> str:
             question = str(args["question"])
-            res = self.rag.ask(question, t.ctx) if t.ctx is not None else self.ask(question)
+            res = self.rag.ask(question, t.ctx, within=within(t), person=person(t)) if t.ctx is not None else \
+                self.ask(question)
             sources = "\n".join(f"[{e['n']}] {e.get('source') or e['type']}: {clip(e['text'], 200)}"
                                 for e in res.get("evidence") or [])
             return f"{res['answer']}\n\nSources:\n{sources}" if sources else res["answer"]
 
         def memory_entity(args: dict[str, Any], t: ToolCtx) -> str:
-            nodes = self.graph.find(str(args["name"]), limit=3)
+            nodes = [n for n in self.graph.find(str(args["name"]), limit=20) if not hidden(n, person(t))][:3]
             if not nodes:
                 raise ToolError(f"no entity like {args['name']!r} in memory")
             lines = []
             for n in nodes:
                 lines.append(f"{n['name']} ({n['type']}): {clip(n.get('text') or '', 300)}")
-                for nb in self.graph.neighbors(n["id"], limit=12):
+                for nb in [x for x in self.graph.neighbors(n["id"], limit=12) if not hidden(x["node"], person(t))]:
                     arrow = "→" if nb["dir"] == "out" else "←"
                     lines.append(f"  {arrow} {nb['edge']} {nb['node']['name']} ({nb['node']['type']})")
             return "\n".join(lines)
 
         def remember(args: dict[str, Any], t: ToolCtx) -> str:
-            nid = self.remember(str(args["text"]), source="agent", ctx=t.ctx, title=args.get("title"))
+            nid = self.remember(str(args["text"]), source="agent", ctx=t.ctx, title=args.get("title"),
+                                person=person(t))
             return f"remembered as {nid}"
 
         def records_ask(args: dict[str, Any], t: ToolCtx) -> str:

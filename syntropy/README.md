@@ -70,7 +70,8 @@ people's verdicts, trajectories, reference data ──build─┴─▶ sft · p
    construction, with no teacher at all. [`examples/business_families.py`](examples/business_families.py) has
    three on one refund policy: a reflex decision, a reflex tool call, a cortex calculation.
 3. **`build` — one Work Model's training files.** People's examples (`real.from_journal`, and
-   `real.from_trajectories` for the runs people accepted, from `neuronium export trajectories`), reference data
+   `real.from_trajectories` for the runs people accepted or corrected, from `neuronium export trajectories`: a
+   correction takes the place of the answer it corrects, under the same instructions), reference data
    you vouch for, and the verified synthetic examples become `sft.jsonl`, `pairs.jsonl` (DPO), `binary.jsonl`
    (KTO), `rl.jsonl` (tasks with their verifiers, for GRPO) and `eval.jsonl` (people's examples held out), with
    `data.json` saying what is in each by origin.
@@ -98,8 +99,9 @@ people's verdicts, trajectories, reference data ──build─┴─▶ sft · p
   (see the research below). `--min-real 0` trains on verified synthetic examples alone and is recorded as
   `synthetic_only`. `rl.jsonl` is not capped: it holds tasks and verifiers, and the model learns from its own
   samples, judged by code.
-* **Measured on people's data only.** `eval.jsonl` is a share of people's examples, chosen by a hash of where each
-  came from, never synthetic. With none, there is nothing to measure on, and `data.json` says so.
+* **Measured on people's data only.** `eval.jsonl` is a share of people's examples, chosen by a hash of the run each
+  came from (all that came of one run is on one side), never synthetic. With none, there is nothing to measure on, and
+  `data.json` says so.
 * **The teacher's terms.** Some providers forbid training a model on their answers. An open-weight teacher under a
   permissive licence (a larger Qwen model served by vLLM) avoids the question.
 
@@ -135,6 +137,10 @@ false`) and serve GGUF. Check each model card before a run: size, licence, the c
 switch (the recipe's `template`), and that your stack supports the architecture. Try the loop on a small base first,
 where a mistake in the data costs minutes, not a GPU-day. Qwen3.5's linear-attention layers run on slow reference
 code unless `flash-linear-attention` and `causal-conv1d` are installed: put them on the GPU machine.
+
+A model is served as it was trained: `serve.sh` gives the server the template's reasoning switch of the recipe
+(`--reasoning off` for llama.cpp, `--default-chat-template-kwargs` for vLLM), and where one vLLM serves both Work
+Models each request says it.
 
 `recipes.neuronium_roles()` gives the `roles` block of a Neuronium config that sends each Work Model its calls
 (planner → cortex; worker, writer, extractor and summarizer → reflex; the critic and the learner stay as they
@@ -201,6 +207,12 @@ eval cases, or with no model to call (offline), it cannot measure, so the pack s
 admits it: `neuronium plugins admit ID --force --reason "…"` is journaled as that person's decision. An active
 pack applies to runs of the task types its examples came from, and changes only the worker's requests (see
 [How a request is adapted](#how-a-request-is-adapted)).
+
+**A model of its own for one AI employee.** Each of Neuronium's AI employees works on a model, and people judge its
+answers. `neuronium employee export ID DIR` writes one employee's judged work as `journal.jsonl` and
+`trajectories.jsonl`, the two files `syntropy build` reads. The tuned model goes back as an entry of the config's `models`,
+is compared with the old one on the employee's own work, and is put to work only when it did no worse. The whole path, with
+the commands and what a small Qwen did on a CPU: [OWN-MODELS.md](../neuronium/docs/OWN-MODELS.md).
 
 ## Alone
 
@@ -352,7 +364,8 @@ For the Work Models:
 * **No measurement on people's data yet.** The run above measured on rule-labelled synthetic tasks; a manifest
   records a held-out comparison only from people's examples (`eval.jsonl`), so it has none.
 * **Neuronium cannot serve a Work Model through its gate.** cortex and reflex manifests stay `pending`. A model is
-  put in service by a person, in the config's `roles`.
+  put in service by a person, in the config's `roles`, or for one AI employee after a comparison on its own work
+  (`neuronium employee model`).
 * **One reflex adapter for both kinds of step is not measured.** Decisions and tool calls were trained as separate
   adapters; whether one adapter does both as well, or a separate decision model does better, is to be measured.
 * **The trajectory format is not a contract yet.** `real.from_trajectories` reads what `neuronium export

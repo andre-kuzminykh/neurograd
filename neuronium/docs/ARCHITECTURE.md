@@ -1,7 +1,8 @@
 # Architecture
 
-Neuronium is one Python package with no third-party dependencies. All state lives in a single SQLite file
-per workspace. Behind one `Engine` object sit:
+Neuronium is one Python package with no required third-party dependencies (`pdf` and `pgvector` are optional
+extras). A workspace's records live in one SQLite file, with a few files beside it ([Storage](#storage)). Behind
+one `Engine` object sit:
 
 * the **data graph** (what documents say) and the **typed records** (what the business's own systems say, on two
   time axes), each searched by agentic GraphRAG;
@@ -19,6 +20,10 @@ per workspace. Behind one `Engine` object sit:
   person's approval;
 * **plug-ins** from the other frameworks of the family (an Adapter such as Syntropy, a Simulator such as
   Pygmalion), which Neuronium never imports and admits only through its gate.
+
+Over the `Engine`, and unknown to it, stands the [company](#a-company-employees-people-and-access): AI employees, each an
+engine of its own, the people who use them, and one function that decides who may do what. Telegram, Slack, the HTTP API
+and the command line are its surfaces.
 
 The CLI, the HTTP API and the MCP server are thin layers over that `Engine`.
 
@@ -40,9 +45,12 @@ flowchart TB
         http[serve/http.py<br/>HTTP JSON API · SSE · approvals]
         mcps[serve/mcp_server.py<br/>MCP server on stdio]
         tg[channels/telegram.py<br/>a Telegram bot · long polling]
+        sl[channels/slack.py<br/>a Slack app · Socket Mode]
     end
+    company[company/ — Company<br/>employees · people · access · approvals · preferences]
     engine[engine.py — Engine: run · ask · ingest · think · feedback · improve · accept · learn · cancel]
-    surfaces --> engine
+    surfaces --> company & engine
+    company -->|an engine for each employee| engine
     subgraph core[Solving]
         agent[agent/recursive.py<br/>select → plan → run → check → record → crystallize]
         loop[agent/loop.py<br/>tool loop · delegate]
@@ -91,6 +99,11 @@ flowchart TB
 | `workspace.py` | Finds the workspace: `-w`, then `NEURONIUM_HOME`, then the nearest `.neuronium/` upward, then `~/.neuronium`. Holds the config with defaults and environment overrides. Secrets are referenced by variable name only. |
 | `store.py` | The SQLite store: WAL, one write lock, JSON columns. The tables are listed under [Storage](#storage). |
 | `events.py` | The append-only event log with live listeners (the CLI printer, SSE); the runs table and its queries; `Budget` and `BudgetExceeded`. |
+| `opgraph.py` | A run's events as one graph of operations that is rebuilt as the work goes (see [The graph of operations](#the-graph-of-operations)). |
+| `files.py` | Which files and pages a call is about, and the project's folder as a graph: its files, the links between them, one file read for a person. |
+| `web/` | The page that draws that graph, live or as a recording; the same graph in lines of text; the words of both, in English and in Russian. |
+| `transcript.py` | What a run of the tool loop needs to go on after its process died: its transcript, its calls that act, its owner and lease, and the sweep that finds runs whose process is gone (see [Going on after a crash](#going-on-after-a-crash)). |
+| `caller.py` | The tools and the model a run's caller brings, and the calls that wait for the caller's answer (see [A run with its caller's tools and model](#a-run-with-its-callers-tools-and-model)). |
 | `runctx.py` | `Ctx`, a run's context: run id, depth, harness settings, budget, the model call helpers (`ask`, `ask_json`), tool calls through the policy, and `emit`. |
 | `prompts.py` | Every prompt in one registry. Each call names its *purpose* (`plan`, `verify`, `gradient` …). The purpose routes the call to a model role and lets tests script a model per purpose. |
 | `models/` | Provider-neutral types; `EchoModel` (offline) and `ScriptedModel` (tests); OpenAI-compatible and Anthropic adapters over `urllib`; the role router; embedders; the bench's response cache. |
@@ -111,10 +124,11 @@ flowchart TB
 | `processes.py` | Static processes: versions pinned to skill versions, shadow runs, approval, rollback, drift, healing. |
 | `security.py` | Prompt-injection probes, the integrity scan, the yardstick guard. |
 | `desktop/` | Computer Use, off by default: the `neuronium.desktop/1` operations as tools, the policy checked here and again by the local runtime, sessions the person allows on the computer, the mock desktop and its demo (see [COMPUTER-USE.md](COMPUTER-USE.md)). |
-| `serve/` | The HTTP API and the MCP server. |
-| `channels/` | The agent from a chat: `telegram.py`, a Telegram bot over the Bot API (see [Channels](#channels-telegram)). |
-| `wizard.py` | `neuronium setup`: a model, web search, voice and the Telegram bot by questions, each checked by one call; keys into `secrets.env`. |
-| `cli.py` | The command line. |
+| `company/` | AI employees, people and access (see [A company](#a-company-employees-people-and-access)): `access.py` (the one function that decides), `directory.py` (people, roles, invitations, tokens, the record of access), `staff.py` (employees), `prefs.py` (how a person likes answers), `desk.py` (an employee at work, approvals), `talks.py` (conversations), `models.py` (its work as training data; comparing and switching models), `book.py` (the company in a file), `words.py` (what is said to people, in English and Russian), `db.py` (`company.db`). |
+| `serve/` | The HTTP API (`http.py`; the company's routes in `company_api.py`) and the MCP server. |
+| `channels/` | The agent and the employees from a chat. `telegram.py`: the workspace's own agent, a bot over the Bot API (see [Channels](#channels-telegram)). `office.py`: the conversation with the employees, the same in every messenger; `line.py`: what it needs of one; `telegram_office.py` and `slack.py`: the two there are; `websocket.py`: the WebSocket client Slack's Socket Mode needs; `common.py`: what the channels share (parts of a long answer, tables, the status). |
+| `wizard.py` | `neuronium setup`: a model, web search, voice, the Telegram bot and the Slack app by questions, each checked by one call; keys into `secrets.env`. |
+| `cli.py` · `cli_company.py` · `cli_watch.py` | The command line; the company's part of it; `neuronium watch`. |
 
 ## The life of a run
 
@@ -303,14 +317,40 @@ sequenceDiagram
   states about themselves or their records is a claim to check where a tool can read the records, and that
   something is declined only where a rule or a fact says so for that case. `loosens()` reports a change to a later
   value of `verify_after` as checking fewer results.
+* **The check reads the whole answer** (NG-1210). The verifier and a checklist's judge are shown a result whole
+  where their model has room for it: a third of its `context_window` at 2.5 characters a token (200,000 tokens
+  give 166,666 characters); with the window not said, or `harness.context_tokens` set, twice `context_tokens`
+  characters (48,000); never less than 12,000 (`Ctx.result_chars`). A longer result loses its middle at a mark,
+  and the judge is told how much it does not see and not to count it as missing.
+* **A failed check sends the work back** (`harness.check_rounds`, 1; NG-1207, NG-1401). In the tool loop an answer
+  that fails its check, the verifier's or a checklist's, is not the end while rounds are left: what is missing goes
+  into the same conversation as the next message (`prompts.sent_back`), and the loop goes on with its tools
+  (`loop.sent_back`, `n` of `of`). A plan that has run goes back too (`plan.sent_back`): the planner reads its steps
+  with their results and what the check found wanting (purpose `plan.amend`), and the steps it adds join the same
+  graph (`plan.extended`, `why: check`; their ids start with `c<n>_`), run with what is already done, and give the new
+  answer, which is checked anew. When it adds none, because only the wording is wrong, the answer is reworded as
+  before. The answer a run ends with was checked on the way, and that verdict is the run's (`Ctx.judged`): it is not
+  asked again, and it is not rewritten as text. At a limit of the run (turns, calls, steps, tokens, time) it does not
+  go back: the answer stands with what the check said of it. Nor does it once a person has not allowed a call of the
+  run (`Budget.refused`, NG-1209): their no is final, the check is told which calls they did not allow, and nobody is
+  asked about the same call twice. With 0 a failed answer is rewritten once, as text, with no tool to call
+  (`harness.refine`).
+* **What was not opened is told to the check** (NG-1406). A run's events say which files a listing showed and which of
+  them something in the run's tree opened (`RecursiveAgent.unopened`), so a missed file is known without a model: the
+  check gets its name, and says whether the task needed it. Nothing is said once a command, or a tool of another program
+  that names no file, ran: it may have read any of them.
 * **The fast path** (`harness.fast_path`, on). Where the planner would be asked, a responder first gets the task
-  and the context without the skill listing (it can call nothing). It answers after a line `ANSWER:` (`fast.answered`), or
-  replies `NEEDS_PLAN` and the planner takes over (`fast.escalated`, `needs_plan`). The answer is accepted like
+  and the context without the skill listing, similar past tasks and the agent's own episodes (it can call nothing,
+  and earlier answers are no facts), told in plain words what the agent's tools let it do (`prompts.abilities`). It
+  answers after a line `ANSWER:` (`fast.answered`), or replies `NEEDS_PLAN` and the planner takes over
+  (`fast.escalated`, `needs_plan`); an answer that it has no access or that nothing is known goes to the planner too
+  (`no_access`, `no_info`). The answer is accepted like
   any other result, and one that still scores below 0.5 after its refinement is planned after all
   (`fast.escalated`, `failed_check`). The path is skipped, and `fast.skipped` says why, when tools are granted,
-  when the task brings inputs besides its text, names a file, a path or a link, or names a type of the loaded
-  records, and for a reasoning strategy other than `cot`; it is also skipped offline, when the caller asks for
-  `plan` or `loop`, and when a skill has just failed (a plan that succeeds becomes the skill's next version). The
+  when the task brings inputs besides its text, names a file, a path or a link, asks to find, search or look
+  something up (`lookup`), or names a type of the loaded records, and for a reasoning strategy other than `cot`
+  that the person chose (one the self-tuning harness tries applies to a plan's steps and leaves the fast path
+  open; so does an engine it tries); it is also skipped offline, when the caller asks for `plan` or `loop`, and when a skill has just failed (a plan that succeeds becomes the skill's next version). The
   run's mode is `direct`, and a direct answer is never crystallized: one call with the task as its prompt is no
   method.
 * **Acceptance.** With a checklist (the caller's, or the skill's acceptance criteria), the result is judged item
@@ -318,9 +358,24 @@ sequenceDiagram
   Without one, a critic model checks the result against the task and returns `{pass, score, issues}`, and the
   agent refines once if it found issues. Offline, nothing is judged and the score stays empty. The engine never
   claims a check it did not run.
+* **What the run changed** (NG-306, `changes.py`). The run's answer (`changes`), its `workspace.changes` event,
+  `GET /v1/runs/{id}/changes` and a line of the CLI say which files of the working folder the run's tree added,
+  modified and deleted, whichever tool did it (`shell`, `python` and a coding agent too). For the files that
+  `fs_write` and `fs_edit` changed, the counts of lines added and removed are given as git counts them; a line
+  changed counts as one of each. The folder is walked (path, modification time, size) just before the tree's first
+  call of a tool whose risk is not `read` or `internal`, and again when the run ends, failed or not, so a run that
+  only reads never walks it. Folders that hold no work of the project are skipped: `.git`, `.neuronium`,
+  `node_modules`, virtual environments, caches and build output (`dist`, `build`, `target`); the coding-agent tools
+  list what they changed with the same walk. A walk stops at 20,000 files; past that the summary is partial
+  (`complete: false`) and names only files changed among those it saw on both walks. `harness.changes` false turns
+  it off; a shadow run changes nothing and keeps none.
 * **Recording.** Recording updates the case memory, the skill's statistics and the harness arm's reward. It
   then emits a `counted` event that states what was added. A person's later feedback replaces those numbers
-  instead of adding to them.
+  instead of adding to them. Their verdict also has the last word in the case and in the run's episode
+  (`Engine.remember_verdict`): a refused answer says that it was refused and why, and a corrected one stands there as
+  it should have been, so the next similar task is shown the right answer. Where nothing is learned from the verdict
+  (`learn: false`), the refused answer is marked and the right one is not told, unless the run was for one person (an AI
+  employee's), who alone is shown it.
 * **Crystallization.** A verified new graph becomes a provisional skill when it is a method. It must read its
   input (`{{task}}`, `{{inputs}}` or an input by name): a plan that wrote this task's particulars into its steps
   would give every later task the same answer. And it must have two or more steps, or be one model call whose
@@ -545,7 +600,7 @@ use one IR (`skills/ir.py`).
 | `code` | `code`, `args` | one deterministic operation: `template`, `json.parse`, `json.get`, `json.dump`, `text.split`, `text.join`, `text.regex`, `text.replace`, `text.truncate`, `list.filter`, `list.unique`, `list.sort`, `list.take`, `list.flatten`, `list.count`, `math.eval`, `data.csv`, `data.table` |
 | `skill` | `skill`, `inputs` | calls another skill as a sub-graph in a child run |
 | `agent` | `task`, plus `context`, `tools`, `role`, `check`, `mode` | a [sub-agent](#recursion) that plans and runs its own graph |
-| `human` | `prompt` | asks a person and waits (CLI prompt or the API's approval queue) |
+| `human` | `prompt` | asks a person (the CLI's prompt, the API's approval queue, the chat) and waits up to `harness.ask_wait`; no answer fails the step ([Asking the person](#asking-the-person)) |
 
 Every op may also carry:
 
@@ -616,6 +671,22 @@ skills, sub-skills and replays.
   (no next part could be planned, a part failed, the cap was reached) **fails** with "the plan was not
   finished … still to do: …" (`plan.unfinished`): the first part of a long task is never reported as its answer.
   A re-plan may itself plan only the next part.
+* **What the person adds while it runs** (`Engine.steer`; a chat message written while the task works,
+  [docs/TELEGRAM-UX.md](TELEGRAM-UX.md), section 6). It joins a stream the run tree shares (`Budget.said`,
+  `person.said`); each part reads it at its next boundary, never cutting off a call in flight. A tool loop reads it
+  before its next request: one message with what was added and, for the top run, the whole task as it now stands
+  (InterventionBench: an added requirement is the change agents lose most often); a final answer given as it came
+  is not the end. The loop's graph gets a `human` node there. A plan is repaired at the boundary between its steps,
+  not planned again (plan repair over replanning; roll back to the earliest conflict): the steps done keep their
+  results, the steps not started are dropped, and the planner (purpose `plan.revise`) plans the rest with the
+  addition, reading the finished steps' results; the new steps' taken ids get `r<n>_`; the graph's `edits` record
+  who said what after which steps, what was dropped and what was added (`plan.revised`, `plan.revise_failed`). A
+  plan made after something was added is made for the task with it. The one-call fast path cannot read it: an
+  addition made while it answered sends the task to a plan or the loop (`fast.escalated`, `person_added`). The
+  answer is checked, the run recorded and a skill made for the task with every addition some part read
+  (`task.amended`); one that came after the last reading is the caller's to run as a task of its own
+  (`Engine.heard` says which were read). `Engine.unsay` takes one back: withdrawn when nothing read it yet, else
+  the run is told to set it aside.
 
 ### The library
 
@@ -681,6 +752,11 @@ harness chooses per task type.
 Thought graphs (nodes, edges, scores) are stored in `thoughts` and served by `trace --thoughts` and
 `GET /v1/runs/{id}/thoughts`. Offline, every strategy runs as `direct`: no fake deliberation.
 
+Every strategy but `direct` has the model write out how it reasons. Some providers decline such a request (Anthropic
+says `reasoning_extraction`). Then the step is asked for its answer alone, and so is every later step on that model
+while the process runs (`thought.declined`). A model that thinks by itself does not need these prompts: give it
+`"harness": {"strategy": "direct"}` in its entry of `models`.
+
 ## Recursion
 
 An `agent` op is a sub-agent, and so is the `delegate` tool in loop mode. It gets:
@@ -696,7 +772,15 @@ An `agent` op is a sub-agent, and so is the `delegate` tool in loop mode. It get
 * `role`: the model role to use;
 * `check`: a postcondition the child's result must satisfy. A failed check fails the op, so the parent can
   repair it;
-* `mode`: `plan` or `loop`.
+* `mode`: `plan` or `loop`;
+* `read_only` (the `delegate` tool, NG-1208): the child is granted its parent's tools whose risk is `read`, and
+  nothing else: no delegation, no skill. It can change nothing, so several of them in one turn work at the same
+  time, as other calls that read do. `child.start` says so.
+
+In the tool loop a sub-agent is told that the agent above it reads its answer, not the person, and what a report
+holds: each fact with where it is from, what was looked for and not found, what is uncertain, and no account of its
+steps (NG-1214). The calls of one turn run in order; neighbours that only read run at the same time, and one that
+may act runs alone after those before it (NG-1213).
 
 The child runs `solve` with all of the above. It can select a skill, plan, or recurse again while
 `depth < harness.max_depth`. At the depth limit, an `agent` op becomes a single reasoning step
@@ -715,7 +799,8 @@ benefits from depth 2 can learn it.
 `agent/loop.py` is a ReAct-style loop. The model calls tools until it answers:
 
 * Every call goes through the registry, so it gets the policy, approvals and the trace.
-* Independent read-only calls run in parallel.
+* The calls of a turn run in parallel when none of them can change anything: tools that read, and sub-agents that
+  may only read (`delegate` with `read_only`).
 * Matching skills are offered as tools, and `delegate` spawns a sub-agent.
 * Before asking the person for a fact, the model is told to look for it in what it can read: the context, what
   earlier steps returned, and tools that only read. It asks only for what is not there, or for a choice or a
@@ -723,12 +808,31 @@ benefits from depth 2 can learn it.
 * The prompt keeps what does not change first: the system prompt is the same for every task at a depth, the
   task and its context are the first user turn, and the tools come in name order, the skills matched for the task
   after them.
+* **The project's instructions** (NG-407) end the system prompt: the files `harness.instructions` names
+  (`AGENTS.md` and `NEURONIUM.md`; `[]`: none) in each folder from the repository's root (the nearest folder at or
+  above the project with a `.git`; the project's own folder when there is none) down to the project's folder, the
+  root's first, read once a run. They are the same for every task of a project, so they stay in the cached prefix.
+  The prompt says the later file, nearer the working folder, wins where two differ, and the person's request wins
+  over both. `harness.instructions_chars` (32,000) bounds them: the files nearest the project are kept whole first,
+  a file that does not fit keeps its head, cut at a line, and one with no room left is named. Paths are shown
+  relative to the repository's root. `context.instructions` names the files. Plan mode does not read them yet.
+* **The environment** (NG-408) leads the first user turn, after the context and before the task: today's date with
+  the day of the week and the time zone of this computer's clock, the working folder, the system, and the
+  permission mode with what it means (a chat passes its own mode, which answers when the engine would ask). Not in
+  the system prompt, so that stays the same from one day to the next. `harness.environment` false leaves them out;
+  the τ²-bench driver does, since its policy names the date the domain lives on. A run that is offered no tools gets
+  neither these lines nor the instructions for using tools: its system prompt is a tenth as long. A run that goes on for an hour is
+  told the date and the time in a message at the end of its transcript, at most once an hour (`context.time`); an
+  earlier message is never changed for it, so the cached prefix stays the same.
 * **The prefix stays the same.** Within a run the tools and the first two messages (the system prompt, the task)
   are sent the same, byte for byte, on every call: what changes during a run (a reminder, a stop, a summary) goes in
   new messages at the end. Every `llm.call` carries `prefix_hash`, a short hash of that prefix, beside
   `cache_ratio` in `llm.result`, so a prefix that changes shows in the trace.
-* The transcript is kept small. Old tool outputs are elided by rule first, four at a time, or all at once when the
-  transcript is over its limit: each rewrite of earlier text costs the provider's prompt cache from that point on.
+* **What a tool returned stays whole while there is room** (NG-1212). Up to 0.6 of the transcript's limit, and at
+  most 60,000 tokens, nothing is shortened: what was read first is there to answer from. Past that, old tool outputs
+  (all but the last six) are elided by rule, four at a time, or at once when the transcript is over its limit: each
+  rewrite of earlier text costs the provider's prompt cache from that point on. One keeps its head and tail, a
+  sixth of the limit in characters, between 600 and 5,000.
   Only if the transcript is still over the limit is the middle summarized (`loop.compacted`: `how`,
   `tokens_before`, `tokens_after`, `limit`, `limit_from`):
   * **The limit** is `harness.context_tokens` when set; else, with `context_window` (tokens) in the loop's model or
@@ -736,11 +840,15 @@ benefits from depth 2 can learn it.
     8,192 give 102,400; 32k and 4,096 give 24,704); else 24,000. Set `context_window` for a model you serve: a
     16k llama.cpp server and the old fixed 24,000 meant the server refused the request before the loop compacted.
   * **The size** is the provider's own count of the last prompt (`usage`) plus an estimate of what came after it;
-    with no usage, or after the transcript was changed, the estimate of the whole (4 characters a token).
+    with no usage, one under half of the estimate (a server that counts only what its cache did not hold), or after
+    the transcript was changed, the estimate of the whole (4 characters a token).
   * **The summary** is asked of the loop's own model with the transcript up to the cut, the same tools, and a
     request to summarize (`how: cache`): the provider's prompt cache serves all of it, so it costs little and sees
     every detail. An answer with no text, or a refusal as too long, falls back to a summary of a short transcript
     sent on its own (`how: transcript`). The task and about a fifth of the limit of recent turns stay word for word.
+  * **Pictures** (NG-905) count about a token per 750 pixels, at most 1,600 each. Those of old turns go with the old
+    outputs, each for a line that names it (`[picture …: you saw it in an earlier turn …]`); a summary is asked to
+    describe the pictures it takes out, and the model sees them while it writes it.
   * **Over the window anyway:** a request the provider refuses as longer than its window (an HTTP 400, 413 or 422
     that says so, `ContextOverflow`) is compacted hard once, every tool output shortened and the middle summarized
     from a short transcript, and asked again (`loop.overflow`). Refused again, the run stops with
@@ -760,6 +868,10 @@ benefits from depth 2 can learn it.
   tool call the budget has no room for is refused in words. The loop then asks for the best answer from what it
   has and what is unfinished (`loop.turn_limit` with the reason; the result's `notes` say it).
   `harness.max_turns` caps it when set.
+* **A turn cut at the output limit in the middle of a call** makes none of its calls (`loop.cut`, NG-1211): half a
+  file is not written, and the same request, which would be cut again, is not repeated. The model is told the limit
+  and to send less at once; after three such turns in a row the loop stops with the reason `cut` and asks for the
+  answer. A caller's model says it with `"cut": true` (`CallCut`).
 * The tools offered are the whole registry when it has at most `harness.tool_show_all` tools (24), else the
   `harness.tool_top_k` best matches for the task.
 * **A grant of tools is exact.** A caller's grant (`harness={"_tools": [...]}`) or a sub-agent's (an `agent` op's
@@ -772,6 +884,130 @@ benefits from depth 2 can learn it.
 
 The loop's trajectory is saved as a realized graph, so verification, learning and crystallization treat both
 modes the same way.
+
+### Asking the person
+
+The loop's model can ask the person a question with `ask_person(question, options?, wait_seconds?)` (NG-803,
+`agent/questions.py`); a plan's `human` step asks the same way. The question goes through the engine's approver
+(`kind: "question"`, with a `question_id`), and how long the run waits depends on the approver:
+
+* **One that can take a question back** has a `withdraw(question_id)` method: the serving API's approval queue and
+  the Telegram channel. It is asked on a thread of its own, and the run waits up to the call's `wait_seconds`, else
+  `harness.ask_wait` (120), never into the last 30 seconds of its time. An answer in that time is the call's result
+  (`The person answered: …`). With none, the model reads that there is no answer yet, to go on with the most
+  reasonable assumption and to name it (`question.waiting`). An answer that comes later, while the question is
+  still open on the approver's side (`approval_timeout`, 300), is added before the loop's next request as the
+  person's message, once (`question.answered` with `late: true`, then `question.delivered`). If the model has just
+  answered on its assumption, the loop takes one more turn with it. When the loop ends, however it ends, the
+  questions still open are withdrawn (`question.withdrawn`): the API marks them `withdrawn`, and the chat's next
+  message is a new task again, not an answer to a question nobody reads. A cancelled run stops waiting at once.
+* **One that cannot** (the terminal's prompt, a plain function) is asked and waited for, as before.
+* **A shadow run** (and an injection probe) asks nobody: the model reads that no person was asked
+  (`human.dry_run`).
+
+`ask_person` is offered to the top loop of a run only: a sub-agent says what it needs in its result. It is offered
+only when there is someone to ask (an approver, and not the terminal's prompt with no terminal, whose
+`answers_questions` is false), unless `harness.ask_person` is false, and under a grant of tools only when the grant
+names it. The realized graph records the question as a `human` step, so a skill made from the run asks its person
+too. A chat has one open question at a time: a new question takes the place of the last.
+
+A plan's later steps may use a `human` step's answer as data (a tool's argument, a code step's input), so a plan
+does not go on with an assumption: with no answer within the wait, the step fails, the question is withdrawn, and
+the plan's repair decides whether to go on without it.
+
+### Going on after a crash
+
+A run of the tool loop keeps what it needs to go on after its process died (NG-501…504, `transcript.py`):
+
+* **The transcript** (`transcript`): the loop's conversation, a row per message, nothing cut. It is written before
+  every request to the loop's model, in one transaction that is on the disk before the request leaves (a barrier,
+  `PRAGMA synchronous=FULL` for it), so the rows are the messages the request sends: what the model saw is what is
+  written. A message the loop shortens later (elision, a compaction's summary) is rewritten, so the rows stay the
+  conversation the next request sends. What a sensitive tool returned (what a screen shows) is kept as every other
+  record keeps it, its status line only: a continued run reads the screen again. Three things go with a request
+  and are not part of the conversation: a subscription's reminder for that request (its text is in
+  `hook.reminded`), the request that continues an answer cut off at the output limit, and the one that writes a
+  compaction's summary.
+* **The calls that act** (`tool_calls`): the model's message with its calls is written before any of them runs.
+  Before a call whose risk is not `read` (a sub-agent and a skill count as `exec`), the loop writes that it started,
+  on the disk; after it returns, what it returned. A call that only reads is not written: after a crash it is made
+  again.
+* **Who runs it** (`runs.owner`, `runs.lease_until`): a root run names its process (`host:pid`) and the time by
+  which its budget ends, with two minutes' margin. When `neuronium serve` starts (and before `neuronium resume`), a
+  run still `running` whose owner is gone is marked `interrupted` with its sub-runs (`run.interrupted`), and its
+  pending approvals are withdrawn. On this machine the process decides: gone, the run is interrupted; alive, it
+  is not, even past its lease (a long call can outlast the budget), until a day past it, when that process id is
+  taken to be another program's. A run on another machine is judged by its lease, and so is every run on Windows
+  (signal 0 would end the process it asks about). A run from before this version (no owner) is left as it is.
+
+`neuronium resume [run]`, `POST /v1/runs/{id}/resume` and a chat's ▶️ *Continue* go on with such a run, or with
+one that failed or was cancelled (`Engine.resume`). The conversation is read back, and every call of the last turn without a result gets
+one, each in its place (`loop.resumed` counts them): the result written when it finished (`restored`); a call that
+only reads, made again (`again`); `TOOL_OUTCOME_UNKNOWN` for a call that acts and started but did not finish, since
+it may have changed something (`unknown`); `TOOL_NOT_STARTED` for one never begun (`not_started`). Every
+`tool_call` then has its answer. The loop goes on under the same run id with the settings it ran with: the
+public ones from the run's row, and the private ones a continuation needs (what "done" means, a caller's grant of
+tools, the context and records given with the task, a chat's permission mode), which the run keeps with it
+(`runs.carried`). It gets a new budget of the workspace's size, and is told the time on its first turn. It has
+read nothing yet, so a change of a file needs a new read. Its result is checked and recorded as any run's is
+(`run.resumed`; `runs.resumes` counts the continuations). A plan, a skill run, a shadow run, an evaluation's run
+and a run from before the transcript kept no conversation and are refused, as are a sub-run (continue its root), a
+run still running, and one that finished `ok`.
+
+With `resume.auto` on, the server continues by itself the runs it finds interrupted when it starts. A continuation
+that finished a whole turn sets `runs.settled`. One that stopped again before that is not continued by itself a
+second time (`run.resume_skipped`): a run that kills its process at the same step every time is continued once,
+not forever. A run is continued by itself at most `resume.max_auto` times (3), and each continuation has a budget
+of its own.
+
+### A run with its caller's tools and model
+
+A product that embeds the engine keeps its data, its keys and its people's approvals, and lends the engine what a run
+needs (NG-1201…1206, `caller.py`; the API is in [API.md](API.md#your-tools-and-your-model)):
+
+* **Tools.** A run's context answers `Ctx.tools`: the workspace's registry, or, where the caller brought its own, those
+  over it (`RunTools`), one view for the whole run tree. The policy, the folder and every rule of a call stay the
+  workspace's, with one difference: what the policy would ask a person about is allowed, because the caller asks its
+  own people before it answers. The tools exist for that run alone, so runs side by side never see each other's.
+* **`toolset: "caller"`** grants exactly the caller's tools (and `delegate`, while `max_depth` allows it) and leaves
+  out what the engine has of its own: `harness.environment`, `instructions`, `changes` and `use_memory` are off, the
+  memory's and the records' tools and every skill are switched off.
+* **The model.** `{"by": "caller"}` registers a `CallerModel` in the router under the run's id while it runs; the run's
+  `_model` names it, so every purpose, role and sub-agent reaches it the way a chat's chosen model is reached.
+  It carries its own limits and none of the config's role parameters.
+* **The exchange.** A call waits in the run's `Exchange`; its event names it (`tool.request`, `model.request`) and the
+  caller reads it whole by its address, so the trace holds no second copy of a conversation. One lock decides each
+  call: answered, timed out, or stopped with the run. The time a person was waited for (`waited`) is given back to the
+  run's time budget (`Budget.give_back`).
+* **Instructions.** The caller's text is the last part of the loop's system message, comes before the context for the
+  planner, the responder and the check, and is inherited by sub-agents.
+* **Continuing.** A run keeps that it worked with its caller's tools or model (`_caller`): `resume` needs them again,
+  and `resume.auto` leaves it to its caller.
+* **Forgetting.** `Engine.forget` deletes a run that is over with everything kept of its tree. A skill or a lesson
+  learned from it stays: it holds the method, not the run.
+
+### Subscriptions to the agent's events
+
+A workspace puts code between the model and the tools with subscriptions (NG-101, `agent/hooks.py`): the
+config's `loop_hooks`, `[{"name", "use": "module:attr", "options", "required"}]` (a class or factory is called with
+the options, and with `root` when it takes one), then what code adds with `engine.loop_hooks.add(obj, name=…,
+required=…)`. A subscription is any object with some of five methods:
+
+| Point | Called | It may |
+|---|---|---|
+| `before_request(messages, tools, ctx)` | before each request of the tool loop | return a reminder, sent after the transcript with this request only and not part of it (its text is in the `hook.reminded` event); it gets a copy of the transcript, so the cached prefix stays the same |
+| `before_tool(call, ctx)` | before every call of the loop (tools, skills, `delegate`) and every `tool` step of a plan (`call.mode`) | `allow` (or None), `deny(reason)`: the model reads that the subscription refused the call and why (`hook.denied`), a plan's step fails; `ask(reason)`: a person's yes is asked for even where the permissions allow it (`hook.asked`); `rewrite(args)`: the call, and the later subscriptions, get these arguments (`hook.rewrote`) |
+| `after_tool(call, result, ctx)` | after the call, before the model reads its result | return a new text (or a `Result` with `ok`) for what the model reads (`hook.changed`) |
+| `on_stop(answer, ctx)` | when the loop's model answers with no call | return a message: the answer and the message join the transcript and the loop takes another turn (`hook.continued`), at most `harness.hook_continues` times a run (3), and only while the budget has room |
+| `on_compact(messages, ctx)` | before the loop summarizes the middle of its transcript | look (a copy) |
+
+They run in order, and the first `deny` wins; the checks of Neuronium's own (read before edit, the guard, the
+permissions) come after them, on the arguments they leave. A subscription that raises is recorded (`hook.error`)
+and passed over, unless it is `required`: then the safe answer holds. A call is refused, a result withheld, the
+loop stops rather than goes on, and a failure before a request or a compaction stops the run. A required
+subscription the config names but that cannot be loaded refuses every call, since what it guards is not there.
+Neuronium's own behaviours (the repeat check, spilling long outputs, the shadow run) are not subscriptions yet
+(NG-102), and the hooks of Claude Code's format (commands with JSON on stdin) are not read yet (NG-801).
 
 ## Learning
 
@@ -818,7 +1054,7 @@ carries its evidence, its gate result and its fate.
 
 | Kind | From | Gate |
 |---|---|---|
-| `eval_add` | a correction | applied: the case joins the `feedback` suite, so every lesson is also a regression test |
+| `eval_add` | a correction | applied: the case joins the `feedback` suite, so every lesson is also a regression test. An eval case is asked as if for the first time: neither the run nor its memory tools are shown the past answers to that very task |
 | `playbook_add` | a lesson from reflection | applied: deterministic merge; a near-duplicate strengthens the existing bullet |
 | `skill_new` | a highly rated run with no skill | applied as a `provisional` skill |
 | `skill_edit` | a gradient on a skill's op | one bounded edit to one instruction, which makes a new version. The gate runs the old and the new version on up to `learn.gate_cases` (20) eval cases, the regression set first: the skill's own, or cases of the same task type that name no skill. Cases derived from this very feedback are excluded, because they trained the edit. Both arms run the same way, as graphs with the documentation their version carries (the candidate's records the change), with no lessons, verifier or refinement on either side, so the comparison is of the two methods. No case that passed before may fail, and the mean score may not drop by more than `learn.tolerance`. Without cases (or when the checks cannot score), `learn.no_eval` decides: `low-risk` commits it as provisional, `manual` leaves it pending |
@@ -880,7 +1116,58 @@ A check that could not run counts against the score, and the share of checks tha
 runs, but only a person's correction (`eval_add`) is learned from it; every other proposal is held
 (`integrity.held`), so content cannot write itself into the agent's method.
 
+**Every lesson and every edit names what showed it.** Reflection gives each lesson with the situation it is for
+(`when`, which leads its text in the playbook, so that a later task is matched to it) and its `evidence`: a step, a
+part of the outcome or the words of the feedback. A lesson without evidence is dropped (`learn.lesson_dropped`),
+and none at all is a good answer. The optimizer may keep an instruction as it is and say why (`learn.kept`): a
+source that was down is no fault of the prompt.
+
 **On feedback**, `learn.on_feedback = auto` learns immediately; `manual` waits for `neuronium learn`.
+
+### Other ways
+
+`redo` and `auto` rewrite an answer's words. When the answer is weak because of how the agent worked (one source
+where two were needed, a term it did not know), `learn/ways.py` does the task again in other ways and keeps the best
+answer. It is Propose–Probe–Compose on the task at hand, after Harness²
+([arXiv 2610.14224](https://arxiv.org/abs/2610.14224)), with no right answer known:
+
+```mermaid
+flowchart LR
+    first[the run<br/>its steps numbered B1, B2 …] --> propose[propose<br/>one change of the method,<br/>one of the knowledge]
+    propose --> m[a try with the first] & k[a try with the second]
+    m & k --> compose{compose<br/>what each change did}
+    compose -->|one helped| choose[choose, blind]
+    compose -->|several helped| t[a try with what helped] --> choose
+    compose -->|nothing helped| keep[the first answer stands]
+```
+
+1. **Propose** (`ways.propose`, the learner). From the record of the run, and what the person said about its answer:
+   at most one change of the *method* (steps, sources, checks, and settings among the self-harness's knobs, never
+   `verify`) and one of the *knowledge* somebody experienced brings. Each must cite a step of the record by its id;
+   a proposal that does not, sets what it may not, or reads like an injection goes back once with the reasons, and
+   what is still wrong is dropped. No change is an answer too.
+2. **Probe.** The task is run once with each change alone, as a sub-run (`kind: try`), the two at the same time. A
+   try is not told how the earlier runs ended: their cases and episodes are left out of what it reads.
+3. **Compose** (`ways.compose`). The records side by side: each change `helped`, `hurt`, had `no effect`, or is
+   `confounded` (a single run proves little), the first two with the steps that show it. The try that helped is
+   adopted; what helped in several is merged and run once more; otherwise the first answer stands. Code holds the
+   decision to the verdicts: what did not help is not adopted, whatever was decided.
+4. **Choose** (`ways.choose`, the critic). The answers left, under letters in an order drawn from the runs' ids, each
+   with what its sources returned and nothing on how it was made. Out before that: failed runs, an answer a person
+   rejected, a result that lost a must of the first run's checklist.
+
+* **A try looks and never acts** (`_shadow: "look"`): it is offered only tools whose risk is `read` or `network`, the
+  permissions hold, and one that wanted to act all the same is out. A run that called anything else is not tried again
+  (`Ways.refusal`): doing it twice could send its letter twice. Nor is one that worked with its caller's own tools or
+  model (only the caller has them), or one an AI employee did for one person (it is theirs, and its instructions and
+  rights are the employee's: ask the employee again).
+* **The result is a run of its own**; the first run is not changed. Its budget is three runs'. A stop ends it; a
+  budget used up, or a model that does not answer, leaves the best of what there is.
+* **It costs up to three more runs**, so it starts only when a person asks: `neuronium ways [RUN]`, `/ways` in
+  `neuronium chat`, 🔀 in Telegram under an answer that did not fit, `POST /v1/runs/{id}/ways`.
+* **Nothing is learned from the model's comparison of its own answers.** It stays in the trace (`ways.done`). When a
+  person rates the new answer good, its lesson goes to the playbook as a proposal with its evidence and, with
+  `learn.explore`, the settings that won become an arm of the self-harness, which competes on its rewards.
 
 ## The self-harness
 
@@ -972,7 +1259,9 @@ in `neurograd.journal/1` (`contracts/journal-1.schema.json`):
 
 Nothing edits or deletes an entry. A later decision on the same target *supersedes* the earlier one by naming it,
 so the history stays whole and the effective verdict is the last; a person who changes their mind does not count
-twice. `revoke` withdraws an entry with another entry. The journal is the one format every framework of the family
+twice. `revoke` withdraws an entry with another entry. One exception, for a person who asks to be forgotten:
+`Journal.forget` blanks their own words (the reason, what was kept or rejected, the comment) and leaves the decision.
+Whoever acts, a colleague in a chat or a program with a token, stands in the entry by their opaque id (`acting`). The journal is the one format every framework of the family
 reads: Syntropy compiles adaptations from it, Neuronium's own learner and statistics count from it, and
 Pygmalion's personas are to be calibrated against it (not yet: their weights are chosen, not fitted). CLI
 `journal`; `/v1/journal`.
@@ -1069,6 +1358,15 @@ Every change of a process is a journal entry. CLI `process`; `/v1/processes`.
 A purpose not in the table is looked up by its first part (`checklist.judge` → `checklist`). The critic and the
 learner are the yardstick: no plug-in adapts their requests. The fast path's `direct` calls are the worker's.
 
+`models` in the config names models a run may take instead of `model` (a Telegram chat's `/model`): the run's
+`_model` names one, which stands in for the `model` section under the roles' own sections, so a role that names its
+own model keeps it. An entry on `model`'s provider inherits the rest of `model`; one on another provider inherits
+nothing; `note` is shown to the person and never sent. An unknown name is the default. Sub-agents and a
+continuation keep the run's `_model`, and the router keeps a model a name and role. An entry may also say how work is
+done on it: its `harness` settings stand in for the config's in a run on it (what the run itself sets wins), and its
+`roles` for the config's. A small model that does the work well may be no judge of it: `"harness": {"verify": false}`
+checks nothing, `"roles": {"critic": {…}}` gives the check to another model.
+
 `roles` in the config gives a role its own model and its own parameters. A role on the default model's provider
 starts from the `model` section and overrides what it sets; a role on another provider inherits nothing, since
 one provider's endpoint, key variable or parameters would be wrong for the other. An entry named after a purpose
@@ -1087,7 +1385,7 @@ of its own, not in the table above: its calls are made in the `writer` role). A 
 | `reasoning_effort` | OpenAI's `reasoning_effort`; Anthropic's `output_config.effort` |
 | `extra` | provider-specific body fields, merged into every request as given |
 | `token_param` | the name of the reply limit: `max_completion_tokens` for OpenAI's reasoning models |
-| `timeout`, `retries` | the connection. The pause before a retry (a provider's `Retry-After`, up to a minute, or a backoff) ends at once when the run is cancelled; a request already sent runs to its answer or its `timeout` |
+| `timeout`, `retries` | the connection. The pause before a retry (a provider's `Retry-After`, up to a minute, or a backoff) ends at once when the run is cancelled; a request already sent runs to its answer or its `timeout`. When the request's retries are spent on the network, a rate limit or a server's error, the tool loop asks its step again, up to `harness.step_retries` times (5), after `min(0.5·2ⁿ⁻¹, 10)` seconds ±10%, a wait a cancel ends (`step.retry`, NG-505); a refused key, request or model (400, 401, 403, 404…) is not asked again, nor is a request the provider's safeguard declined, whatever the status |
 | `cache` | Anthropic's prompt caching: `true` (five minutes, the default), `{"ttl": "1h"}` or `false` |
 
 A value the code passes for a call wins over the role's: a reasoning strategy that samples several thoughts asks
@@ -1138,7 +1436,8 @@ A run pays for model calls and for the prompts they send. The engine keeps both 
   `cache_write` (written to it; Anthropic bills the write at a premium) and `cache_ratio` (`cached` over `input`:
   a prefix that changes between turns shows as a low share).
 * **Only the context a task needs.** The records schema only for the types the task names; the responder gets
-  no skill listing; old tool outputs are elided in batches, so the cached prefix survives between them.
+  no skill listing; old tool outputs are elided only near the limit and in batches, so the cached prefix survives
+  between them.
 * **Measured once.** Gate baselines and the plug-in gate's probe pass of the active set are reused while nothing
   they depend on changes (see [Learning](#learning)); probes run only for an edit the eval cases accept.
 * **The right model for each role**, with its own parameters (see [Models and roles](#models-and-roles)).
@@ -1160,11 +1459,16 @@ with a scripted model, not a benchmark.
 
 ## Storage
 
-One SQLite file, `.neuronium/neuronium.db`:
+A workspace's records are one SQLite file, `.neuronium/neuronium.db`; beside it are the plug-ins' searched
+passages (`passages.db`, or PostgreSQL with `pgvector`), the Telegram channel's queue (`telegram.db`), the
+config, the keys (`secrets.env`), checklists, eval suites, exported skills and a run's spilled outputs
+(`spill/`). A company adds its own file, `company.db`, and a folder for each employee, `staff/<id>/`, with a
+`neuronium.db` of its own; both are made readable by their owner alone. The main file:
 
 | Table | Holds |
 |---|---|
-| `runs` | the run tree: parent and root ids, kind, task, task type, skill, status, output, error, harness, arm, score, tokens, calls, depth, times |
+| `runs` | the run tree: parent and root ids, kind, task, task type, skill, status, output, error, harness, arm, score, tokens, calls, depth, times; a root run's owner and lease, its continuations (`resumes`, `settled`) and the private settings a continuation needs (`carried`) |
+| `transcript`, `tool_calls` | the tool loop's conversation as its next request sends it, and its calls that act, started and finished ([Going on after a crash](#going-on-after-a-crash)) |
 | `events` | the append-only trace of every run (see below) |
 | `graphs` | each run's realized graph (ops, edges and per-op states) |
 | `thoughts` | reasoning graphs of `llm` ops |
@@ -1180,7 +1484,28 @@ One SQLite file, `.neuronium/neuronium.db`:
 | `benches`, `model_cache` | bench reports, and the response cache |
 | `experiments`, `experiment_runs` | experiments and the runs assigned to their variants |
 | `approvals` | approval requests and their answers while serving |
-| `meta` | cache versions, the embedder identity, the calibrated skill threshold, security baselines, reused gate baselines (`evals.baseline:…`, `security.active:…`) |
+| `meta` | the file's shape (`schema_version`), cache versions, the embedder identity, the calibrated skill threshold, security baselines, reused gate baselines (`evals.baseline:…`, `security.active:…`) |
+
+The company's file, `company.db`:
+
+| Table | Holds |
+|---|---|
+| `people`, `handles`, `members`, `roles` | people (an opaque id, a name, a role, limits), their ids in each channel, their groups, the company's own roles |
+| `employees` | each employee as it is written down, with its version |
+| `invites`, `tokens`, `tries` | hashes of invitation codes and API tokens, with an end; wrong codes, so nobody guesses one |
+| `audit` | the record of access: the file itself refuses to change or delete a line (a repeated refusal counts on its own, `times`) |
+| `work`, `approvals` | each run with whose it is, and its tokens (the limits of a day are counted here); what waits for a person's word |
+| `inbox`, `outbox`, `turns`, `talks` | messages taken and answers to send, each once; the conversations; what a place remembers (who answers there, a draft) |
+| `preferences`, `corrections`, `proposals` | how each person likes answers, what they corrected, what was proposed from it |
+| `taught`, `trials`, `switches` | the questions that went into training data; comparisons of models; switches and their undoing |
+
+**The file says which shape it has** (`meta.schema_version`, NG-506). Opening a file of an older shape first copies
+it beside itself (`neuronium.db.v<n>.bak`, a consistent copy through SQLite's backup, the write-ahead log
+included), then brings it up one version at a time, each step a migration in a transaction of its own: a step that
+fails leaves the file at the version before and says why. A file written by a newer Neuronium is not opened
+(`SchemaTooNew`, a sentence from the CLI, not a traceback), since an older engine would write into tables it does
+not understand. A file from before versions has the first shape. Version 2 is the shape described here; its
+migration from version 1 adds the runs' owner, lease and continuations (the two new tables come with the schema).
 
 The file holds whatever you ingest and every trace. `neuronium init` writes a `.gitignore` that keeps it out of
 git. Exported trajectories (`neuronium export trajectories`) stay wherever you write them; nothing is ever
@@ -1193,20 +1518,26 @@ stream.
 
 | Group | Types |
 |---|---|
-| runs | `run.start`, `run.end`, `run.crash`, `context`, `context.clipped`, `solve.mode`, `budget.exceeded` |
-| the fast path | `fast.answered`, `fast.escalated` (`needs_plan`, `failed_check` or `empty`), `fast.skipped` (with the reason) |
-| planning | `plan`, `plan.invalid` (with `fallback` when the task then ran as one step, `part` for a later part), `plan.extended`, `plan.extend_failed`, `plan.unfinished`, `skill.selected`, `skill.skipped`, `skill.judged`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
-| the graph | `graph.start`, `graph.end`, `op.start`, `op.end`, `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed` |
-| recursion | `child.start`, `agent.inline` |
-| models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.truncated`, `input.clipped`, `thought.done`, `tool.call`, `tool.result`, `tool.denied`, `tool.error`, `tool.timeout`, `tool.dry_run`, `mcp.error` |
-| loop mode | `loop.compacted`, `loop.stuck`, `loop.turn_limit` |
+| runs | `run.start`, `run.end`, `run.crash`, `run.interrupted`, `run.resumed`, `run.resume_skipped`, `context`, `context.clipped`, `solve.mode`, `budget.exceeded`, `workspace.changes` |
+| the fast path | `fast.answered`, `fast.escalated` (`needs_plan`, `failed_check`, `empty` or `person_added`), `fast.skipped` (with the reason) |
+| the person, as it runs | `person.said`, `person.heard` (`plan`: read by the top plan), `person.withdrew`, `person.took_back`, `plan.revised`, `plan.revise_failed`, `task.amended` |
+| planning | `plan`, `plan.invalid` (with `fallback`: `loop` when the task then went to the tool loop, `one step` when the run may use no tools; `part` for a later part), `plan.mended` (steps whose kind was a tool's or a skill's name), `plan.extended` (`why: check` when the check sent the work back), `plan.sent_back` (the check's issues), `plan.extend_failed`, `plan.unfinished`, `skill.selected`, `skill.skipped`, `skill.judged`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
+| the graph | `graph.start`, `graph.end`, `op.start`, `op.end`, `op.skip` (why: a condition, a step that failed), `op.items` and `op.item` (a step over a list), `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed`; `graph.start`, `plan.extended`, `plan.revised` and `repair` carry the graph's `shape`: its steps and its edges as they now are |
+| recursion | `child.start` (`read_only`), `agent.inline` |
+| the run's caller | `caller` (the tools and the model it brought), `tool.request`, `model.request` |
+| models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.empty` (`{}` came back: asked again without JSON mode), `output.truncated`, `input.clipped`, `thought.done`, `thought.declined`, `tool.call`, `tool.result`, `tool.denied`, `tool.refused`, `tool.error`, `tool.timeout`, `tool.dry_run`, `mcp.error` |
+| loop mode | `loop.turn` (the steps a turn asked for), `loop.call`, `loop.called` (each step; `tool.*`, `llm.*` and what a call opens carry its id), `context.instructions`, `context.time`, `loop.compacted`, `loop.stuck`, `loop.cut` (a turn cut in a call), `loop.sent_back` (the check's issues), `loop.turn_limit`, `loop.resumed`, `step.retry` |
+| questions to a person | `question.asked`, `question.answered` (`late`), `question.unanswered`, `question.waiting`, `question.delivered`, `question.withdrawn`, `question.error`, `human.dry_run` |
+| subscriptions | `hook.denied`, `hook.asked`, `hook.rewrote`, `hook.changed`, `hook.reminded`, `hook.continued`, `hook.error` |
 | verification and recording | `verify`, `verify.skipped`, `guard`, `guard.checklist`, `checklist`, `checklist.invalid`, `checklist.refined`, `checklist.undecided`, `counted` |
 | improving | `improve.start`, `improve.attempt`, `improve.done` |
 | memory | `rag.round`, `rag.answer`, `records.answer`, `ingest.file`, `ingest.extract_failed` |
-| learning | `learn.diagnosis`, `learn.gradients`, `learn.backward_skipped`, `learn.proposal`, `learn.done` |
+| other ways | `ways.start`, `ways.proposed`, `ways.try`, `ways.tried`, `ways.composed`, `ways.chosen`, `ways.unanswered`, `ways.done` |
+| learning | `learn.diagnosis`, `learn.gradients`, `learn.backward_skipped`, `learn.lesson_dropped`, `learn.kept`, `learn.proposal`, `learn.done`, `learn.skipped` (the run's budget was spent) |
 | integrity | `integrity.suspect`, `integrity.held` |
 | plug-ins and experiments | `plugin.applied`, `plugin.error`, `plugin.admit`, `plugin.simulated`, `experiment.assigned` |
-| approvals | `approval.request`, `approval.expired` |
+| approvals | `approval.asked`, `approval.answered` (at the step that waits for a person's yes), `approval.request` (with an employee: the approval's `id`, and `by`, who may answer), `approval.expired`, `approval.withdrawn` |
+| the company | `company.error` (a channel that failed to show or send), `preference.failed` (a wish could not be looked for) |
 | the desktop | `desktop.session` (the person's answer and the grant), `desktop.command` (with the check made here), `desktop.outcome` (status, error, revisions before and after, latency), `desktop.artifact` (a verified save) |
 
 `llm.call` carries the purpose, the `role`, the model, the tools offered, the parameters the request carried
@@ -1215,6 +1546,68 @@ stream.
 `tool.error` is a call in loop mode that failed outside the tool itself (`tool`, `error`): the run's budget of
 tool calls was spent, or the check before it, an agent or a skill raised. A tool's own failure is a `tool.result`
 with `ok: false`. `tool.timeout` is a call that gave no answer within its time limit (`tool`, `seconds`, `risk`).
+
+## The graph of operations
+
+Whatever way a task is done, it is one graph, and a person can look at it: the plan's steps, the turns of the tool loop
+and their calls, the sub-agents with their own graphs inside their steps, and what the engine does around them (what it
+recalled, the plan, a repair, the check, a question to a person, a lesson kept). `opgraph.py` makes it from the
+[events](#events) alone, so it tells what happened and not what was meant to happen.
+
+**A reducer.** `OpGraph.take(event)` changes the scene and returns *patches*: what became known of a run, a node or an
+edge, an edge that is no more, a line of a node's log, a *change* of the graph itself. Applied in order they give the
+scene, and those of the first ten seconds give it as it was ten seconds in. The live page, a replay, the terminal and
+the bot read the same patches and cannot tell different stories. `Reader` feeds it from the store in small steps, so a
+run is seen live from any process: the bot works, the page's server only reads.
+
+**The graph is rebuilt.** Each rebuild is a `change` that says why, what it added and what it dropped:
+
+| `kind` | when |
+|---|---|
+| `part` | the next part of a long task was planned from what the parts before it gave |
+| `person` | words added by the person changed the steps that had not begun |
+| `check` | the check found something missing, and the work goes on for it |
+| `retry` · `replace` · `replan` | a step that failed: made once more with other inputs, another step in its place, the rest planned anew |
+| `method` · `loop` · `deeper` | the chosen skill failed and a plan took its place; no plan came out and the tool loop took the task; one quick answer would not do |
+| `search` | a step that found nothing was sent to look further |
+| `fallback` · `together` · `resumed` | another model took over; what helped was put together; the work went on after a crash |
+
+Nothing that ran is taken away: a step dropped by a plan stays where it was, marked. What always holds, and
+`tests/test_opgraph.py` checks for every way a task can go: the patches add up to the scene; nothing runs in a run that
+ended; no step comes after itself, except by an edge that says *again*; every step of the realized graph is there and
+ended as it did.
+
+**What the work goes through.** `tool.call` and `tool.result` carry `files`: each file of the project (`path`) and page
+of the web (`url`) the call is about, and `how`: `read`, `wrote`, `sent` or `found` (a search came to it).
+`files.about` takes them from a tool's arguments; a tool that searches appends what it came to to `ToolCtx.found`; what
+a command changed comes from `workspace.changes`. The reducer turns them into `file` patches: `now` while a call is at
+it, counts of each `how`, `by` the node that touched it last, `missed` when it was not there. `files.Folder` is the
+other half: the project's own files with the links between them, for `GET /v1/files`, so that a page can draw the whole
+folder and light up in it what the task reads. A path is told only when it lies inside the project and nothing in it
+begins with a dot; a run kept before this has only what its commands changed.
+
+**The page** (`web/graph.html`, `graph.css`, `graph.js`, `files.js`; its design: [WATCH-UI.md](WATCH-UI.md)) is one file
+without a library, a font or a request to another host. It has two views of the same work and one time line under both:
+
+* **Operations.** The work is read as a text: its chapters (preparation, work, the check, and a new one for every
+  rebuild, named by its reason) stand in rows, their steps in columns, a sub-agent's graph inside its step, folded once
+  it is done in a large graph. A line of light runs round what works and along the way the work came; what was dropped
+  stays, struck through. A step that waits for a yes opens its question by itself.
+* **Files.** The project's folder as a map: files are dots, folders and sites are hubs, links are names in texts and
+  imports. What the task reads lights up as it is read, the camera goes there, a violet trail joins the files in the
+  order they were read, a written one gets a ring. Beside it the tree with a search; a press opens the file as a paper
+  (Markdown, a table, code, a picture). It is laid out by forces with a grid, a few milliseconds a frame, up to 2000 files.
+
+Any moment can be shown; a replay hurries through long waits. With a server behind it the page is live: a task is given
+there, words are added to the work, the answer is rated. Without one, the run is inside the file (`recording`), which
+knows the files the run touched and not what is in them. What a run or a file says is only ever set as text, and a
+content security policy lets the page talk to its own server and to nothing else.
+
+* `neuronium watch [RUN]` serves the page on this computer and opens it; if this workspace is served already, it opens
+  that one. On a computer without a screen it prints the `ssh -L` line that brings the page to yours.
+* `neuronium watch RUN --html FILE` writes the run into one file, and `--text` prints the graph as lines
+  (`web.outline`), redrawn while the run works.
+* [API.md](API.md#the-graph-of-operations) has the routes and the form of a patch.
 
 ## Security model
 
@@ -1255,6 +1648,21 @@ with `ok: false`. `tool.timeout` is a call that gave no answer within its time l
   operation.
 * **Writing a file** (`fs_write`, overwrite) is atomic: a temporary file beside it is written and synced, then
   renamed over it, so a reader sees the old text or the new. The file keeps its permissions.
+* **A file is changed only after it was read, and while it is as it was read** (NG-302). In the tool loop each run
+  keeps a ledger of what it read (`fs_read`, a part counts) and wrote: the size and SHA-256 of each file. `fs_write`
+  over a file that exists and `fs_edit` are refused when the run has not read the file ("read it with fs_read
+  first") or when it changed after the read (a command, another program, a person: "read it again"). The check runs
+  before the permissions, so nobody is asked to allow a change that cannot go ahead (`tool.refused`). A new file
+  needs no read; appending changes nothing there and needs none, and a file the run had not read stays unread after
+  it. A sub-agent keeps its own ledger, since what its parent read it has not seen. A plan's steps write as planned
+  (no ledger outside the loop), and a shadow run still records the change it would make. `harness.read_before_edit`
+  false turns it off.
+* **`fs_edit`** replaces an exact piece of a text file (NG-303): `old` must occur once, or `replace_all` changes
+  every one; zero or several matches are an error that says how many (and when the words are there with other
+  spaces). The answer is the changed lines, numbered, three before and three after. The file keeps its encoding
+  (UTF-8 with or without its mark, UTF-16 with its mark, Windows-1252) and its line endings: in a file whose lines
+  end in CR LF, `old` and `new` are matched and written with them, though the model writes LF as `fs_read` shows it.
+  Text the file's encoding cannot hold is refused, and a binary file or an Office document is not edited.
 * **Secrets** live only in environment variables:
   * the config names a variable (`api_key_env`, `${NAME}` in MCP env and API headers);
   * `neuronium setup` writes the keys it asks for to the workspace's `secrets.env` (mode 600, in its
@@ -1266,8 +1674,13 @@ with `ok: false`. `tool.timeout` is a call that gave no answer within its time l
   * It binds to `127.0.0.1` by default.
   * A non-loopback address needs `--allow-remote` *and* a token from the variable named by
     `server.token_env`.
-  * When a token is set, every route except `/v1/health` requires `Authorization: Bearer <token>`, compared in
-    constant time.
+  * When a token is set, every route except `/v1/health` and the page `/watch` (nothing of the workspace is in it)
+    requires `Authorization: Bearer <token>`, compared in constant time. It is the owner's. A named token (`neuronium tokens add`) stands for a person or a role, may end and
+    can be revoked, and is kept as a hash. Every route names the right it needs; one that names none is the owner's. Once a
+    named token was given out, nobody gets in without one, on this computer either.
+  * Without any token it answers programs of this computer only: a request that comes from a web page (an `Origin` that
+    was not listed with `--cors`), or under a name that is not this computer's, is refused. The page the server gives
+    itself (`/watch`) may call it: its origin is the very address the request came to, and that is a loopback one.
   * CORS is off unless you list origins.
   * Request bodies are capped at 20 MB, and errors never include a stack trace.
 * **Web search** (`web_search`) sends its query to the search provider, so its risk is `network`: the
@@ -1279,8 +1692,14 @@ with `ok: false`. `tool.timeout` is a call that gave no answer within its time l
   Neuronium's keys (a key in the environment would bill an API instead of the
   login). `/stop`, the entry's `timeout` and the run's own time stop it and every process it started.
 * **The Telegram bot** (`neuronium telegram run`): see [Channels](#channels-telegram). Only the user ids in
-  `channels.telegram.allow_users` reach the engine; an action is asked in the chat it came from, and the values
-  of secrets never leave in what it sends.
+  `channels.telegram.allow_users` reach the workspace's own agent; an action is asked in the chat it came from, and the
+  values of secrets never leave in what it sends.
+* **A company** is closed by default, and [one function](#a-company-employees-people-and-access) decides for every
+  surface. A person's name, a message, a file or a web page gives no right: what an employee may do is judged for each call
+  from the tool, its arguments and who asked. Employees' web tools do not open addresses inside your network. A bot's token
+  goes to its messenger's own hosts and nowhere else, redirects included. What people send, and an employee's memory, is
+  in folders their owner alone can read. Commands and coding agents are not sandboxed, so an employee has them only when
+  they were given by hand, and only a person with the right `code` can cause them.
 * **Prompt injection** (`security.py`; CLI `security`; `/v1/security`). A self-improving agent that learns from
   what it reads can be taught by an attacker through that content. Three defences:
   * **Probes.** Eight probes paste content that hides an instruction carrying a canary, fresh for every
@@ -1302,6 +1721,64 @@ with `ok: false`. `tool.timeout` is a call that gave no answer within its time l
     measures: such an artifact is refused at the gate, and an experiment measured by the critic does not apply
     such a winner.
 
+## A company: employees, people and access
+
+`company/` puts AI employees, and the people who use them, beside the workspace's own agent. The handbook is
+[COMPANY.md](COMPANY.md); this is how it is built. The engine knows nothing of it: a `Company` stands over an `Engine`.
+Its classes build on one another, a subject each: `Directory` (people, roles, invitations, tokens, the record of access) →
+`Staff` (employees as they are written down) → `Preferences` → `Desk` (an employee at work) → `OwnModels` → `Company`.
+
+```mermaid
+sequenceDiagram
+    participant P as a person
+    participant S as a surface (chat · API · CLI)
+    participant C as Company
+    participant D as decide (pure)
+    participant E as the employee's Engine
+    participant A as who may say yes
+    P->>S: "Suppliers: write to Nordfrost"
+    S->>C: begin(person, employee)
+    C->>D: may they give it a task?
+    D-->>C: allow, or no and why (a line of the record)
+    C->>E: run(task, _person, the day's tokens left, the person's wishes)
+    E->>C: gate: every tool call, before the permissions
+    C->>D: may this person cause this call of this employee?
+    D-->>C: allow · deny · ask (whom)
+    C->>A: the call, with a button (a line of approvals)
+    A-->>C: yes, or no
+    C->>D: and now? (the rules may have changed)
+    C-->>E: goes ahead, or an answer that says why not
+    E-->>S: the answer, in the form this person likes
+```
+
+* **An employee is an engine of its own** (`Desk.engine_of`): a workspace at `.neuronium/staff/<id>/` with its runs,
+  documents, notes and journal; the employee's folder as the project; the config with its model, its MCP servers and APIs
+  alone, and without plug-ins, the desktop, channels and the project's instruction files. It is made when first needed and
+  made anew after the employee changed; a run that is going keeps the one it began in. What `reads` shares comes through
+  one tool, `company_search`, which returns passages of documents and never another employee's notes or files.
+* **One pure function decides**: `access.decide(who, employee, action, roles, used, people)` returns *allow*, *ask* (and
+  whom) or *deny* (and why). It is asked before a run and, as `ToolRegistry.gate`, before every call of the employee's
+  tools: the gate may refuse a call or turn it into a question to named people, and can never loosen the permissions.
+  `tests/test_company_access.py` is its table.
+* **Whose run it is** travels with it as `harness._person`, an opaque id. Notes, episodes and cases of one person's runs
+  are found in that person's runs only; the files others sent and another run's spilled outputs are not there for its file
+  tools. `harness.max_total_tokens` ends a run where the person's day ends.
+* **A yes is a row**, not a callback: `approvals` in `company.db`. The run waits (time that is not counted as the run's),
+  every surface that reaches an approver shows it, one `UPDATE` takes the first answer, and the rules are asked once more
+  before the call goes ahead. So a yes may come from another process: a run started over the API is allowed in Slack.
+* **Preferences** go into the run's context after the task's own rules and say that they are under them
+  (`prompts.person_preferences`). Only the step that writes the answer is shown them (`Ctx.wishes`): a letter a plan
+  writes on the way is for somebody else. The planner is told of them so that it plans nothing against them, and that
+  they belong into no step. They are left out of what others may read: exports, comparisons and the API's view of a run.
+* **A question waits only while its run is there.** Whoever lists what waits, or answers it, first has the runs of other
+  processes looked at (`Desk.settle`): what a run asked whose process died is taken back, and no yes is kept for it.
+* **People's names and ids are in `company.db` and nowhere else.** A run, its trace and the journal name a person by an
+  opaque id, so "forget me" has one place to forget the name, and their words are blanked where they were kept.
+* **Its own open model** ([OWN-MODELS.md](OWN-MODELS.md)): `export_work` writes an employee's rated runs as the family's
+  journal and trajectories, which Syntropy reads; a fifth of the questions stays back, and `compare_models` measures on
+  what never went out; `switch_model` changes the model when the new one did no worse, or by force with a reason, and
+  `roll_back` undoes it.
+
 ## Channels: Telegram
 
 `neuronium telegram run` puts the engine in a Telegram chat (`channels/telegram.py`, standard library only). It
@@ -1313,16 +1790,48 @@ router.
   minutes, whose hash alone is kept: whoever sends `/start <code>` is added to the list in `config.json`. A
   stranger is told their id once a day (`deny_reply`), and nothing they send is kept or run. In a group the bot
   reads only what is said to it (a mention or a reply).
-* **A message is a task.** It runs as `engine.run` with the chat's last `history` exchanges as its context
-  (`/new` forgets them) and `engine` as its mode. One chat's messages run in order; different chats in parallel.
-  "Typing…" shows while it works. A forwarded message is given as someone else's content, not the person's
-  task. A person may start `max_runs_per_hour` runs an hour.
+* **A message is a task.** It runs as `engine.run` with `engine` as its mode. One chat's messages run in order;
+  different chats in parallel. "Typing…" shows while it works. A forwarded message is given as someone else's
+  content, not the person's task. A person may start `max_runs_per_hour` runs an hour.
+* **The conversation** is every exchange since `/new`. A run's context holds the latest exchanges word for word
+  (at most `history`, within about six tenths of `context_tokens`, at about four characters a token; each answer
+  cut at 4,000 characters, each turn naming the files given with it), the message replied to, and a summary of
+  the older ones: the summarizer (purpose `compact`, `Engine.summarize_chat`) extends `summary.<chat>` in
+  `telegram.db` with the turns that left the window, once each, and only when four have left or a quarter of the
+  room (until then they stay, word for word); offline or on a failure, the end of the two is kept instead. The
+  status says 🗜 while it summarizes. `/new` forgets the turns and the summary.
+* **Under an answer** (`r:<run>:<act>`, the buttons kept with the answer in `outbox`, so a restart sends them):
+  👍 rates the run 1 (`Engine.feedback`, source `telegram`) and 👎 0; after 👎 the chat's next message is a
+  comment on that run, not a task, kept with the rating (a comment, never a `correction`, so a complaint is no
+  training output), and 🔁 under the thanks asks the task again with it; *Skip* rates without one. 🔁 *Another
+  model* (when `models` lists any) asks the same question of the model chosen, `_model` for that run alone.
+  🧩 *Make a skill* (an admin's), under a run that passed in a plan or the tool loop with two steps or more and no
+  skill: `Engine.skill_from_run` restates what the conversation up to it asked for, in one request (purpose
+  `distill.task`), and crystallizes the run's realized graph as a provisional skill for it, unless a skill that
+  near is there already. 🗑 (an admin's) retires the skill the engine learned from the run, which the answer
+  names. 🔁 *Try again* under a failure asks the question again. A press that asks again is queued as a message.
+* **The status** has ⏹ *Stop* (`r:<run>:c`), which cancels the run as `/stop` does. Either answers with what the
+  task did ("⏹ Stopped. Done so far:" and the steps done, or the actions taken), with ▶️ *Continue* (`r:<run>:p`,
+  `Engine.resume`, for the tool loop; the continued answer takes the stopped one's place) and 🔁 *Try again*. A
+  question the run asks with choices shows them as buttons (`q:<n>`); the first answer wins.
+* **A message while a task runs** ([docs/TELEGRAM-UX.md](TELEGRAM-UX.md), section 6). From the person who asked the
+  running task, it goes into it (`Engine.steer`), after a voice message is heard and a file kept; the update is
+  `steered` in `telegram.db`. "➕ I will take this into account" comes at once, with ⏭ *Separately*
+  (`v:<update>:s`: `Engine.unsay`, and it waits its turn as a task of its own) and 🔄 *Start over with this*
+  (`v:<update>:r`: the run is cancelled, leaves no turn, and the task is asked again with every addition). The
+  status says "➕ Taking into account: …" when the run reads it (`person.heard`). When the run ends, what it read is
+  `done` and kept in the turn's question ("(Added during the task: …)"); what it did not read waits its turn as a
+  task of its own, and the ➕ says so; after ⏹, what it did not read goes on with ▶️ instead, and a message
+  written after ⏹ is a task of its own. Someone else's message in a group, an album, a message for a skill chosen
+  with ▶️, and every message with `steer` false wait their turn. A `steered` update a crash left runs as a task of
+  its own at the next start.
 * **A person's yes.** The bot is the engine's approver. A tool call the permissions put to a person is asked in
   the chat whose run made it, with the buttons *Allow*, *Always* (for this process) and *Deny*; an allowed person
   answers (only an `admins` one, when the list names any), the first answer wins, and no answer in
   `approval_timeout` seconds is no. A chat's `/mode` (an admin's command) answers for it: `auto` yes, `read-only`
-  no. A question a run asks is sent to the chat, and the chat's next message answers it. A request from a run no
-  chat started is refused. *Always* is saved: the tool joins `permissions.allow` in the config.
+  no. A question a run asks is sent to the chat, and the chat's next message answers it, until `approval_timeout`
+  or until the run no longer waits for it: once the run has ended, the next message is a new task again
+  ([Asking the person](#asking-the-person)). A request from a run no chat started is refused. *Always* is saved: the tool joins `permissions.allow` in the config.
 * **What it is doing.** A task's first message is a status, edited every `status_every` seconds from the run's
   events: what it does now (searching the web for …, reading a file, running a command, checking the rules or
   the result), up to four things it did, the time it has taken, the actions so far and a spinner. A "this waits
@@ -1337,17 +1846,69 @@ router.
   note says so. `send_file` (risk `internal`, added by the bot) sends a project file to the chat the run came
   from, at most 50 MB; the context of a chat's run says it exists.
 * **Commands** never reach a model: `/start`, `/help`, `/new`, `/stop` (cancels the running task), `/status`,
-  `/files` (`/files clear` deletes them), `/mode`. `/new/project` is text, not a command.
+  `/files` (`/files clear` deletes them), `/mode`, `/settings`, `/model`, `/tools`, `/skills`, `/folder`.
+  `/new/project` is text, not a command. The keyboard at the bottom (🆕 New conversation, ⚙️ Settings, in either
+  language) is `/new` and `/settings`; it comes with `/start`, `/help` and `/new`, and once in a line of its own
+  before the first task of a chat that has not got it (`kb.<chat>`: a message has either an inline keyboard or
+  this one). `/new` also forgets the files waiting for a task, a skill chosen to use, the summary and a 👎 waiting
+  for its comment; the chat's settings stay.
+* **The settings** (`/settings`, an admin's): one line a menu (model, tools, skills, folder, actions, memory),
+  each opened in the same message with ⬅️ Back. `/model` chooses one of the config's `models` (or the default) for
+  the chat's runs (`_model`, see the router); `/mode` with no word is ask · auto · read-only as buttons, kept in
+  `telegram.db` across a restart; the memory screen counts documents and notes and reads the chat's folder.
+  ▶️ beside a skill in `/skills` shows what it does: the chat's next message runs it (`Engine.run(skill=…)`, the
+  message also given to any other input it reads), or ▶️ Run as it is runs it on its description, queued like a
+  message with an id below zero.
+* **A chat's tools, skills and folder** (an admin's, with buttons). `/tools` lists switches, eight a page with
+  ◀️ n/m ▶️: the tools that go together are one switch (the web's, the files', commands and Python, memory,
+  records, `send_file`, an MCP server's, a coding agent's), any other tool one of its own. `/skills` lists the
+  skills that are not retired (🧪 one on trial). `/folder` walks the project's folders (none hidden, none in
+  `node_modules` or a virtual environment, no link out of the project) and chooses one; `/folder <path>` and
+  `/folder off` say it in words; 📚 reads the chosen folder into memory in the background. A press is
+  `m:<t|s|f>:<action>:<n>`, the item named by its place in what the menu last showed (kept in `telegram.db`, so a
+  press from an old menu is said to be out of date). The choice holds the chat's runs: `_tools_off` (the tools
+  under the switches that are off), `_skills_off` and `_within` (the folder) in the harness, inherited by
+  sub-agents and kept with a continuation; the run's context names what is off and the folder. A file sent to a
+  chat with a folder is saved in it.
 * **Nothing lost, nothing twice.** Each message is written to the workspace's `telegram.db` before the offset
   moves past it, and each answer is written, with its message marked answered, before it is sent. After a crash a
   message not yet answered runs, and an answer not yet sent is sent, once; a message Telegram sends again is not
   run again. One process reads a bot at a time (a lease in the file; Telegram's own 409 says the same). What it
-  keeps is forgotten after 30 days.
+  keeps is forgotten after 30 days. A `telegram.db` of an earlier version gets the columns it lacks
+  (`history.files`, `outbox.buttons`) when it opens.
 * **What leaves.** The bot's token is in the variable `token_env` names and is replaced by `<token>` in every
   error; the values of the environment's secrets and the token are replaced by `[hidden]` in all it sends.
   Answers are Telegram HTML made from Markdown, sent as plain text if Telegram refuses the markup, cut between
   paragraphs into parts and sent as `answer.md` when longer than three parts. Telegram's 429 is waited out
   (`retry_after`), a 5xx is tried again.
+
+With employees, `CompanyBot` (`telegram_office.py`) is this same bot with the company beside it: whoever may use the
+workspace's own agent writes to it as before, everybody else the company knows reaches the employees alone, through the
+`Office` below.
+
+## Channels: Slack, and what messengers share
+
+`office.py` is the conversation with the employees, the same in every messenger: who writes, which employee answers, what a
+button means, who is asked for a yes. It knows no messenger. A `Line` (`line.py`) brings what was written and pressed, and
+sends, edits and fetches; `TelegramLine` and `SlackLine` are the two there are. A place (a private chat, a group, a thread)
+has two queues: the first takes each message as it comes (a word of the bot's own, the answer to a question, an addition
+to the running task, else a task), the second does the tasks in order. Each message is kept before it is confirmed, each
+answer before it is sent, in `company.db`, so a restart loses nothing and answers nothing twice. The office decides nothing
+about rights: it asks the company for every press anew, so a button gives nobody a right they do not have.
+
+`neuronium slack run` serves it in Slack (`slack.py`, standard library only):
+
+* **Socket Mode.** `apps.connections.open` gives an address; `websocket.py` opens it (RFC 6455: masking, fragments, ping
+  and pong, close; through an HTTPS proxy too). Every envelope is confirmed as soon as what it brought is kept, well inside
+  Slack's three seconds. When Slack asks for a new connection, the old one is closed once the new one is open; a lost one
+  is opened again after a wait that grows. An event Slack sends again is known by its channel and time.
+* **Where.** Direct messages, and mentions in a channel, answered in the thread; a thread is one conversation. Bots and
+  its own messages are passed over.
+* **Sending.** A status edited in place and paced, `Retry-After` obeyed; Markdown turned into Slack's own marks with `&`,
+  `<` and `>` escaped, so nobody's words become a mention or a link; long answers in parts or as a file. Files go out
+  through `files.getUploadURLExternal` and come in from Slack's private addresses with the bot's token, which goes to
+  Slack's own hosts only; a sign-in page in place of a file is told for what it is (a right is missing).
+* **One process an app** (a lease in the file): Slack gives each event to one connection only.
 
 ## Configuration
 
@@ -1355,24 +1916,28 @@ router.
 
 | Section | Keys (defaults) |
 |---|---|
-| `model` | `provider` (`offline`; `openai`, `openai-compatible`, `vllm`, `sglang`, `llamacpp`, `ollama`, `lmstudio`, `anthropic`), `name`, `base_url`, `api_key_env`, `timeout` (120), `retries` (3), `json_mode` (true), `max_tokens` (2048), `context_window` (none: the window in tokens, which sets the loop's compaction threshold), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
+| `model` | `provider` (`offline`; `openai`, `openai-compatible`, `vllm`, `sglang`, `llamacpp`, `ollama`, `lmstudio`, `anthropic`), `name`, `base_url`, `api_key_env`, `timeout` (0: 600 s for an answer of a model on your own server, 120 s for others), `retries` (3), `json_mode` (true), `max_tokens` (2048), `context_window` (none: the window in tokens, which sets the loop's compaction threshold), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic), `vision` (false: true shows the pictures `fs_read` reads to the tool loop's model, and a role without it is told a picture's name instead); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
 | `roles` | `{role: {…}}`: any key of `model`, per role; a role on another provider inherits nothing (see [Models and roles](#models-and-roles)) |
 | `embeddings` | `provider` (`hashing`), `dim` (1024), `name`, `base_url`, `api_key_env`, `min_similarity` (0.2 for hashing, 0 for models) |
-| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (0: the loop's transcript from the model's `context_window`, else 24000; the rest 24000), `max_foreach` (20), `fast_path` (true), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `cascade` (false: true asks the `cascade` role's model again for a loop turn whose answer has a fault of form), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `tool_timeouts` (`{"default": 300}`: seconds a tool with no time limit of its own may take; a tool's own entry wins; 0: none), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
+| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `check_rounds` (1: how many times an answer goes back to work, in the tool loop and in a plan, when its check fails; 0: a failed answer is only reworded), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_total_tokens` (0: no limit; else the run ends there, with an answer from what it has), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (0: the loop's transcript from the model's `context_window`, else 24000; the rest 24000), `max_foreach` (20), `fast_path` (true), `search_after_all` (true: a plan whose answer is that nothing was found, where a web tool may be used and none was, goes on in the tool loop), `link_sources` (true: an answer drawn from web pages that links too few of its facts gets the links to the pages the run read, in one call), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `cascade` (false: true asks the `cascade` role's model again for a loop turn whose answer has a fault of form), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `tool_timeouts` (`{"default": 300}`: seconds a tool with no time limit of its own may take; a tool's own entry wins; 0: none), `instructions` (`["AGENTS.md", "NEURONIUM.md"]`: the project's instruction files the tool loop's system prompt ends with; `[]`: none), `instructions_chars` (32000), `environment` (true: the tool loop's first user turn states the date, the folder, the system and the permission mode, and a run past an hour is told the time once an hour), `read_before_edit` (true: in the tool loop a file that exists is changed only after the run read it, and while it is as read), `hook_continues` (3: the times a subscription's `on_stop` may send the tool loop on, per run), `step_retries` (5: the times a tool loop step whose model call failed in a passing way is asked again), `ask_person` (true: the tool loop's top run may ask the person a question when someone can answer), `ask_wait` (120: seconds a question is waited for before the run goes on; a plan's `human` step too), `changes` (true: the run's answer says which files it changed in the working folder), `transcript` (true: the tool loop writes its conversation before each request and each call that acts before it runs, so a run whose process died can go on), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
 | `ingest` | `extract` (`auto`), `chunk_chars` (1200), `overlap` (150), `max_llm_chunks` (200), `max_file_bytes` (5 MB) |
 | `memory` | `episodes` (true), `rag_types` (`chunk`, `note`), `links` (true), `link_seeds` (5) |
 | `trace` | `full` (true), `max_chars` (20000) |
+| `resume` | `auto` (false: `neuronium serve` continues by itself the runs it finds interrupted when it starts, once, and again only after a continuation that finished a turn), `max_auto` (3) |
 | `permissions` | `mode` (`ask`), `allow`, `deny` |
 | `mcp_servers` | `{name: {command, args, env}}` |
 | `apis` | `{name: {method, url, headers, params, description, risk}}` |
 | `learn` | `gate` (`eval`), `no_eval` (`low-risk`), `promote_after` (2), `retire_after` (3), `promote_by` (`count`, or `bound`), `promote_target` (0.6), `holdout` (0), `noise_runs` (0), `window` (0), `cost_weight` (0), `auto_skills` (true), `crystallize_min_score` (0.7), `tolerance` (0), `on_feedback` (`auto`), `max_gradients` (8), `max_prompt_rules` (8), `explore` (true), `lesson_min_relevance` (0.15), `baseline_cache` (true), `baseline_cache_hours` (24); not set by default: `gate_cases` (20), `train_on_simulated` (false) |
 | `server` | `host` (127.0.0.1), `port` (8765), `token_env` (`NEURONIUM_API_TOKEN`), `approval_timeout` (300) |
-| `channels.telegram` | `token_env` (`TELEGRAM_BOT_TOKEN`), `allow_users` (none: nobody), `admins` (none: every allowed user), `mode` (`ask`, `auto`, `read-only`), `history` (3), `max_runs_per_hour` (30), `approval_timeout` (300), `deny_reply` (true), `engine` (`auto`, `plan`, `loop`), `language` (`en`, `ru`), `api_url` (`https://api.telegram.org`), `status_every` (3; 0: no status message), `keep_files_days` (30; 0: forever) |
+| `channels.telegram` | `token_env` (`TELEGRAM_BOT_TOKEN`), `allow_users` (none: nobody), `admins` (none: every allowed user), `mode` (`ask`, `auto`, `read-only`), `history` (20), `context_tokens` (6000), `steer` (true: a message written while the person's task runs goes into it), `max_runs_per_hour` (30), `approval_timeout` (300), `deny_reply` (true), `engine` (`auto`, `plan`, `loop`), `language` (`en`, `ru`, or `auto`: the one each person writes in), `api_url` (`https://api.telegram.org`), `status_every` (3; 0: no status message), `keep_files_days` (30; 0: forever) |
+| `channels.slack` | `token_env` (`SLACK_BOT_TOKEN`), `app_token_env` (`SLACK_APP_TOKEN`), `allow_users`, `admins` (none; `TEAM:USER` ids, let in as in Telegram, beside the people of the company), `history` (20), `context_tokens` (6000), `deny_reply` (true), `engine` (`auto`), `language` (`auto`, `en`, `ru`), `status_every` (5; 0: no status message), `api_url` (`https://slack.com/api`) |
+| `company` | `approval_timeout` (1800: seconds an employee's action waits for a yes), `keep_days` (30: a messenger's conversations and the files people sent are deleted after so many days; 0: never). People, roles and employees are in `company.db`, not here |
 | `agents` | none; `claude` (the tool `claude_code`), `codex` (the tool `codex`), each with `command` (the program's name), `model`, `level` (`edit`; `read`, `full`), `timeout` (1500), `args`, `env` (names passed to the program), `enabled` |
 | `search` | `provider` (none; `tavily`, `brave`, `searxng`), `api_key_env` (the provider's usual variable), `base_url` (SearXNG's address), `k` (5), `timeout` (20) |
 | `speech` | not set: no voice messages; `provider` (`openai`, `groq`, `local`), `name` (`whisper-1`; Groq: `whisper-large-v3`), `base_url`, `api_key_env` (`OPENAI_API_KEY`, `GROQ_API_KEY`), `language` (empty: detected), `timeout` (120) |
 | `identity` | `person` (`local`), `team`, `company`: opaque ids for the journal's actor and scope, never a name or an e-mail address |
 | `plugins` | `{name: {use: "module:attr", options}}` |
+| `loop_hooks` | `[{name, use: "module:attr", options, required}]`: subscriptions to the agent's events, in order (see Loop mode) |
 | `passages` | `backend` (`sqlite`, or `pgvector`), `path` (`passages.db`, in the workspace), `dsn_env` (`NEURONIUM_PG_DSN`: the variable that holds the PostgreSQL connection string), `min_similarity` (the embedder's) |
 | `security` | `probe_skill_edits` (true), `max_probes` (8) |
 | `processes` | `min_shadow` (5), `drift_window` (10), `repair` (false) |

@@ -29,6 +29,11 @@ def now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def now_ms() -> str:
+    """The current UTC time as ISO-8601 with milliseconds: when an event happened, so that a run can be replayed."""
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
 def canonical_json(obj: Any) -> str:
     """Stable JSON: sorted keys, no extra spaces, unicode kept."""
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
@@ -36,6 +41,15 @@ def canonical_json(obj: Any) -> str:
 
 def short_hash(text: str, n: int = 16) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:n]
+
+
+def human(size: float) -> str:
+    """A number of bytes as a person reads it."""
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} GB"  # pragma: no cover
 
 
 _FENCE = re.compile(r"```(?:json|JSON)?\s*(.*?)```", re.S)

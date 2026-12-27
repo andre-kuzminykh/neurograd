@@ -312,6 +312,45 @@ def test_trajectories_count_only_runs_people_accepted(entry: Any) -> None:
     assert all(x["messages"][-1].get("content") != "score 0.9" for x in t["reflex"])
 
 
+def _run(rid: str, *calls: tuple[str, str]) -> dict:
+    return {"id": rid, "task": f"Sort {rid}", "score": 0.4, "calls": [
+        {"purpose": purpose, "messages": [{"role": "system", "content": "Say a queue."},
+                                          {"role": "user", "content": f"Sort {rid} ({purpose})"}], "response": said}
+        for purpose, said in calls]}
+
+
+def test_a_correction_is_learned_in_the_context_the_answer_was_given_in(entry: Any) -> None:
+    """Regression: of a corrected run only its bare task and the correction reached training, never the instructions the
+    model works under."""
+    entries = [entry("edit", run_id="r1", task="Sort r1", output="queue:  sales\n", correction="queue: billing"),
+               entry("edit", run_id="r2", task="Sort r2", output="put together", correction="queue: access")]
+    runs = [_run("r1", ("loop", "queue: product"), ("refine", "queue: sales"), ("verify", "queue: sales")),
+            _run("r2", ("loop", "queue: product"))]
+    pair, example = real.from_trajectories(runs, entries)["reflex"]
+    assert [m["content"] for m in example["messages"]] == ["Say a queue.", "Sort r1 (refine)", "queue: billing"]
+    assert (pair["chosen"][0]["content"], pair["rejected"][0]["content"]) == ("queue: billing", "queue: sales")
+    assert pair["prompt"] == example["messages"][:-1] and pair["source"] == example["source"]
+    tasks = [r["messages"][-2]["content"] for r in real.records(entries, runs) if "messages" in r]
+    assert tasks == ["Sort r2", "Sort r1 (refine)"]  # the bare task only where no call is the answer's
+    assert [r["messages"][-2]["content"] for r in real.records(entries) if "messages" in r] == ["Sort r1", "Sort r2"]
+
+
+def test_a_call_keeps_the_schemas_of_the_tools_it_was_offered(entry: Any) -> None:
+    """Regression: a trajectory names the tools of a call and describes them once, beside the calls; the names alone
+    reached the chat template, which takes schemas only, and training stopped."""
+    refund = {"description": "Refund an order.", "parameters": {"type": "object", "properties": {
+        "order": {"type": "string"}}, "required": ["order"]}}
+    run = {"id": "r1", "task": "t", "score": 1.0, "tools": {"refund": refund}, "calls": [
+        {"purpose": "loop", "messages": [{"role": "user", "content": "do it"}], "tools": ["refund", "gone"],
+         "response": "", "tool_calls": [{"name": "refund", "arguments": {"order": "A7"}}]},
+        {"purpose": "answer", "messages": [{"role": "user", "content": "say it"}], "tools": [], "response": "done"}]}
+    first, second = real.from_trajectories([run], [entry("accept", run_id="r1", task="t", output="done")])["reflex"]
+    assert first["tools"] == [{"type": "function", "function": {"name": "refund", **refund}}]
+    assert "tools" not in second
+    given = {"type": "function", "function": {"name": "x", "parameters": {}}}
+    assert real.tool_specs([given], None) == [given]  # a source that already gives schemas is left as it is
+
+
 # == build ============================================================================================================
 def _synthesis() -> dict:
     def answer(messages: list[dict], i: int) -> str:
@@ -388,6 +427,19 @@ def test_nothing_with_a_held_out_prompt_is_trained_on(tmp_path: Path) -> None:
     assert plain["counts"]["rl"] == {"synthetic": 20}
 
 
+def test_all_that_came_of_a_run_is_held_out_with_it(entry: Any, tmp_path: Path) -> None:
+    """Regression: a run's calls were split one by one: one was measured on while the next, which holds its answer, was
+    trained on."""
+    entries = [entry("accept" if i % 2 else "edit", run_id=f"r{i}", task=f"Sort r{i}", output=f"queue {i}",
+                     correction=None if i % 2 else f"Queue {i}") for i in range(20)]
+    runs = [_run(f"r{i}", ("answer", "let me see"), ("loop", f"queue {i}")) for i in range(20)]
+    summary = build.build("reflex", tmp_path, real=real.records(entries, runs), eval_share=0.4, seed=1)
+    rows = {k: [r["source"]["run"] for r in _lines(tmp_path / f"{k}.jsonl")] for k in ("sft", "pairs", "binary", "eval")}
+    assert rows["eval"] and not set(rows["eval"]) & {*rows["sft"], *rows["pairs"], *rows["binary"]}
+    assert set(rows["eval"]) | set(rows["sft"]) == {f"r{i}" for i in range(20)}
+    assert summary["held_out_overlap"]["pairs"] and any("of the same run" in w for w in summary["warnings"])
+
+
 # == evaluate =========================================================================================================
 def test_held_out_scoring_needs_no_judge() -> None:
     rows = [{"messages": [{"role": "user", "content": f"q{i}"}, {"role": "assistant", "content": lab}]}
@@ -401,6 +453,10 @@ def test_held_out_scoring_needs_no_judge() -> None:
                                     if m[-1]["content"].startswith("q") else "42")
     cmp_ = evaluate.compare(res, evaluate.score(perfect, rows))
     assert (cmp_["wins"], cmp_["losses"]) == (2, 0) and cmp_["verdict"].startswith("cannot tell")
+    # Regression: held-out answers that are all free text were reported as "no difference", though nothing was measured
+    prose = evaluate.score(always_yes, rows[4:5])
+    assert evaluate.compare(prose, prose)["verdict"].startswith("nothing was scored")
+    assert evaluate.compare(res, res)["verdict"] == "no difference on the scored examples"
     assert evaluate.sign_test(10, 0) < 0.01 and evaluate.sign_test(3, 3) == 1.0
 
 
@@ -427,6 +483,24 @@ def test_recipes_per_work_model() -> None:
     cfg = recipes.neuronium_roles()
     assert cfg["planner"]["name"] == "cortex" and cfg["worker"]["name"] == cfg["extractor"]["name"] == "reflex"
     assert not {"critic", "guard", "checklist", "verify", "learner"} & set(cfg)  # the yardstick keeps its own model
+
+
+def test_a_work_model_is_served_as_it_was_trained() -> None:
+    """Regression: a reflex is trained with its template's reasoning off, and ``serve.sh`` started a server with the
+    template's own default: Qwen3's is on, so the model was asked in a way it had never seen."""
+    gguf = {"engine": "llama.cpp", "quantization": "gguf-q8_0", "merge": True}
+    assert recipes.serve_commands(recipes.recipe("reflex", serve=gguf))[-1].endswith(" --jinja --reasoning off")
+    assert recipes.serve_commands(recipes.recipe("cortex", serve=gguf))[-1].endswith(" --jinja --reasoning on")
+    alone, = recipes.serve_commands(recipes.recipe("reflex"))
+    told = alone.split("--default-chat-template-kwargs ")[1].split("'")[1]
+    assert json.loads(told) == recipes.DEFAULTS["reflex"]["template"] and json.loads(told)["enable_thinking"] is False
+    # two Work Models in one server want different things: there each request says it
+    both, = recipes.serve_commands(recipes.recipe("cortex"), adapters={"cortex": "a", "reflex": "b"})
+    assert "--default-chat-template-kwargs" not in both
+    asked = {k: v["extra"]["chat_template_kwargs"]["enable_thinking"] for k, v in recipes.neuronium_roles().items()}
+    assert asked.pop("planner") is True and set(asked.values()) == {False}
+    old = {k: v for k, v in recipes.recipe("reflex", serve=gguf).items() if k != "template"}
+    assert recipes.serve_commands(old)[-1].endswith(" --jinja")  # a recipe that says nothing of it
 
 
 def test_the_manifest_of_a_trained_model(entry: Any, tmp_path: Path) -> None:
