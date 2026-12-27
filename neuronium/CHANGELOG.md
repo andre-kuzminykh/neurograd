@@ -7,6 +7,19 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **The work as a live graph of operations** (`opgraph.py`, `web/`, `cli_watch.py`; NG-1402, NG-1403). Everything the
+  engine does for a task is an operation of one graph, whichever way the task is done: what it recalled, the plan and
+  its steps, each turn of the tool loop and its calls, sub-agents with graphs of their own inside their steps, the check,
+  a question to a person, the answer, the lesson kept. The graph is rebuilt as the work goes, and each rebuild says why,
+  what it added and what it dropped: a repair, the next part of a long plan, a person's words, a check that found
+  something missing, a skill that failed. `neuronium watch` opens it as a page: live, with a time line to any moment,
+  approvals and questions answered in the node that waits, words added to the work, the answer rated.
+  `neuronium watch RUN --html FILE` makes one file that plays the work again with no server; `--text` prints the graph as
+  lines. Runs of other processes (the bot, a terminal) are live there too. The page is one file with no libraries and no
+  request to another host; the server gives it at `GET /watch`, and the graph itself at `GET /v1/runs/{id}/operations`
+  and `…/operations/stream`, as patches any interface can draw. The events say more for it: `graph.start`,
+  `plan.extended`, `plan.revised` and `repair` carry the graph's shape, `op.items` and `op.item` a step over a list,
+  `loop.turn`, `loop.call` and `loop.called` the calls of a turn.
 * **A plan goes back to work after a failed check** (`agent/recursive.py`, `skills/runtime.py`; NG-1401). An answer that
   fails its check was only reworded, with no tool to call, unless the tool loop had written it: asked for a figure that
   no step had looked up, the rewording made one up. Now the planner reads the plan that ran, its results and what the

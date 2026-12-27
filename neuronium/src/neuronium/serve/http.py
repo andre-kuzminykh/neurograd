@@ -1,20 +1,22 @@
-"""The HTTP JSON API: what a user interface (ours is sold separately; yours is welcome) and services talk to.
+"""The HTTP JSON API: what a user interface (ours is sold separately; yours is welcome) and services talk to, and one
+page of its own, ``/watch``: a run as a graph of operations, live (NG-1403).
 
-Standard library only (``http.server`` with a thread per request). Every route is under ``/v1``; ``GET /v1``
-lists them, and ``docs/API.md`` describes each.
+Standard library only (``http.server`` with a thread per request). Every route of the API is under ``/v1``;
+``GET /v1`` lists them, and ``docs/API.md`` describes each.
 
 Security, by default:
 
 * it binds ``127.0.0.1``; a non-loopback address needs ``--allow-remote`` **and** a token;
 * the token is read from the environment variable named by ``server.token_env`` (``NEURONIUM_API_TOKEN``):
-  when set, every route except ``/v1/health`` needs ``Authorization: Bearer <token>``. It is the owner's;
+  when set, every route except ``/v1/health`` and the page ``/watch`` (it has no data in it, and asks for the token)
+  needs ``Authorization: Bearer <token>``. It is the owner's;
 * a named token (``neuronium tokens add``) stands for a person or a role of the company and opens the routes their
   rights allow: every route names the right it needs, and one that names none needs ``workspace``, which is the
   owner's. Once a named token was given out, nobody gets in without a token, on this computer either;
 * a tool call that needs approval waits in a queue (``GET /v1/approvals``, ``POST /v1/approvals/{id}``) and
   is denied when nobody answers within ``server.approval_timeout`` seconds;
 * ingesting by path is confined to the project folder;
-* browsers are allowed only from the origins given with ``--cors`` / ``server.cors``.
+* browsers are allowed only from the origins given with ``--cors`` / ``server.cors``, and from this server's own page.
 """
 from __future__ import annotations
 
@@ -39,10 +41,12 @@ from ..caller import check_tools
 from ..company.access import Person
 from ..company.directory import Refused
 from ..journal import acting
+from ..opgraph import Reader
 from ..skills.ir import MissingInputs
 from ..store import loads
 from ..transcript import ResumeRefused
 from ..util import clip, new_id, now
+from ..web import page
 from .company_api import CompanyApi
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -50,6 +54,9 @@ if TYPE_CHECKING:  # pragma: no cover
 
 MAX_BODY = 20_000_000
 OPEN, KNOWN = "open", "known"  # the right a route needs: none and no token; any token that works
+PAGE = {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer", "Content-Security-Policy": "frame-ancestors 'none'"}
+EVENTS = {"Content-Type": "text/event-stream", "Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 
 
 class HttpError(Exception):
@@ -62,7 +69,7 @@ class HttpError(Exception):
 @dataclass
 class Response:
     status: int = 200
-    body: Any = None
+    body: Any = None  # said as JSON; bytes are sent as they are
     headers: dict[str, str] = field(default_factory=dict)
     stream: Iterator[bytes] | None = None
 
@@ -186,6 +193,9 @@ class Api:
         r = self.route
         r("GET", "/v1", self.index, "this list of routes", right=KNOWN)
         r("GET", "/v1/health", self.health, "liveness (no token needed)", right=OPEN)
+        r("GET", "/watch", self.watch, "a page that shows runs as graphs of operations, live (no data in it, no token "
+          "needed)", right=OPEN)
+        r("GET", "/", lambda **_: Response(302, None, {"Location": "/watch"}), "leads to /watch", right=OPEN)
         r("GET", "/v1/info", self.info, "workspace, model, memory and counts")
         r("POST", "/v1/runs", self.run_start, "solve a task: {task, skill?, inputs?, context?, mode?, harness?, wait?, "
           "tools?, toolset?, instructions?, model?, record?}")
@@ -194,6 +204,10 @@ class Api:
         r("GET", "/v1/runs/(?P<rid>[^/]+)/events", self.run_events, "events of the run tree: ?after=<event id>")
         r("GET", "/v1/runs/(?P<rid>[^/]+)/stream", self.run_stream, "the run tree's events as Server-Sent Events")
         r("GET", "/v1/runs/(?P<rid>[^/]+)/graph", self.run_graph, "the realized graph (+ mermaid)")
+        r("GET", "/v1/runs/(?P<rid>[^/]+)/operations", self.run_operations,
+          "the run as one graph of operations, as patches that build and rebuild it")
+        r("GET", "/v1/runs/(?P<rid>[^/]+)/operations/stream", self.run_operations_stream,
+          "the same as Server-Sent Events while the run works, in whichever process: ?after=<event id>")
         r("GET", "/v1/runs/(?P<rid>[^/]+)/thoughts", self.run_thoughts, "the reasoning graphs of the tree")
         r("GET", "/v1/runs/(?P<rid>[^/]+)/changes", self.run_changes,
           "what the run changed in the working folder: files added, modified, deleted, with lines")
@@ -357,10 +371,12 @@ class Api:
         if self.token or self.company.tokens_given_out():
             return None
         # A page of any site can send a request to this computer: a browser holds back only the answer. And a name of
-        # that site may lead here (DNS rebinding), which makes the page's own origin this one.
+        # that site may lead here (DNS rebinding), which makes the page's own origin this one: the name must be this
+        # computer's. Under such a name, the origin that is the address asked is our own page (/watch).
         # Regression: without a token, any page the person had open could start runs and, with a company, let people in.
         origin, host = headers.get("origin", ""), urlsplit("//" + headers.get("host", "")).hostname or ""
-        if (origin and origin not in self.cors and "*" not in self.cors) or (host and not is_loopback(host)):
+        own = origin == "http://" + headers.get("host", "")
+        if (origin and not own and origin not in self.cors and "*" not in self.cors) or (host and not is_loopback(host)):
             raise HttpError(403, "without a token this API answers programs of this computer, and pages only from the "
                                  "origins given with --cors")
         return self.owner
@@ -383,7 +399,7 @@ class Api:
             return Response(204, None, cors)
         try:
             who = self.caller(headers)
-            if who is None and path != "/v1/health":
+            if who is None and not any(self.rights[m, rx.pattern] == OPEN and rx.match(path) for m, rx, _, _ in self.routes):
                 raise HttpError(401, "a bearer token is required")
             allowed = []
             for m, rx, fn, _ in self.routes:
@@ -459,6 +475,9 @@ class Api:
 
     def health(self, **_: Any) -> Any:
         return {"ok": True, "version": __version__}
+
+    def watch(self, **_: Any) -> Any:
+        return Response(200, page().encode("utf-8"), dict(PAGE))
 
     def info(self, **_: Any) -> Any:
         return self.engine.info()
@@ -579,6 +598,20 @@ class Api:
             raise HttpError(404, f"run {run['id']} has no graph (yet)")
         graph = SkillGraph.from_dict(realized.get("graph") or {})
         return {**realized, "mermaid": graph.mermaid(realized.get("states"))}
+
+    def run_operations(self, rid: str, **_: Any) -> Any:
+        """The run as one graph of operations (NG-1402), its sub-agents' inside their steps: ``patches`` in the order
+        things happened (``opgraph``), which add up to what it is now."""
+        run = self._run(rid)
+        reader = Reader(self.engine, run.get("root_id") or run["id"])
+        patches = reader.news()
+        return {"run_id": reader.root, "began": reader.graph.began, "ended": reader.graph.ended, "patches": patches,
+                "last": reader.last}
+
+    def run_operations_stream(self, rid: str, query: dict[str, str], **_: Any) -> Any:
+        run = self._run(rid)
+        return Response(200, None, dict(EVENTS), operations(self.engine, run.get("root_id") or run["id"],
+                                                            self._int(query, "after", 0, 1 << 62)))
 
     def run_changes(self, rid: str, **_: Any) -> Any:
         """What the run (its whole tree) changed in the working folder (NG-306): the ``workspace.changes`` summary,
@@ -1307,8 +1340,28 @@ def follow(e: "Engine", root: str, after: int = 0,
             yield b"event: end\ndata: {}\n\n"
         finally:
             unsubscribe()
-    return Response(200, None, {"Content-Type": "text/event-stream", "Cache-Control": "no-cache",
-                                "X-Accel-Buffering": "no"}, frames())
+    return Response(200, None, dict(EVENTS), frames())
+
+
+def operations(e: "Engine", root: str, after: int = 0, every: float = 0.25) -> Iterator[bytes]:
+    """A run's graph of operations as Server-Sent Events: ``patches`` each time something changed, their id the last
+    event they came from; then ``end``. Read from the store, so a run the bot or a terminal works on is seen live here
+    too."""
+    reader, heard = Reader(e, root), time.monotonic()
+    while True:
+        status = (e.runs.get(root) or {}).get("status")  # read before the news: its last events are among them
+        news = [p for p in reader.news() if p["e"] > after]
+        if news:
+            heard = time.monotonic()
+            yield f"id: {reader.last}\nevent: patches\ndata: {json.dumps(news, ensure_ascii=False)}\n\n".encode("utf-8")
+        quiet = time.monotonic() - heard
+        if reader.graph.ended or (status != "running" and quiet > 1):  # one whose process died says no end
+            break
+        if quiet > 15:
+            heard = time.monotonic()
+            yield b": keep-alive\n\n"
+        time.sleep(every)
+    yield b"event: end\ndata: {}\n\n"
 
 
 def _shape(path: re.Pattern[str]) -> str:
@@ -1364,11 +1417,12 @@ def make_handler(api: Api) -> type[BaseHTTPRequestHandler]:
                     if close:
                         close()
                 return
-            data = b"" if resp.body is None else json.dumps(resp.body, ensure_ascii=False, default=str).encode("utf-8")
+            data = resp.body if isinstance(resp.body, bytes) else b"" if resp.body is None else \
+                json.dumps(resp.body, ensure_ascii=False, default=str).encode("utf-8")
             self.send_response(resp.status)
             for k, v in resp.headers.items():
                 self.send_header(k, v)
-            if data:
+            if data and "Content-Type" not in resp.headers:
                 self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -1418,8 +1472,15 @@ def build_server(engine: "Engine", *, host: str | None = None, port: int | None 
 
 
 def serve(engine: "Engine", *, host: str | None = None, port: int | None = None, cors: str | None = None,
-          allow_remote: bool = False) -> int:
-    server, api = build_server(engine, host=host, port=port, cors=cors, allow_remote=allow_remote)
+          allow_remote: bool = False, ready: Callable[[str], None] | None = None, spare: bool = False) -> int:
+    """Listen until Ctrl-C. ``ready`` is told the address once somebody can come to it; ``spare``: when the port is
+    another program's, any free one will do."""
+    try:
+        server, api = build_server(engine, host=host, port=port, cors=cors, allow_remote=allow_remote)
+    except ValueError:
+        if not spare:
+            raise
+        server, api = build_server(engine, host=host, port=0, cors=cors, allow_remote=allow_remote)
     h, p = server.server_address[:2]
     sys.stderr.write(f"neuronium {__version__} API on http://{h}:{p}/v1"
                      f"{' (token required)' if api.token or api.company.tokens_given_out() else ' (no token: loopback only)'}\n")
@@ -1430,6 +1491,8 @@ def serve(engine: "Engine", *, host: str | None = None, port: int | None = None,
         sys.stderr.write(f"runs interrupted when their process died: {', '.join(found['interrupted'])}; "
                          f"continuing {len(found['resume'])} (resume.auto); POST /v1/runs/<id>/resume goes on "
                          "with one\n")
+    if ready is not None:
+        ready(f"http://{h}:{p}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

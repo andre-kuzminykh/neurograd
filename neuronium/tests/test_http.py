@@ -300,7 +300,7 @@ def test_every_route_is_documented_and_every_documented_route_exists(api) -> Non
     """docs/API.md is the contract a UI and other clients are built from: it lists every route the server has,
     and no route it does not."""
     doc = (Path(__file__).resolve().parents[1] / "docs" / "API.md").read_text(encoding="utf-8")
-    documented = {(m, re.sub(r"\{[^}]*\}", "{}", p)) for m, p in re.findall(r"\b(GET|POST) (/v1[^\s`?|)]*)", doc)}
+    documented = {(m, re.sub(r"\{[^}]*\}", "{}", p)) for m, p in re.findall(r"\b(GET|POST) (/[^\s`?|)]*)", doc)}
     served = {(m, f) for m, rx, _, _ in api.routes for f in _route_forms(rx.pattern)}
     missing = sorted(f"{m} {_route_forms(rx.pattern)[0]}" for m, rx, _, _ in api.routes
                      if not any((m, f) in documented for f in _route_forms(rx.pattern)))

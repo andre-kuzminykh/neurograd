@@ -28,6 +28,9 @@ contracts and are never imported: [Syntropy](../syntropy/) learns from people's 
   before it produced. A tool loop runs until the work is done or the budget is nearly spent, and then answers
   with what is unfinished. A **static process** runs one pinned skill version without repairs; a new version runs in
   shadow on the same inputs and goes live only with a person's approval.
+* **You see it work.** A task is a graph of operations, live on a page of its own: steps appear, run side by side, open
+  into sub-agents, ask for your yes, and the graph is rebuilt before your eyes when a step fails, a check finds a gap or
+  you add a word ([below](#watch-the-work-as-a-graph)).
 * **Done means a checklist.** Items are *must* or *want*, verdicts *yes*, *no* or *unknown*, judged one question
   at a time. Unknown is never yes. `redo` makes one more attempt with your note, `auto` improves until the target
   is met, `accept` is your verdict.
@@ -141,11 +144,31 @@ neuronium learn --list               # what the learner proposed, and what the g
 neuronium journal                    # every decision so far
 neuronium ingest docs/               # files and folders into the data graph
 neuronium ask "What does the data graph store?"     # answers with [n] citations
+neuronium watch                      # the work as a live graph, in a browser
 neuronium trace --mermaid            # the run tree and its realized graphs
 neuronium resume                     # go on with the last run of the tool loop if its process died mid-task
 ```
 
 The answer goes to stdout and the trace to stderr, so `neuronium run -q "…" > answer.md` works in scripts.
+
+## Watch the work as a graph
+
+```bash
+neuronium watch                      # a page on this computer: give a task and see it done, or look at an earlier one
+neuronium watch last --html run.html # one run in one file: it plays the work again, with no server
+neuronium watch last --text          # the same graph as lines of text, live too
+```
+
+Everything the engine does for a task is an operation of one graph: what it recalled, the plan and its steps, each turn
+of the model and the tools it called, the sub-agents with their graphs inside their steps, the check, the answer, the
+lesson kept. The graph is **rebuilt as it goes**, and the page says why each time: a failed step is repaired or replaced,
+the next part of a long task is planned from what the first one gave, the check sends the work back for what is missing,
+your words change the steps that have not begun. Click an operation to read its prompt, its result and its cost; drag
+the time line to any moment; allow a call that waits for you in its own node.
+
+It works for every way a task is done (a plan, the tool loop, a skill, [other ways](docs/ARCHITECTURE.md#other-ways)) and
+for runs of other processes: work given in Telegram or in a terminal is seen live. The page is one file with no libraries
+and talks to nothing but your own server. How it is made: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-graph-of-operations).
 
 ## Connect a model
 
@@ -431,7 +454,7 @@ curl -s localhost:8765/v1/runs -H "Authorization: Bearer $NEURONIUM_API_TOKEN" \
 ```
 
 The server binds to 127.0.0.1 by default. A non-loopback address needs `--allow-remote` *and* a token. Tool calls
-that need approval wait in a queue (`GET /v1/approvals`, `POST /v1/approvals/{id}`). All 156 routes are
+that need approval wait in a queue (`GET /v1/approvals`, `POST /v1/approvals/{id}`). All 161 routes are
 documented in [docs/API.md](docs/API.md).
 
 To use Neuronium from another agent or an IDE, run it as an MCP server over stdio:
@@ -561,9 +584,10 @@ The engine is everything in this folder: the CLI, the HTTP API, the MCP server, 
 the records, the journal and the gates. It is Apache-2.0, it is complete, and it runs anywhere Python runs,
 including closed networks with a local model.
 
-A visual workspace built on this engine is a separate commercial product. It talks to the same HTTP API
-documented in [docs/API.md](docs/API.md): chat, run trees, both graphs, checklists, approvals, the journal and
-learning review. Nothing in the engine depends on it, and you are welcome to build your own interface.
+The page that shows the work as a graph (`neuronium watch`) is part of the engine. A whole visual workspace built on it
+is a separate commercial product. It talks to the same HTTP API documented in [docs/API.md](docs/API.md): chat, run
+trees, both graphs, checklists, approvals, the journal and learning review. Nothing in the engine depends on it, and you
+are welcome to build your own interface.
 
 ## Commands
 
@@ -579,6 +603,7 @@ learning review. Nothing in the engine depends on it, and you are welcome to bui
 | `feedback` · `good` · `bad` · `learn` · `playbook` · `eval` | feedback, learning review, lessons, eval suites |
 | `journal` · `plugins` | the decision journal · plug-ins and their artifacts |
 | `bench` · `experiment` · `security` | harness variants with intervals · slow metrics from people's verdicts · injection probes and the scan |
+| `watch` | the work as a live graph of operations: a page, one file that plays it again (`--html`), lines of text (`--text`) |
 | `runs` · `trace` · `harness` · `tools` · `export` | history, traces, harness arms, tools, trajectories (JSONL) |
 | `serve` · `mcp serve` · `mcp list` | the HTTP API · neuronium as an MCP server · configured MCP clients |
 | `telegram check` · `pair` · `run` | your agent in Telegram: check the token · a one-time code to let a person in · the bot |

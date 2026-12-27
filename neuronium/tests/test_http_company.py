@@ -95,21 +95,24 @@ KNOWN = {"GET /v1", "GET /v1/me", "GET /v1/me/preferences", "POST /v1/me/prefere
          "GET /v1/company/approvals", "POST /v1/company/approvals/{aid}"}
 
 
+OPEN = {"GET /v1/health", "GET /watch", "GET /"}  # nothing of the workspace is in any of them
+
+
 def test_every_route_is_the_owners_unless_it_says_otherwise(make_api) -> None:
     """A route somebody adds without a thought about access is closed: the default is ``workspace``."""
     api, c, _ = make_api()
     rights = {f"{m} " + re.sub(r"\(\?P<(\w+)>[^)]*\)", r"{\1}", p).rstrip("$"): r for (m, p), r in api.rights.items()}
-    assert {r for r, right in rights.items() if right == "open"} == {"GET /v1/health"}
+    assert {r for r, right in rights.items() if right == "open"} == OPEN
     assert {r for r, right in rights.items() if right == "known"} == KNOWN
     told = call(api, "GET", "/v1")[1]  # what a caller is told is what is asked of them, for every route
     assert len(told["rights"]) == len(told["routes"]) == len(api.routes) and set(told["rights"].values()) == \
         set(rights.values()) and told["rights"]["GET /v1/me"] == "known"
     ours = {r for r in rights if re.search(r"/v1/(me|employees|people|invites|roles|tokens|audit|company)\b", r)}
-    assert {right for r, right in rights.items() if r not in ours and r not in ("GET /v1", "GET /v1/health")} == \
+    assert {right for r, right in rights.items() if r not in ours and r not in OPEN | {"GET /v1"}} == \
         {"workspace"}
     assert "workspace" not in {rights[r] for r in ours}
     guest = token_of(c, role="guest")
-    for route in sorted(set(rights) - KNOWN - {"GET /v1/health"}):
+    for route in sorted(set(rights) - KNOWN - OPEN):
         method, _, path = route.partition(" ")
         path = re.sub(r"\{\w+\}", "7", path.replace("{action}", "approve"))
         status, body = call(api, method, path, {} if method == "POST" else None, token=guest)

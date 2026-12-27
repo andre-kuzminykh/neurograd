@@ -5,6 +5,7 @@
     neuronium bad -m "cite the file each bullet comes from"      # feedback → the engine learns
     neuronium ingest docs/ && neuronium ask "Who owns the billing service?"
     neuronium skills                       # what it has learned
+    neuronium watch                        # a run as a graph of operations, live, on a page of this computer
     neuronium serve                        # the HTTP API a UI talks to
     neuronium mcp serve                    # neuronium as an MCP server for other agents
 
@@ -26,6 +27,7 @@ from typing import Any, Callable, Sequence
 from ._version import __version__
 from .checklist import render as render_check
 from .cli_company import add_commands, first_code, heard_wish, in_channel, my_wishes, own_tokens
+from .cli_watch import add_command as add_watch
 from .records.schema import show
 from .util import clip
 
@@ -629,7 +631,7 @@ def _report(app: App, result: Any, started: float) -> None:
                                    "· `neuronium accept`"))
             elif result.ok:
                 _err(app.style.dim("  rate it: `neuronium good` or `neuronium bad -m \"what was wrong\" "
-                                   "[--fix \"the right answer\"]`"))
+                                   "[--fix \"the right answer\"]` · see how it went: `neuronium watch last`"))
 
 
 def _rate_interactively(app: App, run_id: str) -> None:
@@ -2689,6 +2691,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--mermaid", action="store_true")
     sp.add_argument("--events", action="store_true", help="every event")
     sp.add_argument("--thoughts", action="store_true", help="the reasoning graphs")
+
+    add_watch(add)
 
     sp = add("serve", cmd_serve, "serve the HTTP API (for a UI or a service)")
     sp.add_argument("--host")

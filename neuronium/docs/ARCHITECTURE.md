@@ -99,6 +99,8 @@ flowchart TB
 | `workspace.py` | Finds the workspace: `-w`, then `NEURONIUM_HOME`, then the nearest `.neuronium/` upward, then `~/.neuronium`. Holds the config with defaults and environment overrides. Secrets are referenced by variable name only. |
 | `store.py` | The SQLite store: WAL, one write lock, JSON columns. The tables are listed under [Storage](#storage). |
 | `events.py` | The append-only event log with live listeners (the CLI printer, SSE); the runs table and its queries; `Budget` and `BudgetExceeded`. |
+| `opgraph.py` | A run's events as one graph of operations that is rebuilt as the work goes (see [The graph of operations](#the-graph-of-operations)). |
+| `web/` | The page that draws that graph, live or as a recording; the same graph in lines of text; the words of both, in English and in Russian. |
 | `transcript.py` | What a run of the tool loop needs to go on after its process died: its transcript, its calls that act, its owner and lease, and the sweep that finds runs whose process is gone (see [Going on after a crash](#going-on-after-a-crash)). |
 | `caller.py` | The tools and the model a run's caller brings, and the calls that wait for the caller's answer (see [A run with its caller's tools and model](#a-run-with-its-callers-tools-and-model)). |
 | `runctx.py` | `Ctx`, a run's context: run id, depth, harness settings, budget, the model call helpers (`ask`, `ask_json`), tool calls through the policy, and `emit`. |
@@ -125,7 +127,7 @@ flowchart TB
 | `serve/` | The HTTP API (`http.py`; the company's routes in `company_api.py`) and the MCP server. |
 | `channels/` | The agent and the employees from a chat. `telegram.py`: the workspace's own agent, a bot over the Bot API (see [Channels](#channels-telegram)). `office.py`: the conversation with the employees, the same in every messenger; `line.py`: what it needs of one; `telegram_office.py` and `slack.py`: the two there are; `websocket.py`: the WebSocket client Slack's Socket Mode needs; `common.py`: what the channels share (parts of a long answer, tables, the status). |
 | `wizard.py` | `neuronium setup`: a model, web search, voice, the Telegram bot and the Slack app by questions, each checked by one call; keys into `secrets.env`. |
-| `cli.py` · `cli_company.py` | The command line, and the company's part of it. |
+| `cli.py` · `cli_company.py` · `cli_watch.py` | The command line; the company's part of it; `neuronium watch`. |
 
 ## The life of a run
 
@@ -1540,6 +1542,50 @@ stream.
 tool calls was spent, or the check before it, an agent or a skill raised. A tool's own failure is a `tool.result`
 with `ok: false`. `tool.timeout` is a call that gave no answer within its time limit (`tool`, `seconds`, `risk`).
 
+## The graph of operations
+
+Whatever way a task is done, it is one graph, and a person can look at it: the plan's steps, the turns of the tool loop
+and their calls, the sub-agents with their own graphs inside their steps, and what the engine does around them (what it
+recalled, the plan, a repair, the check, a question to a person, a lesson kept). `opgraph.py` makes it from the
+[events](#events) alone, so it tells what happened and not what was meant to happen.
+
+**A reducer.** `OpGraph.take(event)` changes the scene and returns *patches*: what became known of a run, a node or an
+edge, an edge that is no more, a line of a node's log, a *change* of the graph itself. Applied in order they give the
+scene, and those of the first ten seconds give it as it was ten seconds in. The live page, a replay, the terminal and
+the bot read the same patches and cannot tell different stories. `Reader` feeds it from the store in small steps, so a
+run is seen live from any process: the bot works, the page's server only reads.
+
+**The graph is rebuilt.** Each rebuild is a `change` that says why, what it added and what it dropped:
+
+| `kind` | when |
+|---|---|
+| `part` | the next part of a long task was planned from what the parts before it gave |
+| `person` | words added by the person changed the steps that had not begun |
+| `check` | the check found something missing, and the work goes on for it |
+| `retry` · `replace` · `replan` | a step that failed: made once more with other inputs, another step in its place, the rest planned anew |
+| `method` · `loop` · `deeper` | the chosen skill failed and a plan took its place; no plan came out and the tool loop took the task; one quick answer would not do |
+| `search` | a step that found nothing was sent to look further |
+| `fallback` · `together` · `resumed` | another model took over; what helped was put together; the work went on after a crash |
+
+Nothing that ran is taken away: a step dropped by a plan stays where it was, marked. What always holds, and
+`tests/test_opgraph.py` checks for every way a task can go: the patches add up to the scene; nothing runs in a run that
+ended; no step comes after itself, except by an edge that says *again*; every step of the realized graph is there and
+ended as it did.
+
+**The page** (`web/graph.html`, `graph.css`, `graph.js`) is one file without a library, a font or a request to another
+host. It lays the graph out in rows like lines of text, a sub-agent's graph inside its step, and draws what changed in
+its new place: a step added glows, one dropped fades, an edge moves. On its time line any moment can be shown; a replay
+hurries through long waits. With a server behind it, it is live: a task is given there, the call that waits for a yes is
+allowed in its own node, words are added to the work, the answer is rated. Without one, the run is inside the file
+(`recording`). What a run says is only ever set as text, and a content security policy lets the page talk to its own
+server and to nothing else.
+
+* `neuronium watch [RUN]` serves the page on this computer and opens it; if this workspace is served already, it opens
+  that one. On a computer without a screen it prints the `ssh -L` line that brings the page to yours.
+* `neuronium watch RUN --html FILE` writes the run into one file, and `--text` prints the graph as lines
+  (`web.outline`), redrawn while the run works.
+* [API.md](API.md#the-graph-of-operations) has the routes and the form of a patch.
+
 ## Security model
 
 * **Permissions.** Every tool declares a risk: `read`, `internal`, `write`, `network` or `exec`.
@@ -1605,12 +1651,13 @@ with `ok: false`. `tool.timeout` is a call that gave no answer within its time l
   * It binds to `127.0.0.1` by default.
   * A non-loopback address needs `--allow-remote` *and* a token from the variable named by
     `server.token_env`.
-  * When a token is set, every route except `/v1/health` requires `Authorization: Bearer <token>`, compared in
-    constant time. It is the owner's. A named token (`neuronium tokens add`) stands for a person or a role, may end and
+  * When a token is set, every route except `/v1/health` and the page `/watch` (nothing of the workspace is in it)
+    requires `Authorization: Bearer <token>`, compared in constant time. It is the owner's. A named token (`neuronium tokens add`) stands for a person or a role, may end and
     can be revoked, and is kept as a hash. Every route names the right it needs; one that names none is the owner's. Once a
     named token was given out, nobody gets in without one, on this computer either.
   * Without any token it answers programs of this computer only: a request that comes from a web page (an `Origin` that
-    was not listed with `--cors`), or under a name that is not this computer's, is refused.
+    was not listed with `--cors`), or under a name that is not this computer's, is refused. The page the server gives
+    itself (`/watch`) may call it: its origin is the very address the request came to, and that is a loopback one.
   * CORS is off unless you list origins.
   * Request bodies are capped at 20 MB, and errors never include a stack trace.
 * **Web search** (`web_search`) sends its query to the search provider, so its risk is `network`: the

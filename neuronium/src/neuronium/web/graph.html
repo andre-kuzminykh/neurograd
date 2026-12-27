@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; form-action 'none'; base-uri 'none'">
+<title>Graph of operations</title>
+<style>
+/*style*/
+</style>
+</head>
+<body>
+<div id="plain"><!--plain--></div>
+<main id="app" hidden>
+  <header id="top">
+    <span class="logo"></span>
+    <button id="pick" type="button"><b id="task"></b></button>
+    <span id="state" class="chip" hidden></span>
+    <div id="facts"></div>
+    <nav class="tools">
+      <button id="all" class="tool" type="button"></button>
+      <button id="follow" class="tool" type="button"></button>
+      <button id="ghosts" class="tool wide" type="button" aria-pressed="true"></button>
+      <button id="save" class="tool wide" type="button"></button>
+      <button id="lang" class="tool wide" type="button"></button>
+      <button id="sheet" class="tool" type="button"></button>
+    </nav>
+  </header>
+  <section id="stage" tabindex="0">
+    <div id="world">
+      <div id="beds"></div>
+      <svg id="wires" aria-hidden="true">
+        <defs>
+          <marker id="tipM" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path id="tip" d="M0 .5 7 4 0 7.500z"/></marker>
+          <marker id="tipOnM" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path id="tipOn" d="M0 .5 7 4 0 7.500z"/></marker>
+          <marker id="tipBadM" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path id="tipBad" d="M0 .5 7 4 0 7.500z"/></marker>
+          <marker id="tipWarnM" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path id="tipWarn" d="M0 .5 7 4 0 7.500z"/></marker>
+          <marker id="tipWordsM" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path id="tipWords" d="M0 .5 7 4 0 7.500z"/></marker>
+        </defs>
+        <g id="lines"></g><g id="flows"></g><g id="labels"></g>
+      </svg>
+      <div id="ops"></div>
+    </div>
+    <div id="empty" hidden></div>
+    <div id="banner" role="status" hidden></div>
+    <div id="zoom"><button id="less" class="tool" type="button" aria-label="−"></button><button id="more" class="tool" type="button" aria-label="+"></button></div>
+    <form id="say" hidden>
+      <input id="words" autocomplete="off" enterkeyhint="send">
+      <button id="stop" class="btn no" type="button"></button>
+      <button id="send" class="btn go" type="submit"></button>
+    </form>
+  </section>
+  <aside id="side"><div id="story"></div><div id="one" hidden></div></aside>
+  <footer id="time">
+    <button id="play" type="button"></button>
+    <div id="track"><div id="marks"></div><div id="bars"></div><div id="later"></div><div id="head"></div><div id="scale"></div></div>
+    <div class="speed"><button id="speed" class="tool" type="button">×1</button><button id="now" class="tool" type="button"></button></div>
+  </footer>
+  <div id="runs" hidden></div>
+</main>
+<div id="door" hidden><form><b></b><p class="note"></p><input id="token" type="password" autocomplete="off" aria-label="token"><button class="btn go" type="submit"></button></form></div>
+<div id="hint" hidden></div>
+<script type="application/json" id="record">null</script>
+<script>
+/*script*/
+</script>
+</body>
+</html>

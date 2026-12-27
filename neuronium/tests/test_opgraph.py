@@ -45,6 +45,7 @@ def drawn(e: Any, run_id: str, *, own: bool = True) -> OpGraph:
     assert [p["t"] for p in patches] == sorted(p["t"] for p in patches) and g.ended
     assert all(x["src"] in g.nodes and x["dst"] in g.nodes for x in scene["edges"])
     assert not [n["id"] for n in scene["nodes"] if n["status"] in ("running", "asking")]
+    assert not [n["id"] for n in scene["nodes"] if n["status"] in ("done", "failed") and n.get("t0", n["t1"] + 1) > n["t1"]]
     left = {n: {x["src"] for x in scene["edges"] if x["dst"] == n and x["kind"] != "again"} for n in g.nodes}
     while free := [n for n, before in left.items() if not before & set(left)]:
         for n in free:
@@ -69,6 +70,10 @@ def before(g: OpGraph, node: str) -> set[str]:
 
 def of(g: OpGraph, name: str) -> dict[str, Any]:
     return next(n for n in g.nodes.values() if n.get("name") == name and not n.get("gone"))
+
+
+def of_code(g: OpGraph, code: str) -> dict[str, Any]:
+    return next(n for n in g.nodes.values() if n.get("code") == code)
 
 
 def test_a_plan_is_a_graph_of_its_steps_between_the_task_and_the_answer(make_engine) -> None:
@@ -257,7 +262,11 @@ def test_other_ways_are_branches_with_their_runs_inside(make_engine) -> None:
                      lambda args, t: "lamp: 100" if args["name"] == "second" else "lamp: ask us", "read"))
     g = drawn(e, e.ways.run(e.run(TASK).run_id).run_id, own=False)
     ways = {n["code"]: n for n in g.nodes.values() if n["kind"] == "way"}
-    assert set(ways) >= {"before", "method"} and any(w.get("chosen") for w in ways.values())
+    assert set(ways) >= {"before", "method"} and ways["method"].get("chosen") and not ways["before"].get("chosen")
+    assert ways["before"]["out"] == "The first shop names no price."
+    assert (ways["method"]["verdict"], ways["method"]["why"]) == ("helped", "the second shop had the price")
+    assert ways["knowledge"]["verdict"] == "no effect"
+    assert of_code(g, "compare")["decision"] == "adopt" and "names the price" in of_code(g, "choose")["why"]
     assert {r["in"] for r in g.runs.values() if r["kind"] == "try"} == {w["id"] for w in ways.values()
                                                                        if w["code"] != "before"}
 

@@ -181,7 +181,8 @@ class Ways:
         first = self._first(base)
         said = self._said(base["id"])
         now = {k: ctx.h(k) for k in SETTINGS}
-        ctx.emit("ways.start", run=base["id"], steps=len(first.steps), out=first.out)
+        ctx.emit("ways.start", run=base["id"], steps=len(first.steps), out=first.out,
+                 answer=clip(as_text(first.output), 300))
         ways = self._propose(task, first, said, now, ctx)
         tries: list[Try] = []
         decision, lesson = "keep", None

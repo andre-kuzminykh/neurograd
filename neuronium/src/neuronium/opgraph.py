@@ -19,9 +19,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any, Iterable
 
 from .util import as_text, clip
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .engine import Engine
 
 # What a model call that no step of the graph makes is a stage of: (the node's kind, its code). By the whole purpose,
 # else by its first word; the page and the terminal say a code in the person's language.
@@ -175,7 +178,7 @@ class OpGraph:
         self._put("node", node, status="running", t0=self.nodes[node].get("t0", self._at), t1=None, **values)
 
     def _end(self, node: str, /, status: str, **values: Any) -> None:
-        self._put("node", node, status=status, t1=self._at, **values)
+        self._put("node", node, status=status, t1=self._at, **{"t0": self.nodes[node].get("t0", self._at), **values})
 
     # -- where a run stands -------------------------------------------------------------------------------------
     def _after(self, flow: _Flow) -> list[str]:
@@ -774,7 +777,8 @@ class OpGraph:
 
     # == other ways of doing the same task ========================================================================
     def _on_ways_start(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
-        flow.ways["before"] = self._done(flow, "way", "before", out=clip(as_text(d.get("out")), SHOWN), t0=self._at)
+        flow.ways["before"] = self._done(flow, "way", "before", out=clip(as_text(d.get("answer")), SHOWN), t0=self._at,
+                                         why=line_of(d.get("out")))  # (why it gave none, when it gave none)
 
     def _on_ways_proposed(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         after = self._after(flow)
@@ -799,7 +803,9 @@ class OpGraph:
     def _on_ways_composed(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         for side, verdict in (d.get("verdicts") or {}).items():
             if side in flow.ways:
-                self._put("node", flow.ways[side], verdict=verdict)
+                self._put("node", flow.ways[side], verdict=verdict, why=line_of((d.get("why") or {}).get(side)))
+        if flow.stage and self.nodes[flow.stage].get("code") == "compare":
+            self._put("node", flow.stage, decision=d.get("decision"))
 
     def _on_ways_chosen(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         if str(d.get("id")) in flow.ways:
@@ -808,6 +814,38 @@ class OpGraph:
     def _on_ways_done(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         if str(d.get("chosen")) in flow.ways:
             self._put("node", flow.ways[str(d["chosen"])], chosen=True)
+        for t in d.get("tries") or []:  # (the one made of two is judged by nobody: it is there to be chosen)
+            if str(t.get("id")) in flow.ways and t.get("verdict"):
+                self._put("node", flow.ways[str(t["id"])], verdict=t["verdict"])
+        if flow.stage and self.nodes[flow.stage].get("code") == "choose":
+            self._put("node", flow.stage, why=line_of(d.get("why")))
+
+
+class Reader:
+    """The graph of a run tree read from the store, whichever process does the work: ``news`` is what has changed since
+    it was last asked."""
+
+    PAGE = 2000  # events read at a time
+
+    def __init__(self, engine: "Engine", root: str) -> None:
+        self.engine, self.root = engine, root
+        self.graph, self.last = OpGraph(), 0
+
+    def news(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        while True:
+            events = self.engine.events.of_tree(self.root, after=self.last, limit=self.PAGE)
+            for ev in events:
+                out += self.graph.take(ev)
+                self.last = ev["id"]
+            if len(events) < self.PAGE:
+                break
+        for p in out:
+            if p.get("node", {}).get("kind") == "answer" and self.graph.ended:  # an event has the beginning of an answer
+                whole, had = as_text((self.engine.runs.get(self.root) or {}).get("output")), str(p["node"].get("out") or "")
+                if whole.startswith(had.rstrip("…")):
+                    p["node"]["out"] = self.graph.nodes[p["node"]["id"]]["out"] = whole
+        return out
 
 
 def _stage_of(purpose: str) -> tuple[str, str]:

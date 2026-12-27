@@ -1,12 +1,14 @@
 # HTTP API and MCP server
 
 `neuronium serve` exposes the engine as an HTTP JSON API. User interfaces use it, including Neuronium, the
-commercial workspace, and yours. `neuronium mcp serve` exposes the engine to other agents as an MCP server.
+commercial workspace, and yours. It also has one page of its own, `/watch`: [a run as a graph of
+operations](#the-graph-of-operations), live. `neuronium mcp serve` exposes the engine to other agents as an MCP server.
 Both run the same engine as the CLI, over the same workspace.
 
 * [Conventions](#conventions)
 * [Runs](#runs) · [Checklists](#checklists-and-improving-a-result) ·
-  [Streaming (SSE)](#streaming-server-sent-events) · [Approvals](#approvals)
+  [Streaming (SSE)](#streaming-server-sent-events) · [The graph of operations](#the-graph-of-operations) ·
+  [Approvals](#approvals)
 * [The company](#the-company): [employees](#employees) · [work with one](#work-with-an-employee) ·
   [one's own preferences](#ones-own-preferences) · [people and access](#people-and-access)
 * [Memory and the data graph](#memory-and-the-data-graph) · [Skills](#skills)
@@ -29,11 +31,13 @@ neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS i
   (`rights`, by `METHOD path`).
 * **Bodies.** Request and response bodies are JSON. POST bodies must be JSON objects, up to 20 MB.
 * **Auth.** If the variable named by `server.token_env` (default `NEURONIUM_API_TOKEN`) is set, every route
-  except `GET /v1/health` requires `Authorization: Bearer <token>`. The server refuses to bind a non-loopback
+  except `GET /v1/health` and the page `GET /watch`, which has nothing of the workspace in it and asks for the
+  token, requires `Authorization: Bearer <token>`. The server refuses to bind a non-loopback
   address without a token and `--allow-remote`. This token is the owner's. A company gives other people and programs
   [named tokens](#the-company), each with a role.
-* **Without a token** the API answers programs of the same computer. A web page may call it only from an origin given
-  with `--cors`: a page of any other site, or one whose name was made to lead to this computer, gets 403.
+* **Without a token** the API answers programs of the same computer and its own page (`/watch`). Another web page may
+  call it only from an origin given with `--cors`: a page of any other site, or one whose name was made to lead to this
+  computer, gets 403.
 * **CORS.** It is off unless origins are listed with `--cors` (or `server.cors`). Allowed origins receive the
   usual headers, and `OPTIONS` is answered with 204.
 * **Errors.** An error is `{"error": "message"}` with a status code. A stack trace never reaches the client;
@@ -160,6 +164,8 @@ Read the call, make it, and post the answer to the same address:
 | `GET /v1/runs/{id}/events?after=0&limit=2000` | `{events: [...], last}` — the events of the whole run tree after an event id |
 | `GET /v1/runs/{id}/stream?after=0` | Server-Sent Events of the run tree (below) |
 | `GET /v1/runs/{id}/graph` | `{graph, states, mermaid}` — the realized graph: ops, edges, per-op status, output, error and attempts |
+| `GET /v1/runs/{id}/operations` | `{run_id, began, ended, patches, last}` — everything the run did as [one graph](#the-graph-of-operations), its sub-agents' inside their steps |
+| `GET /v1/runs/{id}/operations/stream?after=0` | the same as Server-Sent Events while the run works |
 | `GET /v1/runs/{id}/thoughts` | `{thoughts: [{run_id, node, graph}]}` — the reasoning graphs of the `llm` ops in the tree |
 | `GET /v1/runs/{id}/changes` | `{run_id, running, changes}` — what the run's tree changed in the working folder: `changes` is `{files: [{path, change, size_before, size_after, added?, removed?}], added, modified, deleted, lines: {added, removed}, complete}`, with `change` one of `added`, `modified`, `deleted`, and `added`/`removed` the lines `fs_write` and `fs_edit` changed in that file; `null` while the run goes on, or when it made no call that could change a file |
 | `POST /v1/runs/{id}/say` | what the person adds while the run goes on: `{"text": "…"}` → `{run_id, n}`. Each part of the run reads it before its next step, and the result is checked against the task with it. 409 when the run is not running |
@@ -303,6 +309,35 @@ const res = await fetch(`${base}/v1/runs/${id}/stream`, {headers: {Authorization
 const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
 // split on blank lines; each frame has "event:" and "data:" lines
 ```
+
+## The graph of operations
+
+Everything the engine does for a task is an operation of one graph: what it recalled, the plan and its steps, a turn of
+the model and the calls it made, a sub-agent with a graph of its own inside its step, a person's words, the check, the
+answer, the lesson kept. The graph is rebuilt as the work goes: a step that failed is repaired or replaced, a person's
+words change the plan, a check that fails adds what was missing.
+
+**The page.** `GET /watch` shows it: live, with approvals and questions answered at the step that waits, words added to
+the task, and any moment of the run on its time line. `/watch#<run id>` opens one run. `neuronium watch` serves the page
+on this computer and opens it; `neuronium watch RUN --html FILE` writes a run into one file that plays it again with no
+server (whoever has the file reads the run's prompts and results).
+
+**The data.** `GET /v1/runs/{id}/operations` returns `patches` in the order things happened, and
+`GET /v1/runs/{id}/operations/stream` sends them while the run works (`event: patches`, an array; then `event: end`). It
+is read from the store, so a run of another process, a bot or a terminal, is seen live too. A reader that applies the
+patches in order has the graph at that moment; one that stops earlier has it as it was then. A patch is
+`{"t": milliseconds since the run began, "e": the event's id}` and one of:
+
+| | |
+|---|---|
+| `run` | `{id, run, kind, task, depth, up, in, status, …}`: a run of the tree; `in` is the node it is drawn inside |
+| `node` | what is new about an operation, merged by `id`: `run`, `kind` (`task`, `plan`, `llm`, `think`, `tool`, `code`, `agent`, `skill`, `human`, `check`, `recall`, `way`, `learn`, `answer`), `code` (the stage, for one no step of the plan made), `name`, `does` (the tool), `what`, `status` (`waiting`, `running`, `asking`, `done`, `failed`, `skipped`), `t0`, `t1`, `out`, `error`, `score`, `issues`, `model`, `calls`, `tin`, `tout`, `tries`, `items` and `ticks`, `thoughts`, `ask` (a question that waits, with its `approval`), `gone` (dropped from the graph) |
+| `edge` | `{id, src, dst, kind, label}`: `flow`, `data`, `repair`, `again`, `words`, `error`, `fallback`, `aside` |
+| `cut` | the id of an edge that is no more |
+| `line` | one more line of a node's log: `{node, code, text, …}` |
+| `change` | the graph was rebuilt: `{n, run, kind, why, add, drop, at}`; `kind` is `part`, `person`, `check`, `retry`, `replace`, `replan`, `loop`, `method`, `deeper`, `search`, `fallback`, `resumed` or `together` |
+
+To go on after a lost connection, pass the largest `e` you have as `after`.
 
 ## Approvals
 
@@ -954,6 +989,7 @@ back new skills, lessons and prompt edits (`integrity.held`).
 | Route | |
 |---|---|
 | `GET /v1/health` | `{ok: true, version}`, with no token needed |
+| `GET /watch` | the page that shows runs as [graphs of operations](#the-graph-of-operations), with no token needed: it asks for one. `GET /` leads there |
 | `GET /v1/info` | the workspace, the project folder, the model and roles (`model.role_models`: the provider, model and parameters that serve each configured role, never a key), the permission mode, graph sizes and counts |
 | `GET /v1/tools` | `{mode, tools: [{name, risk, source, description, parameters, permission}]}`; `permission` is `allow`, `ask` or `deny` under the current policy |
 | `GET /v1/harness?type=&all=false` | `{arms: [{id, task_type, config, pulls, reward, status, parent}]}` |

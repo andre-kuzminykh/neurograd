@@ -47,6 +47,7 @@ include = ["neuronium*"]
 "neuronium.contracts" = ["*.schema.json"]
 "neuronium.records" = ["*.json"]
 "neuronium.desktop" = ["*.json"]
+"neuronium.web" = ["*.html", "*.css", "*.js", "*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
