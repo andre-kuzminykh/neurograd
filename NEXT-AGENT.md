@@ -4,7 +4,7 @@
 для сервера и история лежат в [HANDOFF.md](HANDOFF.md), правила семьи фреймворков в [AGENTS.md](AGENTS.md), правила
 движка в [neuronium/AGENTS.md](neuronium/AGENTS.md). Слова владельца в разговоре важнее любого из этих файлов.
 
-**Где работать:** репозиторий `andre-kuzminykh/neurograd`, ветка `claude/gallant-fermi-h2wag7`. В ней всё. Создайте от
+**Где работать:** репозиторий `andre-kuzminykh/neurograd`, ветка `main`. В ней всё. Создайте от
 неё свою ветку и отправляйте только в неё. С чего начать в первый день, сказано в разделе 8.
 
 | Раздел | О чём |
@@ -391,7 +391,7 @@ does not do».
 
 ## 6. Что решает владелец
 
-* Открывать ли pull request этой ветки в `main`. Пока его нет, установка из README ставит старую версию.
+* Сливать ли в `main` открытые pull request. Установка из README ставит то, что в `main`.
 * Какой процесс станет первым настоящим и какие системы к нему подключить (3.8).
 * Платные замеры (этап 4) и любые платные вызовы.
 * Остальное, что ждёт ответа: [HANDOFF.md](HANDOFF.md), «Start here», пункт D.
@@ -441,7 +441,7 @@ bash neuronium/tests/suite.sh; echo "код выхода: $?"
 2. Взять код и создать свою ветку:
 
    ```bash
-   git clone https://github.com/andre-kuzminykh/neurograd && cd neurograd && git checkout -b <ваша-ветка> origin/claude/gallant-fermi-h2wag7
+   git clone https://github.com/andre-kuzminykh/neurograd && cd neurograd && git checkout -b <ваша-ветка> origin/main
    ```
 
 3. Поставить движок для разработки и прогнать тесты, около минуты:
