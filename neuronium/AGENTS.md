@@ -64,8 +64,12 @@ src/neuronium/
   experiments.py   slow metrics from people's verdicts over days; a winner only when the interval says so
   processes.py     static processes: a pinned skill version, shadow runs, approval, rollback, drift, heal
   security.py      injection probes, the integrity scan, the yardstick guard
+  opgraph.py       a run's events as one graph of operations; files.py: the files and pages a call is about, the folder
+  web/             the page of both graphs (docs/WATCH-UI.md), one file without a library; its words in two languages
   store.py events.py runctx.py workspace.py prompts.py util.py
 tests/             one file per area; conftest.py has the fixtures, scripts.py shared scripted answers
+  page/            the page with something on it: a scripted run as a file or live, pictures by a browser (not in the suite)
+  suite.sh         the whole suite in parallel parts
   e2e/             user journeys through the real surfaces (CLI, HTTP API, MCP server) as subprocesses,
                    against fake_llm.py: an OpenAI- and Anthropic-compatible scripted model on 127.0.0.1
 docs/              ARCHITECTURE, API, RESEARCH; COMPANY and OWN-MODELS (AI employees), TELEGRAM-UX

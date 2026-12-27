@@ -7,6 +7,13 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **The page of the graphs in a new look, with a second view: files** (`web/`, `docs/WATCH-UI.md`; NG-1405). The graph of
+  operations is read as a text: chapters for the preparation, the work, the check and every rebuild, named by its reason;
+  a light runs round what works and along the way it came. *Files* shows the project's folder as a living map: what the
+  task reads lights up as it is read, a trail joins it, what it writes gets a ring; beside it the tree with a search, and
+  a press opens a file as a paper (Markdown, tables, code, pictures). A question to the person opens by itself, answers
+  are drawn as Markdown, a step names what it takes and its files. Everything the page did before stays: live and as one
+  file, the time line, approvals, words added on the way, sub-agents inside their steps, two languages, a phone.
 * **The files and pages a task goes through** (`files.py`, `opgraph.py`, `tools/base.py`; NG-1404). Every call now says
   which files of the project and which pages of the web it reads, writes, sends or found: a file tool by its arguments,
   a search (in files, in memory, in the company's knowledge, on the web) by what it came to, a command by what it

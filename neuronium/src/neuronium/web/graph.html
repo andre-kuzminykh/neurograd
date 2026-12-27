@@ -12,45 +12,51 @@
 <body>
 <div id="plain"><!--plain--></div>
 <main id="app" hidden>
+  <section id="stage" tabindex="0">
+    <div id="world">
+      <div id="beds"></div>
+      <svg id="wires" aria-hidden="true">
+        <defs>
+          <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="8.5" markerHeight="8.5" orient="auto"><path d="M0,0.5 L9,5 L0,9.5 z"/></marker>
+          <radialGradient id="light"><stop offset="0%"/><stop offset="100%"/></radialGradient>
+        </defs>
+        <g id="lines"></g><g id="flows"></g><g id="labels"></g>
+      </svg>
+      <div id="ops"></div>
+    </div>
+    <canvas id="map" hidden></canvas>
+    <div id="empty" hidden></div>
+  </section>
+  <section id="files" hidden>
+    <header><h2></h2></header>
+    <label class="field"><input id="find" type="search" autocomplete="off"></label>
+    <div id="tree" role="tree"></div>
+  </section>
   <header id="top">
-    <span class="logo"></span>
     <button id="pick" type="button"><b id="task"></b></button>
     <span id="state" class="chip" hidden></span>
-    <div id="facts"></div>
+    <div id="views" role="group"><button id="see-ops" type="button" aria-pressed="true"></button><button id="see-files" type="button" aria-pressed="false"></button></div>
     <nav class="tools">
-      <button id="all" class="tool" type="button"></button>
-      <button id="follow" class="tool" type="button"></button>
       <button id="ghosts" class="tool wide" type="button" aria-pressed="true"></button>
       <button id="save" class="tool wide" type="button"></button>
       <button id="lang" class="tool wide" type="button"></button>
       <button id="sheet" class="tool" type="button"></button>
     </nav>
   </header>
-  <section id="stage" tabindex="0">
-    <div id="world">
-      <div id="beds"></div>
-      <svg id="wires" aria-hidden="true">
-        <defs>
-          <marker id="tipM" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path id="tip" d="M0 .5 7 4 0 7.500z"/></marker>
-          <marker id="tipOnM" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path id="tipOn" d="M0 .5 7 4 0 7.500z"/></marker>
-          <marker id="tipBadM" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path id="tipBad" d="M0 .5 7 4 0 7.500z"/></marker>
-          <marker id="tipWarnM" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path id="tipWarn" d="M0 .5 7 4 0 7.500z"/></marker>
-          <marker id="tipWordsM" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path id="tipWords" d="M0 .5 7 4 0 7.500z"/></marker>
-        </defs>
-        <g id="lines"></g><g id="flows"></g><g id="labels"></g>
-      </svg>
-      <div id="ops"></div>
+  <div id="banner" role="status" hidden></div>
+  <article id="paper" hidden></article>
+  <div id="zoom"><button id="more" class="tool" type="button" aria-label="+"></button><button id="less" class="tool" type="button" aria-label="−"></button><button id="all" class="tool" type="button"></button><button id="follow" class="tool" type="button" hidden></button></div>
+  <aside id="side">
+    <div id="card">
+      <header><span class="disc" aria-hidden="true"></span><b>Neuronium</b><button id="fold" class="tool" type="button"></button></header>
+      <div id="body"><div id="story"></div><p id="doing" class="gleam" hidden></p><div id="one" hidden></div><p id="facts" class="note"></p></div>
     </div>
-    <div id="empty" hidden></div>
-    <div id="banner" role="status" hidden></div>
-    <div id="zoom"><button id="less" class="tool" type="button" aria-label="−"></button><button id="more" class="tool" type="button" aria-label="+"></button></div>
     <form id="say" hidden>
       <input id="words" autocomplete="off" enterkeyhint="send">
-      <button id="stop" class="btn no" type="button"></button>
-      <button id="send" class="btn go" type="submit"></button>
+      <button id="stop" type="button"></button>
+      <button id="send" type="submit"></button>
     </form>
-  </section>
-  <aside id="side"><div id="story"></div><div id="one" hidden></div></aside>
+  </aside>
   <footer id="time">
     <button id="play" type="button"></button>
     <div id="track"><div id="marks"></div><div id="bars"></div><div id="later"></div><div id="head"></div><div id="scale"></div></div>

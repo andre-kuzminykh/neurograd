@@ -1,6 +1,6 @@
 # The page of the graphs: its design
 
-What `neuronium watch` should look like and how it should behave (NG-1405). The owner chose the interface; this file
+What `neuronium watch` looks like and how it behaves (NG-1405). The owner chose the interface; this file
 has its numbers, so that nobody needs the place it came from. **State: see the table at the end.** The engine part is
 done: patches of operations (NG-1402), the page and its stream (NG-1403), files and pages (NG-1404).
 
@@ -105,9 +105,9 @@ that).
 | Part | State |
 |---|---|
 | Patches, stream, recording, `file` patches, `GET /v1/files`, `/v1/files/content` | done |
-| The page in its first look (`web/graph.html`, `graph.css`, `graph.js`) | done, works |
-| This look for the graph of operations | to do |
-| The view of files: graph, tree, paper | to do |
+| The graph of operations in this look: cards, chapters, light, camera, the card at the right (`web/graph.js`, `graph.css`) | done |
+| The view of files: map, tree, paper (`web/files.js`) | done |
+| A throw of the camera that goes on and slows down; the light along the line that leads back; a file changed on the page itself | not done |
 
 Scripts to see it: `tests/page/` (a scripted engine that takes a minute and shows everything the graph can show, live or
-as a file; pictures of the page by a browser).
+as a file; pictures of the page by a browser, and `live.js`, which gives a task, allows a step, opens files).

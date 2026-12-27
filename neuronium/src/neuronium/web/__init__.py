@@ -1,7 +1,7 @@
 """A run as a graph of operations, to look at (NG-1403).
 
-``page`` is the page that draws it: ``graph.html`` with its ``graph.css`` and ``graph.js`` put inside, so that it is one
-file and asks nothing of any other host. The server gives it without data (``GET /watch``): it then reads runs over the
+``page`` is the page that draws it: ``graph.html`` with its ``graph.css``, ``graph.js`` (the operations, the time line, the
+server) and ``files.js`` (the map of files, the tree, a file as a paper) put inside, so that it is one file and asks nothing of any other host. The server gives it without data (``GET /watch``): it then reads runs over the
 API and shows them as they work. ``recording`` puts a run into it: a file that plays the run again anywhere, with no
 server. ``outline`` says the same graph in lines of text: in a terminal, and where a file is shown but no script runs.
 
@@ -34,6 +34,7 @@ def page() -> str:
     """The page as a server gives it: no run in it."""
     text = (HERE / "graph.html").read_text(encoding="utf-8")
     script = (HERE / "graph.js").read_text(encoding="utf-8").strip()
+    script = script.replace("/*files*/", (HERE / "files.js").read_text(encoding="utf-8").strip(), 1)
     script = script.replace("/*words*/null", json.dumps(words(), ensure_ascii=False, separators=(",", ":")), 1)
     for mark, part in (("/*style*/", (HERE / "graph.css").read_text(encoding="utf-8").strip()), ("/*script*/", script)):
         text = text.replace(mark, part, 1)

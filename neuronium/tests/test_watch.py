@@ -263,3 +263,22 @@ def test_the_language_is_the_systems_unless_one_is_asked_for(monkeypatch) -> Non
     assert language() == "ru" and language("en") == "en"
     monkeypatch.setenv("LANG", "C.UTF-8")
     assert language() == "en"
+
+
+def test_the_page_has_a_word_for_all_it_says_and_a_place_for_all_it_shows():
+    """A word that is missing would be shown as its code, an element that is missing would stop the page."""
+    from neuronium.web import HERE, words
+    script = "".join((HERE / f).read_text(encoding="utf-8") for f in ("graph.js", "files.js"))
+    html, known = (HERE / "graph.html").read_text(encoding="utf-8"), words()
+    asked = set(re.findall(r"\bt\('([a-z_0-9]+)'\)", script)) | set(re.findall(r"\b(?:fact|parts\.add)\('([a-z]+)'", script))
+    assert len(asked) > 40 and not sorted(asked - known["words"].keys())
+    assert not sorted(set(re.findall(r"\bmany\([^,()]+, '([a-z]+)'\)", script)) - known["counts"].keys())
+    assert not sorted(set(re.findall(r"\$\('([a-z-]+)'\)", script)) - set(re.findall(r'id="([a-z-]+)"', html)))
+
+
+def test_the_page_draws_files_and_never_loads_one():
+    """What a file says is set as text, and a picture is drawn from its bytes: nothing a run read can call out."""
+    text = page()
+    assert "/*files*/" not in text and "createImageBitmap" in text and "'/files/content?path='" in text
+    assert not re.search(r"new Image\b|innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function", text)
+    assert text.count("noopener noreferrer") >= 2  # a link to a page of the web opens beside the page and knows nothing of it

@@ -164,7 +164,16 @@ of the model and the tools it called, the sub-agents with their graphs inside th
 lesson kept. The graph is **rebuilt as it goes**, and the page says why each time: a failed step is repaired or replaced,
 the next part of a long task is planned from what the first one gave, the check sends the work back for what is missing,
 your words change the steps that have not begun. Click an operation to read its prompt, its result and its cost; drag
-the time line to any moment; allow a call that waits for you in its own node.
+the time line to any moment; allow a call that waits for you right there.
+
+![A task as a graph of operations: the preparation, the work, the plan rebuilt after the person's words](docs/img/graph-operations.png)
+
+The second view is **the files**: the project's folder as a living map. What the task reads lights up as it is read, a
+trail shows in what order, what it writes gets a ring. Press a file, on the map or in the tree, and it opens as a paper.
+
+![The project's files as a map while a task reads them](docs/img/graph-files.png)
+
+*Both pictures: the real engine with a scripted model (`tests/page/demo.py`), not a measure of any model.*
 
 It works for every way a task is done (a plan, the tool loop, a skill, [other ways](docs/ARCHITECTURE.md#other-ways)) and
 for runs of other processes: work given in Telegram or in a terminal is seen live. The page is one file with no libraries

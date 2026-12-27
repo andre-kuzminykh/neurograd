@@ -7,7 +7,8 @@ own words in the conversation.
 ## Start here (2026-12-27)
 
 **In one line:** the engine is whole and on one branch; a task is a live graph of operations in the browser, in the
-terminal and in Telegram; what is left first is **the new look of that page and its second view, the graph of files**.
+terminal and in Telegram, beside a living map of the files it reads. What is left first is **a live run with a real
+small model on the new code, and the gaps beside other harnesses**.
 
 ### A. Repositories and branches
 
@@ -41,6 +42,7 @@ written there, not checked, not committed). That is its work: do not touch it.
 | `fca0e85` | **NG-1401** a plan goes back to work after a failed check, with new steps; a damaged plan never loses steps silently; the answer is in the person's language. **NG-1402** every step of a run is an event, `opgraph.py` folds them into one graph | `agent/`, `opgraph.py` |
 | `bd989ce` | **NG-1403** the page: `neuronium watch`, live or as one file, a time line to any moment, a yes given in its node, words added | `web/`, `cli_watch.py`, `serve/http.py` |
 | `d4b7d1e` | The same graph in the status of Telegram and Slack, and the button 🕸 that sends the recording; a secret cut in the middle is masked too | `channels/` |
+| after `4aac023` | **NG-1405** the page in the look the owner chose, with a second view: the graph of files, the tree, a file as a paper | `web/`, `docs/WATCH-UI.md`, `tests/page/` |
 | `76efbd7` | **NG-1404** every call says which files and pages it reads, writes, sends or found; `GET /v1/files` gives the project's folder as a graph | `files.py`, `opgraph.py`, `tools/base.py` |
 
 Checked here: the engine's suite passes on every commit; at `d4b7d1e` its e2e tests and integration too. With a **real
@@ -50,18 +52,18 @@ and as a recording, wide and on a phone, dark and light. **Never tried:** a real
 
 ### C. What to do next, in order
 
-1. **NG-1405, the page's new look and the graph of files.** The owner's words: tasks are seen as a graph of operations,
-   everything is a graph, it is rebuilt on the way, and this must be the most striking thing the engine has; take the
-   interface of both graphs, nothing else. The design with every number is in
-   [neuronium/docs/WATCH-UI.md](neuronium/docs/WATCH-UI.md); its last table says which parts are built. Keep all that
-   the page does now. Order that works: colours and cards (`graph.css`, `card()`), frames and rows (`layRun`), the light
-   on the lines and the camera, then the view of files (a file of its own, joined in `web/__init__.py`), the tree, the
-   paper. After each: `tests/test_watch.py`, and pictures with `tests/page/`:
+1. **The page (NG-1405) is built: let the owner look at it,** then mend what they name. Their words: tasks are seen as a
+   graph of operations, everything is a graph, it is rebuilt on the way, and this must be the most striking thing the
+   engine has. The design with its numbers and what is not done: [neuronium/docs/WATCH-UI.md](neuronium/docs/WATCH-UI.md).
+   To see it with no model and no network (a run as a file; the page live; pictures by a browser):
    ```bash
    cd neuronium && python tests/page/demo.py /tmp/run.html 0.05 && node tests/page/shot.js /tmp/run.html /tmp/shot 1440 900 dark end
    ```
    ```bash
-   cd neuronium && python tests/page/demo.py --serve 8791
+   cd neuronium && python tests/page/demo.py --serve 8791 .3
+   ```
+   ```bash
+   cd neuronium && node tests/page/live.js http://127.0.0.1:8791/watch /tmp/live 390 844 light
    ```
 2. **A live run with a real small model** in plan mode on the new code, then a sub-agent, *Other ways*, the example
    company, the page: section 3 says how to have a free model. Each defect: a fix and a regression test. One is known: a

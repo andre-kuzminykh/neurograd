@@ -1582,13 +1582,22 @@ other half: the project's own files with the links between them, for `GET /v1/fi
 folder and light up in it what the task reads. A path is told only when it lies inside the project and nothing in it
 begins with a dot; a run kept before this has only what its commands changed.
 
-**The page** (`web/graph.html`, `graph.css`, `graph.js`) is one file without a library, a font or a request to another
-host. It lays the graph out in rows like lines of text, a sub-agent's graph inside its step, and draws what changed in
-its new place: a step added glows, one dropped fades, an edge moves. On its time line any moment can be shown; a replay
-hurries through long waits. With a server behind it, it is live: a task is given there, the call that waits for a yes is
-allowed in its own node, words are added to the work, the answer is rated. Without one, the run is inside the file
-(`recording`). What a run says is only ever set as text, and a content security policy lets the page talk to its own
-server and to nothing else.
+**The page** (`web/graph.html`, `graph.css`, `graph.js`, `files.js`; its design: [WATCH-UI.md](WATCH-UI.md)) is one file
+without a library, a font or a request to another host. It has two views of the same work and one time line under both:
+
+* **Operations.** The work is read as a text: its chapters (preparation, work, the check, and a new one for every
+  rebuild, named by its reason) stand in rows, their steps in columns, a sub-agent's graph inside its step, folded once
+  it is done in a large graph. A line of light runs round what works and along the way the work came; what was dropped
+  stays, struck through. A step that waits for a yes opens its question by itself.
+* **Files.** The project's folder as a map: files are dots, folders and sites are hubs, links are names in texts and
+  imports. What the task reads lights up as it is read, the camera goes there, a violet trail joins the files in the
+  order they were read, a written one gets a ring. Beside it the tree with a search; a press opens the file as a paper
+  (Markdown, a table, code, a picture). It is laid out by forces with a grid, a few milliseconds a frame, up to 2000 files.
+
+Any moment can be shown; a replay hurries through long waits. With a server behind it the page is live: a task is given
+there, words are added to the work, the answer is rated. Without one, the run is inside the file (`recording`), which
+knows the files the run touched and not what is in them. What a run or a file says is only ever set as text, and a
+content security policy lets the page talk to its own server and to nothing else.
 
 * `neuronium watch [RUN]` serves the page on this computer and opens it; if this workspace is served already, it opens
   that one. On a computer without a screen it prints the `ssh -L` line that brings the page to yours.
