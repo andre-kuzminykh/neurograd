@@ -7,8 +7,8 @@ own words in the conversation.
 ## Start here (2026-12-27)
 
 **In one line:** the engine is whole and on one branch; a task is a live graph of operations in the browser, in the
-terminal and in Telegram, beside a living map of the files it reads. What is left first is **a live run with a real
-small model on the new code, and the gaps beside other harnesses**.
+terminal and in Telegram, beside a living map of the files it reads. What is left first: **the owner's word on the
+page, then the gaps beside other harnesses** (a list of steps in the tool loop, a sandbox).
 
 ### A. Repositories and branches
 
@@ -42,13 +42,25 @@ written there, not checked, not committed). That is its work: do not touch it.
 | `fca0e85` | **NG-1401** a plan goes back to work after a failed check, with new steps; a damaged plan never loses steps silently; the answer is in the person's language. **NG-1402** every step of a run is an event, `opgraph.py` folds them into one graph | `agent/`, `opgraph.py` |
 | `bd989ce` | **NG-1403** the page: `neuronium watch`, live or as one file, a time line to any moment, a yes given in its node, words added | `web/`, `cli_watch.py`, `serve/http.py` |
 | `d4b7d1e` | The same graph in the status of Telegram and Slack, and the button 🕸 that sends the recording; a secret cut in the middle is masked too | `channels/` |
+| `3973845` | **NG-1406** the check is told which files the run saw in a list and did not open; on a phone the wires no longer cross the cards of sub-agents | `agent/recursive.py` (`unopened`), `prompts.py`, `web/graph.js` |
+| `6334d9f`, `581017f` | A model on the person's own server is waited for up to 600 s and never asked the same twice | `models/router.py` (`patience`, `is_own`), `models/base.py` |
+| `3a73393` | A list written out in `foreach` is gone over item by item | `skills/ir.py`, `skills/runtime.py` |
 | `1a58d2a` | **NG-1405** the page in the look the owner chose, with a second view: the graph of files, the tree, a file as a paper | `web/`, `docs/WATCH-UI.md`, `tests/page/` |
 | `76efbd7` | **NG-1404** every call says which files and pages it reads, writes, sends or found; `GET /v1/files` gives the project's folder as a graph | `files.py`, `opgraph.py`, `tools/base.py` |
 
-Checked here: the engine's suite passes on every commit; at `d4b7d1e` its e2e tests and integration too. With a **real
-small open model on a CPU** (free): the tool loop answered a task on real files; plan mode found the two defects that
-became NG-1401, and after the fix the plan mode was **not** run live again. The page was looked at in a browser, live
-and as a recording, wide and on a phone, dark and light. **Never tried:** a real Telegram or Slack with 🕸.
+Checked here, on the last commit of 27.12: the engine's suite with e2e, integration, Syntropy, Pygmalion, and the changed
+parts on Python 3.10; the branch installs from scratch with `install.sh` in 6 s. The page was looked at in a browser: live and as a recording,
+wide and on a phone, dark and light, and with a real run. `6334d9f` alone has one failing test, mended by `581017f`.
+
+**Live, with a real small open model (4 billion parameters) on a processor, free.** One task: read all the notes of a
+folder, add up an estimate, write a summary. (1) Plan mode: a plan takes about 100 s, and on the
+busy machine 120 s were not enough (mended); then its plan was
+refused twice (Python in `code` steps, a list given to one `fs_read`), the engine said so and the tool loop did the task,
+10 minutes in all. It had skipped one of three files, made up a line, and the check gave 1.00: NG-1406. (2) The tool loop
+on the mended code, 6 minutes: the check named the file, the work went back, the file was read, the summary corrected; a
+made-up line stayed in it, and the run ended honestly with "the check did not pass", 0.30. So the harness catches what a
+small model misses, and does not make it a strong one. **Never tried live:** a sub-agent, *Other ways*, the example
+company, a real Telegram or Slack with 🕸.
 
 ### C. What to do next, in order
 
@@ -65,12 +77,22 @@ and as a recording, wide and on a phone, dark and light. **Never tried:** a real
    ```bash
    cd neuronium && node tests/page/live.js http://127.0.0.1:8791/watch /tmp/live 390 844 light
    ```
-2. **A live run with a real small model** in plan mode on the new code, then a sub-agent, *Other ways*, the example
-   company, the page: section 3 says how to have a free model. Each defect: a fix and a regression test.
-3. **The harness beside Harness², Claude Code and Codex** (the owner wants it on a par). Known gaps, the largest first:
-   a sandbox for `shell` and `python` (NG-201…205, section 9); a list of steps the tool loop keeps and ticks for the
-   person; going back to a chosen step and running on from there; editing a long draft in place; a recorded run replayed
-   without a model as a test; JSON held to a schema for small local models.
+2. **More live runs with a real small model:** a sub-agent, *Other ways*, the example company, the page live beside it;
+   section 3 says how to have a free model. Each defect: a fix and a regression test. Seen in the last runs and not done:
+   a plan's `code` step with Python in it could become a call of the `python` tool, when it is allowed, instead of a
+   refused plan; a file tool given a list could go over it; an answer that only says "it is in the file" could be judged
+   together with that file.
+3. **The harness beside Harness², Claude Code and Codex** (the owner wants it on a par). In this order:
+   * **A list of steps in the tool loop, ticked as it goes** (their to-do list). It also gives the loop the graph a plan
+     has. A sketch: a tool `steps` that only the loop offers, one call with the whole list `[{what, state: next | now |
+     done | dropped}]`; the loop keeps it, emits `loop.steps` and puts it back after a compaction (`agent/loop.py`, where
+     `loop.turn` is emitted); `opgraph.py` (`_on_loop_turn`) puts the turns made while a step is `now` into that step's
+     chapter, shows the next ones as waiting nodes and a changed list as a `change`; `chapters()` in `web/graph.js` and
+     the status in `channels/` already know both for a plan.
+   * **A sandbox** for `shell` and `python` (NG-201…205, section 9): the largest gap, and it needs the owner's word on
+     what may be installed.
+   * Going back to a chosen step and running on from there; editing a long draft in place; a recorded run replayed
+     without a model as a test; JSON held to a schema for small local models.
 4. **The owner's live test in Telegram** (commands in E): write while a task runs (➕ ⏭ 🔄); ⏹ then ▶️; 👎, say what is
    missing, 🔀; and 🕸. Then read `neuronium trace last --events`.
 5. **Measure** *Other ways* and `harness.check_rounds` on tasks whose right result code can check, before saying they

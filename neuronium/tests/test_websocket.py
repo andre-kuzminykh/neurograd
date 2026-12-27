@@ -127,7 +127,8 @@ def test_every_frame_of_the_client_has_a_mask_of_its_own(serve) -> None:
     for _ in range(4):
         ws.send("the same")
     ws.close()
-    while len(seen[0].masks) < 5:
+    until = time.monotonic() + 5  # the server's thread may not have begun yet on a busy machine
+    while (not seen or len(seen[0].masks) < 5) and time.monotonic() < until:
         time.sleep(0.01)
     assert len(set(seen[0].masks)) == 5
     assert masked(masked(b"hello there", b"\x01\x02\x03\x04"), b"\x01\x02\x03\x04") == b"hello there"

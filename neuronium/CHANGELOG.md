@@ -698,8 +698,8 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   check is told, and the work goes on with the file that was missed. Nothing is said once a command or a tool of another
   program ran, which may have read any of them. Files a listing shows now light up on the map of files too.
 * **A model of one's own is waited for up to 10 minutes, and is not asked the same twice** (`models/router.py`,
-  `models/base.py`). Every model had 2 minutes. On a processor a plan takes longer: the second question stood in the queue
-  behind the first, and the run could never end its plan. Now the wait goes by where the model runs (a local provider, an
+  `models/base.py`). Every model had 2 minutes. On a busy processor a plan can take longer: the second question then stood in
+  the queue behind the first, and the run could not end its plan. Now the wait goes by where the model runs (a local provider, an
   address of this computer or network), `timeout` still changes it, and the error says what to change.
 * **A list written out in a step is gone over item by item** (`skills/ir.py`, `skills/runtime.py`). `"foreach": ["A", "B"]`
   used to become one item, so one sub-agent got the whole list and did a part of it. JSON, Python's quotes and references

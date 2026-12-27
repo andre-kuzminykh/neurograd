@@ -40,7 +40,7 @@ PURPOSE_ROLES = {
 
 OWN = {"ollama", "vllm", "sglang", "lmstudio", "llamacpp"}  # servers a person runs
 OPENAI_LIKE = {"openai", "openai-compatible", *OWN}
-PATIENCE = {True: 600, False: 120}  # seconds for one answer; a person's own server first: a plan takes minutes there
+PATIENCE = {True: 600, False: 120}  # seconds for one answer; a person's own server first: a plan can take minutes there
 
 
 def apart(entry: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:

@@ -308,8 +308,8 @@ def test_an_answer_cut_off_on_the_way_is_asked_for_again(cut_off) -> None:
 
 # == a model on the person's own server ==================================================================================
 def test_a_slow_model_of_ones_own_is_waited_for_and_never_asked_twice() -> None:
-    """Regression: every model was waited for 120 s and then asked again. On a processor a plan took longer, the second
-    question stood in the queue behind the first, whose answer nobody heard, and a run could never end its plan."""
+    """Regression: every model was waited for 120 s and then asked again. On a busy processor a plan took longer, the
+    second question stood in the queue behind the first, whose answer nobody heard, and a run could not end its plan."""
     asked: list[float] = []
 
     def never(url: str, headers: dict, body: bytes, timeout: float) -> tuple[int, bytes, dict]:
