@@ -13,7 +13,9 @@ write into tables it does not understand. A file from before versions has the fi
 Version 2 keeps what a run needs to go on after its process died (NG-501…504): the tool loop's conversation
 (``transcript``), the calls that act (``tool_calls``) and, in ``runs``, who runs it (``owner``, ``lease_until``) and
 how its continuations went (``resumes``, ``settled``, ``carried``). Version 3 keeps the pictures a message of that
-conversation carries (``transcript.images``, NG-905).
+conversation carries (``transcript.images``, NG-905). Version 4 keeps the steps of a plan or a skill as they go
+(``plans``, ``op_states``: ``oplog.py``, NG-1501), what a run tree had spent (``runs.spent``) and the sub-run a call of
+the tool loop started (``tool_calls.child``).
 """
 from __future__ import annotations
 
@@ -23,7 +25,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-SCHEMA_VERSION = 3  # the shape this code writes; raise it together with a migration in MIGRATIONS
+SCHEMA_VERSION = 4  # the shape this code writes; raise it together with a migration in MIGRATIONS
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -32,7 +34,7 @@ CREATE TABLE IF NOT EXISTS runs (
     skill TEXT, status TEXT, output TEXT, error TEXT, harness TEXT, arm TEXT, score REAL,
     tokens INTEGER DEFAULT 0, calls INTEGER DEFAULT 0, depth INTEGER DEFAULT 0,
     started TEXT, ended TEXT, owner TEXT, lease_until TEXT, resumes INTEGER DEFAULT 0, settled INTEGER DEFAULT 0,
-    carried TEXT);
+    carried TEXT, spent TEXT);
 CREATE INDEX IF NOT EXISTS runs_parent ON runs(parent_id);
 CREATE INDEX IF NOT EXISTS runs_status ON runs(status);
 CREATE TABLE IF NOT EXISTS transcript (
@@ -40,7 +42,7 @@ CREATE TABLE IF NOT EXISTS transcript (
     PRIMARY KEY (run_id, seq));
 CREATE TABLE IF NOT EXISTS tool_calls (
     run_id TEXT, seq INTEGER, n INTEGER, call_id TEXT, tool TEXT, risk TEXT, args TEXT, status TEXT,
-    result TEXT, ok INTEGER, started TEXT, ended TEXT, PRIMARY KEY (run_id, seq, n));
+    result TEXT, ok INTEGER, started TEXT, ended TEXT, child TEXT, PRIMARY KEY (run_id, seq, n));
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, ts TEXT, type TEXT, node TEXT, data TEXT);
 CREATE INDEX IF NOT EXISTS events_run ON events(run_id);
@@ -83,6 +85,11 @@ CREATE TABLE IF NOT EXISTS journal (
     entry TEXT);
 CREATE INDEX IF NOT EXISTS journal_run ON journal(run_id);
 CREATE INDEX IF NOT EXISTS journal_target ON journal(target_kind, target_id);
+CREATE TABLE IF NOT EXISTS plans (run_id TEXT PRIMARY KEY, how TEXT, at TEXT, graph TEXT, local TEXT);
+CREATE TABLE IF NOT EXISTS op_states (
+    run_id TEXT, op TEXT, item INTEGER, status TEXT, output TEXT, error TEXT, attempts INTEGER DEFAULT 0,
+    seconds REAL DEFAULT 0, note TEXT, hidden INTEGER DEFAULT 0, acts INTEGER DEFAULT 0, args TEXT, child TEXT,
+    rounds INTEGER DEFAULT 0, started TEXT, ended TEXT, PRIMARY KEY (run_id, op, item));
 CREATE TABLE IF NOT EXISTS checklists (id TEXT PRIMARY KEY, key TEXT, version INTEGER, items TEXT, created TEXT);
 CREATE TABLE IF NOT EXISTS run_checks (run_id TEXT, checklist TEXT, summary TEXT, iteration INTEGER, ts TEXT);
 CREATE INDEX IF NOT EXISTS run_checks_run ON run_checks(run_id);
@@ -109,7 +116,14 @@ def _to_v3(store: "Store") -> None:
     store.ensure_columns("transcript", {"images": "TEXT"})
 
 
-MIGRATIONS: dict[int, Callable[["Store"], None]] = {1: _to_v2, 2: _to_v3}
+def _to_v4(store: "Store") -> None:
+    """Version 4: what a run tree had spent, and the sub-run a call started (NG-1501; the new tables come with the
+    schema)."""
+    store.ensure_columns("runs", {"spent": "TEXT"})
+    store.ensure_columns("tool_calls", {"child": "TEXT"})
+
+
+MIGRATIONS: dict[int, Callable[["Store"], None]] = {1: _to_v2, 2: _to_v3, 3: _to_v4}
 
 
 class SchemaTooNew(ValueError):

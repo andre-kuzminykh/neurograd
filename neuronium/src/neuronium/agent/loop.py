@@ -36,7 +36,7 @@ from ..runctx import CONTEXT_TOKENS
 from ..skills.ir import Edge, Op, SkillGraph
 from ..skills.runtime import OpState, Outcome
 from ..tools.builtin import FileLedger
-from ..transcript import NOT_STARTED, OUTCOME_UNKNOWN, Transcript, tail_calls
+from ..transcript import NOT_STARTED, OUTCOME_UNKNOWN, Transcript, carry, tail_calls
 from ..util import as_text, canonical_json, clip, estimate_tokens, head_tail, kept
 from . import project
 from .hooks import HOOK_CONTINUES, Call, Result
@@ -203,7 +203,7 @@ class ToolLoop:
             store.execute("DELETE FROM tool_calls WHERE run_id=?", [ctx.run_id])
         t = Transcript(store, ctx.run_id, hide=ctx.tools.sensitive)
         if ctx.depth == 0:
-            t.carry(ctx.harness)
+            carry(store, ctx.run_id, ctx.harness)
         return t
 
     def _run(self, task: str, context: str, ctx: "Ctx", resume: "list[Message] | None" = None) -> Outcome:
@@ -522,7 +522,8 @@ class ToolLoop:
             if not ops:
                 results[part[0]] = self._call(calls[part[0]], ctx, skill_tools, task)
                 continue
-            ctx.emit("loop.turn", n=n, ops=[op.brief() for op in ops], after=list(last))
+            ctx.emit("loop.turn", n=n, ops=[op.brief() for op in ops], calls=[calls[i].id for i in part if made[i] is not None],
+                     after=list(last))
             done = self._call_all([calls[i] for i in part], ctx, skill_tools, task,
                                   lambda: self.agent.evidence(Outcome("running", None, graph, states), ctx, check=False),
                                   [op.id for op in ops])
@@ -558,14 +559,14 @@ class ToolLoop:
         return done
 
     def _step(self, call: ToolCall, oid: str | None, ctx: "Ctx", skill_tools: dict[str, str], task: str,
-              steps: "Callable[[], str] | None") -> tuple[str, bool]:
+              steps: "Callable[[], str] | None", child: str = "") -> tuple[str, bool]:
         """One call as a step of the run's graph: when it began (one that acts waits for those before it) and how it
         ended, traced under its id."""
         at = ctx.with_node(oid) if oid else ctx
         at.emit("loop.call", tool=call.name)
         t0, text, ok = monotonic(), "", False
         try:
-            text, ok = self._call(call, at, skill_tools, task, steps)
+            text, ok = self._call(call, at, skill_tools, task, steps, child)
             return text, ok
         finally:
             shown = kept(str(text)) if ctx.tools.sensitive(call.name) else clip(str(text), 240)
@@ -573,11 +574,12 @@ class ToolLoop:
                     **({"preview" if ok else "error": shown} if shown else {}))
 
     def _call(self, call: ToolCall, ctx: "Ctx", skill_tools: dict[str, str], task: str = "",
-              steps: "Callable[[], str] | None" = None) -> tuple[str, bool]:
+              steps: "Callable[[], str] | None" = None, child: str = "") -> tuple[str, bool]:
         """One call of the model's: a sub-agent, a skill, or a registered tool, which ``harness.guard`` may check
         first against the context's rules (``steps``: what the run knows so far, built only when a check runs).
         The workspace's subscriptions see it first and its result after (NG-101): they may refuse it, ask a person,
-        change its arguments, and change what the model reads of its result."""
+        change its arguments, and change what the model reads of its result. ``child``: the sub-run it had started when
+        the run stopped, which goes on (NG-1501)."""
         e = self.agent.engine
         why = self.agent.blocked(call.name, ctx)
         if why:  # a name the model was not shown: not a way round
@@ -599,6 +601,7 @@ class ToolLoop:
             else None
         if journal is not None:
             journal.started(call, self._risk(call, skill_tools, ctx), args)
+            ctx = ctx.at_step(journal.step(call, child))
         text, ok = self._dispatch(call, args, ctx, skill_tools, task, steps, asked)
         if len(hooks):
             shown = pictures(text)
@@ -634,26 +637,39 @@ class ToolLoop:
         """The conversation of a stopped run with every call of its last turn answered (NG-503), each in its place
         after the existing answers of that turn: the result written when the call finished; for a call that only
         reads, the call made again; ``TOOL_OUTCOME_UNKNOWN`` for one that started and did not finish;
-        ``TOOL_NOT_STARTED`` for one the run never began. A conversation that ends with the model's own words gets
-        a word to go on. ``loop.resumed`` says what was done."""
+        ``TOOL_NOT_STARTED`` for one the run never began; a sub-agent or a skill that had started goes on from where it
+        was (NG-1501). A conversation that ends with the model's own words gets a word to go on. ``loop.resumed`` says
+        what was done.
+        Regression: a call made again was traced under no step of the graph, so the file it read stood on the page as
+        a step that failed, though the run was kept with it done."""
         seq, missing = tail_calls(messages)
-        done = {"restored": 0, "again": 0, "unknown": 0, "not_started": 0}
+        done = {"restored": 0, "again": 0, "unknown": 0, "not_started": 0, "continued": 0}
         if missing:
             t = ctx.transcript
             written = t.calls_at(seq) if t is not None else {}
             if t is not None:
                 t.acting(seq, messages[seq].tool_calls)
             answers: list[Message] = []
+            ids = self._tail_ids([(n, c) for n, c in missing if not _lists(c, ctx)],
+                                 sum(m.role == "assistant" for m in messages[:seq + 1]), ctx, skill_tools)
             for n, call in missing:
-                row = written.get(n)
+                row, oid = written.get(n), ids.get(n)
+                child = str((row or {}).get("child") or "")
                 if row and row.get("status") == "finished":
                     text, kind = str(row.get("result") or ""), "restored"
-                elif self._risk(call, skill_tools, ctx) == "read":
+                    self._ended(call, oid, text, bool(row.get("ok")), ctx)
+                elif _lists(call, ctx):
                     text, kind = self._call(call, ctx, skill_tools, task)[0], "again"
+                elif self._risk(call, skill_tools, ctx) == "read":
+                    text, kind = self._step(call, oid, ctx, skill_tools, task, None)[0], "again"
+                elif child and (call.name == "delegate" or call.name in skill_tools):
+                    text, kind = self._step(call, oid, ctx, skill_tools, task, None, child)[0], "continued"
                 elif row:
                     text, kind = prompts.tool_outcome_unknown(call.name), "unknown"
+                    self._ended(call, oid, text, False, ctx)
                 else:
                     text, kind = prompts.tool_not_started(call.name), "not_started"
+                    self._ended(call, oid, text, False, ctx)
                 done[kind] += 1
                 answers.append(Message("tool", text, tool_call_id=call.id, name=call.name))
             end = seq + 1
@@ -664,6 +680,28 @@ class ToolLoop:
             messages.append(Message("user", prompts.resume_go_on()))
         ctx.emit("loop.resumed", messages=len(messages), **done)
         return messages
+
+    @staticmethod
+    def _ended(call: ToolCall, oid: str | None, text: str, ok: bool, ctx: "Ctx") -> None:
+        """Says how a step ended before the run stopped: the trace may have lost it."""
+        if oid:
+            shown = kept(text) if ctx.tools.sensitive(call.name) else clip(text, 240)
+            ctx.with_node(oid).emit("loop.called", tool=call.name, ok=ok, **({"preview" if ok else "error": shown} if shown else {}))
+
+    @staticmethod
+    def _tail_ids(calls: list[tuple[int, ToolCall]], turn: int, ctx: "Ctx", skill_tools: dict[str, str]) -> dict[int, str]:
+        """The steps of the run's graph that calls without an answer are, by their places in their turn: those its
+        trace told of in its last turn, or, for a call it had not told of yet, a new one."""
+        turns = [ev["data"] for ev in ctx.engine.events.of_run(ctx.run_id, ("loop.turn",))]
+        last = [t for t in turns if t.get("n") == turns[-1].get("n")]
+        told = {call: str(op["id"]) for t in last for call, op in zip(t.get("calls") or [], t.get("ops") or [])}
+        first = 1 + sum(len(t.get("ops") or []) for t in turns)
+        ids = {n: told[call.id] for n, call in calls if call.id in told}
+        fresh = [(n, call) for n, call in calls if n not in ids]
+        made = [_op(f"t{first + i}", call, skill_tools) for i, (_, call) in enumerate(fresh)]
+        if made:
+            ctx.emit("loop.turn", n=turn, ops=[op.brief() for op in made], calls=[c.id for _, c in fresh], after=[])
+        return {**ids, **{n: op.id for (n, _), op in zip(fresh, made)}}
 
     def _replay(self, messages: list[Message], graph: SkillGraph, states: dict[str, OpState],
                 skill_tools: dict[str, str], ctx: "Ctx") -> tuple[list[str], int]:

@@ -65,6 +65,11 @@ class Ctx:
     # it, and the answer is not checked twice; None when the loop checked nothing (``harness.check_rounds`` 0)
     judged: Any = None
 
+    # the record of the steps of this run's plan or skill (oplog.OpLog, NG-1501); None when it is not kept
+    oplog: Any = None
+    # the record of the step, or of the loop's call, that is on its way (oplog.Step, transcript.CallStep); None outside
+    step: Any = None
+
     @property
     def tools(self) -> Any:
         """The tools of this run: the workspace's, or, where its caller brought its own, those over them."""
@@ -78,10 +83,14 @@ class Ctx:
     def with_node(self, node: str | None, *, final: bool = True) -> "Ctx":
         return dataclasses.replace(self, node=node, final=self.final and final)
 
+    def at_step(self, step: Any) -> "Ctx":
+        """This context for a step on its way (``step``: its record)."""
+        return dataclasses.replace(self, step=step)
+
     def child(self, run_id: str, depth: int | None = None, harness: dict[str, Any] | None = None) -> "Ctx":
         return dataclasses.replace(self, run_id=run_id, depth=self.depth if depth is None else depth,
                                    node=None, harness=harness if harness is not None else self.harness,
-                                   vision=False, steps=None)  # a run's own loop says whether its model sees
+                                   vision=False, steps=None, oplog=None, step=None)  # a run's own loop says whether its model sees
 
     @property
     def wishes(self) -> list[str]:
@@ -198,6 +207,7 @@ class Ctx:
         tokens = response.usage.total
         self.budget.add_tokens(tokens)
         self.engine.runs.add_usage(self.run_id, tokens)
+        self.budget.keep(self.engine.store)
         result_data: dict[str, Any] = {"purpose": purpose, "role": role, "model": response.model or model.name,
                                        "tokens": tokens, "input": response.usage.input_tokens,
                                        "output": response.usage.output_tokens,

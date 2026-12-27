@@ -43,6 +43,11 @@ def short_hash(text: str, n: int = 16) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:n]
 
 
+def key_of(value: Any) -> str:
+    """What a value (an item of a list) is known by."""
+    return short_hash(canonical_json(value))
+
+
 def human(size: float) -> str:
     """A number of bytes as a person reads it."""
     for unit in ("B", "KB", "MB", "GB"):

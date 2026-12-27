@@ -32,7 +32,7 @@ from .data.graph import TEXT_TYPES
 from .data.search import hidden
 from .data.passages import Passages, open_passages
 from .desktop.adapter import STOP_FILE, desktop_tools
-from .events import Budget, BudgetExceeded, Events, Listener, Runs
+from .events import Budget, BudgetExceeded, Events, Listener, OutcomeUnknown, Runs
 from .experiments import Experiments
 from .journal import Journal
 from .learn.evals import Evals
@@ -64,7 +64,8 @@ from .tools.agents import agent_tools
 from .tools.search import search_tools
 from .tools.mcp import McpClient, mcp_loader
 from .tools.policy import Policy
-from .transcript import ResumeRefused, Transcript, lease_until, owner, owner_alive, sweep
+from .oplog import TABLES, OpLog
+from .transcript import ResumeRefused, lease_until, owner, owner_alive, sweep
 from .util import as_text, clip, head_tail
 from .workspace import DIRNAME, Workspace
 
@@ -75,7 +76,7 @@ Approver = Callable[[dict[str, Any]], Any]
 CALLER_ONLY: dict[str, Any] = {"environment": False, "instructions": [], "changes": False, "use_memory": False}
 # what the store keeps of a run, by its id: ``Engine.forget`` deletes it
 RUN_TABLES = ("events", "transcript", "tool_calls", "graphs", "thoughts", "feedback", "cases", "approvals", "run_checks",
-              "arm_pulls")
+              "arm_pulls", *TABLES)
 MEMORY_TOOLS = ["memory_search", "memory_ask", "records_ask", "records_find", "records_get"]
 
 
@@ -220,6 +221,8 @@ class Engine:
                         **({"read_only": True} if ctx.harness.get("_read_only") else {}))
         else:
             self.live[rid] = budget
+            if ctx.record and not ctx.harness.get("_shadow"):
+                budget.root = rid
         return ctx
 
     def close_run(self, ctx: Ctx, status: str, *, output: Any = None, error: str | None = None,
@@ -231,6 +234,8 @@ class Engine:
         run = self.runs.get(ctx.run_id)
         if run is not None and run.get("root_id") in (None, run["id"]):  # the tree is done: its spilled outputs go
             remove_spill(self.tools.root, ctx.run_id)
+            if status == "ok":
+                OpLog.clear(self.store, ctx.run_id)
 
     def cancel(self, run_ref: str, reason: str = "cancelled by a person") -> bool:
         """Stop a running tree at its next model call or operation; False when it is not running here."""
@@ -279,12 +284,18 @@ class Engine:
         return set(budget.heard) if budget is not None else set()
 
     def resumable(self, run_ref: str) -> bool:
-        """Whether ``resume`` can go on with a run: a top run of the tool loop that stopped and kept its
-        conversation."""
+        """Whether there is something to go on with in a run that stopped: a top run that kept its conversation or its
+        steps. (``resume`` takes one that had not begun its work too, and starts it.)"""
         run = self.runs.resolve(run_ref)
         if run is None or run.get("parent_id") or run["status"] in ("ok", "running"):
             return False
-        return self.store.one("SELECT 1 AS x FROM transcript WHERE run_id=? LIMIT 1", [run["id"]]) is not None
+        return self._kept(run["id"], begun=True)
+
+    def _kept(self, run_id: str, *, begun: bool = False) -> bool:
+        """Whether a run kept what it can go on from: the tool loop's conversation, or a plan's or a skill's record
+        (``begun``: with a step to do; else what it was asked is enough)."""
+        return OpLog.kept(self.store, run_id, begun=begun) or \
+            self.store.one("SELECT 1 AS x FROM transcript WHERE run_id=? LIMIT 1", [run_id]) is not None
 
     def run(self, task: str, *, skill: str | None = None, inputs: dict[str, Any] | None = None,
             graph: SkillGraph | None = None, harness: dict[str, Any] | None = None, mode: str | None = None,
@@ -431,7 +442,8 @@ class Engine:
         try:
             result = work()
         except BudgetExceeded as exc:
-            ctx.emit("budget.exceeded", error=str(exc), **ctx.budget.snapshot())
+            if not isinstance(exc, OutcomeUnknown):
+                ctx.emit("budget.exceeded", error=str(exc), **ctx.budget.snapshot())
             result = Result(ctx.run_id, "cancelled" if ctx.budget.cancelled else "failed", task_type=task_type,
                             error=str(exc))
         except Exception as exc:  # a crash is recorded with its traceback and reported, never swallowed silently
@@ -443,14 +455,16 @@ class Engine:
 
     def resume(self, run_ref: str, *, auto: bool = False, tools: Any = None, call: Call | None = None,
                model: Any = None) -> Result:
-        """Goes on with a run of the tool loop that stopped before it finished (NG-504): one whose process died
-        (``interrupted``, or still ``running`` with its owner gone), or one that failed or was cancelled. Its
-        conversation is read back from the transcript, the calls of its last turn get their answers
-        (``ToolLoop._close_tail``), and the loop goes on under the same run id, with the settings it ran with
-        and a new budget of the workspace's size; the result is checked and recorded as a run's is. Raises
-        ``LookupError`` for no such run and ``ResumeRefused`` for one that is running, finished, a sub-run, or
-        kept no conversation (a plan, a skill, a shadow run, a run from before the transcript). A run whose caller
-        brought its tools or its model needs them again (``tools``, ``call``, ``model``)."""
+        """Goes on with a run that stopped before it finished (NG-504, NG-1501): one whose process died
+        (``interrupted``, or still ``running`` with its owner gone), or one that failed or was cancelled. The tool
+        loop's conversation is read back from the transcript and the calls of its last turn get their answers
+        (``ToolLoop._close_tail``); a plan, a skill or a process goes on from the steps it had done (``oplog.py``),
+        and so do the sub-agents and skills inside it. It goes on under the same run id, with the settings it ran
+        with, and counts the time, the calls and the tokens it had spent; a person who goes on with a run that had
+        less than a fifth of a limit left gives it a new budget. The result is checked and recorded as a run's is.
+        Raises ``LookupError`` for no such run and ``ResumeRefused`` for one that is running, finished, a sub-run, or
+        kept nothing to go on from (a shadow run, an evaluation's, one from before the transcript). A run whose
+        caller brought its tools or its model needs them again (``tools``, ``call``, ``model``)."""
         return self.continuation(run_ref, auto=auto, tools=tools, call=call, model=model)()
 
     def continuation(self, run_ref: str, *, auto: bool = False, tools: Any = None, call: Call | None = None,
@@ -473,10 +487,9 @@ class Engine:
             raise ResumeRefused(f"run {rid} finished: there is nothing to go on with")
         if run["status"] == "running":
             raise ResumeRefused(f"run {rid} is still running")
-        transcript, messages = Transcript.load(self.store, rid, hide=self.tools.sensitive)
-        if not messages:
-            raise ResumeRefused(f"run {rid} kept no conversation to go on from: only a run of the tool loop can be "
-                                "continued (not a plan, a skill, a shadow run or a run from before the transcript)")
+        if not self._kept(rid):
+            raise ResumeRefused(f"run {rid} kept no conversation and no steps to go on from (a shadow run, a run of an "
+                                "evaluation, one with harness.transcript off, or one from before they were kept)")
         run = self.runs.get(rid) or run
         carried = loads(run.get("carried"), {}) or {}
         harness = {**self.workspace.config["harness"], **(run.get("harness") or {}),
@@ -491,6 +504,12 @@ class Engine:
         budget = Budget(max_llm_calls=int(harness.get("max_llm_calls", 80)),
                         max_ops=int(harness.get("max_total_ops", 60)), max_seconds=float(harness.get("max_seconds", 900)),
                         max_tokens=int(harness.get("max_total_tokens", 0) or 0))
+        fresh = Budget(**{k: getattr(budget, k) for k in ("max_llm_calls", "max_ops", "max_seconds", "max_tokens")})
+        budget.spend(loads(run.get("spent"), {}) or {})
+        if budget.nearly_spent() and not auto:  # a person who goes on with it gives it more
+            budget = fresh
+        budget.root = budget.settles = rid
+        budget.reopen = run["status"] != "interrupted"
         resumes = int(run.get("resumes") or 0) + 1
         taken = self.store.execute(
             "UPDATE runs SET status='running', error=NULL, ended=NULL, owner=?, lease_until=?, resumes=?, settled=0 "
@@ -500,12 +519,19 @@ class Engine:
         ctx = Ctx(self, rid, 0, budget, harness, record=True)
         self.live[rid] = budget
         self._bring(ctx, own, model, exchange)
-        ctx.emit("run.resumed", resumes=resumes, auto=auto, was=run["status"], messages=len(messages))
+        plan = self.store.one("SELECT local FROM plans WHERE run_id=?", [rid])
+        budget.recall((loads((plan or {}).get("local"), {}) or {}).get("stream") or {})
+        ctx.emit("run.resumed", resumes=resumes, auto=auto, was=run["status"], spent=budget.snapshot())
         if harness.get("changes", True):
             ctx.changes = Changes(self.tools.root, person=str(harness.get("_person") or ""))
         task_type = run.get("task_type") or "general"
-        return lambda: self._conclude(ctx, task_type, lambda: self.agent.resume(run["task"], ctx, transcript,
-                                                                                messages))
+
+        def work() -> Result:
+            result = self._conclude(ctx, task_type, lambda: self.agent.carry_on(ctx))
+            if run.get("kind") == "process":
+                self.processes.went_on(result, str(harness.get("_process") or ""))
+            return result
+        return work
 
     def recover(self, *, auto: bool | None = None) -> dict[str, list[Any]]:
         """At a server's start (NG-504): marks ``interrupted`` the runs whose process died while they ran
@@ -527,8 +553,8 @@ class Engine:
                 why = "its last continuation stopped before it finished a turn"
             elif resumes >= limit:
                 why = f"it was continued {resumes} times (resume.max_auto)"
-            elif not self.store.one("SELECT 1 AS x FROM transcript WHERE run_id=? LIMIT 1", [rid]):
-                why = "it kept no conversation to go on from"
+            elif not self._kept(rid):
+                why = "it kept no conversation and no steps to go on from"
             elif (loads(run.get("carried"), {}) or {}).get("_caller"):
                 why = "its caller brought its tools or its model: only the caller can continue it"
             if why:

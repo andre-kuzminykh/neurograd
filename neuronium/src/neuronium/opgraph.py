@@ -226,10 +226,15 @@ class OpGraph:
             self._out.append({"t": self._at, "e": self._event, "cut": f"{src}>{dst}"})
 
     def _start(self, node: str, /, **values: Any) -> None:
-        self._put("node", node, status="running", t0=self.nodes[node].get("t0", self._at), t1=None, **values)
+        self._put("node", node, status="running", t0=self._since(node), t1=None, **values)
 
     def _end(self, node: str, /, status: str, **values: Any) -> None:
-        self._put("node", node, status=status, t1=self._at, **{"t0": self.nodes[node].get("t0", self._at), **values})
+        self._put("node", node, status=status, t1=self._at, **{"t0": self._since(node), **values})
+
+    def _since(self, node: str) -> int:
+        """When a node began: now, unless it had begun (one that is to be done again has not)."""
+        t0 = self.nodes[node].get("t0")
+        return self._at if t0 is None else t0
 
     # -- where a run stands -------------------------------------------------------------------------------------
     def _after(self, flow: _Flow) -> list[str]:
@@ -324,8 +329,10 @@ class OpGraph:
         self._change(flow, "resumed")
 
     def _on_run_interrupted(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
-        self._put("run", flow.key, status="interrupted", t1=self._at)
-        for node in [n for n in self.nodes.values() if n["run"] == flow.key and n["status"] in OPEN]:
+        inside = [k for k, r in self.runs.items() if r["status"] == "running"] if flow.key == "r1" else [flow.key]
+        for key in dict.fromkeys([flow.key, *inside]):  # its process is gone, and with it every run of its tree
+            self._put("run", key, status="interrupted", t1=self._at)
+        for node in [n for n in self.nodes.values() if n["run"] in {flow.key, *inside} and n["status"] in OPEN]:
             self._end(node["id"], "failed", ask=None)
 
     def _on_budget_exceeded(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
@@ -405,6 +412,24 @@ class OpGraph:
         flow.planned = {}
         flow.output = str(shape.get("output") or d.get("output") or "")
         self._grow(flow, shape, after)
+
+    def _on_graph_resumed(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
+        """A plan that goes on after its run stopped (NG-1501): what is done stands, the rest is to come."""
+        after = self._after(flow)
+        flow.graph, flow.stage = True, ""
+        self._grow(flow, d.get("shape") or {}, after)
+        for oid in d.get("done") or []:  # (the trace may have lost how the last one ended)
+            if oid in flow.ops and self.nodes[flow.ops[oid]]["status"] != "done":
+                self._end(flow.ops[oid], "done", error=None)
+        for oid in d.get("left") or []:
+            if oid in flow.ops and self.nodes[flow.ops[oid]]["status"] != "waiting":
+                self._put("node", flow.ops[oid], status="waiting", error=None, why=None, t0=None, t1=None)
+        flow.tail = self._after(flow)
+
+    def _on_op_unsure(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
+        """An act nobody saw the end of was done, as a person said."""
+        if op in flow.ops and d.get("said") == "done" and "item" not in d:
+            self._end(flow.ops[op], "done", error=None)
 
     def _on_graph_end(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         flow.tail = self._after(flow)

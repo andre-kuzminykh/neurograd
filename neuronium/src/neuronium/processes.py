@@ -233,12 +233,24 @@ class Processes:
         result = self.engine.run(task, skill=proc["skill"], inputs=inputs, harness=harness, kind="process",
                                  record=role == "active")
         ok = result.passed
-        self.engine.store.insert("process_runs", {
-            "id": new_id("pr"), "name": proc["name"], "version": v["version"], "role": role, "run_id": result.run_id,
-            "pair": pair, "ok": int(ok), "score": result.score, "error": clip(result.error or "", 300) or None,
-            "ts": now()})
+        self._noted(result, proc["name"], int(v["version"]), role, pair)
         return {"run_id": result.run_id, "status": result.status, "ok": ok, "score": result.score,
                 "output": result.output, "error": result.error or None}
+
+    def _noted(self, result: Any, name: str, version: int, role: str, pair: str | None = None) -> None:
+        """What a run of a version came to, among those it is measured by; a run that went on after it stopped counts
+        once, as it ended."""
+        self.engine.store.execute("DELETE FROM process_runs WHERE run_id=?", [result.run_id])
+        self.engine.store.insert("process_runs", {
+            "id": new_id("pr"), "name": name, "version": version, "role": role, "run_id": result.run_id,
+            "pair": pair, "ok": int(result.passed), "score": result.score,
+            "error": clip(result.error or "", 300) or None, "ts": now()})
+
+    def went_on(self, result: Any, version: str) -> None:
+        """A run of ``name@version`` that had stopped has ended (``Engine.resume``)."""
+        name, _, number = version.rpartition("@")
+        if name and number.isdigit():
+            self._noted(result, name, int(number), "active")
 
     # -- measuring -----------------------------------------------------------------------------------------------
     def compare(self, name: str, version: int) -> dict[str, Any]:

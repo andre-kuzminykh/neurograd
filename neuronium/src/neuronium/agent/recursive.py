@@ -39,7 +39,10 @@ from ..skills.expr import REF, refs, render
 from ..skills.ir import OP_KINDS, Op, SkillGraph, needs_inputs
 from ..skills.library import Skill
 from ..skills.runtime import OpError, OpState, Outcome, Runtime, join_part
+from ..oplog import OpLog
+from ..store import loads
 from ..tools.base import LOOK, LOOKS
+from ..transcript import Transcript
 from ..util import as_text, canonical_json, clip, head_tail, kept, share, short_hash, tokenize
 from . import project, rulecode
 from .hooks import Call
@@ -112,7 +115,7 @@ class Judged:
 class Agent:
     def __init__(self, engine: "Engine") -> None:
         self.engine = engine
-        self.runtime = Runtime(self.execute, self.repair, self.extend, self.revise)
+        self.runtime = Runtime(self.execute, self.repair, self.extend, self.revise, self.unsure)
         self.loop = ToolLoop(self)
         self._checklists: dict[str, dict[str, Any] | None] = {}  # the rules' checklists read or made, by key
         self._checklist_lock = threading.Lock()
@@ -120,16 +123,24 @@ class Agent:
 
     # == solving ================================================================================================
     def solve(self, task: str, ctx: "Ctx", *, inputs: dict[str, Any] | None = None, skill: str | None = None,
-              mode: str | None = None) -> Result:
+              mode: str | None = None, log: OpLog | None = None) -> Result:
+        """``log``: the record of this run, which stopped and goes on (``carry_on``)."""
         e = self.engine
         inputs = {"task": task, **(inputs or {})}
+        ctx.oplog = log or OpLog.of(ctx, {"call": "solve", "task": task, "inputs": inputs, "skill": skill, "mode": mode})
+        at, saved = (log.at, log.saved) if log is not None else ({}, None)
         run = e.runs.get(ctx.run_id) or {}
         task_type = run.get("task_type") or "general"
         context, used = self.context(task, ctx)
 
         chosen: Skill | None = None
         why: dict[str, Any] = {}
-        if skill:
+        replaced: str | None = at.get("replaced")  # a skill that failed on this task: a plan that succeeds becomes its
+        # next version
+        if saved is not None:
+            if at.get("mode") == "skill":
+                chosen, why = e.skills.get(str(at.get("skill")), at.get("version")), {"resumed": True}
+        elif skill:
             pinned = ctx.harness.get("_skill_version")  # a process runs the version it is pinned to, whatever is current
             chosen = e.skills.get(skill, int(pinned) if pinned else None)
             if chosen is None or (chosen.status == "retired" and not pinned):
@@ -166,7 +177,6 @@ class Agent:
                         why = {"relevance": relevance, "threshold": threshold, "judged": True}
 
         outcome: Outcome | None = None
-        replaced: str | None = None  # a skill that failed on this task: a plan that succeeds becomes its next version
         if chosen is not None:
             mode = "skill"
             ctx.emit("solve.mode", mode=mode)
@@ -175,13 +185,20 @@ class Agent:
             e.runs.set(ctx.run_id, skill=chosen.name)
             sctx = dataclasses.replace(ctx, skills=ctx.skills + (chosen.name,),
                                        harness={**ctx.harness, "_skill_doc": chosen.doc})
-            outcome = self.runtime.run(chosen.skill_graph(), sctx, inputs=inputs)
+            if ctx.oplog is not None and saved is None:
+                ctx.oplog.go("skill", skill=chosen.name, version=chosen.version)
+            outcome = self.runtime.run(chosen.skill_graph(), sctx, inputs=inputs, saved=saved)
+            saved = None
             if outcome.status != "ok" and not skill:  # the method failed: record it and plan from scratch
                 if ctx.record:
                     e.skills.record(chosen.name, chosen.version, ok=False, model=e.model_name())
                 ctx.emit("skill.fallback", skill=chosen.name, error=clip(outcome.error, 300))
                 replaced = chosen.name
                 chosen, outcome, mode = None, None, None
+        if outcome is None and saved is not None:  # the plan it was at
+            mode = "plan"
+            ctx.emit("solve.mode", mode=mode, resumed=True)
+            mode, outcome = self.planned(task, context, ctx, inputs, replaced=replaced, saved=saved)
         if outcome is None:
             # an engine the bandit tries is no one's request for a plan: the fast path stays open
             asked = (mode or ("auto" if "engine" in (ctx.harness.get("_bandit") or ()) else
@@ -202,9 +219,9 @@ class Agent:
             else:
                 ctx.emit("solve.mode", mode=mode)
                 if mode == "loop":
-                    outcome = self.loop.run(task, context, ctx)
+                    outcome = self.looped(task, context, ctx, replaced)
                 else:
-                    mode, outcome = self.planned(task, context, ctx, inputs)
+                    mode, outcome = self.planned(task, context, ctx, inputs, replaced=replaced)
         e.runs.save_graph(ctx.run_id, outcome.realized(ctx.tools.sensitive))
         asked, task = task, self.as_it_stands(task, ctx)
 
@@ -231,24 +248,36 @@ class Agent:
             self.record(task, ctx, result, outcome, chosen, replaced=replaced)
         return result
 
-    def planned(self, task: str, context: str, ctx: "Ctx", inputs: dict[str, Any]) -> tuple[str, Outcome]:
+    def looped(self, task: str, context: str, ctx: "Ctx", replaced: str | None = None) -> Outcome:
+        """The task in the tool loop, which keeps a record of its own (``Transcript``)."""
+        if ctx.oplog is not None:
+            ctx.oplog.go("loop", **({"replaced": replaced} if replaced else {}))
+        return self.loop.run(task, context, ctx)
+
+    def planned(self, task: str, context: str, ctx: "Ctx", inputs: dict[str, Any], *, replaced: str | None = None,
+                saved: Any = None) -> tuple[str, Outcome]:
         """A plan for the task, run. One whose answer is that nothing was found, where the web could have been
         searched and was not, goes on in the tool loop, which searches, reads what it found and searches again; the
         loop is told what the plan ended with.
         Regression: "find everything about" a company was planned as a look in memory, which held nothing, and the
         answer was that there was no information: the web search the agent has was never tried."""
-        task = self.take_news(task, ctx)  # what the person added so far is part of the task the plan is for
-        graph = self.plan(task, self.told(context, ctx, planner=True), ctx, inputs)
+        if saved is not None:  # the plan the run had when it stopped
+            graph, task = saved.graph, str(ctx.oplog.at.get("task") or task)
+        else:
+            task = self.take_news(task, ctx)  # what the person added so far is part of the task the plan is for
+            graph = self.plan(task, self.told(context, ctx, planner=True), ctx, inputs)
         if graph is None:  # no usable plan: the tool loop plans as it goes
             ctx.emit("solve.mode", mode="loop")
-            return "loop", self.loop.run(task, context, ctx)
-        outcome = self.runtime.run(graph, ctx, inputs=inputs, review=self.reviewer(task, ctx))
+            return "loop", self.looped(task, context, ctx, replaced)
+        if ctx.oplog is not None and saved is None:
+            ctx.oplog.go("plan", task=task, **({"replaced": replaced} if replaced else {}))
+        outcome = self.runtime.run(graph, ctx, inputs=inputs, review=self.reviewer(task, ctx), saved=saved)
         if not self.found_nothing(outcome, ctx):
             return "plan", outcome
         ctx.emit("solve.retried", reason="found_nothing", said=clip(as_text(outcome.output), 300))
         ctx.emit("solve.mode", mode="loop")
         note = prompts.search_after_all(as_text(outcome.output))
-        return "loop", self.loop.run(task, f"{context}\n\n{note}" if context.strip() else note, ctx)
+        return "loop", self.looped(task, f"{context}\n\n{note}" if context.strip() else note, ctx, replaced)
 
     def take_news(self, task: str, ctx: Ctx) -> str:
         """Before the top plan is made: what the person has added so far (``Engine.steer``) is read, and the
@@ -334,8 +363,24 @@ class Agent:
         return bool(web) and not any(op.kind == "agent" or (op.kind == "tool" and op.tool in web)
                                      for op in outcome.graph.ops)
 
-    def resume(self, task: str, ctx: "Ctx", transcript: Any, messages: list[Any]) -> Result:
-        """A run of the tool loop that goes on from its transcript (``Engine.resume``): the loop continues the
+    def carry_on(self, ctx: "Ctx") -> Result:
+        """A run that stopped goes on from where it was (``Engine.resume``; a sub-run, when its parent's step does):
+        the tool loop from its conversation, a plan or a skill from its steps, and one that had not begun its work yet
+        from its start."""
+        e = self.engine
+        run = e.runs.get(ctx.run_id) or {}
+        log = OpLog.load(e.store, ctx.run_id, ctx.tools.sensitive, ctx.budget)
+        transcript, messages = Transcript.load(e.store, ctx.run_id, hide=ctx.tools.sensitive)
+        if log is None or (log.at.get("mode") == "loop" and messages):
+            return self.resume(run["task"], ctx, transcript, messages, (log.at.get("replaced") if log else None))
+        how = log.how
+        if how.get("call") == "graph":
+            return self.run_graph(run["task"], log.saved.graph, ctx, inputs=how.get("inputs"), log=log)
+        return self.solve(str(how.get("task") or run["task"]), ctx, inputs=how.get("inputs"), skill=how.get("skill"),
+                          mode=how.get("mode"), log=log)
+
+    def resume(self, task: str, ctx: "Ctx", transcript: Any, messages: list[Any], replaced: str | None = None) -> Result:
+        """A run of the tool loop that goes on from its transcript (``carry_on``): the loop continues the
         conversation it had, and its result is checked and recorded as ``solve`` does it."""
         e = self.engine
         run = e.runs.get(ctx.run_id) or {}
@@ -351,10 +396,11 @@ class Agent:
         result = Result(ctx.run_id, outcome.status, output, score, task_type, None, "loop", outcome.error, issues,
                         checklist=verdict, notes=self.notes(ctx))
         if ctx.record:
-            self.record(task, ctx, result, outcome, None)
+            self.record(task, ctx, result, outcome, None, replaced=replaced)
         return result
 
-    def run_graph(self, task: str, graph: SkillGraph, ctx: "Ctx", *, inputs: dict[str, Any] | None = None) -> Result:
+    def run_graph(self, task: str, graph: SkillGraph, ctx: "Ctx", *, inputs: dict[str, Any] | None = None,
+                  log: OpLog | None = None) -> Result:
         """Run a given graph as it is (a candidate skill version under evaluation, a flow file)."""
         given = {"task": task, **(inputs or {})}
         missing = graph.missing(given)
@@ -362,7 +408,8 @@ class Agent:
             run = self.engine.runs.get(ctx.run_id) or {}
             return Result(ctx.run_id, "failed", None, None, run.get("task_type") or "general", None, "graph",
                           needs_inputs("the graph", missing))
-        outcome = self.runtime.run(graph, ctx, inputs=given)
+        ctx.oplog = log or OpLog.of(ctx, {"call": "graph", "inputs": given})
+        outcome = self.runtime.run(graph, ctx, inputs=given, saved=log.saved if log is not None else None)
         self.engine.runs.save_graph(ctx.run_id, outcome.realized(ctx.tools.sensitive))
         run = self.engine.runs.get(ctx.run_id) or {}
         return Result(ctx.run_id, outcome.status, outcome.output, None, run.get("task_type") or "general", None,
@@ -1003,6 +1050,9 @@ class Agent:
         """Spawn a sub-agent one level deeper: its own run, context, tool grant and postcondition. ``read_only``
         (NG-1208): it is granted the tools of its parent that only read, and nothing else."""
         e = self.engine
+        stopped = self.child_of(ctx)
+        if stopped is not None:  # it had one when the run stopped, which goes on
+            return self.finish_child(stopped, lambda: self.carry_on(stopped))
         harness = inherited(ctx.harness)  # the parent's grant of tools, if it has one
         harness.update({"_context": context, "_check": check, "_skill_doc": skill_doc})
         if read_only:
@@ -1015,8 +1065,31 @@ class Agent:
             harness["_role"] = str(role)
         child = e.open_run(task, kind="agent", parent=ctx, depth=ctx.depth + 1, harness=harness)
         child = dataclasses.replace(child, skills=ctx.skills)
+        if ctx.step is not None:
+            ctx.step.child(child.run_id)
+        return self.finish_child(child, lambda: self.solve(task, child, mode=mode))
+
+    def child_of(self, ctx: "Ctx") -> "Ctx | None":
+        """The sub-run the step on its way had when the run stopped, open again; None for a step that begins."""
+        rid = ctx.step.take_child() if ctx.step is not None else ""
+        e = self.engine
+        run = e.runs.get(rid) if rid else None
+        if run is None or not (OpLog.kept(e.store, rid) or e.store.one("SELECT 1 AS x FROM transcript WHERE run_id=? "
+                                                                       "LIMIT 1", [rid])):
+            return None
+        harness = {**inherited(ctx.harness), **(loads(run.get("carried"), {}) or {})}
+        child = dataclasses.replace(ctx.child(rid, int(run.get("depth") or 0), harness), files=None, transcript=None,
+                                    questions=None, judged=None, final=True, reads=[])
+        ctx.step.child(rid)
+        e.runs.set(rid, status="running", error=None, ended=None)
+        child.emit("run.resumed", was=run["status"])
+        return child
+
+    def finish_child(self, child: "Ctx", work: Callable[[], Result]) -> Result:
+        """Runs a sub-agent's work and closes its run, however the work ends."""
+        e = self.engine
         try:
-            result = self.solve(task, child, mode=mode)
+            result = work()
         except BudgetExceeded as exc:
             e.close_run(child, "failed", error=str(exc))
             raise
@@ -1038,12 +1111,21 @@ class Agent:
         if missing:  # the step forgot what the skill reads: a repair can add it
             raise OpError(needs_inputs(f"skill {name!r}", missing) + " (pass it in the step's \"inputs\")")
         task = as_text(inputs.get("task", ""))
-        harness = {**inherited(ctx.harness), "_skill_doc": sk.doc}
-        child = e.open_run(task or name, kind="skill", parent=ctx, depth=ctx.depth, skill=name, harness=harness)
-        child = dataclasses.replace(child, skills=ctx.skills + (name,))
-        child.emit("skill.selected", skill=name, version=sk.version, status=sk.status)
+        child, log = self.child_of(ctx), None
+        if child is not None:  # its run had begun when the run above it stopped: it goes on, with the version it had
+            log = OpLog.load(e.store, child.run_id, child.tools.sensitive, child.budget)
+            sk = e.skills.get(name, log.how.get("version")) or sk
+        else:
+            harness = {**inherited(ctx.harness), "_skill_doc": sk.doc}
+            child = e.open_run(task or name, kind="skill", parent=ctx, depth=ctx.depth, skill=name, harness=harness)
+            log = OpLog.of(child, {"call": "skill", "version": sk.version})
+            if ctx.step is not None:
+                ctx.step.child(child.run_id)
+            child.emit("skill.selected", skill=name, version=sk.version, status=sk.status)
+        child = dataclasses.replace(child, skills=ctx.skills + (name,), oplog=log)
         try:
-            outcome = self.runtime.run(sk.skill_graph(), child, inputs={**inputs, "task": task})
+            outcome = self.runtime.run(sk.skill_graph(), child, inputs={**inputs, "task": task},
+                                       saved=log.saved if log is not None else None)
         except BudgetExceeded as exc:
             e.close_run(child, "failed", error=str(exc))
             raise
@@ -1057,6 +1139,22 @@ class Agent:
         if outcome.status != "ok":
             raise OpError(f"skill {name} failed: {outcome.error}")
         return outcome.output
+
+    def unsure(self, op: Op, item: int, args: str, ctx: "Ctx") -> bool | None:
+        """Whether an act that had started when its run stopped was done, as a person says (NG-1501): True, False, or
+        None when nobody can be asked or nobody says."""
+        run = self.engine.runs.get(ctx.run_id) or {}
+        russian = prompts.is_russian(str(ctx.harness.get("_request") or run.get("task") or ""))
+        question, options = prompts.was_it_done(op.name or op.tool, op.tool, clip(args, 600) if args != "{}" else "",
+                                                item, russian=russian)
+        for _ in range(2):  # an answer that says neither is asked about once more
+            asked = self.engine.ask_person(question, ctx, options=options)
+            if asked.answer is None or asked.state == "shadow":
+                return None
+            said = prompts.read_done(asked.answer, options)
+            if said is not None:
+                return said
+        return None
 
     # == repair =================================================================================================
     def repair(self, graph: SkillGraph, op: Op, error: str, states: dict[str, OpState], ctx: "Ctx",

@@ -283,7 +283,7 @@ def test_a_continued_run_has_the_list_it_had(tmp_path) -> None:
         run = e.runs.resolve("last")["id"]
         assert e.resume(run).ok
         assert states(e, run) == [["now", "next", "next"], ["done", "now", "next"], ["done", "done", "now"]]
-        g = drawn(e, run, own=False)  # (a call that reads and was cut off is made again outside its step)
+        g = drawn(e, run)
         assert [(n["name"], n["status"]) for n in g.listed("r1")] == [("read", "done"), ("count", "done"), ("write", "done")]
         assert not [c for c in g.changes if c["kind"] == "steps"]  # the same steps, not new ones
     finally:

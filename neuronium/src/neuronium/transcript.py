@@ -46,7 +46,7 @@ if TYPE_CHECKING:  # pragma: no cover
 # and records given with the task, the permission mode a chat chose; written once, when its loop starts
 CARRIED = ("_checklist", "_check", "_tools", "_tools_off", "_skills_off", "_within", "_model", "_role",
            "_permission_mode", "_records", "_context", "_context_title", "_instructions", "_caller", "_person",
-           "_preferences", "_learns")
+           "_preferences", "_learns", "_request", "_earlier", "_skill_doc", "_read_only", "_skill_version", "_process")
 LEASE_MARGIN = 120.0  # seconds past a run's time budget before its lease ends
 OUTCOME_UNKNOWN = "TOOL_OUTCOME_UNKNOWN"
 NOT_STARTED = "TOOL_NOT_STARTED"
@@ -169,6 +169,36 @@ def unanswered(messages: list[Message]) -> list[str]:
     return open_
 
 
+def carry(store: Store, run_id: str, harness: dict[str, Any]) -> None:
+    """Keeps the private settings a continuation needs (``CARRIED``), with the run."""
+    keep = {k: harness[k] for k in CARRIED if harness.get(k) not in (None, "", [], {}) or
+            (k == "_tools" and harness.get(k) == [])}  # (a grant of no tools is a grant)
+    store.update("runs", {"id": run_id}, {"carried": keep})
+
+
+class CallStep:
+    """One call of the tool loop on its way (what ``oplog.Step`` is to a step of a plan): the sub-run it started, by
+    which a run that stopped goes on inside it (NG-1501)."""
+
+    def __init__(self, transcript: "Transcript", key: tuple[int, int] | None, child: str = "") -> None:
+        self.transcript, self.key, self._child = transcript, key, child
+
+    def child(self, run_id: str) -> None:
+        if self.key is not None:
+            t = self.transcript
+            t.store.update("tool_calls", {"run_id": t.run_id, "seq": self.key[0], "n": self.key[1]}, {"child": run_id})
+
+    def take_child(self) -> str:
+        rid, self._child = self._child, ""
+        return rid
+
+    def acting(self, tool: Any, args: dict[str, Any]) -> None:
+        """(The loop writes a call that acts as started itself, ``Transcript.started``.)"""
+
+    def refused(self) -> None:
+        """(And what it came to, ``Transcript.finished``.)"""
+
+
 @dataclass
 class Transcript:
     """The transcript of one run's tool loop, and its calls that act (see the module's notes)."""
@@ -241,10 +271,9 @@ class Transcript:
             self.settled = True
             runs.set(self.run_id, settled=1)
 
-    def carry(self, harness: dict[str, Any]) -> None:
-        """Keeps the private settings a continuation needs (``CARRIED``), with the run."""
-        keep = {k: harness[k] for k in CARRIED if harness.get(k) not in (None, "", [], {})}
-        self.store.update("runs", {"id": self.run_id}, {"carried": keep})
+    def step(self, call: ToolCall, child: str = "") -> "CallStep":
+        """The record of a call that acts, for the sub-run it may start (``child``: the one it had started)."""
+        return CallStep(self, self._key(call), child)
 
     @classmethod
     def load(cls, store: Store, run_id: str, hide: "Callable[[str | None], bool] | None" = None

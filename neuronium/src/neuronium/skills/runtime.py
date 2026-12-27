@@ -17,6 +17,10 @@ Every change of the graph is told with its whole new shape (``SkillGraph.shape``
 with why (``op.skip``), and every item of a map as it ends (``op.item``): the picture of the run (``opgraph``) is
 drawn from the trace alone.
 
+A run that keeps a record of its steps (``Ctx.oplog``, ``oplog.py``, NG-1501) writes each result as it comes, the graph
+whenever it changes, and the start of every act, so a run whose process died goes on from there (``saved``): what is
+done is not done again, what was on its way starts again, and of an act that nobody saw the end of a person is asked.
+
 The runtime only schedules. What an operation *does* is the executor's business (the agent supplies it), so
 the same runtime runs plans, skills, sub-skills and replays.
 """
@@ -29,12 +33,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable
 
-from ..events import BudgetExceeded
-from ..util import as_text, clip, extract_json, kept
+from ..events import BudgetExceeded, OutcomeUnknown
+from ..util import as_text, clip, extract_json, kept, key_of
 from .expr import ExprError, render, route, truthy
 from .ir import Op, SkillGraph
 
 if TYPE_CHECKING:  # pragma: no cover
+    from ..oplog import Saved
     from ..runctx import Ctx
 
 FINISHED = ("done", "failed", "skipped")
@@ -88,20 +93,26 @@ Extender = Callable[[SkillGraph, dict[str, OpState], "Ctx", int], "SkillGraph | 
 Reviser = Callable[[SkillGraph, dict[str, OpState], "Ctx", list[str], int], "SkillGraph | None"]
 # (graph that reached its output, states, ctx, number of the review) -> the steps still needed, or None when it is done
 Reviewer = Callable[[SkillGraph, dict[str, OpState], "Ctx", int], "SkillGraph | None"]
+# (the step, its item or -1, what it was given, ctx) -> whether an act nobody saw the end of was done; None: no one says
+Unsure = Callable[[Op, int, str, "Ctx"], "bool | None"]
 UNSTARTED = ("pending", "dormant", "fallback")
+SUPERSEDED = "superseded by a re-plan"
+SAID_DONE = "(this step was done before the run stopped, as a person confirmed; what it returned is not known)"
 
 
 class Runtime:
     def __init__(self, execute: Executor, repair: Repairer | None = None, extend: Extender | None = None,
-                 revise: Reviser | None = None) -> None:
+                 revise: Reviser | None = None, unsure: Unsure | None = None) -> None:
         self.execute = execute
         self.repair = repair
         self.extend = extend
         self.revise = revise
+        self.unsure = unsure
 
     def run(self, graph: SkillGraph, ctx: "Ctx", *, inputs: dict[str, Any] | None = None,
-            parallel: int | None = None, review: Reviewer | None = None) -> Outcome:
-        g = graph.copy().normalize()
+            parallel: int | None = None, review: Reviewer | None = None, saved: "Saved | None" = None) -> Outcome:
+        """``saved``: the graph and the states of a run that stopped, to go on from (``graph`` is then not read)."""
+        g = graph.copy().normalize() if saved is None else saved.graph
         inputs = dict(inputs or {})
         states = {op.id: OpState("dormant" if g.dormant(op.id) else "pending") for op in g.ops}
         base = {"task": inputs.get("task", ""), "inputs": inputs, **{k: v for k, v in inputs.items()
@@ -114,7 +125,28 @@ class Runtime:
         # where the top plan reads on in what the person said while it ran (a plan made from the task as it stands
         # already has what was said before)
         heard, revisions = ctx.budget.planned if ctx.depth == 0 else 0, 0
-        ctx.emit("graph.start", ops=len(g.ops), output=g.output, shape=g.shape(), **({"more": True} if g.more else {}))
+        if saved is None:
+            ctx.emit("graph.start", ops=len(g.ops), output=g.output, shape=g.shape(), **({"more": True} if g.more else {}))
+        else:
+            local = saved.local
+            edits, parts, reviews = list(local.get("edits") or []), int(local.get("parts") or 1), int(local.get("reviews") or 0)
+            budget.update({k: int(v) for k, v in (local.get("budget") or {}).items() if k in budget})
+            told, revisions = set(local.get("told") or []), int(local.get("revisions") or 0)
+            heard = len(ctx.budget.said) if ctx.depth == 0 else 0
+            states = self._restored(g, saved, ctx)
+            told &= {i for i, s in states.items() if s.status in FINISHED}
+            ctx.emit("graph.resumed", ops=len(g.ops), output=g.output, shape=g.shape(),
+                     done=[i for i, s in states.items() if s.status == "done"],
+                     left=[i for i, s in states.items() if s.status in UNSTARTED], **({"more": True} if g.more else {}))
+
+        log = getattr(ctx, "oplog", None)
+
+        def keep() -> None:
+            if log is not None:
+                log.save(g, states, {"edits": edits, "budget": budget, "parts": parts, "reviews": reviews,
+                                           "told": sorted(told), "revisions": revisions,
+                                           **({"stream": ctx.budget.stream()} if ctx.depth == 0 else {})})
+        keep()
         with ThreadPoolExecutor(max_workers=workers) as pool:
             while True:
                 if ctx.depth == 0:  # between steps, never during one: a step running finishes first
@@ -126,6 +158,7 @@ class Runtime:
                         except BudgetExceeded as exc:
                             ctx.emit("graph.end", status="failed", error=str(exc))
                             raise
+                        keep()
                 ready = self._ready(g, states, base)
                 self._unrun(g, states, ctx, told)
                 if not ready:
@@ -140,6 +173,7 @@ class Runtime:
                     if not extended:
                         break
                     parts += 1
+                    keep()
                     continue
                 for op in ready:
                     states[op.id].status = "running"
@@ -166,6 +200,7 @@ class Runtime:
                 if fatal is not None:
                     ctx.emit("graph.end", status="failed", error=str(fatal))
                     raise fatal
+                keep()
         for op in g.ops:  # whatever never became runnable
             st = states[op.id]
             if st.status in ("pending", "dormant", "fallback"):
@@ -205,6 +240,57 @@ class Runtime:
         ctx.emit("graph.end", status=status, error=error or None, edits=len(edits),
                  **({"parts": parts} if parts > 1 else {}))
         return Outcome(status, output, g, states, error, edits)
+
+    # -- a run that goes on --------------------------------------------------------------------------------------
+    def _restored(self, g: SkillGraph, saved: "Saved", ctx: "Ctx") -> dict[str, OpState]:
+        """The states a run that stopped goes on from. What was on its way starts again (its sub-run, its items and its
+        rounds go on where they were: ``oplog.Step``); an act nobody saw the end of is asked about first; what a
+        sensitive tool returned was not kept, so a step that reads the screen reads it again while something is still
+        to read its result. Where a person goes on with a run that failed (``Budget.reopen``), what failed is tried
+        again with all that waited for it."""
+        for row in saved.unsure:
+            op = g.op(str(row["op"]))
+            if op is not None:
+                self._asked(op, row, ctx.with_node(op.id), saved)
+        states: dict[str, OpState] = {}
+        for op in g.ops:
+            fresh = OpState("dormant" if g.dormant(op.id) else "pending")
+            st = states[op.id] = saved.states.get(op.id) or fresh
+            if st.status == "running":
+                st.status, st.output = "pending", None
+        if ctx.budget.reopen:
+            failed = [i for i, s in states.items() if s.status == "failed" and not g.succs(i, ("error", "fallback"))
+                      and s.note != SUPERSEDED]
+            for i in failed:
+                states[i] = OpState(attempts=states[i].attempts, seconds=states[i].seconds)
+            for i, s in states.items() if failed else ():
+                if s.status == "skipped" and s.note.startswith(("upstream", "not reached")):
+                    states[i] = OpState("dormant" if g.dormant(i) else "pending")
+        for i in reversed(g.topo()):
+            reads = i in saved.hidden and states[i].status == "done" and (tool := ctx.tools.get(g.op(i).tool)) and \
+                tool.risk == "read"
+            if reads and (i == g.output or any(states[n].status not in FINISHED for n in g.succs(i, ("data", "cond")))):
+                states[i] = OpState()
+        for i, s in list(states.items()):
+            if s.status in ("done", "failed"):  # what its end woke or dismissed, if the process died in between
+                self._settled(g, states, i, failed=s.status == "failed")
+        return states
+
+    def _asked(self, op: Op, row: dict[str, Any], ctx: "Ctx", saved: "Saved") -> None:
+        """An act that began before the run stopped, and nothing says how it ended: a person says whether it was done.
+        With no answer the run stops, for it is never made again unasked, and asks again when it is continued."""
+        item = int(row["item"])
+        done = self.unsure(op, item, str(row.get("args") or ""), ctx) if self.unsure is not None else None
+        ctx.emit("op.unsure", tool=op.tool, said={True: "done", False: "not done"}.get(done, ""),
+                 **({"item": item} if item >= 0 else {}))
+        if done is None:
+            error = f"{op.id} ({op.tool}) had started when the run stopped, and nobody said whether it was done; continue " \
+                    "the run when you know"
+            ctx.with_node(None).emit("graph.end", status="failed", error=error)
+            raise OutcomeUnknown(error)
+        ctx.oplog.settled(row, op, SAID_DONE if done else None)
+        if done and item < 0:
+            saved.states[op.id] = OpState("done", SAID_DONE, attempts=1)
 
     # -- what the person added while the plan ran -----------------------------------------------------------------
     def _revised(self, g: SkillGraph, states: dict[str, OpState], ctx: "Ctx", news: list[tuple[int, dict[str, Any]]],
@@ -441,10 +527,10 @@ class Runtime:
             done = {i for i, s in states.items() if s.status == "done"}
             rename = {o.id: prefix + o.id for o in sub.ops}
             rename_ops(sub, rename)
-            states[op.id].status = "failed"
+            states[op.id].status, states[op.id].note = "failed", SUPERSEDED
             for oid, s in states.items():  # the old remaining work is superseded
                 if s.status in ("pending", "dormant") and oid not in done:
-                    s.status, s.note = "skipped", "superseded by a re-plan"
+                    s.status, s.note = "skipped", SUPERSEDED
             g.ops.extend(sub.ops)
             g.edges.extend(e for e in sub.edges if e.src in rename.values() or e.src in done)
             for o in sub.ops:
@@ -490,17 +576,24 @@ class Runtime:
         t0 = time.monotonic()
         octx.emit("op.start", kind=op.kind, name=op.label())
         attempts = 0
+        log = getattr(octx, "oplog", None)
+        step = log.step(op) if log is not None else None
+        octx = octx.at_step(step) if log is not None else octx
         try:
             if op.foreach:
                 items = _each(op.foreach, env)[: int(octx.h("max_foreach", 20))]
                 outputs: list[Any] = [None] * len(items)
                 errors: list[str] = []
                 octx.emit("op.items", items=[clip(" ".join(as_text(it).split()), 80) for it in items])
+                over = log.items(op, [key_of(it) for it in items]) if log is not None else {}
+                for i, out in over.items():  # what was over before the run stopped
+                    outputs[i] = out
+                    octx.emit("op.item", index=i, ok=True, seconds=0, kept=True)
                 if items:
                     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(items)))) as pool:
-                        futures = [pool.submit(self._item, op, {**env, "item": it, "index": i}, octx)
-                                   for i, it in enumerate(items)]
-                        for i, f in enumerate(futures):
+                        futures = {i: pool.submit(self._item, op, {**env, "item": it, "index": i}, octx)
+                                   for i, it in enumerate(items) if i not in over}
+                        for i, f in futures.items():
                             try:
                                 outputs[i], n = f.result()
                                 attempts += n
@@ -515,6 +608,8 @@ class Runtime:
             else:
                 output, attempts = self._loop(op, env, octx)
             secs = time.monotonic() - t0
+            if step is not None:  # on the disk before anything is told of it
+                step.done(output, attempts, secs)
             octx.emit("op.end", kind=op.kind, status="done", seconds=round(secs, 3), attempts=attempts,
                       preview=clip(as_text(output), 240))
             return output, None, attempts, secs, None
@@ -531,17 +626,22 @@ class Runtime:
     def _item(self, op: Op, env: dict[str, Any], ctx: "Ctx") -> tuple[Any, int]:
         """One item of a map, its end said when it ends (they run side by side)."""
         t0, ok = time.monotonic(), False
+        log = getattr(ctx, "oplog", None)
+        step = log.step(op, env["index"], key_of(env["item"])) if log is not None else None
         try:
-            out = self._loop(op, env, ctx)
+            out = self._loop(op, env, ctx.at_step(step) if log is not None else ctx)
+            if step is not None:
+                step.done(out[0], out[1], time.monotonic() - t0)
             ok = True
             return out
         finally:
             ctx.emit("op.item", index=env["index"], ok=ok, seconds=round(time.monotonic() - t0, 3))
 
     def _loop(self, op: Op, env: dict[str, Any], ctx: "Ctx") -> tuple[Any, int]:
-        prev: Any = None
+        step = getattr(ctx, "step", None)
+        prev: Any = step.prev if step is not None else None
         attempts = 0
-        for it in range(max(1, op.max_iter)):
+        for it in range(step.rounds if step is not None else 0, max(1, op.max_iter)):
             e = {**env, "iter": it, "prev": prev}
             last: BaseException | None = None
             for a in range(op.retries + 1):
@@ -562,6 +662,8 @@ class Runtime:
                 break
             if op.until and it < op.max_iter - 1:
                 ctx.emit("op.iterate", iter=it + 1)
+            if step is not None and it < op.max_iter - 1:
+                step.round(it + 1, out)
         return prev, attempts
 
 

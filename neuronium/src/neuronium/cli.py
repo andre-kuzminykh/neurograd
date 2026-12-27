@@ -206,6 +206,12 @@ class Printer:
             n = int(d.get("parts") or 1)
             left = f": still to do: {_one_line(d.get('remaining'), 100)}" if d.get("remaining") else ""
             self.write(s.red(f"{g('fail')} plan not finished after {n} part{'s' if n != 1 else ''}{left}"), level)
+        elif t == "graph.resumed":
+            self.write(s.dim(f"{g('dot')} goes on: {len(d.get('done') or [])} of {d.get('ops')} steps were done"), level)
+        elif t == "op.unsure":
+            said = {"done": "a person says it was done", "not done": "a person says it was not done: it is done now"}
+            self.write(s.yellow(f"{g('warn')} {at}{d.get('tool')} had started when the run stopped: "
+                                f"{said.get(str(d.get('said')), 'nobody said whether it was done')}"), level)
         elif t == "loop.turn_limit":
             from .agent.loop import WHY
 
@@ -588,7 +594,7 @@ def cmd_run(app: App) -> int:
 
 
 def cmd_resume(app: App) -> int:
-    """Goes on with a run of the tool loop that stopped (NG-504): its process died, it failed or was cancelled."""
+    """Goes on with a run that stopped (NG-504, NG-1501): its process died, it failed or was cancelled."""
     from .transcript import ResumeRefused
 
     a = app.args
@@ -598,8 +604,11 @@ def cmd_resume(app: App) -> int:
     found = e.recover(auto=False)  # a run whose process died is "interrupted" first
     if found["interrupted"] and not a.quiet and not a.json:
         _err(app.style.dim(f"  interrupted when their process died: {', '.join(found['interrupted'])}"))
+    ref = a.run
+    if ref == "last" and found["interrupted"] and not e.resumable(ref):  # (a process's run is no task of "last")
+        ref = found["interrupted"][-1]
     try:
-        result = e.resume(a.run)
+        result = e.resume(ref)
     except LookupError:
         _err(f"no run {a.run!r}")
         return 1
@@ -2560,7 +2569,7 @@ def build_parser() -> argparse.ArgumentParser:
     check_flags(sp)
     run_flags(sp)
 
-    sp = add("resume", cmd_resume, "go on with a run of the tool loop that stopped (its process died, it failed "
+    sp = add("resume", cmd_resume, "go on with a run that stopped (its process died, it failed "
                                    "or was cancelled)")
     sp.add_argument("run", nargs="?", default="last")
     sp.add_argument("-y", "--yes", action="store_true", help="approve every tool call (careful)")

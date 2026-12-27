@@ -614,6 +614,35 @@ def tool_not_started(name: str) -> str:
             "it is still needed.")
 
 
+def is_russian(text: str) -> bool:
+    """Whether a person writes in Russian: what the engine itself asks them (no model words it) is asked so."""
+    return bool(re.search("[а-яё]", text, re.I))
+
+
+def was_it_done(name: str, tool: str, args: str, item: int = -1, *, russian: bool = False) -> tuple[str, list[str]]:
+    """What a person is asked of an act that had started when its run stopped (NG-1501), and the two answers."""
+    what = name if name == tool else f"{name} ({tool})"
+    if russian:
+        what += f", пункт {item + 1}" if item >= 0 else ""
+        return (f"Работа прервалась, когда выполнялось действие: {what}." + (f"\nС чем: {args}" if args else "")
+                + "\nНеизвестно, успело ли оно выполниться. Проверьте, пожалуйста: оно выполнено?",
+                ["Да, выполнено", "Нет, выполнить сейчас"])
+    what += f", item {item + 1}" if item >= 0 else ""
+    return (f"The work stopped while this was being done: {what}." + (f"\nWith: {args}" if args else "")
+            + "\nIt is not known whether it was done. Please check: was it done?",
+            ["Yes, it was done", "No, do it now"])
+
+
+def read_done(answer: str, options: list[str]) -> bool | None:
+    """What an answer to ``was_it_done`` says: True, it was done; False, it was not; None, neither."""
+    said = answer.strip().strip(".!").lower()
+    for value, option, words in ((True, options[0], ("1", "a", "y", "yes", "done", "да", "выполнено", "сделано")),
+                                 (False, options[1], ("2", "b", "n", "no", "not done", "нет", "не выполнено", "не сделано"))):
+        if said == option.lower() or said in words:
+            return value
+    return None
+
+
 def resume_go_on() -> str:
     """The word to a continued run whose conversation ends with the model's own words (NG-504)."""
     return "The run stopped and was continued. Go on with the task from where you were."
