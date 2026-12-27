@@ -30,7 +30,7 @@ STATUS: dict[str, dict[str, str]] = {  # what a task is doing, by the keys of ``
         "st_code": "Running code", "st_memory": "Searching memory", "st_calc": "Calculating",
         "st_send": "Sending a file", "st_agent": "{what} is working on the code", "st_tool": "Using {what}",
         "st_skill": "Using the skill «{what}»",
-        "st_wait": "Waiting for your answer below", "st_plan": "Plan",
+        "st_wait": "Waiting for your answer below", "st_plan": "Plan", "st_steps": "Step {n} of {of}",
         "st_more": "… and {n} more",
         "st_compact": "Compressing the conversation",
         "st_company": "Looking in the company's documents: {what}",
@@ -43,7 +43,7 @@ STATUS: dict[str, dict[str, str]] = {  # what a task is doing, by the keys of ``
         "st_code": "Запускаю код", "st_memory": "Ищу в памяти", "st_calc": "Считаю",
         "st_send": "Отправляю файл", "st_agent": "{what} работает над кодом", "st_tool": "Использую {what}",
         "st_skill": "Применяю навык «{what}»",
-        "st_wait": "Жду вашего ответа ниже", "st_plan": "План",
+        "st_wait": "Жду вашего ответа ниже", "st_plan": "План", "st_steps": "Шаг {n} из {of}",
         "st_more": "… и ещё {n}",
         "st_compact": "Сжимаю разговор",
         "st_company": "Ищу в документах компании: {what}",
@@ -254,8 +254,8 @@ def apart(texts: list[str]) -> list[str]:
 
 class Progress:
     """What a task is doing now and what it did, in a few lines: its graph of operations (``opgraph``), the one the page
-    draws. A plan's steps are listed by number, each marked done, running or to come; without a plan, the calls it makes
-    are. Under a step that works stands what it is at, or what each sub-agent in it is at, and below them why the graph
+    draws. A plan's steps are listed by number, each marked done, running or to come; without a plan, those of
+    the list the tool loop keeps, or, when it keeps none, the calls it makes. Under a step that works stands what it is at, or what each sub-agent in it is at, and below them why the graph
     was last rebuilt.
 
     ``say``: a text of a key; ``hide``: what a person must not read, taken out; ``whys``: whether a rebuild's reason is
@@ -319,7 +319,11 @@ class Progress:
     def _steps(self) -> tuple[str, list[dict[str, Any]]]:
         """What is listed, and over what name: the plan's steps, the ways tried, or, under no name, the calls made."""
         main = self._main()
-        steps = self.graph.steps(main)
+        steps, listed = self.graph.steps(main), self.graph.listed(main)
+        if listed:  # the tool loop's own list: which step it is at, or, between two, how many are done
+            at = next((n["num"] for n in listed if n["status"] in ("running", "asking")),
+                      sum(n["status"] == "done" for n in listed))
+            return self.say("st_steps", {"n": at, "of": len(listed)}), listed
         if any("turn" in n for n in steps):  # the tool loop: its calls, and not what a person added between them
             return "", [n for n in steps if "turn" in n]
         if steps:
@@ -352,10 +356,19 @@ class Progress:
                 lines.append(f"{INSIDE}{ICONS.get(key, '🔧')} {italic(escape(f'{name}: {line}' if name else line))}")
             elif name:
                 lines.append(f"{INSIDE}{'✅' if run['status'] == 'ok' else '⚠️'} {escape(name)}")
+        if step["kind"] == "step":  # a step of the loop's list: the calls it makes now
+            for call in self._calls(step["id"]):
+                icon, title = self._title(call)
+                lines += [f"{INSIDE}{icon} {italic(escape(title))}", *self._inside(call, italic, escape)]
         said = self.at.get(step["id"])
         if not lines and "turn" not in step and said is not None and said[0] not in QUIET:
             lines.append(f"{INSIDE}{ICONS.get(said[0], '🔧')} {italic(escape(self.line(*said)))}")
         return lines
+
+    def _calls(self, step: str | None) -> list[dict[str, Any]]:
+        """The calls of the tool loop that go on now, of one step of its list (None: of none)."""
+        return [n for n in self.graph.steps(self._main()) if n.get("step") == step and "turn" in n
+                and n["status"] in ("running", "asking")]
 
     def line(self, key: str, values: dict[str, Any]) -> str:
         return self.hide(self.say(key, values)).strip().rstrip(":")
@@ -388,6 +401,10 @@ class Progress:
             working = [n for n in steps if n["status"] in ("running", "asking")]
             if head and steps:
                 lines += [bold(escape(head)), *self._list(steps, italic, escape), ""]
+                for call in self._calls(None) if steps[0]["kind"] == "step" else []:  # after a check sent the work back
+                    working.append(call)
+                    icon, title = self._title(call)
+                    lines += [f"{icon} {italic(escape(title))}", *self._inside(call, italic, escape)]
             else:  # the calls made: the last ones done, then those that go on
                 over = [(n, step) for n, step in enumerate(steps, 1) if step["status"] in ("done", "failed")]
                 for n, step in over[-MAX_DONE:]:

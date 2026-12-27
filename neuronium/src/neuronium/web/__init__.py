@@ -139,6 +139,9 @@ def named(node: dict[str, Any], say: Words) -> tuple[str, str]:
         if kind == "way":
             return title, str(node.get("why") or node.get("out") or "")
         return title, say(node["why"]) if node.get("why") else name
+    if kind == "step":  # of the tool loop's own list
+        why = str(node.get("why") or "")
+        return f"{node['num']}/{node['of']} {name}" if node.get("num") else name, say(why) if why else ""
     tool = str(node.get("does") or (name if kind == "tool" else ""))
     title, what = say("t_" + tool) if "t_" + tool in known else tool or say(kind), str(node.get("what") or "")
     if name and name != tool:
@@ -187,7 +190,7 @@ def outline(graph: OpGraph, lang: str = "", *, width: int = 100, limit: int = 0,
             took = (item["t1"] - item["t0"]) if item.get("t1") is not None and item.get("t0") is not None else 0
             facts += [say.took(took)] if took >= 50 else []
             facts += [say("gone")] if item.get("gone") else [say(status)] if status in ("asking", "running") else []
-            add(level, MARKS.get(status, "·"), title, more, " · ".join(facts), "gone" if item.get("gone") else status)
+            add(level + bool(item.get("step")), MARKS.get(status, "·"), title, more, " · ".join(facts), "gone" if item.get("gone") else status)
             for child in inside.get(item["id"], []):
                 if item.get("items") or len(inside[item["id"]]) > 1:
                     add(level + 1, "┄", str(child.get("task") or ""), how="run")

@@ -71,7 +71,7 @@ const icon = name => svg('svg', {class: 'i', viewBox: '0 0 24 24', 'aria-hidden'
 const TOOL_ICONS = [[/^web_search|search$/, 'search'], [/^http|browser|url/, 'globe'], [/^fs_read|^send_file/, 'file'], [/^fs_(write|edit)/, 'pencil'],
   [/^fs_/, 'folder'], [/^shell/, 'shell'], [/^python/, 'code'], [/^calc/, 'calc'], [/^(memory|records|remember|company)/, 'recall'], [/^ask_person/, 'ask'],
   [/^delegate|agent|claude_code|codex/, 'agent'], [/^skill/, 'skill']]
-const HUES = {llm: 'ai', think: 'ai', plan: 'ai', agent: 'ai', check: 'ai', learn: 'ai', way: 'ai', answer: 'ai', task: 'person', human: 'person'}  // who does it; the rest is code
+const HUES = {llm: 'ai', think: 'ai', plan: 'ai', agent: 'ai', check: 'ai', learn: 'ai', way: 'ai', answer: 'ai', step: 'ai', task: 'person', human: 'person'}  // who does it; the rest is code
 const CODE_ICONS = {repair: 'repair', revise: 'repair', amend: 'repair', part: 'plan', words: 'words', guard: 'check', compact: 'recall', links: 'globe', search: 'search', queries: 'search'}
 
 // == the scene: patches folded up to a moment ========================================================================
@@ -103,6 +103,7 @@ const toolOf = n => n.does || (n.kind === 'tool' ? n.name : '')
 const hueOf = n => HUES[n.kind] || 'system'
 function iconOf(n) {
   if (n.status === 'asking' && n.ask?.kind === 'question') return 'ask'
+  if (n.kind === 'step') return 'list'
   if (n.code && CODE_ICONS[n.code]) return CODE_ICONS[n.code]
   const tool = n.kind === 'tool' && toolOf(n)
   return tool && TOOL_ICONS.find(([rx]) => rx.test(tool))?.[1] || n.kind
@@ -134,7 +135,7 @@ function told(n) {  // {name, kind, more, bad} for a card, a line of the story a
     else if (tool) kind = known('t_' + tool) ? t('t_' + tool) : tool
     if (n.status === 'done' && n.out) more = n.out
     else if (!named || n.kind === 'tool') more = detailOf(n)
-    if (n.status === 'skipped' && n.why) more = n.why
+    if (n.status === 'skipped' && n.why) more = tr(n.why)
   }
   if (n.status === 'failed' && n.error) { more = tr(n.error); bad = true }
   if (n.code === 'check' && n.status === 'failed') bad = true
@@ -153,7 +154,7 @@ const shown = n => ghosts || !(n.gone && n.t0 == null)
 
 // == cards ===========================================================================================================
 const signs = n => JSON.stringify([RU, n.status, n.gone, n.name, n.out, n.what, n.why, n.ticks, n.items?.length, n.thoughts?.length, n.tries, n.rounds,
-  n.score, n.ask?.approval, n.steps, n.lessons, n.cases, n.chosen, n.verdict, connected])
+  n.score, n.ask?.approval, n.steps, n.num, n.of, n.lessons, n.cases, n.chosen, n.verdict, connected])
 
 function mind(shape, width, height, big) {  // a reasoning graph: its thoughts in the order they came from each other
   const at = new Map(shape.map(s => [s.id, s])), deep = new Map()
@@ -183,6 +184,7 @@ function brief(n, say) {  // the second line of a card, where the name alone doe
   if (n.code === 'recall' || n.kind === 'plan' && n.steps && n.code !== 'repair') return n.kind === 'plan' ? many(n.steps, 'step') : say.more
   if (n.kind === 'check') return n.score != null ? `${t('score')} ${num(n.score)}` : ''
   if (n.kind === 'answer') return say.kind
+  if (n.kind === 'step') return n.status === 'skipped' ? say.more : n.t0 != null ? '' : `${t('step')} ${n.num} ${t('outof')} ${n.of}`
   return n.kind === 'tool' && !(n.name && n.name !== toolOf(n) && !/^t\d+$/.test(n.name)) ? detailOf(n) : ''
 }
 function card(n) {
@@ -265,10 +267,10 @@ function squeeze(it, placed, gap) {  // the nearest free place beside those that
 }
 
 function chapters(nodes) {  // [{key, name, nodes}] in the order they began
-  const of = new Map(), names = new Map([['prep', t('g_prep')], ['work', t('g_work')], ['ways', t('c_ways')], ['learn', t('learn')], ['finish', t('answer')]])
+  const of = new Map(), names = new Map([['prep', t('g_prep')], ['work', t('g_work')], ['ahead', t('g_ahead')], ['ways', t('c_ways')], ['learn', t('learn')], ['finish', t('answer')]])
   const instead = new Map(), open = [], into = new Map()
   for (const e of view.edges.values()) if (e.kind !== 'again') into.has(e.dst) ? into.get(e.dst).push(e.src) : into.set(e.dst, [e.src])
-  for (const c of view.changes) if (c.run === 'r1') {
+  for (const c of view.changes) if (c.run === 'r1' && c.kind !== 'steps') {  // (a listed step has its chapter by itself)
     if (!['person', 'check', 'part', 'replan', 'loop', 'method', 'deeper'].includes(c.kind)) { for (const id of c.add) instead.set(id, c.at); continue }
     const key = 'x' + c.n, plan = view.nodes.get(c.at)
     names.set(key, t('x_' + c.kind).split(':')[0])
@@ -282,6 +284,8 @@ function chapters(nodes) {  // [{key, name, nodes}] in the order they began
     const before = (into.get(n.id) || []).map(id => view.nodes.get(id))
     let key = 'work'
     if (n.kind === 'task' || n.kind === 'answer') key = n.id
+    else if (n.kind === 'step') { key = n.t0 != null ? n.id : 'ahead'; names.set(n.id, n.num ? `${t('step')} ${n.num} ${t('outof')} ${n.of}` : t('step')) }
+    else if (n.step) key = find(view.nodes.get(n.step), deep + 1)
     else if (PREP.has(n.code)) key = 'prep'
     else if (n.kind === 'check') key = n.id
     else if (n.kind === 'learn') key = 'learn'
@@ -296,7 +300,17 @@ function chapters(nodes) {  // [{key, name, nodes}] in the order they began
   }
   const out = new Map()
   for (const n of nodes) { const key = find(n); out.has(key) ? out.get(key).nodes.push(n) : out.set(key, {key, name: names.get(key) || '', nodes: [n]}) }
-  return [...out.values()]
+  const list = [...out.values()], ahead = out.get('ahead')
+  if (nodes.some(n => n.kind === 'step')) {  // listed steps were known before they began: their chapters stand as the work went
+    const began = p => Math.min(...p.nodes.map(n => n.t0 ?? Infinity)), at = new Map(list.map(p => [p, began(p)]))
+    list.sort((p, q) => at.get(p) === at.get(q) ? 0 : at.get(p) - at.get(q))
+  }
+  if (ahead) {  // what has not begun stands after all that has, and before the answer
+    list.splice(list.indexOf(ahead), 1)
+    const end = list.findIndex(p => p.nodes[0].kind === 'answer')
+    list.splice(end < 0 ? list.length : end, 0, ahead)
+  }
+  return list
 }
 
 /* The steps of a chapter, or of a sub-agent's run: {w, h, nodes: [{id, x, y, w, h}], wires: [{id, via}], lanes, rows, enter, leave}.
@@ -784,6 +798,7 @@ function moments() {  // what a person would tell of how the work went
     if (n.kind === 'task') out.push({...item, title: t('task'), text: n.name, t: 0})
     else if (n.code === 'plan' && n.status !== 'running') out.push({...item, text: n.steps ? many(n.steps, 'step') : n.error})
     else if (n.code === 'check' && n.status !== 'running') out.push({...item, title: `${say.name}${n.score != null ? ': ' + num(n.score) : ''}`, text: (n.issues || []).join('; '), hue: n.status === 'done' ? 'good' : 'bad'})
+    else if (n.kind === 'step' && n.t1 != null) out.push({...item, text: `${t('step')} ${n.num} ${t('outof')} ${n.of}`})
     else if (n.kind === 'learn' && n.status === 'done') out.push({...item, text: say.more})
     else if (n.kind === 'way' && n.t1 != null) out.push({...item, title: say.name + (n.verdict ? ': ' + t('v_' + n.verdict) : ''), text: [n.name || n.out, n.why].filter(Boolean).join(' — ')})
     else if (['compare', 'choose'].includes(n.code) && n.t1 != null) out.push({...item, text: say.more})
