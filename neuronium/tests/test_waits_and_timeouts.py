@@ -14,10 +14,12 @@ import pytest
 from neuronium import Engine
 from neuronium.models.anthropic import AnthropicModel
 from neuronium.models.base import Declined, Message, ModelError, ModelRequest, ModelResponse, Usage, post_json
+from neuronium.models.router import build_model
 from neuronium.models.speech import SpeechError, transcribe
 from neuronium.models.openai_compat import OpenAICompatModel
 from neuronium.tools.base import Tool, ToolRegistry, _time_limit, schema
 from neuronium.tools.builtin import builtin_tools
+from neuronium.workspace import DEFAULT_CONFIG, deep_merge
 
 from scripts import NO_EXPLORE  # noqa: E402
 
@@ -302,3 +304,34 @@ def test_an_answer_cut_off_on_the_way_is_asked_for_again(cut_off) -> None:
     assert caught.value.transient and cut_off.asked == 3
     with pytest.raises(SpeechError, match="cannot reach the speech model"):
         transcribe({"provider": "openai", "base_url": cut_off.url}, lambda var: "k", b"voice")
+
+
+# == a model on the person's own server ==================================================================================
+def test_a_slow_model_of_ones_own_is_waited_for_and_never_asked_twice() -> None:
+    """Regression: every model was waited for 120 s and then asked again. On a processor a plan took longer, the second
+    question stood in the queue behind the first, whose answer nobody heard, and a run could never end its plan."""
+    asked: list[float] = []
+
+    def never(url: str, headers: dict, body: bytes, timeout: float) -> tuple[int, bytes, dict]:
+        asked.append(timeout)
+        raise TimeoutError("timed out")
+
+    own = build_model({"provider": "llamacpp", "name": "m"}, lambda name: "")
+    own.transport = never
+    with pytest.raises(ModelError, match=r"no answer in 600 seconds.*model\.timeout") as told:
+        own.complete(ModelRequest([Message("user", "hi")]))
+    assert asked == [600.0] and not told.value.transient  # nothing above it asks again either
+
+    with pytest.raises(ModelError, match="gave no answer in 5 seconds") as told:  # a cloud's request may have been lost
+        post_json("https://api.example.com/v1", {}, {}, timeout=5, retries=2, transport=never, sleep=lambda s: None)
+    assert asked[1:] == [5, 5, 5] and told.value.transient
+
+
+@pytest.mark.parametrize(("provider", "base", "seconds"), [
+    ("ollama", "", 600), ("vllm", "https://gpu.example.com/v1", 600), ("openai-compatible", "http://127.0.0.1:9000/v1", 600),
+    ("openai-compatible", "http://192.168.1.7:8000/v1", 600), ("openai-compatible", "http://models:8000/v1", 600),
+    ("openai", "", 120), ("openai-compatible", "https://api.example.com/v1", 120)])
+def test_how_long_a_model_is_waited_for_goes_by_where_it_runs(provider: str, base: str, seconds: float) -> None:
+    config = deep_merge(DEFAULT_CONFIG, {"model": {"provider": provider, "name": "m", "base_url": base}})["model"]  # as an engine has it
+    assert build_model(config, lambda name: "").timeout == seconds
+    assert build_model({**config, "timeout": 30}, lambda name: "").timeout == 30  # what the person says wins

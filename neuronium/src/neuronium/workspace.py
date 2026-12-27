@@ -25,8 +25,9 @@ LEGACY_DIRNAME = ".neurograd"  # the engine's name before Neuronium
 LEGACY_PREFIX = ("NEURONIUM_", "NEUROGRAD_")
 
 DEFAULT_CONFIG: dict[str, Any] = {
+    # model.timeout: seconds one answer is waited for; 0: 600 from a server of the person's, 120 from others
     "model": {"provider": "offline", "name": "", "base_url": "", "api_key_env": "",
-              "timeout": 120, "json_mode": True, "max_tokens": 2048},
+              "timeout": 0, "json_mode": True, "max_tokens": 2048},
     "roles": {},
     "embeddings": {"provider": "hashing", "dim": 1024, "name": "", "base_url": "", "api_key_env": "",
                    "min_similarity": None},

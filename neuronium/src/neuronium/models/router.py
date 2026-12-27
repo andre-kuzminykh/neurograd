@@ -17,7 +17,9 @@ config's (a small model that does the work is no judge of it: its critic may be 
 """
 from __future__ import annotations
 
+import ipaddress
 import threading
+import urllib.parse
 from typing import Any, Callable, Mapping
 
 from .anthropic import AnthropicModel
@@ -36,7 +38,9 @@ PURPOSE_ROLES = {
     "direct": "worker",  # the fast path: one answer, or a request for a plan
 }
 
-OPENAI_LIKE = {"openai", "openai-compatible", "ollama", "vllm", "sglang", "lmstudio", "llamacpp"}
+OWN = {"ollama", "vllm", "sglang", "lmstudio", "llamacpp"}  # servers a person runs
+OPENAI_LIKE = {"openai", "openai-compatible", *OWN}
+PATIENCE = 600.0  # seconds for one answer of a model on the person's own server: a plan takes minutes on a processor
 
 
 def apart(entry: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
@@ -54,12 +58,22 @@ def role_of(purpose: str) -> str:
     return PURPOSE_ROLES.get(purpose.split(".")[0], "worker")
 
 
+def is_own(provider: str, base_url: str) -> bool:
+    """Whether a model runs on a server of the person's: by its provider, or by an address of this computer or network."""
+    host = (urllib.parse.urlsplit(base_url).hostname or "").lower()
+    try:
+        near = ipaddress.ip_address(host).is_private
+    except ValueError:
+        near = bool(host) and ("." not in host or host.endswith((".local", ".lan", ".internal")))
+    return provider in OWN or near
+
+
 def build_model(cfg: Mapping[str, Any], secret: Callable[[str], str]) -> Model:
     provider = (cfg.get("provider") or "offline").strip().lower()
     if provider in ("offline", "echo", ""):
         return EchoModel()
     name = (cfg.get("name") or "").strip()
-    timeout = float(cfg.get("timeout") or 120)
+    timeout = float(cfg.get("timeout") or 0)  # 0: by where the model runs
     max_tokens = int(cfg.get("max_tokens") or 2048)
     retries = int(cfg["retries"]) if cfg.get("retries") is not None else 3
     if provider in OPENAI_LIKE:
@@ -68,8 +82,8 @@ def build_model(cfg: Mapping[str, Any], secret: Callable[[str], str]) -> Model:
         if not key and provider in ("openai",):
             key = secret("OPENAI_API_KEY")
         # absent: the engine's deterministic default 0.0; null: the model takes none
-        temperature = cfg["temperature"] if "temperature" in cfg else 0.0
-        return OpenAICompatModel(name, base, key, timeout=timeout, json_mode=bool(cfg.get("json_mode", True)),
+        temperature, own = cfg["temperature"] if "temperature" in cfg else 0.0, is_own(provider, base)
+        return OpenAICompatModel(name, base, key, timeout=timeout or (PATIENCE if own else 120.0), own=own, json_mode=bool(cfg.get("json_mode", True)),
                                  max_tokens=max_tokens, retries=retries,
                                  temperature=None if temperature is None else float(temperature),
                                  token_param=str(cfg.get("token_param") or "max_tokens"))
@@ -79,7 +93,7 @@ def build_model(cfg: Mapping[str, Any], secret: Callable[[str], str]) -> Model:
             raise ValueError("the anthropic provider needs a key: set ANTHROPIC_API_KEY or model.api_key_env")
         temperature = cfg.get("temperature")  # absent or null: none sent (current Claude models reject it)
         return AnthropicModel(name, key, (cfg.get("base_url") or "").strip() or "https://api.anthropic.com/v1",
-                              timeout=timeout, max_tokens=max_tokens, retries=retries,
+                              timeout=timeout or 120.0, max_tokens=max_tokens, retries=retries,
                               temperature=None if temperature is None else float(temperature),
                               cache=cfg.get("cache", True))
     raise ValueError(f"unknown model provider {provider!r} "
@@ -207,5 +221,6 @@ class Router:
         """What serves a role: provider, model name and the parameters its config sets (never a key)."""
         cfg = self.settings(role)
         line = {"provider": cfg.get("provider", "offline"), "name": cfg.get("name") or ""}
-        line.update({k: cfg[k] for k in (*REQUEST_PARAMS, "timeout", "retries", "cache", "vision") if k in cfg})
+        line.update({k: cfg[k] for k in (*REQUEST_PARAMS, "timeout", "retries", "cache", "vision")
+                     if k in cfg and (cfg[k] or k != "timeout")})
         return line

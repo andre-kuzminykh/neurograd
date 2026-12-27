@@ -26,7 +26,8 @@ DEFAULT_BASE_URLS = {
 class OpenAICompatModel(Model):
     def __init__(self, name: str, base_url: str, api_key: str = "", *, timeout: float = 120.0,
                  json_mode: bool = True, max_tokens: int = 2048, transport: Transport | None = None,
-                 retries: int = 3, temperature: float | None = 0.0, token_param: str = "max_tokens") -> None:
+                 retries: int = 3, temperature: float | None = 0.0, token_param: str = "max_tokens",
+                 own: bool = False) -> None:
         if not name:
             raise ValueError("an OpenAI-compatible model needs a model name (model.name or NEURONIUM_MODEL)")
         self.name = name
@@ -37,6 +38,7 @@ class OpenAICompatModel(Model):
         self.max_tokens = max_tokens
         self.transport = transport
         self.retries = retries
+        self.own = own  # on a server of the person's: slow, and never asked the same twice (``post_json``)
         # the default temperature; None: the model takes no sampling parameters (OpenAI's reasoning models)
         self.temperature = temperature
         self.token_param = token_param or "max_tokens"  # reasoning models want "max_completion_tokens"
@@ -68,7 +70,7 @@ class OpenAICompatModel(Model):
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         data = post_json(f"{self.base_url}/chat/completions", headers, self.payload(request),
                          timeout=self.timeout, retries=self.retries, transport=self.transport,
-                         cancel=request.cancel)
+                         cancel=request.cancel, own=self.own)
         response = parse_response(data, self.name)
         if request.tools and not response.tool_calls:
             response = text_tool_calls(response, request.tools)

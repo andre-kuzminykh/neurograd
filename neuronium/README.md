@@ -221,7 +221,9 @@ to one tuned on an employee's work, step by step: [docs/OWN-MODELS.md](docs/OWN-
 Different roles can use different models (`planner`, `critic`, `learner`, `worker`, `extractor`,
 `summarizer`). For example, a strong model can plan and judge while a cheap local model does the leaves. Each
 role can also set its own `temperature`, `max_tokens`, `top_p`, `seed`, `stop`, `reasoning_effort` and `extra`
-(provider-specific fields), and its own `timeout`, `retries` and `cache`:
+(provider-specific fields), and its own `timeout`, `retries` and `cache`. One answer is waited for up to 10 minutes
+from a model on your own server (on a processor a plan takes minutes) and up to 2 from others; `timeout`, in seconds,
+changes it:
 
 ```jsonc
 "model": {"provider": "openai", "name": "<model>"},

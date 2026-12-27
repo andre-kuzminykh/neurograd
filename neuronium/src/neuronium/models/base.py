@@ -260,12 +260,15 @@ def _urllib_transport(url: str, headers: dict, body: bytes, timeout: float) -> t
 
 def post_json(url: str, headers: dict[str, str], payload: dict[str, Any], *, timeout: float = 120.0,
               retries: int = 3, transport: Transport | None = None, sleep: Callable[[float], None] = time.sleep,
-              cancel: threading.Event | None = None) -> dict[str, Any]:
+              cancel: threading.Event | None = None, own: bool = False) -> dict[str, Any]:
     """POST JSON and decode the JSON answer; retry rate limits and server errors with backoff.
 
     With ``cancel`` (the calling run's, ``ModelRequest.cancel``), the wait before a retry, up to a minute on a
     provider's ``Retry-After``, ends as soon as the run is cancelled, with ``ModelError("cancelled")``, and no
-    request is sent after that. A request already on the wire runs to its answer or its ``timeout``."""
+    request is sent after that. A request already on the wire runs to its answer or its ``timeout``.
+
+    ``own``: the model runs on a server of the person's. One that gave no answer in time is still at work on it, and
+    asking again would only make it slower, so the error says what to change instead."""
     send = transport or _urllib_transport
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     hdrs = {"Content-Type": "application/json", "Accept": "application/json", **headers}
@@ -275,7 +278,11 @@ def post_json(url: str, headers: dict[str, str], payload: dict[str, Any], *, tim
         try:
             status, raw, resp_headers = send(url, hdrs, body, timeout)
         except (OSError, http.client.HTTPException) as exc:  # the second: an answer cut off on the way
-            last = f"cannot reach {host}: {exc}"
+            late = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+            last = f"{host} gave no answer in {timeout:g} seconds" if late else f"cannot reach {host}: {exc}"
+            if late and own:
+                raise ModelError(f"{last}: the model is too slow for this. Give it longer (`model.timeout`, in seconds) or "
+                                 "take a smaller one") from exc
             if attempt < retries:
                 _pause(_backoff(attempt, None), sleep, cancel)
                 continue
