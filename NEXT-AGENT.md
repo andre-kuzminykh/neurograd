@@ -441,7 +441,8 @@ bash neuronium/tests/suite.sh; echo "код выхода: $?"
    python -m venv .venv && . .venv/bin/activate && pip install -e "neuronium[dev]" && bash neuronium/tests/suite.sh; echo "код выхода: $?"
    ```
 
-4. Посмотреть граф без модели и без сети, адрес `http://127.0.0.1:8791/watch`:
+4. Посмотреть граф без модели и без сети: открыть `http://127.0.0.1:8791/watch` и дать на странице любую задачу. Сценарий
+   покажет план, помощников, починку, вопрос человеку и возврат к работе:
 
    ```bash
    cd neuronium && python tests/page/demo.py --serve 8791 .3
