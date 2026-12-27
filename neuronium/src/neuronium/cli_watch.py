@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from .opgraph import Reader
-from .util import clip
+from .web import outline, recorded
 
 if TYPE_CHECKING:  # pragma: no cover
     from .cli import App
@@ -43,16 +43,6 @@ def language(asked: str | None = None) -> str:
     return asked or ("ru" if system.lower().startswith("ru") else "en")
 
 
-def recorded(engine: Any, run: dict[str, Any], lang: str = "", *, play: bool = True) -> str:
-    """A run in one page that plays it again, with its outline as the text of it."""
-    from .web import outline, recording
-
-    reader = Reader(engine, run.get("root_id") or run["id"])
-    patches = reader.news()
-    return recording(patches, title=clip(" ".join(str(run.get("task") or "").split()), 80), lang=lang, play=play,
-                     plain="\n".join(outline(reader.graph, lang, width=160)))
-
-
 def cmd_watch(app: "App") -> int:
     a = app.args
     e = app.open(trace=False)
@@ -64,7 +54,7 @@ def cmd_watch(app: "App") -> int:
             return 1
     if a.html:
         path = Path(a.html).expanduser()
-        path.write_text(recorded(e, run, language(a.lang)), encoding="utf-8")
+        path.write_text(recorded(e, run, language(a.lang))[0], encoding="utf-8")
         print(path)
         return 0
     if a.text:
@@ -74,8 +64,6 @@ def cmd_watch(app: "App") -> int:
 
 # == in the terminal ============================================================================================
 def _text(app: "App", e: Any, run: dict[str, Any], lang: str) -> int:
-    from .web import outline
-
     reader, live = Reader(e, run.get("root_id") or run["id"]), sys.stdout.isatty() and os.environ.get("TERM") != "dumb"
     colour = live and not os.environ.get("NO_COLOR")
     drawn = 0

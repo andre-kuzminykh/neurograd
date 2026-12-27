@@ -3,8 +3,10 @@ bot allows is a task and its answer comes back; a stranger gets their id and not
 yes pressed in the chat; a crash loses no message and sends no answer twice; secrets never leave."""
 from __future__ import annotations
 
+import html
 import json
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -211,23 +213,39 @@ def test_a_task_shows_what_it_does_and_the_status_goes_once_the_answer_is_there(
     assert bot.store.get(f"status.{ME}") == ""
 
 
+def _shape(*names: str) -> dict[str, Any]:
+    ops = [{"id": f"s{n}", "kind": "agent", "name": name} for n, name in enumerate(names, 1)]
+    return {"ops": ops, "edges": [], "output": ops[-1]["id"]}
+
+
+def _teller(bot: TelegramBot, status: Any) -> Any:
+    """What tells a chat's status an event of its run, by the way the engine's events come."""
+    bot.statuses["run_r"], bot.chat_of_run["run_r"] = status, ME
+    def say(event: str, node: str = "", /, **data: Any) -> None:
+        bot.on_event({"type": event, "node": node, "run_id": "run_r", "data": data})
+    say("run.start", kind="agent", task="the weather")
+    return say
+
+
 def test_the_status_lists_the_plans_steps_by_number_with_their_state(make_bot) -> None:
     """The owner, 18.12: not "Planned 3 steps" but the steps themselves, 1. 2. 3., each marked done, running or to
-    come, and what is being done now under them."""
+    come, and what is being done now under the one that runs."""
     from neuronium.channels.telegram import Status
 
     bot, _, _ = make_bot(start=False)
     status = Status(bot, ME, 0)
-    status.note("st_planning", {})
-    status.plan({"ops": [{"id": "s1", "name": "Find the forecast"}, {"id": "s2", "name": "Read <the> page"},
-                         {"id": "s3", "name": "Write the answer"}]})
-    status.note("st_planned", {"n": 3})
-    status.step("s1", "done")
-    status.step("s2", "now")
-    status.note("st_search", {"what": "weather Cyprus"})
-    text = status.text()
-    assert "<b>Plan</b>\n✅ 1. Find the forecast\n▶️ 2. Read &lt;the&gt; page\n▫️ 3. Write the answer" in text
-    assert text.endswith("🔎 <i>Searching the web: weather Cyprus</i>") and "Planned" not in text
+    say = _teller(bot, status)
+    say("llm.call", purpose="plan")
+    assert status.text().endswith("🗺 <i>Planning the steps</i>")
+    say("plan", ops=3)
+    say("graph.start", ops=3, shape=_shape("Find the forecast", "Read <the> page", "Write the answer"))
+    say("op.start", "s1", kind="agent")
+    say("op.end", "s1", status="done")
+    say("op.start", "s2", kind="agent")
+    say("tool.call", "s2", tool="web_search", args={"query": "weather <Cyprus>"})
+    assert status.text().split("\n", 2)[2] == (
+        "<b>Plan</b>\n✅ 1. Find the forecast\n▶️ 2. Read &lt;the&gt; page\n"
+        "   ↳ 🔎 <i>Searching the web: weather &lt;Cyprus&gt;</i>\n▫️ 3. Write the answer")
 
 
 def test_the_status_lists_the_next_part_of_a_plan_and_keeps_the_running_step_in_view(make_bot) -> None:
@@ -237,24 +255,29 @@ def test_the_status_lists_the_next_part_of_a_plan_and_keeps_the_running_step_in_
 
     bot, _, _ = make_bot(start=False)
     status = Status(bot, ME, 0)
-    bot.statuses["run_r"], bot.chat_of_run["run_r"] = status, ME  # a run this chat started
-    bot.on_event({"type": "plan", "run_id": "run_r", "data": {"ops": 2, "graph": {"ops": [
-        {"id": "s1", "name": "Search the web"}, {"id": "s2", "name": "Read the pages"}]}}})
-    status.step("s1", "done")
-    status.step("s2", "done")
-    bot.on_event({"type": "plan.extended", "run_id": "run_r", "data": {"part": 2, "steps": [
-        {"id": "s3", "name": "Search the register"}, {"id": "s4", "name": "Write the answer"}]}})
-    status.step("s3", "now")
-    assert "✅ 2. Read the pages\n▶️ 3. Search the register\n▫️ 4. Write the answer" in status.text()
-    status.extend([{"id": f"x{i}", "name": f"Check {i}"} for i in range(MAX_STEPS)])
-    for node in ("s3", "s4", "x0"):
-        status.step(node, "done")
-    status.step("x1", "now")
+    say = _teller(bot, status)
+    names = ["Search the web", "Read the pages"]
+    say("graph.start", ops=2, shape=_shape(*names))
+    for node in ("s1", "s2"):
+        say("op.start", node, kind="agent")
+        say("op.end", node, status="done")
+    names += ["Search the register", "Write the answer"]
+    say("plan.extended", part=2, shape=_shape(*names))
+    say("op.start", "s3", kind="agent")
+    assert "✅ 2. Read the pages\n▶️ 3. Search the register\n▫️ 4. Write the answer\n\n🔁 The plan grew by its next " \
+           "part (+2)" in status.text()
+    names += [f"Check {i}" for i in range(MAX_STEPS)]
+    say("plan.extended", part=3, shape=_shape(*names))
+    for node in ("s3", "s4", "s5"):
+        say("op.start", node, kind="agent")
+        say("op.end", node, status="done")
+    say("op.start", "s6", kind="agent")
     text = status.text()
     assert "✅ 1–4\n✅ 5. Check 0\n▶️ 6. Check 1" in text and "Search the web" not in text
-    # a plan that found nothing goes on in the tool loop: its list goes, the loop's actions are listed
-    bot.on_event({"type": "solve.mode", "run_id": "run_r", "data": {"mode": "loop"}})
-    status.note("st_search", {"what": "Acme Labs"})
+    # a plan that came to nothing goes on in the tool loop: its list goes, the loop's calls are listed
+    say("loop.turn", n=1, ops=[{"id": "t1", "kind": "tool", "tool": "web_search"}], after=[])
+    say("loop.call", "t1", tool="web_search")
+    say("tool.call", "t1", tool="web_search", args={"query": "Acme Labs"})
     assert "Plan" not in status.text() and "🔎 <i>Searching the web: Acme Labs</i>" in status.text()
 
 
@@ -311,10 +334,7 @@ def test_what_an_event_says_a_task_is_doing() -> None:
     assert said("tool.call", tool="shell", args={"command": "ls -la"}) == ("st_shell", {"what": "ls -la"})
     assert said("tool.call", tool="crm_lookup", args={}) == ("st_tool", {"what": "crm_lookup"})
     assert said("llm.call", purpose="verify") == ("st_checking", {})
-    assert said("plan", ops=4) == ("st_planned", {"n": 4})
-    assert said("plan.sent_back", n=1, of=1, issues=["no price for the third phone"]) == \
-        ("st_back", {"what": "no price for the third phone"})
-    assert said("llm.result", tokens=10) is None
+    assert said("llm.result", tokens=10) is None and said("plan", ops=4) is None
 
 
 # -- files and voice ------------------------------------------------------------------------------------------------
@@ -1287,7 +1307,7 @@ def test_an_answer_worth_repeating_offers_to_become_a_skill_for_what_the_convers
                                         "learn": {"explore": False, "auto_skills": False}})
     feed(bot, message("apples, pears"), message("apples, pears, plums"))
     rows = _under(fake.sent()[-1])
-    assert [t for t, _ in rows[1]] == ["🧩 Make a skill"]
+    assert [t for t, _ in rows[1]] == ["🧩 Make a skill", "🕸 Graph"]
     feed(bot, press(rows[1][0][1], user=OTHER))  # what the engine learns is the admins' to say
     assert fake.sent("answerCallbackQuery")[-1]["text"] == bot.t("menu_admin")
     feed(bot, press(rows[1][0][1]))
@@ -1311,11 +1331,65 @@ def test_a_skill_the_engine_learned_from_an_answer_is_said_and_can_be_retired(ma
     feed(bot, message("apples, pears, plums"))
     answer = fake.sent()[-1]
     assert answer["text"].endswith("🧩 Learned the skill «describe-list».")
-    [_, [(gone, data)]] = _under(answer)
+    [_, [(gone, data), _]] = _under(answer)
     assert gone == "🗑 Skill not needed"
     feed(bot, press(data))
     assert fake.sent("answerCallbackQuery")[-1]["text"] == "The skill «describe-list» is retired."
     assert bot.engine.skills.get("describe-list").status == "retired"
+
+
+def _document(params: dict[str, Any]) -> dict[str, str]:
+    """A sent file's fields, as Telegram reads them: name, data and what stands beside them."""
+    head = params["_raw"].split(b"\r\n", 1)[0]
+    out = {}
+    for part in params["_raw"].split(head)[1:-1]:
+        about, data = part.split(b"\r\n\r\n", 1)
+        key = re.search(rb'name="(\w+)"', about).group(1).decode()
+        out[key] = data.removesuffix(b"\r\n").decode()
+        if b"filename=" in about:
+            out["name"] = re.search(rb'filename="(.+)"', about).group(1).decode()
+    return out
+
+
+def test_an_answer_s_graph_is_sent_as_a_file_that_plays_the_work_again(make_bot) -> None:
+    secret = "sk-very-secret-value"
+    calls = [{"tool_calls": [{"name": "calc", "arguments": {"expression": "6*7"}},
+                             {"name": "python", "arguments": {"code": f"print('{secret} <b>')"}}]}, "It is 42"]
+    bot, fake, _ = make_bot({"loop": lambda _req: calls.pop(0), "verify": VERIFIED, "*": "fine"}, telegram=LOOP_ONLY,
+                            config={"permissions": {"mode": "auto"}, "learn": {"auto_skills": False}},
+                            env={"SOME_API_KEY": secret})
+    feed(bot, message("what is 6*7 & why <really>?"))
+    [_, row] = _under(fake.sent()[-1])
+    assert row[-1][0] == "🕸 Graph"
+    rid = row[-1][1].split(":")[1]
+    feed(bot, press(row[-1][1], user=OTHER, chat=OTHER))  # a trace is of its own chat
+    assert not fake.sent("sendDocument") and fake.sent("answerCallbackQuery")[-1]["text"] == bot.t("old_gone")
+    feed(bot, press(row[-1][1]))
+    [doc] = [_document(p) for p in fake.sent("sendDocument")]
+    assert doc["name"] == "what is 6_7 _ why _really_.html" and doc["parse_mode"] == "HTML"
+    head, counted, *lines, note = doc["caption"].split("\n")
+    assert head == "<b>what is 6*7 &amp; why &lt;really&gt;?</b>" and counted.startswith("2 steps · 3 model calls · ")
+    assert lines[0].startswith("<blockquote expandable>✓ ") and any("Calculation 6*7" in x for x in lines)
+    assert note == bot.t("graph_open")
+    assert secret not in doc["document"] and "[hidden] \\u003cb>" in doc["document"]
+    patches = json.loads(re.search(r'id="record">(.+?)</script>', doc["document"]).group(1))["patches"]
+    assert patches[0]["run"]["run"] == rid
+    assert not [b for r in fake.sent("editMessageReplyMarkup")[-1]["reply_markup"]["inline_keyboard"] for b in r
+                if b["callback_data"].endswith(":g")]  # sent once
+
+
+def test_a_graph_of_much_work_still_fits_under_its_file(make_bot) -> None:
+    turns = [{"tool_calls": [{"name": "calc", "arguments": {"expression": "+".join(["1"] * 20 + [str(n)])}}]}
+             for n in range(24)] + ["done"]
+    bot, fake, _ = make_bot({"loop": lambda _req: turns.pop(0), "verify": VERIFIED, "*": "fine"},
+                            telegram={**LOOP_ONLY, "language": "ru"},
+                            config={"permissions": {"mode": "auto"}, "learn": {"auto_skills": False}})
+    feed(bot, message("сложи всё это " * 40))
+    feed(bot, press(_under(fake.sent()[-1])[-1][-1][1]))
+    [doc] = [_document(p) for p in fake.sent("sendDocument")]
+    seen = html.unescape(re.sub(r"<[^>]+>", "", doc["caption"]))
+    assert 700 < len(seen.encode("utf-16-le")) // 2 <= 1024 and "… " in seen
+    assert doc["caption"].endswith("Откройте файл в браузере: он покажет работу шаг за шагом, как она шла.")
 
 
 def test_a_failed_task_is_tried_again_with_a_button(make_bot) -> None:
@@ -1560,12 +1634,9 @@ def test_what_the_person_answered_while_a_task_ran_goes_with_it_when_it_is_asked
     assert "a shop with no price is no use" in tasks[-1] and not bot.answered
 
 
-def test_the_status_names_the_skill_a_task_uses_not_its_inner_step() -> None:
+def test_the_status_names_the_skill_a_task_uses() -> None:
     assert phrase({"type": "skill.selected", "data": {"skill": "phone-prices"}}) == ("st_skill",
                                                                                       {"what": "phone-prices"})
-    assert phrase({"type": "op.start", "data": {"kind": "agent", "name": "procedure"}}) is None
-    assert phrase({"type": "op.start", "data": {"kind": "agent", "name": "Research the shops"}}) == (
-        "st_step", {"what": "Research the shops"})
 
 
 # -- a message while a task runs (docs/TELEGRAM-UX.md, section 6) ----------------------------------------------------
@@ -1744,6 +1815,7 @@ def test_stop_says_what_was_done_and_continue_goes_on_from_there(make_bot) -> No
     assert _under(stopped) == [[("▶️ Continue", f"r:{rid}:p"), ("🔁 Try again", f"r:{rid}:r")]]
     assert len(seen) == 3 and "never mind, what is 2+2" in seen[2][1].content
     feed(bot, press(f"r:{rid}:p"))
+    assert any("✅ 1. Calculation 6*7" in p["text"] for p in fake.sent(status=True)[-6:] if is_status(p))  # as it was left
     assert fake.texts()[-1].startswith("It is 42")
     assert fake.texts()[-1].endswith("«six-times-seven».")  # learned, named for the task, not what was added
     # the same conversation, gone on with: what was added before the stop is read at its first turn

@@ -565,13 +565,42 @@ SECRET_SHAPE = re.compile(
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S)
 
 
+# …and what is left of one before the mark of a cut
+SECRET_CUT = re.compile(r"(?:\b(?:sk|pk|rk|ghp|gho|ghu|ghs|github_pat|xox[abeprs]|xapp|glpat|hf|nrn)[-_]|\bAKIA|\beyJ|\b\d{8,12}:)"
+                        r"[\w\-.]{4,}(?=\s?\[?…)")
+CUT = 6  # the fewest characters at a secret's beginning or end that are taken for it where a text was cut
+_CUT_HERE = re.compile(r"\s*[\[\]]?(?:…|\Z)")
+
+
 def hide_secrets(text: str, env: Mapping[str, str], more: Iterable[str] = ()) -> str:
     """``text`` with the values of the environment's secrets (and ``more``) as [hidden]: what goes to a chat, a card or
     a file never carries a key a tool happened to print."""
     values = [v for k, v in env.items() if SECRET_NAME.search(k) and isinstance(v, str) and len(v) >= 8]
-    for value in sorted({*values, *(m for m in more if m)}, key=len, reverse=True):
+    return SECRET_CUT.sub(HIDDEN, SECRET_SHAPE.sub(HIDDEN, without(text, [*values, *more])))
+
+
+def without(text: str, secrets: Iterable[str]) -> str:
+    """``text`` with each of ``secrets`` as [hidden]: whole, and what is left of one where the text ends, begins or has
+    the "…" of a cut that went through it.
+    Regression: a status and a graph of operations showed the beginning of a key that a tool had printed: the text was
+    cut in the middle of it first, and no longer held the value looked for."""
+    for value in sorted({s for s in secrets if s}, key=len, reverse=True):
         text = text.replace(value, HIDDEN)
-    return SECRET_SHAPE.sub(HIDDEN, text)
+        if len(value) > CUT:
+            text = _beginning(_beginning(text, value, HIDDEN)[::-1], value[::-1], HIDDEN[::-1])[::-1]
+    return text
+
+
+def _beginning(text: str, value: str, mark: str) -> str:
+    at = text.find(value[:CUT])
+    while at >= 0:
+        end = at + CUT
+        while end < len(text) and text[end] == value[end - at:end - at + 1]:
+            end += 1
+        if _CUT_HERE.match(text, end):
+            text = text[:at] + mark + text[end:]
+        at = text.find(value[:CUT], at + 1)
+    return text
 
 
 LEFT = "\n[note] processes the command left running in the background were stopped"

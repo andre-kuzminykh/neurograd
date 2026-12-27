@@ -17,6 +17,7 @@ from neuronium.tools import builtin
 from neuronium.tools.base import Tool, ToolCtx, ToolError, ToolRegistry, declared, schema
 from neuronium.tools.builtin import fs_edit, fs_grep, fs_list, fs_read, fs_write, hide_secrets, http_get, inside_network
 from neuronium.tools.policy import Policy
+from neuronium.util import clip
 
 LOOP = {"harness": {"engine": "loop", "fast_path": False}, "learn": {"explore": False}}
 GOOD = {"pass": True, "score": 0.9, "issues": []}
@@ -492,3 +493,18 @@ def test_a_secret_is_hidden_by_its_name_and_by_its_shape() -> None:
     assert out.count(builtin.HIDDEN) == 4 and "/usr/bin/and/more" in out and "order 20261225-0001 abc" in out
     pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIabc\ndef\n-----END RSA PRIVATE KEY-----"
     assert hide_secrets(f"x {pem} y", {}) == f"x {builtin.HIDDEN} y"
+
+
+@pytest.mark.parametrize("n", [6, 9, 20])
+def test_a_secret_cut_in_the_middle_is_hidden_too(n) -> None:
+    """Regression: a status and a graph of operations showed the beginning of a key that a tool had printed: the text
+    was cut in the middle of it first, and no longer held the value looked for."""
+    value, hidden = "a-key-of-an-odd-shape", builtin.HIDDEN
+    env = {"OPENAI_API_KEY": value}
+    assert hide_secrets(clip(f"it says {value} and more", 8 + n + 1), env) == f"it says {hidden}…"
+    assert hide_secrets(f"it says {value[:n]}", env) == f"it says {hidden}"  # cut with no mark
+    middle = f"it says {value[:n]}\n… [900 characters cut] …\n{value[-n:]} and more"
+    assert hide_secrets(middle, env) == f"it says {hidden}\n… [900 characters cut] …\n{hidden} and more"
+    assert hide_secrets(f"[… 9 …]\n{value[-n:]}.", env) == f"[… 9 …]\n{hidden}."
+    assert hide_secrets("a-key-chain opens the door, a-key…", env) == "a-key-chain opens the door, a-key…"
+    assert hide_secrets("token sk-proj-abcd… and 12345678:AAEab…", {}) == f"token {hidden}… and {hidden}…"  # by its shape

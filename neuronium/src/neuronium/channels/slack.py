@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator
 from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 from ..company.staff import make_id
+from ..tools.builtin import without
 from ..util import clip
 from .common import HIDDEN, split, tables
 from .line import Incoming, Line, LineError, Press, Rows
@@ -495,9 +496,7 @@ class SlackLine(Line):
         return (lambda s: f"*{s}*"), (lambda s: f"_{s}_"), escape
 
     def mask(self, text: str) -> str:
-        for secret in self.secrets:
-            text = text.replace(secret, HIDDEN)
-        return text
+        return without(text, self.secrets)
 
     # -- in ------------------------------------------------------------------------------------------------------------------
     def fetch(self, file: dict[str, Any]) -> bytes:

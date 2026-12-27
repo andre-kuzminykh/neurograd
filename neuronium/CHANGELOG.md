@@ -20,6 +20,13 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   and `…/operations/stream`, as patches any interface can draw. The events say more for it: `graph.start`,
   `plan.extended`, `plan.revised` and `repair` carry the graph's shape, `op.items` and `op.item` a step over a list,
   `loop.turn`, `loop.call` and `loop.called` the calls of a turn.
+* **The graph of operations in Telegram and Slack** (`channels/common.py`, `channels/telegram.py`; NG-1402, NG-1403). The
+  message that says what a task is doing is now drawn from the same graph as the page: a plan's steps done, working and
+  to come, a step over a list with its count ("2/3"), each sub-agent under its step with what it is at, calls that go
+  on at the same time each on its own line, the other ways being tried, and every rebuild with its reason. It used to
+  know one "current step" at a time. A task continued with ▶️ starts with the steps it had. Under an answer that took
+  more than one call, and under a failure, 🕸 **Graph** sends the run as one HTML file that plays the work again in a
+  browser, with the graph in numbers and in lines as its caption.
 * **A plan goes back to work after a failed check** (`agent/recursive.py`, `skills/runtime.py`; NG-1401). An answer that
   fails its check was only reworded, with no tool to call, unless the tool loop had written it: asked for a figure that
   no step had looked up, the rewording made one up. Now the planner reads the plan that ran, its results and what the
@@ -670,6 +677,10 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **A secret cut in the middle is hidden too** (`tools/builtin.py`, `without`). A key a tool had printed was looked for
+  whole in what a bot sends, so where a text had been cut inside it, the status showed how the key begins ("sk-ver…").
+  What is left of a secret beside the mark of a cut, or at an end of the text, is `[hidden]` now, in Telegram, in Slack
+  and on approval cards; the owner's bot also hides keys by their shape, as the employees' did.
 * **A plan whose steps a small model wrote beside the list keeps them** (`skills/ir.py`). Asked for `{"steps": […]}`, an
   open model of 4 billion parameters returned one step in the list and five beside it; the plan ran as one step and
   nobody was told. The steps are gathered in the order they were written, and what still looks wrong with a plan (a

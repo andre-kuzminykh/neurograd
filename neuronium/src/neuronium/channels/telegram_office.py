@@ -24,11 +24,12 @@ from ..company import words
 from ..company.access import Employee, Person
 from ..company.desk import OWN
 from ..company.directory import INVITE
+from ..tools.builtin import without
 from .line import Incoming, Line, LineError, Press, Rows
 from .office import HIRE, At, Office, by_name
 from .office import command as office_word
-from .telegram import (COMMANDS, FILES, FORWARDED, GET_LIMIT, HIDDEN, KEYS, LIMIT, SEND_LIMIT, Store, TelegramApi,
-                       TelegramBot, TelegramError, addressed, command, escape, media_of, to_html, unmention)
+from .telegram import (COMMANDS, FILES, FORWARDED, GET_LIMIT, KEYS, LIMIT, SEND_LIMIT, Store, TelegramApi, TelegramBot,
+                       TelegramError, addressed, command, escape, media_of, to_html, unmention)
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..company import Company
@@ -145,7 +146,7 @@ class TelegramLine(Line):
         return (lambda s: f"<b>{s}</b>"), (lambda s: f"<i>{s}</i>"), escape
 
     def mask(self, text: str) -> str:
-        return text.replace(self.api.token, HIDDEN)
+        return without(text, [self.api.token])
 
     # -- what comes ----------------------------------------------------------------------------------------------------
     def incoming(self, update: dict[str, Any]) -> Incoming | None:

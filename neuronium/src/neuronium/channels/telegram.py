@@ -38,11 +38,11 @@ from typing import TYPE_CHECKING, Any, Callable
 from .. import prompts
 from ..models.speech import SpeechError, transcribe
 from ..tools.base import Tool, ToolCtx, ToolError, schema
-from ..tools.builtin import SECRET_NAME, confine
+from ..tools.builtin import confine, hide_secrets
 from ..util import clip, new_id
-from .common import (FRAMES, HIDDEN, MAX_INPUT, MAX_PARTS, MAX_STEPS, MAX_SUMMARY, PART, STATUS,  # noqa: F401 - some of
-                     Progress, alive, human, moves, phrase, plain_error, safe_name, split, tables, tool_group,  # them for
-                     window)  # others
+from ..web import facts, outline, recorded
+from .common import (FRAMES, HIDDEN, MAX_INPUT, MAX_PARTS, MAX_STEPS, MAX_SUMMARY, PART, STATUS,  # noqa: F401 - some are
+                     Progress, alive, human, phrase, plain_error, safe_name, split, tables, tool_group, window)  # read here
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..engine import Engine
@@ -56,6 +56,7 @@ LEASE_SECONDS = 120
 FILES = "telegram-files"  # where the files people send are kept, in the project folder: <chat>/<date>/<name>
 GET_LIMIT = 20 * 1024 * 1024  # the largest file Telegram's Bot API lets a bot fetch
 SEND_LIMIT = 50 * 1024 * 1024  # the largest file it lets a bot send
+CAPTION = 1024  # the longest text under a file, its markup not counted
 ALBUM_WAIT = 1.5  # seconds to let the rest of an album arrive
 COMMANDS = {"start": "connect this chat (with a code from `neuronium telegram pair`)", "help": "what the bot does",
             "new": "forget this chat's conversation", "stop": "stop the task that is running",
@@ -183,6 +184,9 @@ TEXT = {
         "fix_thanks": "Noted: I will learn from it.", "fix_skipped": "Noted 👎.",
         "redo_task": "{question}\n\nThe previous answer did not fit: {comment}. Do it again with this in mind.",
         "b_ways": "🔀 Try other ways",
+        "b_graph": "🕸 Graph", "graph_wait": "Drawing the graph of this work…",
+        "graph_open": "Open the file in a browser: it plays the work again, step by step.",
+        "graph_gone": "The steps of this task are not kept any more.",
         "ways_start": "I will do it again in different ways, up to three times, and keep the best answer. That costs "
                       "more than an ordinary answer.",
         "ways_acted": "This task changed something ({why}): doing it again could do that twice. "
@@ -311,6 +315,9 @@ TEXT = {
         "fix_thanks": "Учёл.", "fix_skipped": "Учту 👎.",
         "redo_task": "{question}\n\nПредыдущий ответ не подошёл: {comment}. Сделай заново с учётом этого.",
         "b_ways": "🔀 Другими способами",
+        "b_graph": "🕸 Граф", "graph_wait": "Рисую граф этой работы…",
+        "graph_open": "Откройте файл в браузере: он покажет работу шаг за шагом, как она шла.",
+        "graph_gone": "Шагов этой задачи больше нет.",
         "ways_start": "Решу задачу заново разными способами, до трёх раз, и оставлю лучший ответ. Это дороже обычного "
                       "ответа.",
         "ways_acted": "Эта задача что-то изменила ({why}): повтор сделал бы это ещё раз. 🔁 повторит её как есть.",
@@ -494,8 +501,10 @@ class TelegramApi:
                                            "language_code": language or None})
 
     def send_document(self, chat: int, name: str, data: bytes, caption: str = "",
-                      buttons: list[list[dict[str, str]]] | None = None) -> dict[str, Any]:
-        return self.call("sendDocument", {"chat_id": str(chat), "caption": caption[:1000] or None,
+                      buttons: list[list[dict[str, str]]] | None = None, *, html: bool = False) -> dict[str, Any]:
+        """A file; its ``caption`` is cut to what Telegram takes, unless it is ``html``, which has to fit already."""
+        return self.call("sendDocument", {"chat_id": str(chat), "caption": (caption if html else caption[:1000]) or None,
+                                          "parse_mode": "HTML" if html else None,
                                           "reply_markup": {"inline_keyboard": buttons} if buttons else None},
                          files={"document": (name, data)}, timeout=60)
 
@@ -696,7 +705,7 @@ class Status(Progress):
     spinner, edited every ``every`` seconds while the task runs and deleted once the answer is sent."""
 
     def __init__(self, bot: "TelegramBot", chat: int, every: float, run_id: str = "") -> None:
-        super().__init__(lambda key, values: bot.t(key, **values), bot.mask)
+        super().__init__(lambda key, values: bot.t(key, **values), bot.mask, lang=bot.language)
         self.bot, self.chat, self.every = bot, chat, every
         # ⏹ under the status stops the run (every redraw sends it again: an edit without it takes it away)
         self.buttons = [[{"text": bot.t("b_stop"), "callback_data": f"r:{run_id}:c"}]] if run_id else None
@@ -841,9 +850,13 @@ class TelegramBot:
     def cfg(self) -> dict[str, Any]:
         return (self.engine.workspace.config.get("channels") or {}).get("telegram") or {}
 
-    def t(self, key: str, **kw: Any) -> str:
+    @property
+    def language(self) -> str:
         lang = str(self.cfg.get("language") or "en")
-        return (TEXT.get(lang) or TEXT["en"])[key].format(**kw)
+        return lang if lang in TEXT else "en"
+
+    def t(self, key: str, **kw: Any) -> str:
+        return TEXT[self.language][key].format(**kw)
 
     def ids(self, key: str) -> set[int]:
         out = set()
@@ -882,11 +895,7 @@ class TelegramBot:
 
     def mask(self, text: str) -> str:
         """The values of the environment's secrets, and the bot's token, as [hidden] (no markup reads it)."""
-        env = getattr(self.engine.workspace, "env", {}) or {}
-        values = [v for k, v in env.items() if SECRET_NAME.search(k) and isinstance(v, str) and len(v) >= 8]
-        for v in sorted(set(values + [self.api.token]), key=len, reverse=True):
-            text = text.replace(v, HIDDEN)
-        return text
+        return hide_secrets(text, getattr(self.engine.workspace, "env", {}) or {}, [self.api.token])
 
     # -- starting and stopping ------------------------------------------------------------------------------------
     def start(self) -> None:
@@ -1279,7 +1288,9 @@ class TelegramBot:
             self.task_of[run_id] = (text, user)  # what the person writes while it runs goes into it
             notice = self.notices.pop(update_id, 0)
         if heard:
-            status.done.append(("st_heard", f"🎤 {self.mask(clip(heard, 200))}"))
+            status.before.append(f"🎤 {self.mask(clip(heard, 200))}")
+        if resume:  # its steps stand in the status as they were left
+            status.past(self.engine.events.of_tree(resume))
         status.begin(replace=notice)
         result: Any = None
         try:
@@ -1934,8 +1945,6 @@ class TelegramBot:
         """An event of a run a chat started moves that chat's status message on."""
         if not self.statuses:
             return
-        if not moves(event):
-            return
         rid = str(event.get("run_id") or "")
         with self.lock:
             known = rid in self.run_root
@@ -1949,7 +1958,7 @@ class TelegramBot:
                 self.heard_of.setdefault(root, set()).update(int(n) for n in (event.get("data") or {}).get("n") or [])
         status = self.statuses.get(root or "")
         if status is not None:
-            status.take(event, rid == root)
+            status.take(event)
 
     def drop(self, chat: int, mid: int) -> None:
         if not mid:
@@ -2060,18 +2069,21 @@ class TelegramBot:
     # -- under an answer: 👍 👎 🧩 🗑 🔁 --------------------------------------------------------------------------------
     def answer_buttons(self, run_id: str, result: Any) -> list[list[dict[str, str]]]:
         """The buttons under an answer: 👍 👎 (and 🔁 Another model when the config lists models); 🧩 Make a skill
-        when its run is worth repeating, 🗑 when the engine learned a skill from it; 🔁 Try again under a failure."""
+        when its run is worth repeating, 🗑 when the engine learned a skill from it; 🔁 Try again under a failure; and,
+        when it took more than one call of a model, 🕸 the graph of how it was done."""
+        graph = [{"text": self.t("b_graph"), "callback_data": f"r:{run_id}:g"}] if result is not None \
+            and result.mode != "direct" and self.engine.runs.get(run_id) else []
         if result is None or not result.ok or result.output is None:
-            return [[{"text": self.t("b_retry"), "callback_data": f"r:{run_id}:r"}], *self.ways_row(run_id)]
+            return [[{"text": self.t("b_retry"), "callback_data": f"r:{run_id}:r"}, *graph], *self.ways_row(run_id)]
         rows = [[{"text": "👍", "callback_data": f"r:{run_id}:u"}, {"text": "👎", "callback_data": f"r:{run_id}:d"}]
                 + ([{"text": self.t("b_other"), "callback_data": f"r:{run_id}:m"}]
                    if self.engine.router.presets() else [])]
         if result.created_skill:
             self.store.put(f"skill_of.{run_id}", result.created_skill)
-            rows.append([{"text": self.t("b_unskill"), "callback_data": f"r:{run_id}:x"}])
+            graph.insert(0, {"text": self.t("b_unskill"), "callback_data": f"r:{run_id}:x"})
         elif self.worth_a_skill(run_id, result):
-            rows.append([{"text": self.t("b_skill"), "callback_data": f"r:{run_id}:s"}])
-        return rows
+            graph.insert(0, {"text": self.t("b_skill"), "callback_data": f"r:{run_id}:s"})
+        return [*rows, graph] if graph else rows
 
     def ways_row(self, run_id: str) -> list[list[dict[str, str]]]:
         """🔀 Other ways, for an answer that failed or did not fit, when its task can be done again (``Ways.refusal``:
@@ -2087,6 +2099,26 @@ class TelegramBot:
             return False
         realized = self.engine.runs.graph(run_id) or {}
         return len((realized.get("graph") or {}).get("ops") or []) >= 2
+
+    def send_graph(self, chat: int, run_id: str) -> None:
+        """A run as a graph of operations: a file that plays the work again in a browser, with no server, and under it
+        the same graph in numbers and in lines, as many as fit."""
+        run = self.engine.runs.get(run_id)
+        if run is None:
+            self.send(chat, self.t("graph_gone"))
+            return
+        page, graph = recorded(self.engine, run, self.language, hide=self.mask)
+        task, note = self.mask(clip(" ".join(str(run.get("task") or "").split()), 120)), self.t("graph_open")
+        counted, lines = facts(graph, self.language), []
+        room = CAPTION - 8 - sum(len(x.encode("utf-16-le")) // 2 for x in (task, counted, note))  # as Telegram counts
+        for limit in range(40, 4, -1):
+            lines = [self.mask(line) for line in outline(graph, self.language, width=64, limit=limit)]
+            if len("\n".join(lines).encode("utf-16-le")) // 2 <= room:
+                break
+        caption = [f"<b>{escape(task)}</b>", escape(counted),
+                   f"<blockquote expandable>{escape(chr(10).join(lines))}</blockquote>", escape(note)]
+        self.api.send_document(chat, safe_name(clip(task, 60).rstrip("…")) + ".html", page.encode(),
+                               "\n".join(caption), html=True)
 
     def job(self, work: Callable[[], Any]) -> None:
         """Work a press starts that may take a while (learning, a skill): in the background, so the bot reads on."""
@@ -2112,8 +2144,8 @@ class TelegramBot:
     def on_reply(self, cq: dict[str, Any], user: int, data: str) -> None:
         """A press under an answer or a status: u 👍, d 👎 (the next message says why), k skips saying why, f redoes
         the task with what was said, r tries a failed one again, s makes a skill of it, x retires the skill learned
-        from it, m asks another model, w does the task again in other ways, c stops the running task, p continues a
-        stopped one."""
+        from it, m asks another model, w does the task again in other ways, g sends its graph of operations, c stops
+        the running task, p continues a stopped one."""
         msg = cq.get("message") or {}
         chat, mid = int((msg.get("chat") or {}).get("id") or 0), int(msg.get("message_id") or 0)
         m = re.fullmatch(r"r:([\w-]{1,40}):([a-z])", data)
@@ -2142,7 +2174,7 @@ class TelegramBot:
             self._ack(cq, self.t("stopping" if stopped else "nothing_running"))
             return
         turn = self.turn_of(rid)
-        if act in ("f", "r", "m", "p", "w") and turn is None:
+        if act in ("f", "r", "m", "p", "w", "g") and (turn is None or act == "g" and int(turn["chat_id"]) != chat):
             self._ack(cq, self.t("old_gone"))
             return
         if act == "u":
@@ -2180,6 +2212,10 @@ class TelegramBot:
             self._ack(cq, self.t("ways_start"))
             keep("w", "f", "r")
             self.enqueue(chat, user, str(turn["question"]), ways=rid)
+        elif act == "g":  # 🕸 how it was done: the run as a graph of operations
+            self._ack(cq, self.t("graph_wait"))
+            keep("g")
+            self.job(lambda: self.send_graph(chat, rid))
         elif act == "p":  # ▶️ Continue a stopped task from where it was, with what was added and not yet read
             if not self.engine.resumable(rid):
                 self._ack(cq, self.t("cant_continue"))
@@ -2292,9 +2328,6 @@ class TelegramBot:
                     {"text": self.t("always"), "callback_data": f"a:{aid}:a"}],
                    [{"text": self.t("deny"), "callback_data": f"a:{aid}:n"}]]
         done, holder = threading.Event(), {}
-        status = self._status_of(chat)
-        if status is not None:
-            status.note("st_wait", {})
         with self.lock:
             self.waiting[aid] = (done, holder, chat, 0)
         mid = self.send(chat, text, buttons=buttons)
@@ -2314,18 +2347,11 @@ class TelegramBot:
                 self.engine.workspace.set("permissions.allow", allow + [tool])
         return {"y": True, "a": "always"}.get(holder["answer"], False)
 
-    def _status_of(self, chat: int) -> Status | None:
-        with self.lock:
-            return next((s for s in self.statuses.values() if s.chat == chat), None)
-
     def ask(self, chat: int, question: str, question_id: str = "", options: list[str] | None = None) -> str | None:
         """A question a run asks: sent to the chat; the chat's next message answers it, or a press of one of the
         choices it offers, until ``approval_timeout`` or until the run withdraws it. A chat has one open question:
         a new one takes the place of the last."""
         done, holder = threading.Event(), {"options": list(options or [])}
-        status = self._status_of(chat)
-        if status is not None:
-            status.note("st_wait", {})
         with self.lock:
             self.questions[chat] = (done, holder)
             if question_id:

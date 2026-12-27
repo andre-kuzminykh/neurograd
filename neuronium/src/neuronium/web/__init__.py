@@ -15,6 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
+from ..opgraph import OpGraph, Reader
 from ..util import clip
 
 HERE = Path(__file__).parent
@@ -51,6 +52,24 @@ def recording(patches: list[dict[str, Any]], *, title: str = "", lang: str = "",
     return text.replace("<!--plain-->", f"<pre>{html.escape(plain)}</pre>" if plain else "", 1)
 
 
+def recorded(engine: Any, run: dict[str, Any], lang: str = "", *, play: bool = True,
+             hide: Callable[[str], str] | None = None) -> tuple[str, OpGraph]:
+    """A run in one page that plays it again, with its outline as the text of it; and the graph itself. ``hide`` takes
+    out of every text what whoever is given the page must not read."""
+    def seen(value: Any) -> Any:
+        if isinstance(value, str):
+            return hide(value) if hide else value
+        if isinstance(value, dict):
+            return {k: seen(v) for k, v in value.items()}
+        return [seen(v) for v in value] if isinstance(value, list) else value
+
+    reader = Reader(engine, run.get("root_id") or run["id"])
+    patches = reader.news()
+    page = recording(seen(patches) if hide else patches, title=seen(clip(" ".join(str(run.get("task") or "").split()), 80)),
+                     lang=lang, play=play, plain=seen("\n".join(outline(reader.graph, lang, width=160))))
+    return page, reader.graph
+
+
 # == the same graph in lines of text ============================================================================
 class Words:
     """What a code says in a person's language ("ru", else English)."""
@@ -80,6 +99,15 @@ class Words:
             return f"{int(seconds // 60)}:{int(seconds % 60):02d}"
         text = f"{seconds:.1f}" if seconds < 10 else f"{seconds:.0f}"
         return f"{text.replace('.', ',')} с" if self.ru else f"{text} s"
+
+
+def facts(graph: OpGraph, lang: str = "") -> str:
+    """The graph in numbers: "7 steps · 3 sub-agents · 21 model calls · 2 rebuilds · 1:12"."""
+    say, nodes, root = Words(lang), graph.nodes.values(), graph.runs.get("r1") or {}
+    counted = ((sum(1 for n in nodes if n.get("op") and not n.get("gone")), "step"), (len(graph.runs) - 1, "agent"),
+               (sum(int(n.get("calls") or 0) for n in nodes), "call"), (len(graph.changes), "rebuild"))
+    took = [say.took(root["t1"] - root["t0"])] if root.get("t1") is not None else []
+    return " · ".join([say.many(n, what) for n, what in counted if n > 0] + took)
 
 
 def named(node: dict[str, Any], say: Words) -> tuple[str, str]:
@@ -119,7 +147,7 @@ def named(node: dict[str, Any], say: Words) -> tuple[str, str]:
     return title, str(node.get("out") or "")
 
 
-def outline(graph: Any, lang: str = "", *, width: int = 100, limit: int = 0,
+def outline(graph: OpGraph, lang: str = "", *, width: int = 100, limit: int = 0,
             paint: Callable[[str, str], str] = lambda text, how: text) -> list[str]:
     """The graph (``opgraph.OpGraph``) in lines: each run's operations in the order they started, a sub-agent's inside
     its step, and between them each time the graph was rebuilt. ``limit``: at most so many lines, the first and the

@@ -497,19 +497,20 @@ Keys are typed without echo and kept in `.neuronium/secrets.env`, which only you
 in `config.json`. A variable set in the environment wins over the file. Already have it cloned? `pip install .`
 in `neuronium/`, then `neuronium setup` in the folder the agent should work in.
 
-**In the chat.** A message is a task. While it runs, one message shows what the agent is doing (searching, reading
-a file, running a command), with the time, the plan's steps and **⏹ Stop**; when the answer comes, that message
-goes. The chat is one conversation until 🆕: a task sees the latest exchanges word for word and a summary of the
+**In the chat.** A message is a task. While it runs, one message shows its graph of operations: the plan's steps, done,
+working and to come, what each sub-agent is at (searching, reading a file, running a command), what was rebuilt and
+why, with the time and **⏹ Stop**; when the answer comes, that message goes. The chat is one conversation until 🆕: a task sees the latest exchanges word for word and a summary of the
 older ones, made a few turns at a time (`channels.telegram.history`, 20, and `context_tokens`, 6,000), and an
 answer replied to. Two buttons stay at the bottom of the chat: **🆕 New conversation** and **⚙️ Settings**, a menu
 of the chat's model, tools, skills, folder, actions and memory, each a screen with ⬅️ Back
 ([the design](docs/TELEGRAM-UX.md)).
 
 * **Under an answer:** 👍 and 👎 (the next message says what was wrong, kept with the run for learning, and
-  🔁 redoes the task with it in mind, 🔀 does it in other ways and keeps the best answer), 🔁 **Another model** when the config lists models, 🧩 **Make a skill** when
-  the method is worth repeating (for what the whole conversation asked), 🗑 when the agent learned a skill from it
-  and it is not needed, 🔁 **Try again** under a failure. A question the agent asks with choices comes with them as
-  buttons.
+  🔁 redoes the task with it in mind, 🔀 does it in other ways and keeps the best answer), 🔁 **Another model** when
+  the config lists models, 🧩 **Make a skill** when the method is worth repeating (for what the whole conversation
+  asked), 🗑 when the agent learned a skill from it and it is not needed, 🕸 **Graph** for how it was done: a file that
+  plays the work again in a browser, and 🔁 **Try again** under a failure. A question the agent asks with choices comes
+  with them as buttons.
 * **Writing while it works:** what you write while your task runs goes into it ("➕ I will take this into account"):
   the agent reads it at its next step, keeps what still fits, redoes only what it changes, and the answer is
   checked against the task with it. Under the ➕: ⏭ **Separately** (a task of its own, after this one) and

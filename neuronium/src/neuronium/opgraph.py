@@ -112,6 +112,25 @@ class OpGraph:
         return {"began": self.began, "at": self._at, "runs": list(self.runs.values()),
                 "nodes": list(self.nodes.values()), "edges": list(self.edges.values()), "changes": self.changes}
 
+    def key(self, run: Any) -> str:
+        """A run's key in the scene; "" for one that is not in it."""
+        flow = self._flows.get(str(run or ""))
+        return flow.key if flow else ""
+
+    def steps(self, key: str) -> list[dict[str, Any]]:
+        """The operations of a run's own graph as it now is, in its order: those it dropped are not among them."""
+        flow = next((f for f in self._flows.values() if f.key == key), None)
+        return [self.nodes[n] for n in flow.ops.values()] if flow else []
+
+    def step(self, run: Any, op: Any) -> dict[str, Any] | None:
+        """The operation of a run's graph that an event is about, if it is about one."""
+        flow = self._flows.get(str(run or ""))
+        return self.nodes.get(flow.ops.get(str(op or ""), "")) if flow else None
+
+    def inside(self, node: str) -> list[dict[str, Any]]:
+        """The runs an operation has inside: its sub-agents, in the order they began."""
+        return [r for r in self.runs.values() if r.get("in") == node]
+
     def _clock(self, ts: str) -> None:
         try:
             now = datetime.fromisoformat(ts).timestamp()
@@ -368,6 +387,7 @@ class OpGraph:
             else:
                 flow.ops[oid] = self._node(flow, oid, op=oid, after=(), **_look(o))
                 added.append(flow.ops[oid])
+        flow.ops = {oid: flow.ops[oid] for oid in ops}  # what took a step's place stands where it stood
         wires: dict[tuple[str, str], tuple[str, str]] = {}
         for e in shape.get("edges") or []:
             src, dst, kind, label = [*(str(x) for x in e), "data", ""][:4] if len(e) == 2 else [str(x) for x in e][:4]

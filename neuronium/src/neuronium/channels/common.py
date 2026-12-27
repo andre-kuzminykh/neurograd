@@ -8,41 +8,41 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 from ..tools.base import Tool
+from ..tools.builtin import HIDDEN  # noqa: F401 - the channels read it here
+from ..opgraph import OpGraph
 from ..transcript import pid_alive
 from ..util import clip, human  # noqa: F401 - ``human`` is used by every channel
+from ..web import Words, named
 
 PART = 3500  # an answer is cut into parts of at most this, before markup
 MAX_PARTS = 3  # a longer answer is sent as a file
 MAX_INPUT = 256 * 1024  # the longest message taken as a task
-HIDDEN = "[hidden]"  # a secret's value in what a bot sends
 
 STATUS: dict[str, dict[str, str]] = {  # what a task is doing, by the keys of ``phrase``
     "en": {
-        "st_added": "Taking into account: {what}", "st_way": "Another way: {what}", "st_back": "Doing more: {what}",
-        "st_thinking": "Thinking", "st_planning": "Planning the steps",
-        "st_planned": "Planned {n} steps", "st_checking": "Checking the result", "st_rules": "Checking the rules",
+        "st_added": "Taking into account: {what}", "st_thinking": "Thinking", "st_planning": "Planning the steps",
+        "st_checking": "Checking the result", "st_rules": "Checking the rules",
         "st_search": "Searching the web: {what}", "st_open": "Opening {what}", "st_read": "Reading {what}",
         "st_write": "Writing {what}", "st_files": "Looking through the files", "st_shell": "Running a command: {what}",
         "st_code": "Running code", "st_memory": "Searching memory", "st_calc": "Calculating",
         "st_send": "Sending a file", "st_agent": "{what} is working on the code", "st_tool": "Using {what}",
-        "st_step": "Step: {what}", "st_skill": "Using the skill «{what}»",
+        "st_skill": "Using the skill «{what}»",
         "st_wait": "Waiting for your answer below", "st_plan": "Plan",
         "st_more": "… and {n} more",
         "st_compact": "Compressing the conversation",
         "st_company": "Looking in the company's documents: {what}",
     },
     "ru": {
-        "st_added": "Учитываю: {what}", "st_way": "Другой способ: {what}", "st_back": "Доделываю: {what}",
-        "st_thinking": "Думаю", "st_planning": "Планирую шаги",
-        "st_planned": "Спланировал шагов: {n}", "st_checking": "Проверяю результат", "st_rules": "Сверяюсь с правилами",
+        "st_added": "Учитываю: {what}", "st_thinking": "Думаю", "st_planning": "Планирую шаги",
+        "st_checking": "Проверяю результат", "st_rules": "Сверяюсь с правилами",
         "st_search": "Ищу в интернете: {what}", "st_open": "Открываю {what}", "st_read": "Читаю {what}",
         "st_write": "Пишу {what}", "st_files": "Просматриваю файлы", "st_shell": "Выполняю команду: {what}",
         "st_code": "Запускаю код", "st_memory": "Ищу в памяти", "st_calc": "Считаю",
         "st_send": "Отправляю файл", "st_agent": "{what} работает над кодом", "st_tool": "Использую {what}",
-        "st_step": "Шаг: {what}", "st_skill": "Применяю навык «{what}»",
+        "st_skill": "Применяю навык «{what}»",
         "st_wait": "Жду вашего ответа ниже", "st_plan": "План",
         "st_more": "… и ещё {n}",
         "st_compact": "Сжимаю разговор",
@@ -167,17 +167,18 @@ def tool_group(tool: Tool) -> str:
 # == what a task is doing, while it runs ============================================================================
 
 FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-GENERIC = ("st_thinking", "st_planning", "st_checking", "st_rules", "st_wait", "st_compact")  # never listed as done
+QUIET = ("st_thinking", "st_planning", "st_checking", "st_rules")  # what goes without saying while a step works
 # the mark before each kind of activity in the status
 ICONS = {"st_search": "🔎", "st_open": "🌐", "st_read": "📄", "st_write": "✍️", "st_files": "📁", "st_shell": "💻",
          "st_code": "🐍", "st_memory": "🧠", "st_calc": "🧮", "st_send": "📎", "st_agent": "🤖", "st_tool": "🔧",
          "st_thinking": "💭", "st_planning": "🗺", "st_checking": "🔍", "st_rules": "📋", "st_wait": "⏳",
-         "st_step": "▶️", "st_compact": "🗜", "st_company": "📚", "st_skill": "🧩", "st_added": "➕",
-         "st_way": "🔀", "st_back": "↩️"}
-# a plan step's mark by its state: done, running, failed; one not started yet is "▫️"
-STEP_MARKS = {"done": "✅", "now": "▶️", "failed": "⚠️"}
+         "st_compact": "🗜", "st_company": "📚", "st_skill": "🧩", "st_added": "➕"}
+# a step's mark by its state; one not started yet is "▫️"
+STEP_MARKS = {"done": "✅", "running": "▶️", "asking": "▶️", "failed": "⚠️", "skipped": "➖"}
+INSIDE = "   ↳ "  # before what a step that works is at, and before each sub-agent in it
 MAX_STEPS = 12  # plan steps the status lists; the rest are counted
 MAX_DONE = 6  # past actions it lists, the latest
+MAX_INSIDE = 4  # sub-agents of one step it names; of more, those at work, and how many are done
 MAX_SUMMARY = 20  # lines of what a stopped task did, in its answer
 
 
@@ -230,157 +231,197 @@ def phrase(event: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
         if purpose.startswith("guard"):
             return "st_rules", {}
         return "st_thinking", {}
-    if kind == "plan":
-        return "st_planned", {"n": data.get("ops") or 0}
     if kind == "person.heard" and data.get("text"):  # what the person added while it ran (Engine.steer)
         return "st_added", {"what": clip(str(data["text"]), 70)}
-    if kind in ("plan.sent_back", "loop.sent_back") and data.get("issues"):  # the check found the work wanting
-        return "st_back", {"what": clip(str(data["issues"][0]), 100)}
-    if kind == "ways.try" and data.get("change"):
-        return "st_way", {"what": clip(str(data["change"]), 100)}
     if kind == "skill.selected" and data.get("skill"):
         return "st_skill", {"what": clip(str(data["skill"]), 70)}
-    # a skill learned from the tool loop is one step, "procedure", that runs the loop again: its actions say more
-    if kind == "op.start" and data.get("kind") not in ("code",) and not (data.get("kind") == "agent"
-                                                                        and data.get("name") == "procedure"):
-        return "st_step", {"what": clip(str(data.get("name") or ""), 70)}
     return None
 
 
-MOVES = ("op.start", "op.end", "plan.extended", "solve.mode", "plan.revised")
-
-
-def moves(event: dict[str, Any]) -> bool:
-    """Whether an event moves a status on."""
-    return event.get("type") in MOVES or phrase(event) is not None
+def apart(texts: list[str]) -> list[str]:
+    """Texts by what tells them from each other: "Find the price of apples", "… of pears" → "apples", "pears"."""
+    words = [t.split() for t in texts]
+    if len(set(texts)) < 2:
+        return texts
+    least, start, end = min(map(len, words)), 0, 0
+    while start < least and len({w[start] for w in words}) == 1:
+        start += 1
+    while end < least - start and len({w[-1 - end] for w in words}) == 1:
+        end += 1
+    cut = [" ".join(w[start:len(w) - end]) for w in words]
+    return cut if all(cut) else texts
 
 
 class Progress:
-    """What a task is doing now and what it did, by its events. A plan's steps are listed by number, each marked done,
-    running or to come; without a plan, the actions taken are numbered. ``say``: a text of a key; ``hide``: what a
-    person must not read, taken out."""
+    """What a task is doing now and what it did, in a few lines: its graph of operations (``opgraph``), the one the page
+    draws. A plan's steps are listed by number, each marked done, running or to come; without a plan, the calls it makes
+    are. Under a step that works stands what it is at, or what each sub-agent in it is at, and below them why the graph
+    was last rebuilt.
 
-    def __init__(self, say: Callable[[str, dict[str, Any]], str], hide: Callable[[str], str] = str) -> None:
-        self.say, self.hide = say, hide
+    ``say``: a text of a key; ``hide``: what a person must not read, taken out; ``whys``: whether a rebuild's reason is
+    said (it may quote what a tool returned)."""
+
+    def __init__(self, say: Callable[[str, dict[str, Any]], str], hide: Callable[[str], str] = str, *,
+                 lang: str = "en", whys: bool = True) -> None:
+        self.say, self.hide, self.words, self.whys = say, hide, Words(lang), whys
         self.lock = threading.Lock()
-        self.done: list[tuple[str, str]] = []  # (key, line) of each action taken, oldest first
-        self.now: tuple[str, dict[str, Any]] = ("st_thinking", {})
+        self.graph = OpGraph()
+        self.before: list[str] = []  # said above the rest: what was made out of a voice message
+        self.now: tuple[str, dict[str, Any]] = ("st_thinking", {})  # what the task is at between its steps
+        self.at: dict[str, tuple[str, dict[str, Any]]] = {}  # what a step, or a sub-agent in one, is at
         self.frame = 0
         self.started = time.monotonic()
-        self.steps: list[str] = []  # the plan's steps, by their place
-        self.places: dict[str, int] = {}  # a step's id → its place
-        self.state: dict[int, str] = {}  # a place → "now", "done" or "failed"
 
-    def take(self, event: dict[str, Any], top: bool) -> None:
-        """An event of the task's own run (``top``), or of one under it."""
-        kind, data = event.get("type"), event.get("data") or {}
-        if kind == "plan" and top:  # the root's plan; a sub-agent's own plan is one of its steps
-            self.plan(data.get("graph") or {})
-        elif kind == "solve.mode" and top and data.get("mode") == "loop":
-            self.plan({})  # a plan that found nothing goes on in the tool loop: its actions are listed now
-        elif kind == "plan.extended" and top:  # the next part of a plan made in parts: research
-            self.extend(data.get("steps") or [])
-        elif kind == "plan.revised" and top:  # repaired after what the person added
-            self.revise(data.get("dropped") or [], data.get("steps") or [])
-        elif kind == "op.start" and top:
-            self.step(event.get("node"), "now")
-        elif kind == "op.end" and top:
-            self.step(event.get("node"), "failed" if data.get("status") == "failed" else "done")
-        said = phrase(event)
-        if said is not None:
-            self.note(*said)
+    # -- hearing ---------------------------------------------------------------------------------------------------
+    def take(self, event: dict[str, Any]) -> None:
+        """The next event of the task: of its own run, or of one under it."""
+        with self.lock:
+            self.graph.take(event)
+            said = phrase(event)
+            if said is None:
+                return
+            run = self.graph.runs.get(self.graph.key(event.get("run_id")))
+            if run is None:
+                self.now = said
+                return
+            main, step = self._main(), self.graph.step(event.get("run_id"), event.get("node"))
+            while run["id"] != main and run.get("up") and run["up"] != main:  # a sub-agent's own: said where that is
+                run, step = self.graph.runs[run["up"]], None
+            if run["id"] != main and run.get("up"):
+                self.at[run["id"]] = said
+            elif step is not None and said[0] != "st_added":
+                if said[0] not in QUIET or self.at.get(step["id"], ("st_thinking",))[0] in QUIET:
+                    self.at[step["id"]] = said  # (what a tool does says more than that a model works in it)
+            else:
+                self.now = said
+
+    def past(self, events: Iterable[dict[str, Any]]) -> None:
+        """What a run did before it was stopped, once it goes on from there."""
+        for event in events:
+            self.take(event)
+        with self.lock:
+            self.now, self.at = ("st_thinking", {}), {}
+
+    def note(self, key: str, values: dict[str, Any]) -> None:
+        """What the task is at that no event of a run says."""
+        with self.lock:
+            self.now = (key, values)
+
+    # -- reading the graph -------------------------------------------------------------------------------------------
+    def _main(self) -> str:
+        """The run whose steps are listed: the task's own, or the one inside the only step of a skill learned from the
+        tool loop ("procedure"), which works as that loop did."""
+        steps = self.graph.steps("r1")
+        if len(steps) == 1 and steps[0].get("name") == "procedure":
+            return next((str(r["id"]) for r in self.graph.inside(steps[0]["id"])), "r1")
+        return "r1"
+
+    def _steps(self) -> tuple[str, list[dict[str, Any]]]:
+        """What is listed, and over what name: the plan's steps, the ways tried, or, under no name, the calls made."""
+        main = self._main()
+        steps = self.graph.steps(main)
+        if any("turn" in n for n in steps):  # the tool loop: its calls, and not what a person added between them
+            return "", [n for n in steps if "turn" in n]
+        if steps:
+            return self.say("st_plan", {}), steps
+        own = (n for n in self.graph.nodes.values() if n["run"] == main)
+        return self.words("c_ways"), [n for n in own if n["kind"] == "way" and n.get("code") != "before"]
+
+    def _title(self, step: dict[str, Any]) -> tuple[str, str]:
+        """The mark and the words of a step: a plan's by its name, a call by what it does."""
+        said = self.at.get(step["id"])
+        if "turn" in step and said is not None and said[0] not in QUIET:
+            return ICONS.get(said[0], "🔧"), self.line(*said)
+        name = str(step.get("name") or step.get("op") or "") if "turn" not in step else named(step, self.words)[0]
+        return "🤖" if step["kind"] == "agent" else "🔧", self.hide(clip(" ".join(name.split()), 80))
+
+    def _inside(self, step: dict[str, Any], italic: Callable[[str], str], escape: Callable[[str], str]) -> list[str]:
+        """What a step that works is at: each sub-agent in it, else the tool it uses."""
+        lines, runs = [], self.graph.inside(step["id"])
+        working = [r for r in runs if r["status"] == "running"]
+        names = dict(zip((r["id"] for r in runs), apart([" ".join(str(r.get("task") or "").split()) for r in runs])))
+        if len(runs) > MAX_INSIDE:
+            of = max(len(runs), len(step.get("items") or []))
+            lines.append(f"{INSIDE}✅ {len(runs) - len(working)}/{of}")
+            runs = working[:MAX_INSIDE]
+        for run in runs:
+            name = self.hide(clip(names[run["id"]], 40)) if len(names) > 1 else ""
+            if run["status"] == "running":
+                key, values = self.at.get(run["id"], ("st_thinking", {}))
+                line = self.line(key, values)
+                lines.append(f"{INSIDE}{ICONS.get(key, '🔧')} {italic(escape(f'{name}: {line}' if name else line))}")
+            elif name:
+                lines.append(f"{INSIDE}{'✅' if run['status'] == 'ok' else '⚠️'} {escape(name)}")
+        said = self.at.get(step["id"])
+        if not lines and "turn" not in step and said is not None and said[0] not in QUIET:
+            lines.append(f"{INSIDE}{ICONS.get(said[0], '🔧')} {italic(escape(self.line(*said)))}")
+        return lines
 
     def line(self, key: str, values: dict[str, Any]) -> str:
         return self.hide(self.say(key, values)).strip().rstrip(":")
 
-    def note(self, key: str, values: dict[str, Any]) -> None:
-        with self.lock:
-            if (key, values) == self.now:
-                return
-            if key == "st_step" and self.steps:  # the list marks the step running
-                return
-            if self.now[0] not in GENERIC:
-                self.done.append((self.now[0], self.line(*self.now)))
-            if key == "st_planned":  # a fact, not an activity; the list shows the steps themselves
-                if not self.steps:
-                    self.done.append((key, self.line(key, values)))
-                key, values = "st_thinking", {}
-            self.now = (key, values)
+    def _rebuilt(self) -> str:
+        """The last time the graph was rebuilt, and why."""
+        main = self._main()
+        last = next((c for c in reversed(self.graph.changes) if c["run"] == main and c["kind"] != "together"), None)
+        if last is None:
+            return ""
+        why = self.hide(clip(self.words(last["why"]), 140)) if self.whys else ""
+        counted = " ".join(f"{sign}{len(last[k])}" for k, sign in (("add", "+"), ("drop", "−")) if last[k])
+        return f"{self.words('x_' + last['kind'])}{f': {why}' if why else ''}{f' ({counted})' if counted else ''}"
 
-    def plan(self, graph: dict[str, Any]) -> None:
-        """The run's plan (a ``plan`` event's graph): its steps are listed from now on; a new plan replaces it."""
-        ops = [o for o in (graph or {}).get("ops") or [] if isinstance(o, dict)]
-        with self.lock:
-            self.steps = [self.hide(clip(" ".join(str(o.get("name") or o.get("id") or "").split()), 80))
-                          for o in ops]
-            self.places = {str(o.get("id")): i for i, o in enumerate(ops)}
-            self.state = {}
-
-    def extend(self, steps: list[Any]) -> None:
-        """The next part of a plan made in parts (a ``plan.extended`` event's steps): listed after the earlier
-        ones, numbered on from them."""
-        with self.lock:
-            for o in steps:
-                if isinstance(o, dict) and str(o.get("id")) not in self.places:
-                    self.places[str(o.get("id"))] = len(self.steps)
-                    self.steps.append(self.hide(clip(" ".join(str(o.get("name") or o.get("id") or "").split()), 80)))
-
-    def revise(self, dropped: list[Any], steps: list[Any]) -> None:
-        """A plan repaired after what the person added (a ``plan.revised`` event): the steps dropped leave the
-        list, the new ones follow the steps kept."""
-        gone = {str(d.get("id") if isinstance(d, dict) else d) for d in dropped or []}
-        with self.lock:
-            kept = [(i, p) for i, p in sorted(self.places.items(), key=lambda x: x[1]) if i not in gone]
-            self.steps = [self.steps[p] for _, p in kept]
-            self.state = {n: self.state[p] for n, (_, p) in enumerate(kept) if p in self.state}
-            self.places = {i: n for n, (i, _) in enumerate(kept)}
-        self.extend(steps)
-
+    # -- telling -----------------------------------------------------------------------------------------------------
     def summary(self) -> list[str]:
-        """What the task did, for the answer when it is stopped: the plan's steps done, else the actions taken."""
+        """What the task did, for the answer when it is stopped: the steps done, by their numbers in the list."""
         with self.lock:
-            if self.steps:
-                return [f"✅ {p + 1}. {self.steps[p]}" for p in range(len(self.steps)) if self.state.get(p) == "done"]
-            done = list(self.done)
-            if self.now[0] not in GENERIC:
-                done.append((self.now[0], self.line(*self.now)))
-        return [f"✅ {n}. {line}" for n, (_k, line) in enumerate(done, 1)]
-
-    def step(self, node: Any, state: str) -> None:
-        """A step of the plan started (``now``) or ended (``done``, ``failed``)."""
-        with self.lock:
-            place = self.places.get(str(node))
-            if place is not None:
-                self.state[place] = state
+            return [f"✅ {n}. {self._title(step)[1]}" for n, step in enumerate(self._steps()[1], 1)
+                    if step["status"] == "done"]
 
     def render(self, bold: Callable[[str], str], italic: Callable[[str], str], escape: Callable[[str], str]) -> str:
         """The status in a messenger's own markup."""
         with self.lock:
             seconds = int(time.monotonic() - self.started)
             # the time it has been at the task, and nothing more: the lines below say what it is doing
-            lines = [f"{FRAMES[self.frame % len(FRAMES)]} {bold(f'{seconds // 60}:{seconds % 60:02d}')}", ""]
-            if self.steps:
-                lines.append(bold(escape(self.say("st_plan", {}))))
-                # a long plan (one made in parts grows) shows the steps from the first not yet done: the earlier
-                # ones are one line, the later ones counted
-                first, total = 0, len(self.steps)
-                if total > MAX_STEPS:
-                    open_ = [i for i in range(total) if self.state.get(i) not in ("done", "failed")]
-                    first = max(0, min(open_[0] if open_ else total, total - MAX_STEPS))
-                if first:
-                    lines.append(f"✅ 1–{first}")
-                for i in range(first, min(total, first + MAX_STEPS)):
-                    lines.append(f"{STEP_MARKS.get(self.state.get(i, ''), '▫️')} {i + 1}. {escape(self.steps[i])}")
-                if total > first + MAX_STEPS:
-                    lines.append(escape(self.say("st_more", {"n": total - first - MAX_STEPS})))
-                lines.append("")
-            else:
-                first = max(0, len(self.done) - MAX_DONE)
-                for n, (_key, said) in enumerate(self.done[first:], first + 1):
-                    lines.append(f"✅ {n}. {escape(said)}")
-            key = self.now[0]
-            lines.append(f"{ICONS.get(key, '▶️')} {italic(escape(self.line(*self.now)))}")
-        return "\n".join(lines)
+            lines = [f"{FRAMES[self.frame % len(FRAMES)]} {bold(f'{seconds // 60}:{seconds % 60:02d}')}", "",
+                     *(escape(line) for line in self.before)]
+            head, steps = self._steps()
+            working = [n for n in steps if n["status"] in ("running", "asking")]
+            if head and steps:
+                lines += [bold(escape(head)), *self._list(steps, italic, escape), ""]
+            else:  # the calls made: the last ones done, then those that go on
+                over = [(n, step) for n, step in enumerate(steps, 1) if step["status"] in ("done", "failed")]
+                for n, step in over[-MAX_DONE:]:
+                    lines.append(f"{STEP_MARKS[step['status']]} {n}. {escape(self._title(step)[1])}")
+                for step in working:
+                    icon, title = self._title(step)
+                    lines += [f"{icon} {italic(escape(title))}", *self._inside(step, italic, escape)]
+            rebuilt = self._rebuilt()
+            if rebuilt:
+                lines += [f"🔁 {escape(rebuilt)}", *([""] if head else [])]
+            waits = any(n["status"] == "asking" for n in self.graph.nodes.values())
+            key, values = ("st_wait", {}) if waits else self.now
+            if not working or key not in QUIET:
+                lines.append(f"{ICONS.get(key, '▶️')} {italic(escape(self.line(key, values)))}")
+        return "\n".join(lines).rstrip()
+
+    def _list(self, steps: list[dict[str, Any]], italic: Callable[[str], str], escape: Callable[[str], str]) -> list[str]:
+        """A plan's steps by number. Of a long one (one made in parts grows) those from the first not yet done: the
+        earlier ones are one line, the later ones counted."""
+        first, total, lines = 0, len(steps), []
+        if total > MAX_STEPS:
+            open_ = [i for i, n in enumerate(steps) if n["status"] not in ("done", "failed", "skipped")]
+            first = max(0, min(open_[0] if open_ else total, total - MAX_STEPS))
+        if first:
+            lines.append(f"✅ 1–{first}")
+        for i, step in enumerate(steps[first:first + MAX_STEPS], first + 1):
+            ticks = step.get("ticks") or []
+            count = f" · {sum(map(bool, ticks))}/{len(ticks)}" if ticks and step["status"] == "running" else ""
+            lines.append(f"{STEP_MARKS.get(step['status'], '▫️')} {i}. {escape(self._title(step)[1])}{count}")
+            if step["status"] in ("running", "asking"):
+                lines += self._inside(step, italic, escape)
+        if total > first + MAX_STEPS:
+            lines.append(escape(self.say("st_more", {"n": total - first - MAX_STEPS})))
+        return lines
 
 
 # == a conversation ===================================================================================================

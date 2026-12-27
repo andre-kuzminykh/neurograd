@@ -40,8 +40,25 @@ the command when it is exactly that text.
 
 ## 2. While a task runs
 
-* **The status message** (built): the timer and the plan's steps, ✅ done, ▶️ running. It has one button,
-  **⏹ Stop** (`/stop`); every redraw sends the button again, since an edit without it takes it away.
+* **The status message** (built): the task's graph of operations in lines (`channels/common.py`, `Progress`, over the
+  same `opgraph.py` the page draws), under the timer:
+
+  ```
+  ⠋ 0:42
+
+  Plan
+  ✅ 1. Find the shops
+  ▶️ 2. Ask each shop · 2/3
+     ↳ ✅ the first shop
+     ↳ 🔍 the second shop: Searching the web: opening hours
+  ▫️ 3. Compare
+  🔁 A step was added: one shop has two addresses (+1)
+  ```
+
+  Without a plan the calls made are listed instead, those that go on at the same time each on its own line. Sub-agents
+  stand under their step, each at what it does (of more than four, how many are done and those that work). A rebuild
+  says what changed and why. It has one button, **⏹ Stop** (`/stop`); every redraw sends the button again, since an
+  edit without it takes it away. A task continued with ▶️ starts with the steps it had.
 * **A yes** (built): Allow · Always · Deny under the action's message.
 * **A question the run asks** (built): the chat's next message answers it. When the question offers choices, they
   are buttons too; the first answer wins.
@@ -50,7 +67,7 @@ the command when it is exactly that text.
 
 ```
 [ 👍 ] [ 👎 ] [ 🔁 Another model ]
-[ 🧩 Make a skill ]
+[ 🧩 Make a skill ] [ 🕸 Graph ]
 ```
 
 On the answer's last part. They act on that answer's run, so an older answer's buttons still work.
@@ -75,6 +92,10 @@ On the answer's last part. They act on that answer's run, so an older answer's b
   named instead. An admin's. When the engine already learned a
   skill from the run, the answer's last line says "🧩 Learned the skill «name»" and the button is **🗑 Not
   needed** (retires it).
+* **🕸 Graph** sends the run as a graph of operations (`web.recorded`): one HTML file that plays the work again in any
+  browser, with no server; under it the graph in numbers and in lines ("7 steps · 3 sub-agents · 2 rebuilds · 1:12"). It
+  is under every answer that took more than one call of a model, and under a failure, where it shows the step that
+  failed. Secrets are hidden in the file as in the chat, and a run's graph goes only to the chat it ran in.
 * A failed task's message gets **🔁 Try again**.
 * **🔁 Another model** (when the config lists `models`): the list, the default first; the same question is asked
   of the one chosen, for that answer alone.

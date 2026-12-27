@@ -36,7 +36,7 @@ from ..store import loads
 from ..tools.base import Tool, ToolCtx, ToolError, schema
 from ..tools.builtin import PEOPLE_DIR, _safe, hide_secrets, reach
 from ..util import clip, human, new_id, now, short_hash
-from .common import MAX_INPUT, MAX_PARTS, MAX_SUMMARY, alive, moves, plain_error, safe_name, split
+from .common import MAX_INPUT, MAX_PARTS, MAX_SUMMARY, alive, plain_error, safe_name, split
 from .line import Incoming, Lanes, Line, LineError, Live, Press, Rows
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -1047,7 +1047,7 @@ class Office:
         live = Live(self.line, at.place, at.lang, self.mask, every=None if every is None else float(every),
                     stopping=self.stopping, buttons=[[(words.say(at.lang, "b.stop"), f"co:s:{run_id}")]])
         if heard:
-            live.done.append(("st_heard", f"🎤 {self.mask(clip(heard, 200))}"))
+            live.before.append(f"🎤 {self.mask(clip(heard, 200))}")
         going = Going(run_id, at.who.id, eid, engine, live, time.monotonic())
         with self.lock:
             self.going[at.place] = going
@@ -1276,7 +1276,7 @@ class Office:
 
     def on_event(self, engine: "Engine", event: dict[str, Any]) -> None:
         """An event of a run a person here started moves its status on."""
-        if not self.going or not moves(event):
+        if not self.going:
             return
         rid = str(event.get("run_id") or "")
         root = self.company.root_of(engine, rid)
@@ -1285,7 +1285,7 @@ class Office:
             if going is not None and event.get("type") == "person.heard":
                 going.heard.update(int(x) for x in (event.get("data") or {}).get("n") or [])
         if going is not None:
-            going.live.take(event, rid == root)
+            going.live.take(event)
 
     # == under an answer =======================================================================================================
     def turn(self, at: At, run_id: str) -> dict[str, Any] | None:
@@ -1455,11 +1455,6 @@ class Office:
             self.later[aid, place] = float("inf") if exc.gone else self.clock() + max(RETRY, exc.wait)
             return False
         self.talks.put(place, f"ask:{aid}", mid)
-        if row["run_id"] in self.company.live:
-            with self.lock:
-                going = next((g for g in self.going.values() if g.run_id == row["run_id"]), None)
-            if going is not None:
-                going.live.note("st_wait", {})
         return True
 
     def _readers(self, place: str, asker: Person | None) -> list[Person]:

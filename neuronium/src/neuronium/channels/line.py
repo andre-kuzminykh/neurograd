@@ -194,7 +194,7 @@ class Live(Progress):
     def __init__(self, line: Line, place: str, language: str, hide: Callable[[str], str], *, every: float | None = None,
                  buttons: Rows | None = None, stopping: threading.Event | None = None) -> None:
         """``every``: seconds between edits, never fewer than the line allows; 0: no message, "typing…" alone."""
-        super().__init__(lambda key, values: STATUS[language][key].format(**values), hide)
+        super().__init__(lambda key, values: STATUS[language][key].format(**values), hide, lang=language, whys=False)
         self.bot, self.place, self.buttons = line, place, buttons
         least, self.clock_every = line.pace(place)
         self.every, self.quiet = max(every or 0.0, least), every == 0

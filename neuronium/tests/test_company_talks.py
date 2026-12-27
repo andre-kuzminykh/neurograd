@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from neuronium.channels import common
-from neuronium.channels.common import Progress, moves, tables, window
+from neuronium.channels.common import Progress, apart, tables, window
 from neuronium.company import Company
 from neuronium.company.desk import Answered
 from neuronium.company.talks import SUMMARY, Talks
@@ -184,22 +184,133 @@ def test_the_two_languages_of_the_status_say_the_same_things() -> None:
     assert set(common.ICONS) <= set(en)
 
 
+def status(lang: str = "en", **options: Any) -> tuple[Progress, Any]:
+    """A status without markup, and what tells it an event of its run: ``say(type, node, run=…, **data)``."""
+    p = Progress(lambda key, values: common.STATUS[lang][key].format(**values), lambda s: s.replace("pass1", "[hidden]"),
+                 lang=lang, **options)
+
+    def say(event: str, node: str = "", /, run: str = "run_a", **data: Any) -> None:
+        p.take({"type": event, "node": node, "run_id": run, "data": data})
+    say("run.start", kind="agent", task="Get the terms")
+    return p, say
+
+
+def shown(p: Progress) -> list[str]:
+    return p.render(lambda s: f"*{s}*", lambda s: f"_{s}_", lambda s: s).splitlines()[2:]
+
+
+def plan(*names: str) -> dict[str, Any]:
+    """A plan's shape: a chain of steps, s1, s2 …"""
+    ops = [{"id": f"s{n}", "kind": "agent", "name": name} for n, name in enumerate(names, 1)]
+    return {"ops": ops, "edges": [[a["id"], b["id"], "data", ""] for a, b in zip(ops, ops[1:])], "output": ops[-1]["id"]}
+
+
 def test_a_status_follows_the_events_of_a_run() -> None:
-    p = Progress(lambda key, values: common.STATUS["en"][key].format(**values), lambda s: s.replace("pass1", "[hidden]"))
-    show = lambda: p.render(lambda s: f"*{s}*", lambda s: f"_{s}_", lambda s: s).splitlines()[2:]  # noqa: E731
-    assert show() == ["💭 _Thinking_"]
-    search = {"type": "tool.call", "data": {"tool": "company_search", "args": {"query": "terms pass1"}}}
-    assert moves(search) and not moves({"type": "tool.result", "data": {"tool": "fs_read"}})
-    p.take(search, True)
-    assert show() == ["📚 _Looking in the company's documents: terms [hidden]_"]
-    p.take({"type": "tool.call", "data": {"tool": "fs_read", "args": {"path": "a.md"}}}, False)
-    assert show() == ["✅ 1. Looking in the company's documents: terms [hidden]", "📄 _Reading a.md_"]
-    p.take({"type": "plan", "data": {"graph": {"ops": [{"id": "s1", "name": "Collect"}, {"id": "s2"}]}}}, True)
-    p.take({"type": "op.start", "node": "s1", "data": {}}, True)
-    p.take({"type": "op.end", "node": "s2", "data": {"status": "failed"}}, False)  # a sub-run's step of the same id
-    assert show()[:3] == ["*Plan*", "▶️ 1. Collect", "▫️ 2. s2"]
-    p.take({"type": "op.end", "node": "s1", "data": {"status": "done"}}, True)
-    assert p.summary() == ["✅ 1. Collect"]
+    p, say = status()
+    assert shown(p) == ["💭 _Thinking_"]
+    say("loop.turn", n=1, ops=[{"id": "t1", "kind": "tool", "tool": "company_search"},
+                               {"id": "t2", "kind": "tool", "tool": "fs_read"}], after=[])
+    say("loop.call", "t1", tool="company_search")
+    say("tool.call", "t1", tool="company_search", args={"query": "terms pass1"})
+    assert shown(p) == ["📚 _Looking in the company's documents: terms [hidden]_"]
+    say("loop.call", "t2", tool="fs_read")
+    say("tool.call", "t2", tool="fs_read", args={"path": "a.md"})
+    # Regression: of calls made at once, all but the last were shown as done while they still ran
+    assert shown(p) == ["📚 _Looking in the company's documents: terms [hidden]_", "📄 _Reading a.md_"]
+    say("loop.called", "t2", tool="fs_read", ok=False, error="no such file")
+    say("loop.called", "t1", tool="company_search", ok=True)
+    say("llm.call", purpose="loop")
+    assert shown(p) == ["✅ 1. Looking in the company's documents: terms [hidden]", "⚠️ 2. Reading a.md", "💭 _Thinking_"]
+    assert p.summary() == ["✅ 1. Looking in the company's documents: terms [hidden]"]
+    p.note("st_compact", {})
+    assert shown(p)[-1] == "🗜 _Compressing the conversation_"
+
+
+def test_a_status_lists_a_plan_and_what_each_sub_agent_is_at_under_its_step() -> None:
+    p, say = status("ru")
+    say("graph.start", ops=3, shape=plan("Найти сайты", "Выписать цены", "Сравнить"))
+    say("op.start", "s1", kind="agent", name="Найти сайты")
+    say("tool.call", "s1", tool="web_search", args={"query": "кофемашины"})
+    assert shown(p) == ["*План*", "▶️ 1. Найти сайты", "   ↳ 🔎 _Ищу в интернете: кофемашины_", "▫️ 2. Выписать цены",
+                        "▫️ 3. Сравнить"]
+    say("op.end", "s1", status="done")
+    say("op.start", "s2", kind="agent", name="Выписать цены")
+    say("op.items", "s2", items=["Ромашка", "Василёк", "Лютик"])
+    for n, name in enumerate(("Ромашка", "Василёк", "Лютик")):
+        say("run.start", run=f"run_{n}", kind="agent", task=f"Найди цену у {name} на сайте", parent="run_a", depth=1)
+        say("child.start", "s2", child=f"run_{n}", kind="agent", task=f"Найди цену у {name} на сайте")
+    say("tool.call", "t1", run="run_1", tool="http_get", args={"url": "https://vasilek.example/price"})
+    say("run.start", run="run_9", kind="agent", task="Курс", parent="run_2", depth=2)  # what a sub-agent's own does is
+    say("tool.call", "", run="run_9", tool="calc", args={})  # said on the line of the one that is in the step
+    say("run.end", run="run_0", status="ok")
+    say("op.item", "s2", index=0, ok=True)
+    assert shown(p)[1:6] == ["✅ 1. Найти сайты", "▶️ 2. Выписать цены · 1/3", "   ↳ ✅ Ромашка",
+                             "   ↳ 🌐 _Василёк: Открываю vasilek.example_", "   ↳ 🧮 _Лютик: Считаю_"]
+    say("op.end", "s2", status="done")
+    say("op.start", "s3", kind="llm", name="Сравнить")
+    say("llm.call", "s3", purpose="thought.cot")  # that a model works in a step goes without saying
+    assert shown(p) == ["*План*", "✅ 1. Найти сайты", "✅ 2. Выписать цены", "▶️ 3. Сравнить"]
+    assert p.summary() == ["✅ 1. Найти сайты", "✅ 2. Выписать цены"]
+
+
+def test_of_many_sub_agents_a_status_names_those_at_work() -> None:
+    p, say = status()
+    say("graph.start", ops=1, shape=plan("Ask each shop"))
+    say("op.start", "s1", kind="agent", name="Ask each shop")
+    say("op.items", "s1", items=[f"shop {n}" for n in range(20)])
+    for n in range(8):
+        say("run.start", run=f"run_{n}", kind="agent", task=f"Ask shop {n}", parent="run_a", depth=1)
+        say("child.start", "s1", child=f"run_{n}", kind="agent", task=f"Ask shop {n}")
+    for n in range(6):
+        say("run.end", run=f"run_{n}", status="ok")
+        say("op.item", "s1", index=n, ok=True)
+    assert shown(p)[1:] == ["▶️ 1. Ask each shop · 6/20", "   ↳ ✅ 6/20", "   ↳ 💭 _6: Thinking_", "   ↳ 💭 _7: Thinking_"]
+
+
+def test_a_status_says_why_the_plan_was_rebuilt_and_never_quotes_a_tool_to_an_employees_guest() -> None:
+    mine, tell = status()
+    theirs, tell_them = status(whys=False)
+    for p, say in ((mine, tell), (theirs, tell_them)):
+        say("graph.start", ops=2, shape=plan("Read the page", "Answer"))
+        say("op.start", "s1", kind="agent", name="Read the page")
+        say("op.end", "s1", status="failed", error="403 for pass1")
+        new = plan("Read its copy", "Answer")
+        say("repair", "s1", action="replace", why="403 for pass1", shape=new)
+        say("op.start", "s1", kind="agent", name="Read its copy")
+        assert shown(p)[:3] == ["*Plan*", "▶️ 1. Read its copy", "▫️ 2. Answer"]  # it stands where the other stood
+    assert shown(mine)[-1] == "🔁 The step is replaced: 403 for [hidden] (+1 −1)"
+    assert shown(theirs)[-1] == "🔁 The step is replaced (+1 −1)"
+    tell("approval.asked", "s1", tool="shell", risk="exec")
+    assert shown(mine)[-1] == "⏳ _Waiting for your answer below_"
+    tell("approval.answered", "s1", tool="shell", allowed=True)
+    tell("person.heard", n=[1], text="only in euros", plan=True)
+    assert shown(mine)[-1] == "➕ _Taking into account: only in euros_"
+
+
+def test_a_status_lists_the_other_ways_tried_and_a_learned_procedures_own_steps() -> None:
+    p, say = status()
+    say("ways.start", steps=2, answer="No price.")
+    say("ways.proposed", ways=[{"side": "method", "change": "Ask a second shop"}, {"side": "knowledge", "change": "Say lamp"}])
+    say("run.start", run="run_m", kind="try", task="Get the terms", parent="run_a", depth=1)
+    say("child.start", child="run_m", kind="try", task="Get the terms")
+    p.take({"type": "ways.try", "run_id": "run_a", "data": {"id": "method", "run": "run_m", "change": "Ask a second shop"}})
+    say("tool.call", "t1", run="run_m", tool="web_search", args={"query": "lamp"})
+    assert shown(p) == ["*Other ways*", "▶️ 1. Ask a second shop", "   ↳ 🔎 _Searching the web: lamp_", "▫️ 2. Say lamp"]
+    p, say = status()  # a skill learned from the tool loop is one step that runs the loop again: its calls say more
+    say("skill.selected", skill="phone-prices")
+    say("graph.start", ops=1, shape=plan("procedure"))
+    say("op.start", "s1", kind="agent", name="procedure")
+    say("run.start", run="run_p", kind="agent", task="Get the terms", parent="run_a", depth=1)
+    say("child.start", "s1", child="run_p", kind="agent", task="Get the terms")
+    say("loop.turn", run="run_p", n=1, ops=[{"id": "t1", "kind": "tool", "tool": "fs_read"}], after=[])
+    say("loop.call", "t1", run="run_p", tool="fs_read")
+    say("tool.call", "t1", run="run_p", tool="fs_read", args={"path": "a.md"})
+    assert shown(p) == ["📄 _Reading a.md_", "🧩 _Using the skill «phone-prices»_"]
+
+
+def test_names_that_begin_and_end_alike_are_told_by_what_differs() -> None:
+    assert apart(["Find the price of apples today", "Find the price of red pears today"]) == ["apples", "red pears"]
+    assert apart(["One"]) == ["One"] and apart(["a b", "a"]) == ["a b", "a"] and apart(["x y", "x y"]) == ["x y", "x y"]
 
 
 def test_the_window_of_a_conversation_and_a_table_as_lines() -> None:
