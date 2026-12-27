@@ -693,7 +693,7 @@ Give them these, each in its own block. Everything up to PR #12 is in `main`:
 curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/main/install.sh | sh
 ```
 
-To try the newest work before it is merged, install from its branch (an installed bot is updated by commit id:
+To install the newest work; a branch not merged yet is named by `NEURONIUM_REF` (an installed bot is updated by commit id:
 "Start here", E):
 
 ```bash
