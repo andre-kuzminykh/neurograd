@@ -598,11 +598,12 @@ function place(dt) {
     w.now.forEach((v, i) => { for (let j = 1; j < v.length; j++) { const to = glide(v[j], w.to[i][j], k); if (to !== v[j]) { v[j] = to; moving = true } } })
     const e = view.edges.get(id), a = e && cards.get(e.src), b = e && cards.get(e.dst)
     if (!a || !b || a.x == null || b.x == null) { w.line.removeAttribute('d'); continue }
-    const d = route(a, b, w.now, lr, e.kind === 'again')
+    const from = !lr && beds.get(e.src) || a  // from top to bottom a step's own graph stands under it: the way goes on below that graph
+    const d = route(from, b, w.now, lr, e.kind === 'again')
     if (w.d === d) continue
     w.d = d; w.line.setAttribute('d', d); w.dot?.firstChild.setAttribute('path', d)
     if (w.label) {
-      const v = w.now.find(v => v[0]), at = v ? [(v[1] + v[3]) / 2, v[2]] : lr ? [(a.x + a.w + b.x) / 2, (a.y + a.h / 2 + b.y + b.h / 2) / 2] : [(a.y + a.h + b.y) / 2, (a.x + a.w / 2 + b.x + b.w / 2) / 2]
+      const v = w.now.find(v => v[0]), at = v ? [(v[1] + v[3]) / 2, v[2]] : lr ? [(a.x + a.w + b.x) / 2, (a.y + a.h / 2 + b.y + b.h / 2) / 2] : [(from.y + from.h + b.y) / 2, (from.x + from.w / 2 + b.x + b.w / 2) / 2]
       w.label.setAttribute('x', lr ? at[0] : at[1]); w.label.setAttribute('y', (lr ? at[1] : at[0]) + 4)
     }
   }

@@ -335,6 +335,10 @@ sequenceDiagram
   run (`Budget.refused`, NG-1209): their no is final, the check is told which calls they did not allow, and nobody is
   asked about the same call twice. With 0 a failed answer is rewritten once, as text, with no tool to call
   (`harness.refine`).
+* **What was not opened is told to the check** (NG-1406). A run's events say which files a listing showed and which of
+  them something in the run's tree opened (`RecursiveAgent.unopened`), so a missed file is known without a model: the
+  check gets its name, and says whether the task needed it. Nothing is said once a command, or a tool of another program
+  that names no file, ran: it may have read any of them.
 * **The fast path** (`harness.fast_path`, on). Where the planner would be asked, a responder first gets the task
   and the context without the skill listing, similar past tasks and the agent's own episodes (it can call nothing,
   and earlier answers are no facts), told in plain words what the agent's tools let it do (`prompts.abilities`). It

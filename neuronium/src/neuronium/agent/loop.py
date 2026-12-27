@@ -331,7 +331,7 @@ class ToolLoop:
             made = [_op(f"t{len(graph.ops) + n}", call, skill_tools) for n, call in enumerate(resp.tool_calls, 1)]
             ctx.emit("loop.turn", n=turns, ops=[op.brief() for op in made], after=list(last))
             results = self._call_all(resp.tool_calls, ctx, skill_tools, task,
-                                     lambda: self.agent.evidence(Outcome("running", None, graph, states), ctx),
+                                     lambda: self.agent.evidence(Outcome("running", None, graph, states), ctx, check=False),
                                      [op.id for op in made])
             stuck = False
             for call, op, (text, ok) in zip(resp.tool_calls, made, results):

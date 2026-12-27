@@ -1155,7 +1155,28 @@ class Agent:
         ctx.judged = Judged(answer, score, issues)
         return issues if passed is False and not ctx.budget.refused else []
 
-    def evidence(self, outcome: Outcome, ctx: "Ctx") -> str:
+    def unopened(self, ctx: "Ctx") -> list[str]:
+        """The files a listing showed the run and nothing in its tree opened, by its events (NG-1404); [] when something
+        ran that may have read them unseen: a command, or a tool of another program that names no file.
+        Regression: a small model listed three notes, read two and made up what the third says (who answers for what);
+        the check saw only the steps that were taken, and passed the answer with 1.00."""
+        run = self.engine.runs.get(ctx.run_id) or {}
+        listed: dict[str, None] = {}
+        opened: set[str] = set()
+        for ev in self.engine.events.of_tree(run.get("root_id") or ctx.run_id):
+            data = ev["data"]
+            if ev["type"] != "tool.result" or not data.get("ok", True):
+                continue
+            files, tool = [f["path"] for f in data.get("files") or [] if f.get("path")], ctx.tools.get(str(data.get("tool")))
+            if tool is None or tool.risk == "exec" or (tool.source in UNSEEN and not files):
+                return []
+            if tool.name == "fs_list":
+                listed.update(dict.fromkeys(files))
+            else:
+                opened.update(files)
+        return [path for path in listed if path not in opened]
+
+    def evidence(self, outcome: Outcome, ctx: "Ctx", *, check: bool = True) -> str:
         """What a run's answer rests on, for its check: the context given with the task, as the run read it, and
         each step the run took with its arguments and what it returned, in as much room as the context has
         (twice ``context_tokens`` characters): short results whole, long ones sharing what is left. When there
@@ -1215,6 +1236,9 @@ class Agent:
             skipped = len(lines) - len(first) - len(last)
             shown = first + ([f"({skipped} steps in between not shown)"] if skipped else []) + last[::-1]
             parts.append("## Steps the run took, with what they returned (oldest first)\n" + "\n".join(shown))
+        missed = self.unopened(ctx) if check else []  # nothing for the check before an action (``guard``)
+        if missed:
+            parts.append(prompts.not_opened(missed))
         return "\n\n".join(parts)
 
     def verify(self, task: str, output: Any, ctx: "Ctx", *, checks: str = "", evidence: str = "",
@@ -1711,6 +1735,7 @@ def escalates(text: str) -> bool:
 # run's steps with their results (the most recent kept), and one step's result
 # the least a step's result and the most a step's arguments get in the evidence of a check, in characters
 EVIDENCE_STEP, EVIDENCE_ARGS = 1500, 2000
+UNSEEN = {"mcp", "api", "desktop", "agent"}  # tools of other programs: what they read is known only when a call names it
 
 # private settings a sub-run keeps: a gate's trial covers the whole tree, and so does a caller's grant of tools, a
 # shadow run's promise not to act (Regression: a shadow run's sub-agent wrote a file), and what a try does differently

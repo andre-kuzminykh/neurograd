@@ -226,6 +226,8 @@ def fs_list(args: dict[str, Any], t: ToolCtx) -> str:
             continue
         rel = p.relative_to(t.root.resolve())
         out.append(f"{rel}/" if p.is_dir() else f"{rel} ({p.stat().st_size} B)")
+        if not p.is_dir():
+            t.found.append(rel)
         if len(out) >= 300:
             out.append("… (more entries)")
             break

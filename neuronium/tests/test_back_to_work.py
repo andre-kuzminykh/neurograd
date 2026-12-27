@@ -7,6 +7,8 @@ import threading
 import time
 from typing import Any
 
+import pytest
+
 from neuronium.tools.base import Tool, schema
 
 from scripts import NO_EXPLORE  # noqa: E402
@@ -52,6 +54,37 @@ def test_an_answer_that_fails_its_check_goes_back_to_work_with_its_tools(make_en
     assert "the price is not stated" in back.messages[-1].content and "with the tools" in back.messages[-1].content
     [sent] = [ev["data"] for ev in e.events.of_run(r.run_id) if ev["type"] == "loop.sent_back"]
     assert (sent["n"], sent["of"], sent["issues"]) == (1, 2, ["the price is not stated"])
+
+
+def test_the_check_is_told_which_listed_files_nobody_opened(make_engine) -> None:
+    """Regression: a small model listed three notes, read two and made up what the third says (who answers for what); the
+    check saw only the steps that were taken and passed the answer with 1.00. Which files a run opened is known without
+    a model, so the check is told, and the work goes on with the file that was missed."""
+    def judge(request: Any) -> dict[str, Any]:
+        told = request.messages[-1].content
+        return fail("notes/b.txt was not read") if "did not open: notes/b.txt\n" in told else PASS
+
+    e, model = make_engine({"loop": [turn(("fs_list", {"path": "notes"})), turn(("fs_read", {"path": "notes/a.txt"})),
+                                     "Ann does the texts, Bo the rest.", turn(("fs_read", {"path": "notes/b.txt"})),
+                                     "Ann does the texts, Cy the rest."], "verify": judge}, NO_EXPLORE)
+    (e.tools.root / "notes").mkdir()
+    (e.tools.root / "notes" / "a.txt").write_text("Texts: Ann")
+    (e.tools.root / "notes" / "b.txt").write_text("The rest: Cy")
+    r = e.run("Read all the notes and say who does what", mode="loop", harness={"check_rounds": 1})
+    assert r.passed and r.text() == "Ann does the texts, Cy the rest."
+    assert model.purposes()[:7] == ["loop"] * 3 + ["verify"] + ["loop"] * 2 + ["verify"]
+    assert "did not open" not in model.calls[6].messages[-1].content  # every file is read now, and nothing is said
+
+
+@pytest.mark.parametrize(("risk", "source", "said"), [("read", "builtin", True), ("exec", "builtin", False), ("read", "mcp", False)])
+def test_nothing_is_said_of_files_when_something_may_have_read_them_unseen(make_engine, risk, source, said) -> None:
+    e, model = make_engine({"loop": [turn(("fs_list", {})), turn(("other", {})), "Done."], "verify": PASS}, NO_EXPLORE,
+                           approve=lambda *a, **k: True)
+    e.tools.add(Tool("other", "Does something.", schema({}), lambda args, ctx: "ok", risk, source))
+    (e.tools.root / "a.txt").write_text("1")
+    e.run("Do it", mode="loop", harness={"check_rounds": 1})
+    asked = next(c.messages[-1].content for c in model.calls if c.purpose == "verify")
+    assert ("did not open: a.txt" in asked) is said
 
 
 def test_the_rounds_end_and_the_last_verdict_is_the_runs_own(make_engine) -> None:

@@ -480,6 +480,14 @@ def verify(task: str, output: str, checks: str = "", evidence: str = "", *, refu
     return system, user
 
 
+def not_opened(files: list[str]) -> str:
+    """For the check: the files a listing showed the run and nothing of it opened (``RecursiveAgent.unopened``)."""
+    more = f" and {len(files) - 12} more" if len(files) > 12 else ""
+    return (f"## Files the run saw in a list and did not open: {', '.join(files[:12])}{more}\n"
+            "The result says nothing of what is in them. When the task asks to read all the files, or the result guesses or "
+            "leaves out something that may be there, it does not pass: the issue is which file was not read.")
+
+
 # How the check and the reader of the rules count what already ran (``guard``, ``rules_checklist``).
 COUNTS = ("A call that failed (its result is an error) changed nothing: it is not done, and it does not count "
           "toward a limit on how often an action may run. A limit on how often actions may run counts each action "

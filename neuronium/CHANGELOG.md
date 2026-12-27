@@ -692,6 +692,11 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **The check knows which files the work saw and did not open** (`agent/recursive.py`, `prompts.py`; NG-1406). Asked to
+  read all the notes, a small model listed three, read two and made up what the third says, and the check passed it with
+  1.00: it saw only the steps that were taken. The run's events say which files were listed and which were opened, so the
+  check is told, and the work goes on with the file that was missed. Nothing is said once a command or a tool of another
+  program ran, which may have read any of them. Files a listing shows now light up on the map of files too.
 * **A model of one's own is waited for up to 10 minutes, and is not asked the same twice** (`models/router.py`,
   `models/base.py`). Every model had 2 minutes. On a processor a plan takes longer: the second question stood in the queue
   behind the first, and the run could never end its plan. Now the wait goes by where the model runs (a local provider, an
