@@ -6,6 +6,10 @@ own words in the conversation.
 
 ## Start here (2026-12-27)
 
+**The goal and the whole plan are in [NEXT-AGENT.md](NEXT-AGENT.md)** (in Russian): an operating system for business made of
+operations, what is done, five stages of what to build, each item with what "done" means. Read it first. This file has
+what it leaves out: branches, commands, facts of the code, history.
+
 **In one line:** the engine is whole and on one branch; a task is a live graph of operations in the browser, in the
 terminal and in Telegram, beside a living map of the files it reads. What is left first: **the owner's word on the
 page, then the gaps beside other harnesses** (a list of steps in the tool loop, a sandbox).
@@ -82,28 +86,8 @@ company, a real Telegram or Slack with 🕸.
    a plan's `code` step with Python in it could become a call of the `python` tool, when it is allowed, instead of a
    refused plan; a file tool given a list could go over it; an answer that only says "it is in the file" could be judged
    together with that file.
-3. **The harness beside Harness², Claude Code and Codex** (the owner wants it on a par). Checked in the code on
-   2026-12-27: none of these is there yet. NG numbers: section 9 and `neuronium/docs/BACKLOG-deepseek.md`. In this order:
-   1. **A list of steps in the tool loop, ticked as it goes** (NG-704). It also gives the loop the graph a plan has. A
-      sketch: a tool `steps` that only the loop offers, one call with the whole list `[{what, state: next | now | done |
-      dropped}]`; the loop keeps it, emits `loop.steps` and puts it back after a compaction (`agent/loop.py`, where
-      `loop.turn` is emitted); `opgraph.py` (`_on_loop_turn`) puts the turns made while a step is `now` into that step's
-      chapter, shows the next ones as waiting nodes and a changed list as a `change`; `chapters()` in `web/graph.js` and
-      the status in `channels/` already know both for a plan.
-   2. **A sandbox** for `shell` and `python` (NG-201…205). It needs the owner's word on what may be installed.
-   3. **Going back to a step:** the files and the talk as they were before it, and on from there. `changes.py` knows what
-      a run changed, the transcript (NG-501) holds the talk; no copy of a file before a change is kept today.
-   4. **The answer as it is written.** No model adapter streams (`models/`); the page and the chats get it whole.
-   5. **A plan shown for a yes, or a change, before it runs.** Questions and approvals exist, a plan is not one of them.
-   6. **Long commands in the background** (NG-701; today what a command leaves running is stopped) and helpers (NG-702).
-   7. **An edit of several places or files in one call** (NG-304); `fs_edit` changes one.
-   8. **Work on code:** a language server (NG-907), a git copy per run (NG-1003), pull requests and CI (NG-1004).
-   9. **MCP over HTTP with a login** (NG-904); `tools/mcp.py` starts local programs only.
-   10. **Hooks in Claude Code's format** (NG-801), a reviewer for the `auto` mode (NG-802), **schedules** (NG-1002).
-   11. **A measure:** the same tasks on code and office work, one model, beside Claude Code and Codex. Paid calls, so it
-       needs the owner's yes. Until then "on a par" is an opinion.
-
-   For small local models also: JSON held to a schema; a recorded run replayed without a model as a test.
+3. **Then the plan of [NEXT-AGENT.md](NEXT-AGENT.md), section 4, in its order:** the list of steps, results of operations saved
+   as they come, long waits, going back to a step; the harness beside Claude Code and Codex; the business layer; the proof.
 4. **The owner's live test in Telegram** (commands in E): write while a task runs (➕ ⏭ 🔄); ⏹ then ▶️; 👎, say what is
    missing, 🔀; and 🕸. Then read `neuronium trace last --events`.
 5. **Measure** *Other ways* and `harness.check_rounds` on tasks whose right result code can check, before saying they
@@ -760,8 +744,8 @@ Fix with regression tests; the bot's code is in section 2.
 ### 8.1 The product
 
 1. **The owner's live test** (section 6), and what it finds.
-2. **The refine step cannot use tools.** Done on `claude/nifty-cori-e43hhk` as `harness.check_rounds` (NG-1207, off by
-   default, not measured); it comes with the merge. When the check fails because the answer read too little, refine answers again from the same evidence. This was Qwen3-1.7B's case.
+2. **The refine step cannot use tools.** Done on `claude/nifty-cori-e43hhk` as `harness.check_rounds` (NG-1207; on by
+   default since NG-1401, not measured). When the check fails because the answer read too little, refine answers again from the same evidence. This was Qwen3-1.7B's case.
    * The fix: return to the tool loop once, with the check's issues as the instruction, then check again.
    * Where: `agent/recursive.py`, `verify()` and the loop's caller.
    * Measure on τ²'s read tasks; it touches the loop.

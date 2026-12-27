@@ -984,7 +984,7 @@ class Server {
     if (now.live) { toEnd(); if (!across()) $('side').classList.add('up') }  // on a phone the answer comes up by itself
     controls(); story(); listSoon()
   }
-  async list() { return ((await this.call('/runs?limit=60')).runs || []).filter(r => ['agent', 'run', 'skill', 'think', 'ask', 'records'].includes(r.kind)).slice(0, 30) }
+  async list() { return ((await this.call('/runs?limit=60')).runs || []).filter(r => ['agent', 'run', 'skill', 'process', 'think', 'ask', 'records'].includes(r.kind)).slice(0, 30) }
 }
 function notice(text) { $('banner').replaceChildren(el('b', '', cut(text, 200))); $('banner').hidden = false; clearTimeout(bannerTimer); bannerTimer = setTimeout(() => { $('banner').hidden = true }, 5200) }
 function reset() { patches = []; full = new Scene(); view = new Scene(); stale = true; now.t = 0; now.playing = false; told_ = ''; lined = ''; folded.clear(); if (picked) pick(''); fold(true) }

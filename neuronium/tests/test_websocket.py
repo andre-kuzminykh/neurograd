@@ -45,12 +45,21 @@ def opened(url: str, **kw: Any) -> WebSocket:
     return connect(url, proxy="", **{"timeout": 5, **kw})
 
 
+def first(seen: list[Peer], masks: int = 0) -> Peer:
+    """The client as the server's thread saw it, once it has seen ``masks`` frames: on a busy machine the thread may
+    begin only after the client is done."""
+    until = time.monotonic() + 5
+    while (not seen or len(seen[0].masks) < masks) and time.monotonic() < until:
+        time.sleep(0.01)
+    return seen[0]
+
+
 # -- the handshake -------------------------------------------------------------------------------------------------------
 def test_the_handshake_asks_as_the_rfc_says(serve) -> None:
     seen: list[Peer] = []
     ws = opened(serve(lambda peer: (seen.append(peer), peer.read())))
     ws.close()
-    peer = seen[0]
+    peer = first(seen)
     assert peer.request == "GET /link/?ticket=secret-ticket&app_id=1 HTTP/1.1"
     assert re.fullmatch(r"127\.0\.0\.1:\d+", peer.headers["host"])
     assert (peer.headers["upgrade"], peer.headers["connection"]) == ("websocket", "Upgrade")
@@ -127,10 +136,7 @@ def test_every_frame_of_the_client_has_a_mask_of_its_own(serve) -> None:
     for _ in range(4):
         ws.send("the same")
     ws.close()
-    until = time.monotonic() + 5  # the server's thread may not have begun yet on a busy machine
-    while (not seen or len(seen[0].masks) < 5) and time.monotonic() < until:
-        time.sleep(0.01)
-    assert len(set(seen[0].masks)) == 5
+    assert len(set(first(seen, masks=5).masks)) == 5
     assert masked(masked(b"hello there", b"\x01\x02\x03\x04"), b"\x01\x02\x03\x04") == b"hello there"
     assert masked(b"\x00\x00\x00\x00\x00", b"\x01\x02\x03\x04") == b"\x01\x02\x03\x04\x01"
 

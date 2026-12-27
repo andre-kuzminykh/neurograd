@@ -692,6 +692,7 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **The runs of a process are in the page's list** (`web/graph.js`): one could be opened by its id only.
 * **The check knows which files the work saw and did not open** (`agent/recursive.py`, `prompts.py`; NG-1406). Asked to
   read all the notes, a small model listed three, read two and made up what the third says, and the check passed it with
   1.00: it saw only the steps that were taken. The run's events say which files were listed and which were opened, so the

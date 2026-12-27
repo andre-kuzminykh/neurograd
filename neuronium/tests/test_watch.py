@@ -276,6 +276,13 @@ def test_the_page_has_a_word_for_all_it_says_and_a_place_for_all_it_shows():
     assert not sorted(set(re.findall(r"\$\('([a-z-]+)'\)", script)) - set(re.findall(r'id="([a-z-]+)"', html)))
 
 
+def test_every_kind_of_work_a_person_gives_is_in_the_list_of_the_page():
+    """Regression: the runs of a process were left out of the page's list, so one could be opened by its id only."""
+    from neuronium.web import HERE
+    kinds = re.search(r"\.filter\(r => \[([^\]]+)\]\.includes\(r\.kind\)\)", (HERE / "graph.js").read_text(encoding="utf-8"))
+    assert kinds and {"agent", "run", "skill", "process", "think", "ask", "records"} == set(re.findall(r"'([a-z]+)'", kinds[1]))
+
+
 def test_the_page_draws_files_and_never_loads_one():
     """What a file says is set as text, and a picture is drawn from its bytes: nothing a run read can call out."""
     text = page()
