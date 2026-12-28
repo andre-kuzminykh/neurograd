@@ -110,7 +110,8 @@ flowchart TB
 | `models/` | Provider-neutral types; `EchoModel` (offline) and `ScriptedModel` (tests); OpenAI-compatible and Anthropic adapters over `urllib`; the role router; embedders; the bench's response cache. |
 | `tools/` | The registry and the permission policy; built-in tools; the MCP client over stdio; declarative HTTP API tools; web search; coding agents (Claude Code, Codex) as tools (`agents.py`). |
 | `data/` | The data graph, ingestion, hybrid search, Personalized PageRank and the agentic GraphRAG loop. |
-| `skills/` | The operation-graph IR, the runtime, the template/expression language, deterministic code ops, the versioned skill library with SKILL.md import/export, and agentic GraphRAG over the skill graph (`rag.py`). |
+| `script/` | The language of formulas and programs that people write into steps: read and run here, reaching only what it is given. |
+| `skills/` | The operation-graph IR, the runtime, the template/expression language, deterministic code ops, the rows between steps and the operations on them (`flow.py`, `rows.py`, `programs.py`), the form of an answer (`form.py`), the versioned skill library with SKILL.md import/export, and agentic GraphRAG over the skill graph (`rag.py`). |
 | `reason/thoughts.py` | Reasoning graphs inside one `llm` op. |
 | `agent/` | The recursive agent (plan mode) and the tool loop (loop mode). |
 | `learn/` | Feedback, playbook, cases, evals, the backward pass, the learner and its gate, the self-harness. |
@@ -596,9 +597,9 @@ use one IR (`skills/ir.py`).
 
 | Kind | Field | Does |
 |---|---|---|
-| `llm` | `prompt`, `strategy` | one reasoning step, run as its own [reasoning graph](#the-reasoning-graph) |
+| `llm` | `prompt`, `strategy`, `form` | one reasoning step, run as its own [reasoning graph](#the-reasoning-graph) |
 | `tool` | `tool`, `args` | one tool call through the permission policy: built-in, MCP, HTTP API or engine memory |
-| `code` | `code`, `args` | one deterministic operation: `template`, `json.parse`, `json.get`, `json.dump`, `text.split`, `text.join`, `text.regex`, `text.replace`, `text.truncate`, `list.filter`, `list.unique`, `list.sort`, `list.take`, `list.flatten`, `list.count`, `math.eval`, `data.csv`, `data.table` |
+| `code` | `code`, `args` | one deterministic operation: `template`, `json.parse`, `json.get`, `json.dump`, `text.split`, `text.join`, `text.regex`, `text.replace`, `text.truncate`, `list.filter`, `list.unique`, `list.sort`, `list.take`, `list.flatten`, `list.count`, `math.eval`, `data.csv`, `data.table`; in a graph laid out by hand also the operations on rows (`start`, `rows.*`, `script`, `wait`, `fail`), which no planner is offered ([Rows](#rows)) |
 | `skill` | `skill`, `inputs` | calls another skill as a sub-graph in a child run |
 | `agent` | `task`, plus `context`, `tools`, `role`, `check`, `mode` | a [sub-agent](#recursion) that plans and runs its own graph |
 | `human` | `prompt` | asks a person (the CLI's prompt, the API's approval queue, the chat) and waits up to `harness.ask_wait`; no answer fails the step ([Asking the person](#asking-the-person)) |
@@ -606,9 +607,13 @@ use one IR (`skills/ir.py`).
 Every op may also carry:
 
 * `when`: a condition; the op is skipped when it is false;
-* `foreach`: map the op over a list, in parallel; the output is a list;
+* `foreach`: map the op over a list, in parallel; the output is a list. `batch`: so many items at a time; `at_once`: so many
+  side by side; `on_error`: `stop` (the first that fails fails the op) or `pass` (its row goes on with the reason);
 * `until` with `max_iter`: repeat until the condition holds; `prev` and `iter` are available;
-* `retries`;
+* `retries`, with a `pause` in seconds that doubles each time;
+* `gives`: what of its result the ops after it read: `rows`, or the name of a field to put it in;
+* `form`: the form of the answer an `llm` or an `agent` op is asked for, a JSON Schema or an example (`skills/form.py`):
+  the answer is read, mended and checked by code, sent back once with what is wrong (`output.reformed`), and is a record;
 * `name`.
 
 ### Edges
@@ -616,9 +621,32 @@ Every op may also carry:
 | Edge | In a plan file | Meaning |
 |---|---|---|
 | `data` | `after: [ids]`, or implied by `{{id}}` in a template | the target waits for the source and may read its output |
+| `data` with a label | `after: "check.yes"` | the target takes one part of what the source gave, an exit; it does not run when that part is empty |
+| `read` | implied by a formula that names the source, in a step that has other lines | the target only waits: no rows come to it by this edge |
 | `cond` | `route: {from: id, label: x}` | the target runs only if the source's route label equals `x` |
 | `error` | `on_error: [ids]` | the target runs only if the source failed; it reads `{{error}}` |
 | `fallback` | `fallback_for: [ids]` | if the source fails, the target runs and its output stands in for the source's |
+
+### Rows
+
+`skills/flow.py`, `skills/rows.py`, `script/`. What passes between ops can be read as rows, so that a process is laid out by
+hand as people do in automation tools ([BY-HAND.md](BY-HAND.md) is the whole of it for a person):
+
+* the **rows of a value** are the parts of a list, one record, what a text that is JSON says, one row for any other text and
+  none for nothing. What *came* to an op is the rows of the sources of its `data`, `cond` and `error` edges, in their order;
+  `"foreach": "$input"` and `"when": "$input"` take them;
+* **where a row is from** is kept beside it (`Place`: the op, the exit, the number), so `$('orders').item` is the row of an
+  earlier op that this one came from, through splits, joins and programs; it is saved with the op's state (`op_states.about`)
+  and holds after a stop. Where nothing says it, the formula fails and does not guess;
+* **a formula** (`{{= … }}` in a text, `= …` as a condition) and **a program** (the op `script`) are in the everyday part of
+  JavaScript, read and run by an interpreter of our own (`script/`: `parse`, `run`, `library`, `dates`, `patterns`, `world`).
+  They reach what they are given and nothing else, with limits on steps, time, one value's size and all a run may fill. A
+  program, and a pattern that may search for ever, run in a child process that is killed when its time is over (`apart`);
+* **a row that failed** goes by the edge `error` with its reason, or on with it (`on_error: pass`), or fails the op;
+* an op on rows costs no model call and does not count towards `max_total_ops`. A skill whose steps a person laid out
+  (`Skill.by_hand`) is not judged by a model unless it has a checklist (`verify.skipped`).
+
+### Templates and plan files
 
 **Templates.** `{{task}}`, `{{inputs.x}}` or simply `{{x}}`, `{{op_id}}`, `{{op_id.field.0}}`, plus `{{item}}`
 and `{{index}}` inside `foreach`, `{{iter}}` and `{{prev}}` inside a loop, and `{{error}}` in an error handler.
@@ -1404,6 +1432,9 @@ through `draft → shadow → active → retired` (or `rejected`):
   version replaced;
 * **drift** compares the success rate of the latest `processes.drift_window` runs with earlier ones (Newcombe's
   interval); an interval wholly below zero is drift;
+* **by hand**: `lay_out` makes the process, or its next version, from steps a person laid out in a file
+  (`process new NAME --from FILE`, `process propose NAME --from FILE`; [BY-HAND.md](BY-HAND.md)). A run has limits of its own
+  (`processes.max_…`), the harness's where those are larger;
 * **heal** turns a newer version of the skill (the learner made one after feedback, through its own gate) into a
   draft in shadow, never one the process already had (a version rejected or rolled back stays out); with none, it lists the failed runs and says what is needed: a person's verdict on one.
 
@@ -1590,10 +1621,10 @@ stream.
 | the fast path | `fast.answered`, `fast.escalated` (`needs_plan`, `failed_check`, `empty` or `person_added`), `fast.skipped` (with the reason) |
 | the person, as it runs | `person.said`, `person.heard` (`plan`: read by the top plan), `person.withdrew`, `person.took_back`, `plan.revised`, `plan.revise_failed`, `task.amended` |
 | planning | `plan`, `plan.invalid` (with `fallback`: `loop` when the task then went to the tool loop, `one step` when the run may use no tools; `part` for a later part), `plan.mended` (steps whose kind was a tool's or a skill's name), `plan.extended` (`why: check` when the check sent the work back), `plan.sent_back` (the check's issues), `plan.extend_failed`, `plan.unfinished`, `skill.selected`, `skill.skipped`, `skill.judged`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
-| the graph | `graph.start`, `graph.resumed` (`ops`, `done`, `begun`: what was under way; `states`), `graph.end`, `op.start` (`resumed` when it is gone on with), `op.end`, `op.skip` (why: a condition, a step that failed), `op.items` (`done`: the items a continued list has) and `op.item` (a step over a list), `op.unfinished` (what a person `said` of an action cut short: `done`, `again`, `stop`, or nobody did), `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed`; `graph.start`, `graph.resumed`, `plan.extended`, `plan.revised` and `repair` carry the graph's `shape`: its steps and its edges as they now are |
+| the graph | `graph.start`, `graph.resumed` (`ops`, `done`, `begun`: what was under way; `states`), `graph.end`, `op.start` (`resumed` when it is gone on with), `op.end` (`note`: what of it failed or was left out), `op.skip` (why: a condition, a step that failed), `op.items` (`done`: the items a continued list has) and `op.item` (a step over a list), `op.unfinished` (what a person `said` of an action cut short: `done`, `again`, `stop`, or nobody did), `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed`; `graph.start`, `graph.resumed`, `plan.extended`, `plan.revised` and `repair` carry the graph's `shape`: its steps and its edges as they now are |
 | recursion | `child.start` (`read_only`), `agent.inline` |
 | the run's caller | `caller` (the tools and the model it brought), `tool.request`, `model.request` |
-| models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.empty` (`{}` came back: asked again without JSON mode), `output.truncated`, `input.clipped`, `thought.done`, `thought.declined`, `tool.call`, `tool.result`, `tool.denied`, `tool.refused`, `tool.error`, `tool.timeout`, `tool.dry_run`, `mcp.error` |
+| models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.empty` (`{}` came back: asked again without JSON mode), `output.reformed` (an answer not in the form asked for: `faults`, asked once more), `output.truncated`, `input.clipped`, `thought.done`, `thought.declined`, `tool.call`, `tool.result`, `tool.denied`, `tool.refused`, `tool.error`, `tool.timeout`, `tool.dry_run`, `mcp.error` |
 | loop mode | `loop.turn` (the calls a turn asked for), `loop.call`, `loop.called` (each call; `tool.*`, `llm.*` and what a call opens carry its id), `loop.steps` (the list of steps the model works by: the list, at which step it is, what changed and why), `context.instructions`, `context.time`, `loop.compacted`, `loop.stuck`, `loop.cut` (a turn cut in a call), `loop.sent_back` (the check's issues), `loop.turn_limit`, `loop.resumed`, `step.retry` |
 | questions to a person | `question.asked`, `question.answered` (`late`), `question.unanswered`, `question.waiting`, `question.delivered`, `question.withdrawn`, `question.error`, `human.dry_run` |
 | subscriptions | `hook.denied`, `hook.asked`, `hook.rewrote`, `hook.changed`, `hook.reminded`, `hook.continued`, `hook.error` |
@@ -1988,7 +2019,7 @@ about rights: it asks the company for every press anew, so a button gives nobody
 | `model` | `provider` (`offline`; `openai`, `openai-compatible`, `vllm`, `sglang`, `llamacpp`, `ollama`, `lmstudio`, `anthropic`), `name`, `base_url`, `api_key_env`, `timeout` (0: 600 s for an answer of a model on your own server, 120 s for others), `retries` (3), `json_mode` (true), `max_tokens` (2048), `context_window` (none: the window in tokens, which sets the loop's compaction threshold), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic), `vision` (false: true shows the pictures `fs_read` reads to the tool loop's model, and a role without it is told a picture's name instead); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
 | `roles` | `{role: {…}}`: any key of `model`, per role; a role on another provider inherits nothing (see [Models and roles](#models-and-roles)) |
 | `embeddings` | `provider` (`hashing`), `dim` (1024), `name`, `base_url`, `api_key_env`, `min_similarity` (0.2 for hashing, 0 for models) |
-| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `check_rounds` (1: how many times an answer goes back to work, in the tool loop and in a plan, when its check fails; 0: a failed answer is only reworded), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_total_tokens` (0: no limit; else the run ends there, with an answer from what it has), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (0: the loop's transcript from the model's `context_window`, else 24000; the rest 24000), `max_foreach` (20), `fast_path` (true), `search_after_all` (true: a plan whose answer is that nothing was found, where a web tool may be used and none was, goes on in the tool loop), `link_sources` (true: an answer drawn from web pages that links too few of its facts gets the links to the pages the run read, in one call), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `cascade` (false: true asks the `cascade` role's model again for a loop turn whose answer has a fault of form), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `tool_timeouts` (`{"default": 300}`: seconds a tool with no time limit of its own may take; a tool's own entry wins; 0: none), `instructions` (`["AGENTS.md", "NEURONIUM.md"]`: the project's instruction files the tool loop's system prompt ends with; `[]`: none), `instructions_chars` (32000), `environment` (true: the tool loop's first user turn states the date, the folder, the system and the permission mode, and a run past an hour is told the time once an hour), `read_before_edit` (true: in the tool loop a file that exists is changed only after the run read it, and while it is as read), `hook_continues` (3: the times a subscription's `on_stop` may send the tool loop on, per run), `step_retries` (5: the times a tool loop step whose model call failed in a passing way is asked again), `ask_person` (true: the tool loop's top run may ask the person a question when someone can answer), `ask_wait` (120: seconds a question is waited for before the run goes on; a plan's `human` step too), `steps` (true: the tool loop's model may keep a list of the steps it works by, which shows what is ahead), `changes` (true: the run's answer says which files it changed in the working folder), `transcript` (true: the tool loop writes its conversation before each request and each call that acts before it runs, so a run whose process died can go on), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
+| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `check_rounds` (1: how many times an answer goes back to work, in the tool loop and in a plan, when its check fails; 0: a failed answer is only reworded), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_total_tokens` (0: no limit; else the run ends there, with an answer from what it has), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `max_rows` (1000: the longest list a step that calls a tool goes over), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (0: the loop's transcript from the model's `context_window`, else 24000; the rest 24000), `max_foreach` (20), `fast_path` (true), `search_after_all` (true: a plan whose answer is that nothing was found, where a web tool may be used and none was, goes on in the tool loop), `link_sources` (true: an answer drawn from web pages that links too few of its facts gets the links to the pages the run read, in one call), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `cascade` (false: true asks the `cascade` role's model again for a loop turn whose answer has a fault of form), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `tool_timeouts` (`{"default": 300}`: seconds a tool with no time limit of its own may take; a tool's own entry wins; 0: none), `instructions` (`["AGENTS.md", "NEURONIUM.md"]`: the project's instruction files the tool loop's system prompt ends with; `[]`: none), `instructions_chars` (32000), `environment` (true: the tool loop's first user turn states the date, the folder, the system and the permission mode, and a run past an hour is told the time once an hour), `read_before_edit` (true: in the tool loop a file that exists is changed only after the run read it, and while it is as read), `hook_continues` (3: the times a subscription's `on_stop` may send the tool loop on, per run), `step_retries` (5: the times a tool loop step whose model call failed in a passing way is asked again), `ask_person` (true: the tool loop's top run may ask the person a question when someone can answer), `ask_wait` (120: seconds a question is waited for before the run goes on; a plan's `human` step too), `steps` (true: the tool loop's model may keep a list of the steps it works by, which shows what is ahead), `changes` (true: the run's answer says which files it changed in the working folder), `transcript` (true: the tool loop writes its conversation before each request and each call that acts before it runs, so a run whose process died can go on), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
 | `ingest` | `extract` (`auto`), `chunk_chars` (1200), `overlap` (150), `max_llm_chunks` (200), `max_file_bytes` (5 MB) |
 | `memory` | `episodes` (true), `rag_types` (`chunk`, `note`), `links` (true), `link_seeds` (5) |
 | `trace` | `full` (true), `max_chars` (20000) |
@@ -2009,7 +2040,7 @@ about rights: it asks the company for every press anew, so a button gives nobody
 | `loop_hooks` | `[{name, use: "module:attr", options, required}]`: subscriptions to the agent's events, in order (see Loop mode) |
 | `passages` | `backend` (`sqlite`, or `pgvector`), `path` (`passages.db`, in the workspace), `dsn_env` (`NEURONIUM_PG_DSN`: the variable that holds the PostgreSQL connection string), `min_similarity` (the embedder's) |
 | `security` | `probe_skill_edits` (true), `max_probes` (8) |
-| `processes` | `min_shadow` (5), `drift_window` (10), `repair` (false) |
+| `processes` | `min_shadow` (5), `drift_window` (10), `repair` (false); what one run may spend, where it is more than the harness's: `max_total_ops` (5000), `max_llm_calls` (500), `max_seconds` (3600), `max_foreach` (500), `max_rows` (5000) |
 | `records` | `schema` (none; `demo` or a file), `k` (8), `min_grounded` (0.8), `noisy_at` (0.7) |
 
 These environment variables override the config at load time and are never written back:

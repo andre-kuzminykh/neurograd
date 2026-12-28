@@ -92,6 +92,7 @@ class FakeCtx:
         self.events: list[tuple[str | None, str, dict[str, Any]]] = []
         self.depth = 0  # a top run: it reads what the person adds as it runs (nothing, unless a test says it)
         self.budget = Budget()
+        self.run_id, self.skills = "run_fake", ()
 
     def h(self, key: str, default: Any = None) -> Any:
         return self.harness.get(key, default)

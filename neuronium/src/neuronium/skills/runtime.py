@@ -29,17 +29,22 @@ from __future__ import annotations
 
 import ast
 import json
+import re
+import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any, Callable, Collection
 
+from .. import script
 from ..events import BudgetExceeded
 from ..progress import ACTING, ERROR, Had, Progress
+from ..script.world import unwrapped
 from ..util import as_text, clip, extract_json, kept
-from .expr import ExprError, render, route, truthy
-from .ir import Op, SkillGraph
+from .expr import ExprError, StepError, render, route, truthy
+from .flow import INPUT, START, Flow, Place, Rows, bare, rows, with_error
+from .ir import WAITS, Op, SkillGraph
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..runctx import Ctx
@@ -61,6 +66,9 @@ class OpState:
     attempts: int = 0
     seconds: float = 0.0
     note: str = ""
+    # what is known of the rows it gave, beside them (``flow.Rows``): ``origin``, what each was made of; ``failed``, the
+    # ones it could not work on
+    about: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {"status": self.status, "output": clip(as_text(self.output), 4000), "error": self.error,
@@ -89,6 +97,19 @@ class Outcome:
                 "error": self.error, "output": kept(output) if self.graph.output in hidden else output}
 
 
+@dataclass
+class Made:
+    """What came of one operation: what it made, or why it failed, and what is known of its rows."""
+
+    output: Any = None
+    error: str | None = None
+    attempts: int = 1
+    seconds: float = 0.0
+    fatal: BudgetExceeded | None = None
+    about: dict[str, Any] = field(default_factory=dict)
+    note: str = ""
+
+
 Executor = Callable[[Op, dict[str, Any], "Ctx"], Any]
 Repairer = Callable[[SkillGraph, Op, str, dict[str, OpState], "Ctx", int, int], "dict[str, Any] | None"]
 # (graph so far, states, ctx, number of the part to plan) -> the next part, or None when none could be planned
@@ -111,11 +132,14 @@ class Runtime:
         self.extend = extend
         self.revise = revise
         self.unfinished = unfinished
+        self.zone, self.about = "", {}  # what formulas count in, and what they are told of the run (``flow.Flow``)
 
     def run(self, graph: SkillGraph, ctx: "Ctx", *, inputs: dict[str, Any] | None = None,
             parallel: int | None = None, review: Reviewer | None = None, progress: Progress | None = None) -> Outcome:
         """Run ``graph`` to its end. ``progress``: where what it comes to is written as it goes; one that was read back
         (``Progress.load``) has the graph itself, which goes on from where it stopped."""
+        self.zone = str(ctx.h("zone", "") or "")
+        self.about = {"execution": {"id": ctx.run_id}, "workflow": {"name": ctx.skills[-1] if ctx.skills else ""}}
         inputs = dict(inputs or {})
         base = {"task": inputs.get("task", ""), "inputs": inputs, **{k: v for k, v in inputs.items()
                                                                      if k not in ("task", "inputs")}}
@@ -187,19 +211,20 @@ class Runtime:
                     fatal: BudgetExceeded | None = None
                     stopped: set[str] = set()  # what a spent budget or a person's stop cut short: still under way
                     for op in ready:  # results are applied in graph order: the outcome is deterministic
-                        output, error, attempts, secs, exc = futures[op.id].result()
+                        made = futures[op.id].result()
                         st = states[op.id]
-                        st.attempts += attempts
-                        st.seconds += secs
-                        if error is None:
-                            st.status, st.output, st.error, st.note = "done", output, "", ""
+                        st.attempts += made.attempts
+                        st.seconds += made.seconds
+                        st.about = made.about
+                        if made.error is None:
+                            st.status, st.output, st.error, st.note = "done", made.output, "", made.note
                             self._settled(g, states, op.id)
                             continue
-                        st.error = error
-                        if exc is None:
-                            self._on_failure(g, states, op, error, ctx, count, edits)
+                        st.error = made.error
+                        if made.fatal is None:
+                            self._on_failure(g, states, op, made.error, ctx, count, edits)
                         else:
-                            st.status, fatal = "failed", fatal or exc
+                            st.status, fatal = "failed", fatal or made.fatal
                             stopped.add(op.id)
                     save(stopped=stopped)
                     if fatal is not None:
@@ -266,7 +291,8 @@ class Runtime:
             row = had.rows.get(op.id) or {}
             st = states[op.id] = OpState(str(row.get("status") or ("dormant" if g.dormant(op.id) else "pending")),
                                          row.get("output"), str(row.get("error") or ""), int(row.get("attempts") or 0),
-                                         float(row.get("seconds") or 0), str(row.get("note") or ""))
+                                         float(row.get("seconds") or 0), str(row.get("note") or ""),
+                                         dict(row.get("about") or {}))
             if st.status in ("running", ACTING):
                 begun[op.id] = {**row, "items": had.items.get(op.id) or {}}
                 st.status, st.output = "pending", None
@@ -411,13 +437,14 @@ class Runtime:
             st = states[op_id]
             if op is None or st.status != "pending":
                 continue
-            preds = g.in_edges(op_id, ("data", "cond"))
+            preds = g.in_edges(op_id, WAITS)
             if any(states[e.src].status not in FINISHED for e in preds):
                 continue
             if any(states[e.src].status == "failed" for e in preds):
                 self._skip(g, states, op_id, "upstream failed")
                 continue
-            if preds and all(states[e.src].status == "skipped" for e in preds):
+            flows = [e for e in preds if e.kind != "read"] or preds  # what it takes from, beside what it only reads
+            if flows and all(states[e.src].status == "skipped" for e in flows):
                 self._skip(g, states, op_id, "upstream skipped")
                 continue
             blocked = next((e for e in preds if e.kind == "cond" and (
@@ -425,9 +452,26 @@ class Runtime:
             if blocked is not None:
                 self._skip(g, states, op_id, f"route of {blocked.src} is not {blocked.label!r}")
                 continue
-            if op.when:
+            if op.code == START and self._begun_elsewhere(g, op, base):
+                self._skip(g, states, op_id, "begun by another start")
+                continue
+            exits = [e for e in flows if e.label and e.kind == "data"]
+            if not (exits or op.when):
+                ready.append(op)
+                continue
+            env = self._env(g, base, states, op)
+            flow: Flow = env["$"]
+            if len(exits) == len(flows) and not any(
+                    states[e.src].status == "done" and flow.passed(e) for e in exits):
+                self._skip(g, states, op_id, "nothing came by " + ", ".join(f"{e.src}.{e.label}" for e in exits))
+                continue
+            if op.when.strip() == INPUT:
+                if not flow.came():
+                    self._skip(g, states, op_id, "nothing came")
+                    continue
+            elif op.when:
                 try:
-                    if not truthy(op.when, self._env(g, base, states, op)):
+                    if not truthy(op.when, env):
                         self._skip(g, states, op_id, f"condition false: {op.when}")
                         continue
                 except (ExprError, TypeError, ValueError) as exc:
@@ -436,6 +480,14 @@ class Runtime:
                     continue
             ready.append(op)
         return ready
+
+    @staticmethod
+    def _begun_elsewhere(g: SkillGraph, op: Op, base: dict[str, Any]) -> bool:
+        """Whether a graph with several starts was begun by another of them than ``op``: the caller names the one
+        (``inputs["$start"]``, its id or its name), else it is the first."""
+        starts = [o for o in g.ops if o.code == START]
+        by = str((base.get("inputs") or {}).get("$start") or starts[0].id)
+        return op.id != by and op.name != by and any(by in (o.id, o.name) for o in starts)
 
     @staticmethod
     def _unrun(g: SkillGraph, states: dict[str, OpState], ctx: "Ctx", told: set[str]) -> None:
@@ -459,7 +511,7 @@ class Runtime:
         """An op finished: wake or dismiss its handlers; complete a source waiting on this fallback."""
         for e in g.edges:
             if e.src == op_id and e.kind in ("error", "fallback") and states[e.dst].status == "dormant":
-                if failed:
+                if failed or e.kind == "error" and states[op_id].about.get("failed"):  # some of its rows failed
                     states[e.dst].status = "pending"
                 elif all(states[x.src].status in FINISHED and states[x.src].status != "failed"
                          for x in g.in_edges(e.dst, ("error", "fallback"))):
@@ -568,13 +620,14 @@ class Runtime:
                 env[oid] = s.output
             nodes[oid] = {"output": s.output, "status": s.status, "error": s.error}
         env["nodes"] = nodes
+        env["$"] = Flow(g, states, op.id, base, self.zone, self.about)
         errors = [states[e.src].error for e in g.in_edges(op.id, ("error", "fallback")) if states[e.src].error]
         if errors:
             env["error"] = "; ".join(errors)
         return env
 
     def _run_op(self, op: Op, env: dict[str, Any], octx: "Ctx", workers: int, progress: Progress,
-                was: dict[str, Any] | None = None) -> tuple[Any, str | None, int, float, BudgetExceeded | None]:
+                was: dict[str, Any] | None = None) -> Made:
         """``octx``: the run's context at this step. ``progress``: where its end is written, before anything goes on from
         it. ``was``: its row, and its items', when it had begun before the run stopped."""
         t0 = time.monotonic()
@@ -585,58 +638,124 @@ class Runtime:
                 output, attempts = self._map(op, env, octx, workers, progress, was)
             else:
                 output, attempts = self._loop(op, env, octx, progress, was)
+                output = _given(op, output)
+            note = getattr(output, "note", "")
+            output, about = bare(output)
             secs = time.monotonic() - t0
-            progress.ended(op, output=output, attempts=attempts, seconds=secs)
+            progress.ended(op, output=output, attempts=attempts, seconds=secs, about=about)
             octx.emit("op.end", kind=op.kind, status="done", seconds=round(secs, 3), attempts=attempts,
-                      preview=clip(as_text(output), 240))
-            return output, None, attempts, secs, None
+                      preview=clip(as_text(output), 240), **({"note": note} if note else {}))
+            return Made(output, None, attempts, secs, None, about, note)
         except BudgetExceeded as exc:
             secs = time.monotonic() - t0
             octx.emit("op.end", kind=op.kind, status="failed", error=str(exc), seconds=round(secs, 3))
-            return None, str(exc), max(attempts, 1), secs, exc
+            return Made(None, str(exc), max(attempts, 1), secs, exc)
         except Exception as exc:
             secs = time.monotonic() - t0
-            msg = str(exc) if isinstance(exc, (OpError, ExprError)) else f"{type(exc).__name__}: {exc}"
+            msg = str(exc) if isinstance(exc, (OpError, StepError)) else f"{type(exc).__name__}: {exc}"
             progress.ended(op, error=msg, attempts=max(attempts, 1), seconds=secs)
             octx.emit("op.end", kind=op.kind, status="failed", error=clip(msg, 400), seconds=round(secs, 3))
-            return None, msg, max(attempts, 1), secs, None
+            return Made(None, msg, max(attempts, 1), secs, None)
 
     def _map(self, op: Op, env: dict[str, Any], octx: "Ctx", workers: int, progress: Progress,
              was: dict[str, Any] | None) -> tuple[list[Any], int]:
-        """An operation on each item of a list, side by side. What an item came to before the run stopped stands (one
-        that failed is tried again when a person goes on with a run that failed); the others are gone on with."""
-        items = _each(op.foreach, env)[: int(octx.h("max_foreach", 20))]
+        """An operation on each item of a list, side by side (``batch``: on so many of them at a time). What an item came
+        to before the run stopped stands (one that failed is tried again when a person goes on with a run that failed);
+        the others are gone on with."""
+        flow: Flow = env["$"]
+        whole = flow.came() if op.foreach.strip() == INPUT else _each(op.foreach, env)
+        size = max(1, op.batch)
+        items = [whole[i:i + size] for i in range(0, len(whole), size)] if op.batch else whole
+        limit, note = int(octx.h("max_foreach", 20)), ""
+        if op.kind in ("tool", "code"):  # what costs no model call may go over a longer list
+            limit = max(limit, int(octx.h("max_rows", 1000)))
+        if len(items) > limit:
+            note = f"the list has {len(items)} items and one step takes {limit} at most ("\
+                   + ("harness.max_rows)" if op.kind in ("tool", "code") else "harness.max_foreach)")
+            if op.takes_rows():
+                raise OpError(note)
+            items, note = items[:limit], f"{note}: the last {len(items) - limit} were not taken"
         outputs: list[Any] = [None] * len(items)
-        errors: list[str] = []
+        failed: dict[int, str] = {}
         attempts = 0
-        rows = (was or {}).get("items") or {}
+        kept_rows = (was or {}).get("items") or {}
         settled = ("done",) if was and was["status"] == "failed" else ("done", "failed")
         octx.emit("op.items", items=[clip(" ".join(as_text(it).split()), 80) for it in items],
-                  **({"done": sorted(i for i, r in rows.items() if r["status"] in settled)} if rows else {}))
+                  **({"done": sorted(i for i, r in kept_rows.items() if r["status"] in settled)} if kept_rows else {}))
+        stop = threading.Event()
+        # a step that takes rows stops at the first it cannot work on, unless it is told to let them pass or has an edge
+        # for them; the list of a plan goes on without the items that failed, while one is done
+        on_error = "pass" if flow.graph.succs(op.id, ("error",)) and op.takes_rows() else op.on_error or (
+            "stop" if op.takes_rows() else "")
+
+        def one(i: int, it: Any, row: dict[str, Any] | None) -> tuple[Any, int] | None:
+            if stop.is_set():
+                return None
+            here = flow.over(it if op.batch else whole, i * size if op.batch else 0)
+            return self._item(op, {**env, "item": it, "index": i, "$": here}, octx, progress, row)
+
         if items:
-            with ThreadPoolExecutor(max_workers=max(1, min(workers, len(items)))) as pool:
+            with ThreadPoolExecutor(max_workers=max(1, min(op.at_once or workers, len(items)))) as pool:
                 futures: list[Future | None] = []
                 for i, it in enumerate(items):
-                    row = rows.get(i) or ({"status": was["status"]} if was else None)
-                    futures.append(None if i in rows and rows[i]["status"] in settled else pool.submit(
-                        self._item, op, {**env, "item": it, "index": i}, octx, progress, row))
+                    row = kept_rows.get(i) or ({"status": was["status"]} if was else None)
+                    futures.append(None if i in kept_rows and kept_rows[i]["status"] in settled
+                                   else pool.submit(one, i, it, row))
                 for i, f in enumerate(futures):
                     try:
                         if f is None:
-                            if rows[i]["status"] == "failed":
-                                raise OpError(rows[i]["error"])
-                            outputs[i] = rows[i]["output"]
+                            if kept_rows[i]["status"] == "failed":
+                                raise OpError(kept_rows[i]["error"])
+                            outputs[i] = kept_rows[i]["output"]
                             continue
-                        outputs[i], n = f.result()
-                        attempts += n
+                        made = f.result()
+                        if made is not None:
+                            outputs[i], n = made
+                            attempts += n
                     except BudgetExceeded:
+                        stop.set()
                         raise
                     except Exception as exc:
-                        errors.append(f"item {i}: {exc}")
-                        outputs[i] = f"ERROR: {exc}"
-        if items and len(errors) == len(items):
-            raise OpError("every item failed: " + "; ".join(errors[:3]))
-        return outputs, attempts
+                        failed[i] = str(exc)
+                        if on_error == "stop":
+                            stop.set()
+        if failed and (on_error == "stop" or on_error == "" and len(failed) == len(items)):
+            raise OpError(("every item failed: " if len(failed) == len(items) > 1 else "")
+                          + "; ".join(f"item {i}: {failed[i]}" for i in sorted(failed)[:3]))
+        return self._gathered(op, flow, whole, items, outputs, failed, note), attempts
+
+    @staticmethod
+    def _gathered(op: Op, flow: Flow, whole: list[Any], items: list[Any], outputs: list[Any], failed: dict[int, str],
+                  note: str) -> Rows:
+        """What a step that went over a list gives: one part for each item, or the rows of them all in one list
+        (``gives``). An item that failed goes by the edge ``error`` when the step has one, and else stands in the list as
+        what it was, with the reason: it is never taken for a result."""
+        at, size, took = flow.places(op.id), max(1, op.batch), op.takes_rows()
+        by_edge = took and bool(flow.graph.succs(op.id, ("error",)))
+        out: list[Any] = []
+        origin: list[list[Place]] = []
+        aside: list[tuple[int, Any]] = []
+        for i, made in enumerate(outputs):
+            mine = at[i * size:(i + 1) * size]
+            if i in failed:
+                made = [with_error(r, failed[i]) for r in (items[i] if op.batch else [items[i]])] if took \
+                    else [{"error": failed[i]}]
+                if by_edge:
+                    aside += [(i * size + k, r) for k, r in enumerate(made)]
+                    continue
+            else:
+                made = rows(made) if op.gives == "rows" else [_given(op, made)]
+            out += made
+            origin += [[mine[k]] if len(made) == len(mine) else list(mine) if len(mine) == 1 else []
+                       for k in range(len(made))]
+        if failed:
+            note = "; ".join(filter(None, [note, f"{len(failed)} of {len(items)} items failed: "
+                                           + clip(failed[min(failed)], 160)]))
+        if len(items) * size < len(whole):  # what the list had beyond the limit
+            out.append({"error": note.partition("; ")[0]})
+            origin.append([])
+        same = all(o == [p] for o, p in zip(origin, at)) and len(origin) == len(at)  # a row for each: nothing to remember
+        return Rows(out, None if same or not at else origin, aside, note)
 
     def _item(self, op: Op, env: dict[str, Any], ctx: "Ctx", progress: Progress, was: dict[str, Any] | None
               ) -> tuple[Any, int]:
@@ -644,6 +763,7 @@ class Runtime:
         t0, ok = time.monotonic(), False
         try:
             out, attempts = self._loop(op, env, ctx.at(item=env["index"]), progress, was)
+            out = bare(out)[0]
             progress.ended(op, env["index"], output=out, attempts=attempts, seconds=time.monotonic() - t0)
             ok = True
             return out, attempts
@@ -687,6 +807,8 @@ class Runtime:
                     progress.returned(op, ctx.item)
                     if a < op.retries:
                         ctx.emit("op.retry", attempt=a + 1, error=clip(str(exc), 200), **at)
+                        if op.pause and ctx.budget.stopped.wait(op.pause * 2 ** a):
+                            raise
             else:
                 raise last if last else OpError("failed")
             prev, was = out, None
@@ -698,10 +820,18 @@ class Runtime:
         return prev, attempts
 
 
+def _given(op: Op, output: Any) -> Any:
+    """What a step made, as the steps after it read it (``Op.gives``)."""
+    if not op.gives:
+        return output
+    return Rows(rows(output)) if op.gives == "rows" else {op.gives: output}
+
+
 def _each(foreach: str, env: dict[str, Any]) -> list[Any]:
-    """What a step goes over: what a reference gives, or a list written out in the step, whose parts may be references."""
+    """What a step goes over: what a reference or a formula gives, or a list written out in the step, whose parts may be
+    references."""
     written = _written_list(foreach)
-    return _items(render(foreach, env)) if written is None else render(written, env)
+    return unwrapped(_items(render(foreach, env))) if written is None else render(written, env)
 
 
 def _written_list(text: str) -> list[Any] | None:
@@ -782,19 +912,34 @@ def join_part(g: SkillGraph, part: SkillGraph, states: dict[str, OpState], *, pr
 
 
 def _rename_refs(value: Any, rename: dict[str, str], *, expr: bool = False) -> Any:
-    """Point a re-plan's references (``{{s1}}`` in templates, ``s1`` in conditions) at its renamed ops."""
-    import re
-
-    if isinstance(value, str):
-        out = value
-        for old, new in rename.items():
-            if expr:
-                out = re.sub(r"(?<![\w.'\"])" + re.escape(old) + r"(?![\w'\"])", new, out)
-            else:
-                out = re.sub(r"\{\{\s*" + re.escape(old) + r"(?=[\s.}])", "{{" + new, out)
-        return out
-    if isinstance(value, dict):
-        return {k: _rename_refs(v, rename, expr=expr) for k, v in value.items()}
+    """Point a re-plan's references (``{{s1}}`` in templates, ``s1`` in conditions and formulas, ``$('s1')`` in formulas
+    and programs) at its renamed ops."""
+    if isinstance(value, dict):  # (a condition of an operation on rows is a formula without its braces)
+        return {k: _rename_refs(v, rename, expr=expr or k == "where" and isinstance(v, str) and v.lstrip()[:1] == "=")
+                for k, v in value.items()}
     if isinstance(value, list):
         return [_rename_refs(v, rename, expr=expr) for v in value]
+    if not isinstance(value, str) or not value:
+        return value
+    if expr:
+        return _renamed(value, rename, formula=value.lstrip().startswith("="))
+    if script.OPEN in value:
+        try:
+            return "".join(_rename_refs(p, rename) if isinstance(p, str) else
+                           script.OPEN + "?" * p[0] + _renamed(p[1], rename, formula=True) + "}}"
+                           for p in script.split(value))
+        except script.ScriptError:
+            pass  # it cannot be read, and its step says so
+    for old, new in rename.items():
+        value = re.sub(r"\{\{\s*" + re.escape(old) + r"(?=[\s.}])", "{{" + new, value)
+        value = re.sub(rf"\$\((['\"]){re.escape(old)}\1\)", rf"$(\g<1>{new}\g<1>)", value)
     return value
+
+
+def _renamed(text: str, rename: dict[str, str], *, formula: bool) -> str:
+    """A condition or a formula with the steps it names renamed."""
+    for old, new in rename.items():
+        text = re.sub(r"(?<![\w.'\"$])" + re.escape(old) + r"(?![\w'\"$])", new, text)
+        if formula:
+            text = re.sub(rf"(\$\(|\$node\[|\$items\()(['\"]){re.escape(old)}\2", rf"\g<1>\g<2>{new}\g<2>", text)
+    return text

@@ -1,0 +1,6 @@
+[
+  {"id": 101, "city": "Rome", "lines": [{"what": "lamp", "price": 40, "count": 2}, {"what": "bulb", "price": 3, "count": 10}]},
+  {"id": 102, "city": "Oslo", "lines": [{"what": "bulb", "price": 3, "count": 4}]},
+  {"id": 103, "city": "Rome", "lines": [{"what": "desk", "price": 250, "count": 1}, {"what": "lamp", "price": 40, "count": 1}]},
+  {"id": 104, "city": "Bern", "lines": [{"what": "shelf", "price": 60, "count": 1}]}
+]

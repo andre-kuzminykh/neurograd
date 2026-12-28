@@ -588,7 +588,7 @@ class OpGraph:
             flow.stage = ""
             failed = d.get("status") == "failed"
             self._end(flow.ops[op], "failed" if failed else "done", error=line_of(d.get("error"), 400) or None, ask=None,
-                      **({} if failed else {"out": d.get("preview")}))
+                      note=line_of(d.get("note"), 300) or None, **({} if failed else {"out": d.get("preview")}))
 
     def _on_op_skip(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         if op in flow.ops:
@@ -794,6 +794,9 @@ class OpGraph:
 
     def _on_output_empty(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         self._line(self._where(flow, op), "empty", d.get("purpose"))
+
+    def _on_output_reformed(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
+        self._line(self._where(flow, op), "reformed", "; ".join(str(f) for f in d.get("faults") or []))
 
     def _on_input_clipped(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         self._line(self._where(flow, op), "clipped", ", ".join(d.get("refs") or {}))

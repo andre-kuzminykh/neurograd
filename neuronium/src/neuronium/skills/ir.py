@@ -10,23 +10,35 @@ Operation kinds:
 * ``agent`` — a sub-agent that plans and runs its own graph: the recursion;
 * ``human`` — ask a person and wait for the answer.
 
-Edges: ``data`` (the target waits for the source and may read ``{{source}}``), ``cond`` (the target runs only
-when the source's route equals the label), ``error`` (the target runs only if the source failed, reading
-``{{error}}``), ``fallback`` (if the source fails, the target runs and its output stands in for the source's).
-Loops are per operation: ``until`` with ``max_iter`` repeats an op (a ``skill`` op repeats a whole sub-graph);
-``foreach`` maps an op over a list in parallel.
+Edges: ``data`` (the target waits for the source and may read ``{{source}}``; with a label it takes one part of what the
+source gave, an exit: ``check -yes-> send``), ``cond`` (the target runs only when the source's route equals the label),
+``read`` (the target only waits: a formula of it names the source, and no rows come by it), ``error`` (the target runs
+only if the source failed, reading ``{{error}}``), ``fallback`` (if the source fails, the target runs and its output
+stands in for the source's). Loops are per operation: ``until`` with ``max_iter`` repeats an op (a ``skill`` op repeats a
+whole sub-graph); ``foreach`` maps an op over a list in parallel.
+
+What passes between the steps can be read as rows (``flow``): ``"foreach": "$input"`` runs a step once for each row that
+came, ``"when": "$input"`` only when one did, and a formula in any text (``{{= $json.total * 1.2 }}``) reads the row the
+step is at.
 """
 from __future__ import annotations
 
 import copy
+import json
+import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Iterable
 
+from .. import script
 from ..util import as_text, clip
-from .expr import REF, refs
+from .expr import FORMULA, INPUT, REF, named, names, refs, unread
+from .form import FormError, schema_of
 
 OP_KINDS = ("llm", "tool", "code", "skill", "agent", "human")
-EDGE_KINDS = ("data", "cond", "error", "fallback")
+EDGE_KINDS = ("data", "cond", "read", "error", "fallback")
+WAITS = ("data", "cond", "read")  # the edges whose source is done before the target begins
+PROGRAM = "script"  # the code operation whose argument ``program`` is a program and no text with references
+ON_ERROR = ("stop", "pass")  # what a step that goes over a list does with an item that failed (``Op.on_error``)
 RESERVED = {"task", "inputs", "item", "index", "iter", "prev", "error", "nodes", "output"}
 SPEC_KEYS = ("context", "tools", "role", "check", "mode")
 PLAN_KEYS = ("steps", "ops", "edges", "output", "inputs", "more", "remaining")
@@ -77,13 +89,43 @@ class Op:
     until: str = ""
     max_iter: int = 1
     retries: int = 0
+    pause: float = 0.0  # seconds before it is tried again, twice as long each time
+    batch: int = 0  # how many items of its list it takes at a time (0: one, and the item is it, not a list of one)
+    at_once: int = 0  # how many of them run side by side (0: as the harness says)
+    # what of it the steps after it read: "" what it made, as it is; "rows": the rows in it, those of every item in one
+    # list; another word: a record with it in the field of this name
+    gives: str = ""
+    # the form of the answer a model or a sub-agent is asked for: a JSON Schema, or an example of the answer. The answer
+    # is read and checked by code, and is then a record and no text (``skills.form``)
+    form: Any = None
+    # an item of its list that fails: "stop": the step fails; "pass": its row goes on with the reason in ``error``
+    on_error: str = ""
     meta: dict[str, Any] = field(default_factory=dict)
 
     def label(self) -> str:
         return self.name or self.id
 
     def templates(self) -> list[Any]:
-        return [self.prompt, self.task, self.args, self.inputs, self.foreach]
+        args = {k: v for k, v in self.args.items() if k != "program"} if self.code == PROGRAM else self.args
+        return [self.prompt, self.task, args, self.inputs, self.foreach]
+
+    def reads(self) -> tuple[set[str], set[str]]:
+        """What the operation names: values by their names (steps by their ids, inputs), and the steps its formulas and
+        its program read by an id or a name (``$('Orders')``)."""
+        found, steps = names(self.templates())
+        said = [(self.args.get("program"), "program")] if self.code == PROGRAM else []
+        said += [(c.lstrip()[1:], "formula") for _, c in _conditions(self)]
+        for text, kind in said:
+            own, others = named(str(text or ""), kind)
+            found |= own
+            steps |= others
+        return found, steps
+
+    def takes_rows(self) -> bool:
+        """Whether the operation takes the rows that come to it, and names other steps only to read them."""
+        return INPUT in (self.foreach.strip(), self.when.strip()) or self.code == PROGRAM \
+            or self.code.startswith("rows.") or bool(self.reads()[1]) or bool(_conditions(self)) \
+            or _has_formula(self.templates())
 
     def describe(self) -> str:
         body = {"llm": self.prompt, "tool": f"{self.tool} {self.args}", "code": f"{self.code} {self.args}",
@@ -116,16 +158,25 @@ class Op:
         for key in ("args", "inputs", "meta"):
             if not isinstance(data.get(key, {}), dict):
                 data[key] = {}
-        for key in ("prompt", "strategy", "tool", "code", "skill", "task", "when", "foreach", "until", "name"):
+        for key in ("prompt", "strategy", "tool", "code", "skill", "task", "when", "foreach", "until", "name", "gives",
+                    "on_error"):
             if key in data and data[key] is None:
                 data[key] = ""
             elif key in data and not isinstance(data[key], str):
                 data[key] = _as_field(key, data[key])
+        data["form"] = data.get("form") or None
         try:
             data["max_iter"] = max(1, int(data.get("max_iter") or 1))
             data["retries"] = max(0, min(5, int(data.get("retries") or 0)))
         except (TypeError, ValueError):
             data["max_iter"], data["retries"] = 1, 0
+        for key, read in (("pause", float), ("batch", int), ("at_once", int)):
+            try:
+                data[key] = max(read(0), read(data.get(key) or 0))
+            except (TypeError, ValueError):
+                data[key] = read(0)
+        if data.get("on_error") not in ON_ERROR:
+            data["on_error"] = ""
         if data.get("until") and data["max_iter"] <= 1:
             data["max_iter"] = 3
         return cls(**data)
@@ -166,11 +217,11 @@ class SkillGraph:
     def ids(self) -> list[str]:
         return [o.id for o in self.ops]
 
-    def preds(self, op_id: str, kinds: Iterable[str] = ("data", "cond")) -> list[str]:
+    def preds(self, op_id: str, kinds: Iterable[str] = WAITS) -> list[str]:
         ks = set(kinds)
         return [e.src for e in self.edges if e.dst == op_id and e.kind in ks]
 
-    def succs(self, op_id: str, kinds: Iterable[str] = ("data", "cond")) -> list[str]:
+    def succs(self, op_id: str, kinds: Iterable[str] = WAITS) -> list[str]:
         ks = set(kinds)
         return [e.dst for e in self.edges if e.src == op_id and e.kind in ks]
 
@@ -178,7 +229,7 @@ class SkillGraph:
         ks = set(kinds)
         return [e for e in self.edges if e.dst == op_id and e.kind in ks]
 
-    def ancestors(self, op_id: str, kinds: Iterable[str] = ("data", "cond")) -> set[str]:
+    def ancestors(self, op_id: str, kinds: Iterable[str] = WAITS) -> set[str]:
         """Every op the given one depends on, directly or through others."""
         seen: set[str] = set()
         stack = self.preds(op_id, kinds)
@@ -200,9 +251,11 @@ class SkillGraph:
         """Names the templates read that no operation produces and the runtime does not provide: what a caller
         has to give (``{{notes}}`` in a flow that summarises notes), in the order they first appear."""
         ids = set(self.ids())
+        labels = {o.name for o in self.ops}
         found: list[str] = []
         for op in self.ops:
-            for ref in sorted(set().union(*[refs(t) for t in op.templates()])):
+            own, steps = op.reads()
+            for ref in sorted(own | {s for s in steps if s not in labels}):
                 if ref not in ids and ref not in RESERVED and ref not in found:
                     found.append(ref)
         return found
@@ -218,14 +271,24 @@ class SkillGraph:
 
     # -- structure ---------------------------------------------------------------------------------------
     def normalize(self) -> "SkillGraph":
-        """Add the data edges that template references imply; pick the output if none was named."""
+        """Add the edges that references imply; pick the output if none was named. A step that takes the rows of the
+        edges drawn to it reads the others by name: what it names and does not come after yet it waits for, no more
+        (``read``)."""
         ids = set(self.ids())
+        by_name = {o.name: o.id for o in reversed(self.ops) if o.name}
         have = {(e.src, e.dst) for e in self.edges}
+        drawn = {e.dst for e in self.edges if e.kind in ("data", "cond")}
         for op in self.ops:
-            for ref in sorted(set().union(*[refs(t) for t in op.templates()]) | _cond_refs(op)):
-                if ref in ids and ref != op.id and (ref, op.id) not in have:
-                    self.edges.append(Edge(ref, op.id, "data"))
-                    have.add((ref, op.id))
+            own, steps = op.reads()
+            only_read = op.id in drawn and op.takes_rows()
+            for ref in sorted(own | _cond_refs(op)) + sorted(steps):
+                src = ref if ref in ids else by_name.get(ref, "") if ref in steps else ""
+                if not src or src == op.id or (src, op.id) in have:
+                    continue
+                if only_read and (src in self.ancestors(op.id) or op.id in self.ancestors(src)):
+                    continue  # it is before it anyway; or after it, and then the formula says so when it is counted
+                self.edges.append(Edge(src, op.id, "read" if only_read else "data"))
+                have.add((src, op.id))
         if not self.output or self.output not in ids:
             order = self.topo()
             candidates = [o for o in order if not self.dormant(o)]
@@ -237,7 +300,7 @@ class SkillGraph:
         index = {o.id: i for i, o in enumerate(self.ops)}
         indeg = {o.id: 0 for o in self.ops}
         for e in self.edges:
-            if e.kind in ("data", "cond", "error", "fallback") and e.dst in indeg and e.src in indeg:
+            if e.kind in EDGE_KINDS and e.dst in indeg and e.src in indeg:
                 indeg[e.dst] += 1
         ready = sorted([i for i, d in indeg.items() if d == 0], key=index.get)
         out: list[str] = []
@@ -283,6 +346,12 @@ class SkillGraph:
                 problems.append(f"{op.id}: unknown code op {op.code!r}")
             if op.kind == "agent" and not can_delegate:
                 problems.append(f"{op.id}: delegation to a sub-agent is not available at this depth")
+            problems += [f"{op.id}: {why}" for why in _unread(op)]
+            if op.form is not None:
+                try:
+                    schema_of(op.form)
+                except FormError as exc:
+                    problems.append(f"{op.id}: {exc}")
         for e in self.edges:
             if e.src not in seen or e.dst not in seen:
                 problems.append(f"edge {e.src}->{e.dst} refers to a missing operation")
@@ -302,7 +371,8 @@ class SkillGraph:
         ``plan.revised``, ``repair``): every operation in one line, the edges and the output. The picture of a run is
         drawn from these (``opgraph``), so each says the whole graph as it now stands, not what changed in it."""
         return {"ops": [o.brief() for o in self.ops], "output": self.output,
-                "edges": [[e.src, e.dst] if e.kind == "data" else [e.src, e.dst, e.kind, e.label] for e in self.edges]}
+                "edges": [[e.src, e.dst] if e.kind == "data" and not e.label else [e.src, e.dst, e.kind, e.label]
+                          for e in self.edges]}
 
     def to_dict(self) -> dict[str, Any]:
         d = {"ops": [o.to_dict() for o in self.ops], "edges": [e.to_dict() for e in self.edges],
@@ -341,7 +411,9 @@ class SkillGraph:
                     op.meta[key] = step[key]
             ops.append(op)
             for dep in _as_list(step.get("after")):
-                edges.append(Edge(str(dep), op.id, "data"))
+                src, dot, exit = str(dep).partition(".")  # "check.yes": by the exit "yes" of the step "check"
+                by_exit = bool(dot) and any(str(s.get("id")) == src for s in steps)
+                edges.append(Edge(src, op.id, "data", exit) if by_exit else Edge(str(dep), op.id, "data"))
             for key, kind in (("on_error", "error"), ("fallback_for", "fallback")):
                 for src in _as_list(step.get(key)):
                     edges.append(Edge(str(src), op.id, kind))
@@ -388,10 +460,10 @@ class SkillGraph:
             if status:
                 label += f" · {status}"
             lines.append(f"  {op.id}{shapes.get(op.kind, '[{}]').format(label)}")
-        arrows = {"data": "-->", "cond": "-.->", "error": "-. error .->", "fallback": "-. fallback .->"}
+        arrows = {"data": "-->", "read": "-. reads .->", "error": "-. error .->", "fallback": "-. fallback .->"}
         for e in self.edges:
-            if e.kind == "cond":
-                lines.append(f"  {e.src} -.->|{e.label}| {e.dst}")
+            if e.label:
+                lines.append(f"  {e.src} {'-.->' if e.kind == 'cond' else '-->'}|{e.label}| {e.dst}")
             else:
                 lines.append(f"  {e.src} {arrows.get(e.kind, '-->')} {e.dst}")
         return "\n".join(lines)
@@ -400,8 +472,27 @@ class SkillGraph:
 def _args_line(args: dict[str, Any]) -> str:
     """Arguments in one short line: the value alone when there is one."""
     if len(args) == 1:
-        return str(next(iter(args.values())))
-    return ", ".join(f"{k}: {clip(' '.join(str(v).split()), 80)}" for k, v in args.items())
+        return _told(next(iter(args.values())))
+    return ", ".join(f"{k}: {clip(' '.join(_told(v).split()), 80)}" for k, v in args.items())
+
+
+def _told(value: Any) -> str:
+    """An argument as a person reads it: a formula without its marks, a condition as it is asked, an exit with what
+    leads to it, a list and a record without their brackets."""
+    if isinstance(value, str):
+        text = re.sub(r"\{\{=\??\s*(.*?)\s*\}\}", r"\1", value, flags=re.S)
+        return re.sub(r"^=\s*", "", re.sub(r"^\{\{\s*([\w.$-]+)\s*\}\}$", r"\1", text))
+    if isinstance(value, dict):
+        if "is" in value and "left" in value:
+            return " ".join(filter(None, (_told(value["left"]), str(value["is"]), _told(value.get("right", "")))))
+        if set(value) in ({"all"}, {"any"}):
+            return (" & " if "all" in value else " | ").join(_told(v) for v in next(iter(value.values())))
+        if "name" in value and ("where" in value or "value" in value):
+            return f"{value['name']}: {_told(value.get('where', value.get('value')))}"
+        return ", ".join(f"{k}: {_told(v)}" for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return ("; " if any(isinstance(v, (dict, list)) for v in value) else ", ").join(_told(v) for v in value)
+    return json.dumps(value) if value is None or isinstance(value, bool) else str(value)
 
 
 def _steps(plan: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
@@ -446,9 +537,47 @@ def _as_list(value: Any) -> list[Any]:
 
 
 def _cond_refs(op: Op) -> set[str]:
-    import re
-
-    names: set[str] = set()
+    """The words of the conditions that are no formulas: any of them may name a step."""
+    found: set[str] = set()
     for expr in (op.when, op.until):
-        names.update(re.findall(r"[A-Za-z_][\w]*", expr or ""))
-    return names
+        if expr and expr.strip() != INPUT and not expr.lstrip().startswith("="):
+            found.update(re.findall(r"[A-Za-z_][\w]*", expr))
+    return found
+
+
+def _conditions(op: Op) -> list[tuple[str, str]]:
+    """The conditions of an operation that are formulas (``= $json.total > 100``), each with the place it stands in: its
+    own, and those that an operation on rows is given (``where``, also of each exit)."""
+    def inside(value: Any, place: str) -> list[tuple[str, str]]:
+        if isinstance(value, str):
+            return [(place, value)]
+        if isinstance(value, list):
+            return [c for v in value for c in inside(v, place)]
+        if isinstance(value, dict):
+            return [c for k in ("where", "exits", "all", "any") for c in inside(value.get(k), k if k == "where" else place)]
+        return []
+    found = [("when", op.when), ("until", op.until)]
+    if op.kind == "code" and op.code.startswith("rows."):
+        found += inside({k: op.args.get(k) for k in ("where", "exits")}, "where")
+    return [(place, c) for place, c in found if c.lstrip().startswith("=")]
+
+
+def _has_formula(value: Any) -> bool:
+    if isinstance(value, str):
+        return FORMULA in value
+    found = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    return any(_has_formula(v) for v in found)
+
+
+def _unread(op: Op) -> list[str]:
+    """What of an operation's formulas and program cannot be read, and why."""
+    out = [f"a formula cannot be read: {why}" for t in op.templates() if (why := unread(t))]
+    for place, text in _conditions(op):
+        why = unread(FORMULA + text.lstrip()[1:] + "}}")
+        out += [f"the condition '{place}' cannot be read: {why}"] if why else []
+    if op.kind == "code" and op.code == PROGRAM:
+        try:
+            script.reads(str(op.args.get("program") or ""), "program")
+        except script.ScriptError as exc:
+            out.append(f"the program cannot be read: {exc}")
+    return out

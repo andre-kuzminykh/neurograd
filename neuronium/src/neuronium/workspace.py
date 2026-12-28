@@ -36,7 +36,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_total_ops": 60, "max_llm_calls": 80, "max_seconds": 900, "max_total_tokens": 0, "max_replans": 1,
         "max_edits": 3, "max_turns": 0, "parallel": 4, "tool_top_k": 12, "tool_show_all": 24,
         "use_memory": True, "use_cases": True, "use_playbook": True, "skill_threshold": 0.55, "context_tokens": 0,
-        "max_foreach": 20, "refine": True,
+        # items of a list one step works on: max_foreach where each costs a model call, max_rows where it is a call of
+        # a tool or code
+        "max_foreach": 20, "max_rows": 1000, "refine": True,
         # a task longer than one plan is planned in parts of at most max_ops steps, max_windows parts at most
         # (the budget above still caps the whole run); an answer cut off at the output limit is continued
         # max_continues times (text) or asked once more with twice the limit, up to max_tokens_cap (JSON);
@@ -177,8 +179,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "plugins": {},
     # the security suite: injection probes in the gates (a model is needed to measure them)
     "security": {"probe_skill_edits": True, "max_probes": 8},
-    # static processes: shadow pairs needed before approval, the window that drift compares, repairs at run time
-    "processes": {"min_shadow": 5, "drift_window": 10, "repair": False},
+    # static processes: shadow pairs needed before approval, the window that drift compares, repairs at run time; and
+    # what one run of a process may spend, for it works on more than a task does: the harness's own limit of the same
+    # name stands where it is larger
+    "processes": {"min_shadow": 5, "drift_window": 10, "repair": False, "max_total_ops": 5000, "max_llm_calls": 500,
+                  "max_seconds": 3600, "max_foreach": 500, "max_rows": 5000},
     # typed business records: an ER schema file ("demo" for the bundled one), the evidence gate's grounding
     # floor, and the precision below which an answer check is advice instead of a verdict
     "records": {"schema": "", "k": 8, "min_grounded": 0.8, "noisy_at": 0.7},

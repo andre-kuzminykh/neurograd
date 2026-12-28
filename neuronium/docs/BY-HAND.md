@@ -1,0 +1,137 @@
+# A process put together by hand
+
+A task given in words gets its steps from the agent. A process that must run the same way every day is better laid out by a
+person, step by step: take the orders, sort them, write to the big customers, send. This page says what such steps are, how
+rows of data pass between them, and what can be written into them. It is the same graph as a plan and a skill
+([ARCHITECTURE.md](ARCHITECTURE.md#the-skill-graph)): it is drawn on the same page, goes on after a stop from the step it
+was at, has versions, shadow runs and approval. A step costs a model call only when it asks a model.
+
+```bash
+neuronium flow run examples/flows/orders.json --input rows=@examples/orders.json    # once, as it is written
+neuronium process new orders --from examples/flows/orders.json                      # a process, version 1
+neuronium process run orders --input rows=@examples/orders.json                     # every day
+neuronium process propose orders --from changed.json                                # version 2, in shadow beside it
+```
+
+## The file
+
+```json
+{"steps": [
+  {"id": "start", "kind": "code", "code": "start"},
+  {"id": "sort",  "kind": "code", "code": "rows.split", "after": "start",
+   "args": {"exits": [{"name": "big", "where": "= $json.total >= 100"}], "else": "small"}},
+  {"id": "write", "kind": "llm", "after": "sort.big", "foreach": "$input", "strategy": "direct",
+   "prompt": "Two warm lines to {{= $json.customer }} about order {{= $json.id }}", "form": {"subject": "", "text": ""}},
+  {"id": "send",  "kind": "tool", "tool": "mail_send", "after": "write", "foreach": "$input", "gives": "rows",
+   "args": {"to": "{{= $('start').item.json.email }}", "text": "{{= $json.text }}"}}
+], "output": "send"}
+```
+
+A step is one operation: `llm` (one answer of a model), `agent` (a sub-agent with tools), `tool`, `code`, `skill` (another
+graph) or `human` (a question to a person). `after` names what comes before it; a step's `id` or its `name` is how the
+others call it.
+
+## Rows
+
+What a step gives is read as **rows**: a list is its parts, one record is one row, a text that is JSON is what the JSON says,
+any other text is one row, nothing is no rows. What came to a step is the rows of the steps before it, in the order of its
+lines. A step takes them with `$input`:
+
+| In a step | It means |
+|---|---|
+| `"foreach": "$input"` | once for each row that came; `batch`: so many rows at a time; `at_once`: so many side by side |
+| `"when": "$input"` | once for all of them, and not at all when none came |
+| `"gives": "rows"` | what a tool or a model gave is read as rows, those of every item in one list; another word: a record with it in the field of this name |
+| `"retries": 3, "pause": 2` | tried again, after 2 seconds, then 4, then 8 |
+| `"on_error": "pass"` | a row that fails goes on with the reason in its field `error`; without it, the step fails |
+
+**A row knows where it is from.** `$('start').item` is the row of the step `start` that this row came from, however many
+steps lie between them: an order whose lines were spread into rows, sorted and sent is still found. A program that makes
+rows of its own says it with `pairedItem`; where nothing says, the formula fails with a message and does not guess.
+
+**Exits.** `rows.split` and `rows.compare` sort rows into exits, and a line after them takes one: `"after": "sort.big"`. A
+branch no row went to does not run. A line of the kind `error` takes the rows a step could not work on, each with its reason:
+`{"id": "tell", "on_error": ["send"], …}`.
+
+## Formulas
+
+A text holds formulas in `{{= … }}`: `"Order {{= $json.id }}, {{= $json.total.toFixed(2) }}"`. A text that is one formula
+gives its value, a number or a list as it is. A condition begins with `=`: `"when": "= $json.total > 100"`. They are the
+everyday part of JavaScript, which people who build processes elsewhere know:
+
+| Name | What it is |
+|---|---|
+| `$json`, `$json.customer.city` | the row the step is at, a field of it |
+| `$input.all()`, `.first()`, `.last()`, `.item` | the rows that came |
+| `$('Orders').item`, `.first()`, `.last()`, `.all()` | the rows of an earlier step; each is `{json: …}` |
+| `$now`, `$today`, `DateTime`, `Date` | the time, in the zone of the start (`"args": {"zone": "Europe/Paris"}`) |
+| `$if(a, b, c)`, `$ifEmpty`, `$min`, `$max` | short forms |
+| `Math`, `JSON`, `Object`, `Array`, `Number`, `Intl`, `URL`, `crypto` | as they are known |
+| `task`, `inputs`, a step's id | the engine's own names |
+
+A field that is not there is an error that names it; `{{=? … }}` is empty instead.
+
+**Nothing is reached from a formula but what it is given**: no file, no network, no Python, no secret of the environment. It
+is read and counted by Neuronium itself (`neuronium/script`), with a limit on steps, on time (5 seconds) and on what it may
+fill (250 MB); a pattern that may search for ever is tried in a process of its own.
+
+**Programs.** The operation `script` runs one over the rows: `{"code": "script", "args": {"program": "return $input.all()…"}}`.
+It ends with `return` and the rows. `"each": true` runs it once for each row (`$json`, `item`). It has functions, loops,
+`async` and `await`, dates, patterns, `console.log`, and runs in a process of its own with a limit on time and memory. It has
+no classes, generators or modules, and a request is a step of its own, not a line of a program.
+
+## Operations on rows
+
+They work on all the rows that came at once and cost no model call. A field is named by its path: `customer.city`.
+
+| Operation | What it does | Its settings |
+|---|---|---|
+| `start` | what the process was started with: the input `rows`, or one row with all inputs | `sample`, `zone` |
+| `rows.set` | writes fields into every row | `fields`; `keep`: `all`, `none` or the names kept; `drop`; `types`; `json`: the whole row as text |
+| `rows.keep` | keeps the rows for which a condition is true | `where` |
+| `rows.split` | sorts rows into exits | `exits`: `[{name, where}]`; `else`; `every`: to each exit that fits; `by`: a formula with the exit's name |
+| `rows.sort` | in order | `by`: `"city, -total"`; `shuffle` |
+| `rows.limit` | the first ones | `most`; `from: "end"` |
+| `rows.unique` | takes out repeats | `by` or `without` |
+| `rows.spread` | a row of every part of a list | `field`, `as`, `keep` |
+| `rows.gather` | one row of all | `into`, or `fields`: `{"names": "customer.name"}` |
+| `rows.group` | totals for each group | `by`; `count`: `[{how, field, as}]`, `how`: `count`, `different`, `sum`, `average`, `least`, `most`, `list`, `first`, `last`, `join` |
+| `rows.merge` | several lists together | `inputs`; `how`: `append`, `place`, `all`, `key` (with `on`), `sql`; `keep`: `both`, `all`, `first`, `second`, `rest`; `clash`: `last`, `first`, `both` |
+| `rows.compare` | two lists by a key, into `first`, `same`, `different`, `second` | `inputs`, `on`, `without` |
+| `rows.rename` | other names for fields | `names` |
+| `rows.same` | the rows as they came: a place where lines meet | |
+| `script` | a program | `program`, `each` |
+| `wait` | goes on some seconds later, an hour at most | `seconds` |
+| `fail` | stops the process with a message | `message` |
+
+**A condition** is a formula, or parts a person can choose: `{"left": "{{= $json.total }}", "is": ">", "right": 100}`. `is`:
+`exists`, `missing`, `empty`, `filled`, `true`, `false`, `=`, `!=`, `>`, `>=`, `<`, `<=`, `has`, `starts`, `ends`, `matches`,
+and the last four with `not`; `as`: `number`, `date`, `text`, `yesno`, `length`; `case: false`: capital letters do not count.
+Several go into `{"all": […]}` and `{"any": […]}`.
+
+## The form of an answer
+
+A step that asks a model may say the form of the answer: a JSON Schema, or an example, `"form": {"subject": "", "urgent":
+true}`. The model is asked for it; code reads the answer, mends what can only mean one thing (a fence round it, `"3"` where a
+number is meant) and checks it. An answer in another form is sent back once, with what is wrong; a second one fails the step.
+The next step reads a record and not a text.
+
+## What it may cost, and when it fails
+
+* A run of a process has limits of its own, larger than a task's: `processes.max_total_ops` (5000 calls of tools, models and
+  helpers), `max_llm_calls` (500), `max_seconds` (3600), `max_foreach` (500 rows through a step that asks a model, an agent
+  or a person), `max_rows` (5000 rows through a step that calls a tool). Operations on rows and programs count towards none
+  of them but the time. A limit that is reached fails the run and names its setting; nothing is left out in silence.
+* Nothing plans such a process, and no model judges its answer: it costs the calls its steps make. A checklist set for the
+  skill is checked as always.
+* A step that fails fails the run, unless a line `error` or `fallback` leaves it. The run can go on from there once the cause
+  is gone (`neuronium resume RUN`): what was done is not done again.
+* A tool that acts asks a person as anywhere else (`permissions`).
+
+## Not there yet
+
+* Lines cannot lead back: repeat a step with `until`, go over a list with `foreach`, and put several steps to be repeated
+  into a skill.
+* A wait is at most an hour and holds the run; waiting for days, a schedule and a start by an event of another program are on
+  the way (NG-1502, NG-1602).
+* A file does not travel in a row: a tool gives its path or its text.

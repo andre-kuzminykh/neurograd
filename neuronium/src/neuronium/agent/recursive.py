@@ -36,8 +36,9 @@ from ..models.base import Truncated
 from ..models.router import role_of
 from ..progress import REPEATED, Progress, made_of
 from ..reason.thoughts import answer_of
-from ..skills.expr import REF, refs, render
-from ..skills.ir import OP_KINDS, Op, SkillGraph, needs_inputs
+from ..skills.expr import FORMULA, REF, refs, render
+from ..skills.form import answered, schema_of
+from ..skills.ir import OP_KINDS, WAITS, Op, SkillGraph, needs_inputs
 from ..skills.library import Skill
 from ..skills.runtime import OpError, OpState, Outcome, Runtime, join_part
 from ..tools.base import LOOK, LOOKS
@@ -955,13 +956,15 @@ class Agent:
     # == executing one operation ===================================================================================
     def execute(self, op: Op, env: dict[str, Any], ctx: "Ctx") -> Any:
         e = self.engine
-        ctx.budget.charge_op()
+        if op.kind != "code":  # (what costs nothing is not counted: a process has as many of those as it needs)
+            ctx.budget.charge_op()
         if op.kind == "llm":
             prompt = self.bounded(op.prompt, env, op, ctx)
-            answer, _ = e.reasoner.solve(prompt, ctx, op.strategy or str(ctx.h("strategy", "cot")),
-                                         int(ctx.h("k", 3)),
-                                         system=self.system(ctx, as_text(env.get("task", "")), given=True))
-            return answer
+            system = self.system(ctx, as_text(env.get("task", "")), given=True)
+
+            def ask(text: str, strategy: str = op.strategy or str(ctx.h("strategy", "cot"))) -> str:
+                return e.reasoner.solve(text, ctx, strategy, int(ctx.h("k", 3)), system=system)[0]
+            return ask(prompt) if op.form is None else self.formed(op, prompt, ctx, ask, ask)
         if op.kind == "tool":
             why = self.blocked(op.tool, ctx)
             if why:
@@ -988,11 +991,15 @@ class Agent:
                                         HookResult(res.content if res.ok else res.error or "", res.ok), ctx)
                 if not seen.ok:
                     raise OpError(seen.text or f"{op.tool} failed")
-                return res.content if seen.text == res.content else seen.text
+                if seen.text != res.content:
+                    return seen.text
             if not res.ok:
                 raise OpError(res.error or f"{op.tool} failed")
-            return res.content
+            # a step whose result is read as rows gets what the tool gave: as text, a long one is cut for a model
+            return res.data if op.gives and res.data is not None else res.content
         if op.kind == "code":
+            if e.ops.here(op.code):  # it works on the rows that came, and fills its arguments in for each itself
+                return e.ops.run(op.code, op.args, env, ctx)
             args = render(op.args, env)
             return e.ops.run(op.code, args if isinstance(args, dict) else {})
         if op.kind == "skill":
@@ -1000,6 +1007,10 @@ class Agent:
             inputs = dict(inputs) if isinstance(inputs, dict) else {}
             inputs.setdefault("task", env.get("task", ""))
             return self.call_skill(op.skill, inputs, ctx, sub=self.sub_of(ctx))
+        if op.kind == "agent" and op.form is not None:  # one that answered in another form is not sent to work again
+            def again(text: str) -> str:
+                return e.reasoner.solve(text, ctx, "direct", system=self.system(ctx, given=True))[0]
+            return self.formed(op, self.bounded(op.task, env, op, ctx), ctx, lambda _: self.delegate(op, env, ctx), again)
         if op.kind == "agent":
             return self.delegate(op, env, ctx)
         if op.kind == "human":  # the loop's way of asking (NG-803); a plan's later steps may use the answer as
@@ -1011,6 +1022,20 @@ class Agent:
                               f"nobody answered the question within {asked.waited:.0f}s")
             return asked.answer
         raise OpError(f"unknown operation kind {op.kind!r}")
+
+    def formed(self, op: Op, problem: str, ctx: "Ctx", ask: Callable[[str], Any], again: Callable[[str], Any]) -> Any:
+        """The answer of a step that says what form it is to have (``Op.form``), read and checked by code. One in another
+        form is asked for once more, with what is wrong with it; a second one fails the step: what comes after reads
+        fields, and must not read half of them."""
+        form = schema_of(op.form)
+        said = ask(prompts.in_form(problem, form))
+        value, wrong = answered(said, form)
+        if wrong:
+            ctx.emit("output.reformed", op=op.id, faults=[clip(w, 200) for w in wrong[:8]])
+            value, wrong = answered(again(prompts.in_form_again(problem, form, as_text(said), wrong[:8])), form)
+        if wrong:
+            raise OpError("the answer is not in the form asked for: " + "; ".join(wrong[:3]))
+        return value
 
     def sub_of(self, ctx: "Ctx") -> dict[str, Any] | None:
         """The sub-run that a step which goes on was in when the run stopped (NG-1501): it goes on too. None when it had
@@ -1052,6 +1077,12 @@ class Agent:
         if limit <= 0 or not isinstance(template, str):
             return as_text(render(template, env))
         short, sizes = dict(env), {}
+
+        def shorten(formula: str, said: str) -> str:
+            if len(said) <= limit:
+                return said
+            sizes["= " + clip(" ".join(formula.split()), 60)] = len(said)
+            return head_tail(said, limit)
         for m in REF.finditer(template):
             name = m.group(1)
             if m.group(2) or name not in env or name in sizes:
@@ -1059,12 +1090,16 @@ class Agent:
             text = env[name] if isinstance(env[name], str) else as_text(env[name])
             if len(text) > limit:
                 short[name], sizes[name] = head_tail(text, limit), len(text)
+        said = render(template, short, shorten)
+        if not isinstance(said, str):
+            said = shorten(template, as_text(said)) if FORMULA in template else as_text(said)
         if sizes:
             ctx.emit("input.clipped", op=op.id, refs=sizes, limit=limit)
-        return as_text(render(template, short))
+        return said
 
     def delegate(self, op: Op, env: dict[str, Any], ctx: "Ctx") -> Any:
         sub = self.bounded(op.task, env, op, ctx).strip()
+        sub = prompts.in_form(sub, schema_of(op.form)) if op.form is not None else sub
         parent_task = as_text(env.get("task", ""))
         if ctx.depth >= int(ctx.h("max_depth", 1)) or (restates(sub, parent_task) and op.meta.get("mode") != "loop"):
             why = ("the depth limit is reached" if ctx.depth >= int(ctx.h("max_depth", 1))
@@ -1231,6 +1266,9 @@ class Agent:
         cl = self.engine.checker.gather(task, ctx, skill=chosen) if given or ctx.h("verify", True) else None
         if cl is not None and cl.items:  # a checklist decides, item by item, instead of one holistic grade
             return self.accept_check(task, output, cl, ctx, evidence)
+        if chosen is not None and chosen.by_hand:  # a person laid out its steps: what they want checked is a checklist
+            ctx.emit("verify.skipped", reason="its steps were laid out by hand, and it has no checklist")
+            return None, [], output, None
         if ctx.h("verify", True) and not ctx.offline("verify"):
             score, issues, output = self.verify(task, output, ctx, checks=str(ctx.harness.get("_check") or ""),
                                                 evidence=evidence, said=said)
@@ -1947,12 +1985,12 @@ def _template(outcome: Outcome, does: "Callable[[Op], bool] | None" = None) -> S
         if node in keep or node not in states or states[node].status != "done":
             continue
         keep.add(node)
-        stack.extend(g.preds(node, ("data", "cond")))
+        stack.extend(g.preds(node))
     if not keep or (len(keep) == 1 and not _one_step_method(g.op(g.output))):  # type: ignore[arg-type]
         return None
     order = [i for i in g.topo() if i in keep]
     ops = [dataclasses.replace(g.op(i)) for i in order]  # type: ignore[arg-type]
-    edges = [dataclasses.replace(ed) for ed in g.edges if ed.src in keep and ed.dst in keep and ed.kind in ("data", "cond")]
+    edges = [dataclasses.replace(ed) for ed in g.edges if ed.src in keep and ed.dst in keep and ed.kind in WAITS]
     template = SkillGraph(ops, edges, g.output).normalize()
     return template if reads_input(template) else None
 

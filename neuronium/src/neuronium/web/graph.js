@@ -159,7 +159,7 @@ const shown = n => ghosts || !(n.gone && n.t0 == null)
 
 // == cards ===========================================================================================================
 const signs = n => JSON.stringify([RU, n.status, n.gone, n.name, n.out, n.what, n.why, n.ticks, n.items?.length, n.thoughts?.length, n.tries, n.rounds,
-  n.score, n.ask?.approval, n.steps, n.lessons, n.cases, n.chosen, n.verdict, n.no, n.of, n.t1 === n.t0, connected])
+  n.score, n.note, n.ask?.approval, n.steps, n.lessons, n.cases, n.chosen, n.verdict, n.no, n.of, n.t1 === n.t0, connected])
 
 function mind(shape, width, height, big) {  // a reasoning graph: its thoughts in the order they came from each other
   const at = new Map(shape.map(s => [s.id, s])), deep = new Map()
@@ -186,6 +186,7 @@ function brief(n, say) {  // the second line of a card, where the name alone doe
   if (n.gone) return t('gone')
   if (n.status === 'asking') return t('asking')
   if (n.verdict) return t('v_' + n.verdict)
+  if (n.note) return n.note
   if (n.code === 'step') return n.t0 == null || n.t0 === n.t1 ? [placeOf(n), n.status === 'skipped' && n.why && t(n.why)].filter(Boolean).join(' · ') : ''  // one with work in it stands in a frame that says it
   if (n.code === 'recall' || n.kind === 'plan' && n.steps && n.code !== 'repair') return n.kind === 'plan' ? many(n.steps, 'step') : say.more
   if (n.kind === 'check') return n.score != null ? `${t('score')} ${num(n.score)}` : ''
@@ -879,6 +880,7 @@ function one() {  // everything about one operation
   if (n.ask) parts.push(asker(n))
   if (n.error) parts.push(el('p', 'why', tr(n.error)))
   if (n.why) parts.push(el('p', 'why calm', tr(n.why)))
+  if (n.note) parts.push(el('p', 'why calm', n.note))
   if (n.issues?.length) add('issues', el('ul', '', ...n.issues.map(i => el('li', '', i))))
   add('takes', ...from.slice(0, 8).map(m => { const b = el('button', 'row', icon(iconOf(m)), el('span', '', told(m).name)); b.onclick = () => { pick(m.id); show(m.id) }; return b }))
   add('todo', n.kind === 'task' || n.code || n.ask || !n.what ? '' : el('div', 'block', n.what))

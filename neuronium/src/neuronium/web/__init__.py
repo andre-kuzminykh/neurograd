@@ -197,6 +197,8 @@ def outline(graph: OpGraph, lang: str = "", *, width: int = 100, limit: int = 0,
             status, deep = str(item.get("status") or "waiting"), level + bool(item.get("step"))
             if status == "failed" and item.get("error"):
                 more = f"{more} ({say(item['error'])})" if item.get("code") == "step" else str(item["error"])
+            elif item.get("note"):  # what went wrong in it is worth more than what it was to do
+                title, more = clip(title, 40), f"{item['note']}; {more}" if more else str(item["note"])
             facts = [say(f"v_{item['verdict']}")] if item.get("verdict") else []
             facts += [say.number(item["score"])] if item.get("score") is not None else []
             took = (item["t1"] - item["t0"]) if item.get("t1") is not None and item.get("t0") is not None else 0

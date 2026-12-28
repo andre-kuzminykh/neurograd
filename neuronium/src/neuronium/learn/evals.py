@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Iterable
 
 from .. import prompts
 from .._version import __version__
-from ..skills.expr import _MISSING, lookup
+from ..skills.expr import MISSING, lookup
 from ..util import as_text, canonical_json, clip, extract_json, new_id, short_hash, similarity
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -143,7 +143,7 @@ class Evals:
                 data = extract_json(text)
                 path = str(chk.get("path", ""))
                 got = lookup({"d": data}, "d", path)
-                if got is _MISSING:
+                if got is MISSING:
                     return False, f"{path} is missing"
                 return as_text(got) == as_text(value), f"{path} = {clip(as_text(got), 80)}"
             if kind == "judge":

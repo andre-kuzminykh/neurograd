@@ -837,6 +837,17 @@ def thought_final(problem: str, path: str) -> str:
             "after 'ANSWER:'.")
 
 
+def in_form(problem: str, schema: Any) -> str:
+    """A step's question whose answer code reads (``Op.form``)."""
+    return (f"{problem}\n\nThe final answer is JSON and nothing else, with no words around it. It must be of this form "
+            f"(JSON Schema):\n{as_json(schema)}")
+
+
+def in_form_again(problem: str, schema: Any, said: str, wrong: Iterable[str]) -> str:
+    return (f"{in_form(problem, schema)}\n\nThis answer was given:\n{clip(said, 6000)}\n\nIt is not of that form:\n"
+            + "\n".join(f"- {w}" for w in wrong) + "\n\nGive the same answer in the form.")
+
+
 def cot(problem: str) -> str:
     return f"{problem}\n\nThink step by step, then give the complete final answer after a line 'ANSWER:'."
 

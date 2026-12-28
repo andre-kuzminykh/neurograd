@@ -47,7 +47,9 @@ src/neuronium/
   channels/        Telegram and Slack: office.py is the company in any messenger, telegram.py the owner's own agent
   agent/           recursive agent (plan mode) and tool loop
   skills/          IR, runtime, expressions, code ops, library, and rag.py: agentic GraphRAG over the skill
-                   graph (search, typed io, composition check, calibration)
+                   graph (search, typed io, composition check, calibration); flow.py, rows.py, programs.py, form.py:
+                   the rows that pass between steps laid out by hand, and the operations on them (docs/BY-HAND.md)
+  script/          the language of formulas and programs in steps: an interpreter that reaches only what it is given
   reason/          reasoning graphs inside llm ops
   data/            data graph, ingestion, search, agentic GraphRAG
   records/         typed records: schema (ER), bi-temporal store, alarms, records RAG as of a date
@@ -73,7 +75,7 @@ tests/             one file per area; conftest.py has the fixtures, scripts.py s
   suite.sh         the whole suite in parallel parts
   e2e/             user journeys through the real surfaces (CLI, HTTP API, MCP server) as subprocesses,
                    against fake_llm.py: an OpenAI- and Anthropic-compatible scripted model on 127.0.0.1
-docs/              ARCHITECTURE, API, RESEARCH; COMPANY and OWN-MODELS (AI employees), TELEGRAM-UX
+docs/              ARCHITECTURE, API, RESEARCH; BY-HAND (a process laid out step by step); COMPANY and OWN-MODELS (AI employees), TELEGRAM-UX
 examples/          flows, an eval suite and a config (all checked by tests/test_cli.py); an invented company with its
                    handbook (tests/test_cli_company.py) and the Slack app's manifest (tests/test_slack.py)
 ```

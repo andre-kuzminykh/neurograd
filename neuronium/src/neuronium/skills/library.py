@@ -60,6 +60,11 @@ class Skill:
     def skill_graph(self) -> SkillGraph:
         return SkillGraph.from_dict(self.graph)
 
+    @property
+    def by_hand(self) -> bool:
+        """Whether a person laid out its steps (put together on the page, or brought from another tool)."""
+        return self.source.split(":")[0] == "hand"
+
     def trust(self, target: float = 0.8) -> dict[str, Any]:
         """What its record says (``untested``, ``unproven``, ``proven``, ``failing``), from the bounds."""
         return trust(self.stats.get("ok", 0), self.stats.get("runs", 0), target=target)

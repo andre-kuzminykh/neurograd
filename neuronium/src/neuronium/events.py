@@ -278,7 +278,7 @@ class Budget:
             self.llm_calls += 1
             self.tokens += int(tokens)
             if self.llm_calls > self.max_llm_calls:
-                raise BudgetExceeded(f"model-call budget of {self.max_llm_calls} calls used up")
+                raise BudgetExceeded(f"model-call budget of {self.max_llm_calls} calls used up (max_llm_calls)")
             if self.max_tokens and self.tokens >= self.max_tokens:
                 raise BudgetExceeded(f"token budget of {self.max_tokens} tokens used up")
         self._check_time()
@@ -291,7 +291,7 @@ class Budget:
         with self._lock:
             self.ops += 1
             if self.ops > self.max_ops:
-                raise BudgetExceeded(f"operation budget of {self.max_ops} operations used up")
+                raise BudgetExceeded(f"operation budget of {self.max_ops} operations used up (max_total_ops)")
         self._check_time()
 
     def try_op(self) -> bool:
@@ -322,7 +322,7 @@ class Budget:
         if self.cancelled:
             raise BudgetExceeded(self.cancelled)
         if time.monotonic() - self.started > self.max_seconds:
-            raise BudgetExceeded(f"time budget of {self.max_seconds:.0f}s used up")
+            raise BudgetExceeded(f"time budget of {self.max_seconds:.0f}s used up (max_seconds)")
 
     def snapshot(self) -> dict[str, Any]:
         return {"llm_calls": self.llm_calls, "ops": self.ops, "tokens": self.tokens,

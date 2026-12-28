@@ -375,6 +375,16 @@ neuronium process rollback weekly-digest
 A shadow version never delivers its output, never calls a tool that would change anything and never counts in
 the skill's record. Every change of a process is a journal entry.
 
+**Or put together by hand**, step by step, as in an automation tool: rows of data pass between the steps, a formula
+(`{{= $json.price * $json.count }}`) or a short program works on each, and a model is asked only where a step says so.
+
+```bash
+neuronium process new orders --from examples/flows/orders.json
+neuronium process run orders --input rows=@examples/orders.json    # 9 steps, 0 model calls
+```
+
+[docs/BY-HAND.md](docs/BY-HAND.md) has the steps, the formulas and the operations on rows.
+
 ## How it learns
 
 1. **Every run is recorded.** The trace, its realized graph, the case (task, approach, outcome, score), the

@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
 from .. import prompts
-from ..skills.ir import SkillGraph
+from ..skills.ir import EDGE_KINDS, SkillGraph
 from ..util import as_text, clip
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -155,7 +155,7 @@ def _ancestors(graph: SkillGraph, node: str) -> set[str]:
         if n in seen:
             continue
         seen.add(n)
-        stack.extend(graph.preds(n, ("data", "cond", "error", "fallback")))
+        stack.extend(graph.preds(n, EDGE_KINDS))
     return seen
 
 

@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from .skills.ir import MissingInputs
+from .skills.ir import MissingInputs, SkillGraph
 from .stats import sign_test, two_proportions, wilson
 from .util import clip, new_id, now
 
@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS process_runs (
 CREATE INDEX IF NOT EXISTS process_runs_name ON process_runs(name, version);
 """
 STATUSES = ("draft", "shadow", "active", "retired", "rejected")
+HAND = "hand"  # the source of a skill whose steps a person laid out (``Skill.by_hand``)
+LIMITS = ("max_total_ops", "max_llm_calls", "max_seconds", "max_foreach", "max_rows")  # what a run may spend
 
 
 class Processes:
@@ -120,6 +122,30 @@ class Processes:
         self._add(name, sk.version, "active", "person", reason or f"pinned {sk.name} v{sk.version}", decided=ts)
         self.engine.journal.write("decide", "process", name, version=1,
                                   reason=reason or f"a process pinned to {sk.name} v{sk.version}")
+        return self.need(name)
+
+    def lay_out(self, name: str, plan: Any, *, description: str = "", source: str = HAND, reason: str = "",
+                shadow: bool = True) -> dict[str, Any]:
+        """A process whose steps a person laid out (``plan``: the steps, as a plan file has them; docs/BY-HAND.md). A name
+        that is new makes the process, with version 1 active; one that is there gets these steps as its next version, in
+        shadow beside the active one unless ``shadow`` is False. ``ValueError`` says what of the steps cannot be."""
+        name = str(name).strip()
+        graph = SkillGraph.from_plan(plan)
+        e = self.engine
+        problems = graph.doubts + graph.validate(tools=[t.name for t in e.tools.list()], code=e.ops.names(),
+                                                 skills=[s.name for s in e.skills.list()])
+        if problems:
+            raise ValueError(f"{name}: " + "; ".join(problems[:8]))
+        proc = self.get(name) if name else None
+        skill = proc["skill"] if proc else name
+        said = description or str((plan.get("description") if isinstance(plan, dict) else "") or "")
+        if proc is None and e.skills.get(skill) is not None:
+            raise ValueError(f"a skill named {skill!r} is there already; name the process otherwise")
+        kept = e.skills.get(skill)
+        sk = e.skills.add(skill, graph, description=said or (kept.description if kept else name), source=source)
+        if proc is None:
+            return self.create(name, skill, skill_version=sk.version, description=said, reason=reason or "laid out by hand")
+        self.propose(name, sk.version, reason=reason or "laid out by hand", shadow=shadow)
         return self.need(name)
 
     def propose(self, name: str, skill_version: int | None = None, *, origin: str = "person", reason: str = "",
@@ -206,8 +232,10 @@ class Processes:
     # -- running -------------------------------------------------------------------------------------------------
     def run(self, name: str, task: str, inputs: dict[str, Any] | None = None) -> dict[str, Any]:
         """Run the active version; the shadow version, if any, runs on the same task and inputs next to it. A call
-        without an input the active version reads is refused (``MissingInputs``) before either version runs."""
+        without an input the active version reads is refused (``MissingInputs``) before either version runs. One that
+        works on what it is given, or on what its first step gets, needs no words: its name is its task."""
         proc = self.need(name)
+        task = str(task or "").strip() or proc["name"]
         if proc["active"] is None:
             raise ValueError(f"{name} has no active version")
         active = self.version(name, proc["active"])
@@ -226,6 +254,7 @@ class Processes:
     def _run(self, proc: dict[str, Any], v: dict[str, Any], task: str, inputs: dict[str, Any] | None, *, role: str,
              pair: str | None = None) -> dict[str, Any]:
         harness: dict[str, Any] = {"_skill_version": v["skill_version"], "_process": f"{proc['name']}@{v['version']}"}
+        harness.update(self.limits())
         if not self.cfg.get("repair", False):  # static: the pinned graph runs as it is; a failure fails
             harness.update({"max_edits": 0, "max_replans": 0})
         if role == "shadow":
@@ -235,6 +264,11 @@ class Processes:
         self._ran(proc["name"], v["version"], role, result, pair)
         return {"run_id": result.run_id, "status": result.status, "ok": result.passed, "score": result.score,
                 "output": result.output, "error": result.error or None}
+
+    def limits(self) -> dict[str, float]:
+        """What one run of a process may spend: its own limits (``processes.max_…``), or the harness's where larger."""
+        harness = self.engine.workspace.config["harness"]
+        return {k: max(self.cfg[k], harness.get(k) or 0) for k in LIMITS if self.cfg.get(k)}
 
     def _ran(self, name: str, version: int, role: str, result: Any, pair: str | None = None) -> None:
         self.engine.store.insert("process_runs", {

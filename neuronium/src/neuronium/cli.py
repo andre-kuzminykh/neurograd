@@ -235,6 +235,9 @@ class Printer:
         elif t == "output.empty":
             self.write(s.yellow(f"{g('repair')} {d.get('purpose')}: an empty object came back, asking again without "
                                 f"JSON mode"), level)
+        elif t == "output.reformed":
+            self.write(s.yellow(f"{g('repair')} {at}not in the form asked for, asking again: "
+                                f"{_one_line('; '.join(d.get('faults') or []), 120)}"), level)
         elif t == "output.continued":
             self.write(s.dim(f"{g('repair')} {d.get('purpose')}: continued {d.get('continues')}× past the "
                              f"output limit"), level)
@@ -249,6 +252,8 @@ class Printer:
             if d.get("status") == "done":
                 preview = f": {_one_line(d.get('preview'), 90)}" if d.get("preview") else ""
                 self.write(s.green(f"{g('ok')} {at}") + s.dim(f"{d.get('kind')} {d.get('seconds', 0)}s{preview}"), level)
+                if d.get("note"):  # what of it was left out, or went wrong
+                    self.write(s.yellow(f"{g('warn')} {at}{_one_line(d['note'], 160)}"), level)
             else:
                 self.write(s.red(f"{g('fail')} {at}{d.get('kind')}: {_one_line(d.get('error'))}"), level)
         elif t in ("op.retry", "op.iterate"):
@@ -1127,10 +1132,17 @@ def cmd_skills(app: App) -> int:
     raise SystemExit(f"neuronium: unknown skills command {what!r}")
 
 
+def _plan_file(path: str) -> Any:
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"neuronium: {path}: {exc}") from None
+
+
 def _load_flow(path: str) -> Any:
     from .skills.ir import SkillGraph
 
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    data = _plan_file(path)
     if isinstance(data, dict) and "steps" in data:
         return SkillGraph.from_plan(data)
     return SkillGraph.from_dict(data)
@@ -2318,8 +2330,9 @@ PROCESS_ACTIONS = ["list", "new", "show", "run", "propose", "shadow", "approve",
 
 
 def cmd_process(app: App) -> int:
-    """Static processes: new NAME --skill S | list | show NAME | run NAME TASK… | propose NAME | shadow NAME V |
-    compare NAME V | approve NAME V | reject NAME V | rollback NAME | heal NAME | drift NAME."""
+    """Static processes: new NAME --skill S (or --from FILE: its steps laid out by hand) | list | show NAME |
+    run NAME [TASK…] | propose NAME | shadow NAME V | compare NAME V | approve NAME V | reject NAME V | rollback NAME |
+    heal NAME | drift NAME."""
     a = app.args
     what = a.what or "list"
     e = app.open(trace=what == "run" and not a.quiet and not a.json)
@@ -2342,9 +2355,10 @@ def cmd_process(app: App) -> int:
         raise SystemExit(f"neuronium: process {what} needs a name")
     name = a.args[0]
     if what == "new":
-        if not a.skill:
-            raise SystemExit("neuronium: process new NAME --skill SKILL [--version N]")
-        p = ps.create(name, a.skill, skill_version=a.version, description=a.description or "", reason=a.reason or "")
+        if not a.skill and not a.file:
+            raise SystemExit("neuronium: process new NAME --skill SKILL [--version N], or --from FILE: its steps")
+        p = ps.lay_out(name, _plan_file(a.file), description=a.description or "", reason=a.reason or "") if a.file else \
+            ps.create(name, a.skill, skill_version=a.version, description=a.description or "", reason=a.reason or "")
         _out(f"{name}: v1 active, pinned to {p['skill']} v{p['versions'][0]['skill_version']}; run it with "
              f"`neuronium process run {name} TASK`")
         return 0
@@ -2362,7 +2376,7 @@ def cmd_process(app: App) -> int:
             _out("  " + ps.compare(name, p["shadow"])["verdict"])
         return 0
     if what == "run":
-        out = ps.run(name, _task_text(a.args[1:]), _pairs(a.input))
+        out = ps.run(name, _task_text(a.args[1:]) if a.args[1:] else "", _pairs(a.input))
         if a.json:
             _json(out)
             return 0
@@ -2380,7 +2394,13 @@ def cmd_process(app: App) -> int:
                 _err(app.style.dim(f"  shadow v{out['shadow_version']}: {sh['status']}, {same}  [{sh['run_id']}]"))
         return 0 if r["ok"] else 1
     if what == "propose":
-        v = ps.propose(name, a.version, reason=a.reason or "", shadow=not a.no_shadow)
+        if a.file:
+            had = {v["version"] for v in ps.need(name)["versions"]}
+            made = ps.lay_out(name, _plan_file(a.file), description=a.description or "", reason=a.reason or "",
+                              shadow=not a.no_shadow)
+            v = next(v for v in made["versions"] if v["version"] not in had)
+        else:
+            v = ps.propose(name, a.version, reason=a.reason or "", shadow=not a.no_shadow)
         _out(f"{name} v{v['version']}: {v['status']} on {ps.need(name)['skill']} v{v['skill_version']}"
              + ("; it runs next to the active version from now on" if v["status"] == "shadow" else ""))
         return 0
@@ -2847,12 +2867,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--as-of", dest="as_of", metavar="DATE", help="predict/simulate: the persona as of this date")
     sp.add_argument("--reason")
 
-    sp = add("process", cmd_process, "static processes pinned to a skill version: new NAME --skill S | list | show "
-                                     "NAME | run NAME TASK | propose | shadow | compare | approve | reject | "
-                                     "rollback | heal | drift")
+    sp = add("process", cmd_process, "static processes pinned to a skill version: new NAME --skill S (or --from FILE) "
+                                     "| list | show NAME | run NAME [TASK] | propose | shadow | compare | approve | "
+                                     "reject | rollback | heal | drift")
     sp.add_argument("what", nargs="?", choices=PROCESS_ACTIONS)
     sp.add_argument("args", nargs="*")
     sp.add_argument("--skill", help="new: the skill the process runs")
+    sp.add_argument("--from", dest="file", metavar="FILE",
+                    help="new/propose: the steps, laid out by hand in a file (docs/BY-HAND.md)")
     sp.add_argument("--version", type=int, help="new/propose: the skill version (default: its current one)")
     sp.add_argument("--description")
     sp.add_argument("--input", action="append", metavar="KEY=VALUE", help="run: an input (KEY=@file reads a file)")

@@ -104,7 +104,7 @@ class Progress:
                     if status == "running" and i in anew and attempts:  # it ran before: what that came to goes
                         self.store.execute("DELETE FROM op_states WHERE run_id=? AND op=? AND item<>?",
                                            [self.run_id, i, ITSELF])
-                        more.update(output=None, iter=0)
+                        more.update(output=None, about=None, iter=0)
                     if status == "done" and self._rows.get(i, ("",))[0] != "done":  # another did it in its place
                         more.update(output=_json(kept(as_text(states[i].output)) if i in hidden else states[i].output))
                     self._write(i, ITSELF, status=status, error=error, note=note, attempts=attempts,
@@ -132,16 +132,17 @@ class Progress:
             self._write(op.id, item, status="running")
 
     def ended(self, op: Any, item: int = ITSELF, *, output: Any = None, error: str | None = None, attempts: int = 0,
-              seconds: float = 0.0) -> None:
+              seconds: float = 0.0, about: Mapping[str, Any] | None = None) -> None:
         """An operation, or an item of its list, ended: what it made, whole, or its error (what it had made before stays:
         the last time of one that is repeated). Said by the thread it ran in, before anything goes on from it, and on the
-        disk when it cost something: a call that acts, a model's work."""
+        disk when it cost something: a call that acts, a model's work. ``about``: what is known of its rows beside them
+        (``flow.Rows``)."""
         if self.store is None:
             return
         if self._hides(op):
             output, error = kept(as_text(output)), kept(error) if error is not None else None
         status = "done" if error is None else ERROR if item == ITSELF else "failed"
-        made = {"output": _json(output)} if error is None else {}
+        made = {"output": _json(output), "about": _json(dict(about)) if about else None} if error is None else {}
         with self._lock:
             acted = (op.id, item) in self._acting
             self._acting.discard((op.id, item))
@@ -196,7 +197,7 @@ class Progress:
         rows: dict[str, dict[str, Any]] = {}
         items: dict[str, dict[int, dict[str, Any]]] = {}
         for r in found:
-            r["output"] = loads(r["output"])
+            r["output"], r["about"] = loads(r["output"]), loads(r["about"]) or {}
             if int(r["item"]) == ITSELF:
                 rows[r["op"]] = r
             else:

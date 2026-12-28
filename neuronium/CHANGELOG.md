@@ -7,6 +7,22 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **A process can be put together by hand from operations** (`skills/flow.py`, `rows.py`, `programs.py`, `form.py`,
+  `docs/BY-HAND.md`; NG-1702). A graph passed one value from step to step, so a list had to be taken apart and put together
+  by every step. Now what passes is read as rows: a step runs for each (`"foreach": "$input"`), a condition sorts them into
+  exits (`"after": "sort.big"`), and seventeen operations set, keep, split, sort, join and count them with no model call. A
+  row knows which row of an earlier step it came from, after a stop too. A row that fails goes by the edge `error` or on with
+  its reason, a step is tried again after a growing `pause`, takes rows in batches, and a list longer than a step may take is
+  an error and no longer cut in silence. A step that asks a model may name the form of its answer: code reads, mends and
+  checks it, and asks once more. `process new NAME --from FILE` and `process propose NAME --from FILE` take such steps; a
+  run has limits of its own (`processes.max_…`) and costs the model calls its steps make, no more: nothing plans it, and
+  no model judges it without a checklist. The database is schema 5. New events: `output.reformed`; `op.end` has a `note`.
+* **Formulas and programs in the steps of a process** (`script/`; NG-1701): `{{= $json.price * $json.count }}` in any text,
+  `= $json.total > 100` as a condition, and the operation `script` over all rows. It is the everyday part of JavaScript with
+  its dates, patterns and helper functions, read and run by an interpreter of our own that reaches nothing but what it is
+  given: no file, no network, no Python. It is held to a number of steps, to time and to memory; a program, and a pattern
+  that may search for ever, run in a process of their own. Its results were compared with a widely used JavaScript engine
+  and evaluator: 11,794 of 11,813 formulas give the same; the tests keep 268 cases of our own.
 * **A run whose process died goes on from the step it had come to, whichever way it worked** (`progress.py`,
   `skills/runtime.py`, `engine.py`, `agent/recursive.py`, `store.py`; NG-1501). Only the tool loop could be gone on with;
   a plan, a skill or a process began again and did twice what it had done. Now the state of every operation, and of every

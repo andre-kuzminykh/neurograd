@@ -131,7 +131,7 @@ svg.i { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-widt
 #lines path { fill: none; stroke: var(--wire); stroke-width: 1.8; }
 #lines path.new { animation: born-line .7s var(--ease); }
 #lines path.ghost { opacity: .45; } #lines path.next { opacity: .7; }
-#lines path.again { stroke-dasharray: 5 5; } #lines path.aside { stroke-dasharray: 2 5; }
+#lines path.again { stroke-dasharray: 5 5; } #lines path.aside, #lines path.read { stroke-dasharray: 2 5; }
 #lines path.on, #lines path.lit { stroke: color-mix(in srgb, var(--ai) 70%, var(--wire)); opacity: 1; }
 #lines path.words, #lines path.repair, #lines path.error, #lines path.fallback { stroke: color-mix(in srgb, var(--person) 65%, var(--wire)); }
 #flows .dot { fill: url(#light); } #light stop:first-child { stop-color: var(--ai); } #light stop:last-child { stop-color: var(--orange); }

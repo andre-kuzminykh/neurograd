@@ -790,7 +790,7 @@ def test_a_store_from_before_steps_were_kept_opens_and_its_runs_are_read(tmp_pat
     raw.close()
     e = Engine(tmp_path, config={}, env={}, db=str(tmp_path / "v3.db"))
     try:
-        assert e.store.migrated == [4] and (tmp_path / "v3.db.v3.bak").exists()
+        assert e.store.migrated == [4, 5] and (tmp_path / "v3.db.v3.bak").exists()
         assert e.runs.graph("run_a")["states"]["s1"]["output"] == "yes"
         with pytest.raises(ResumeRefused, match="kept nothing to go on from"):
             e.resume("run_b")

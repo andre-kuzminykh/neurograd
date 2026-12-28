@@ -4,6 +4,10 @@ Pure functions over JSON-like values — parsing, text, lists, math, tables. The
 always give the same result, so a skill that moves its plumbing into code ops gets cheaper and more stable.
 Anything with side effects (files, commands, the network) is a tool and goes through the permission policy.
 Register your own with ``engine.ops.register(name, fn, description)``.
+
+Some work on the rows that come to their step (``rows``, ``programs``): those get their arguments as they are written,
+fill them in for every row themselves, and stand in the list only where a process is put together by hand (``here``):
+a planner is not offered them.
 """
 from __future__ import annotations
 
@@ -15,9 +19,12 @@ from typing import Any, Callable
 
 from ..tools.builtin import safe_eval_math
 from ..util import as_text, extract_json
+from . import programs, rows
+from .expr import StepError
+from .rows import At
 
 
-class CodeOpError(ValueError):
+class CodeOpError(StepError):
     pass
 
 
@@ -27,6 +34,7 @@ class CodeOp:
     fn: Callable[[dict[str, Any]], Any]
     description: str
     params: str = ""
+    here: bool = False  # it works on the rows that came: ``fn(args, at)`` with the arguments as they are written
 
     def line(self) -> str:
         return f"- {self.name}({self.params}): {self.description}"
@@ -162,9 +170,31 @@ BUILTIN: list[CodeOp] = [
 ]
 
 
+# what works on the rows that came to a step: a process put together by hand is made of these, the tools and the models
+HERE: list[CodeOp] = [CodeOp(name, fn, description, params, True) for name, fn, description, params in (
+    ("start", rows.start, "what the process was started with", "by, sample?"),
+    ("script", programs.step, "a program in the everyday part of JavaScript over the rows", "program, each?"),
+    ("rows.same", rows.same, "the rows as they came", ""),
+    ("rows.set", rows.fields, "write fields into every row", "fields, keep?, drop?, types?, json?"),
+    ("rows.keep", rows.keep, "keep the rows for which a condition is true", "where"),
+    ("rows.split", rows.split, "sort rows into exits by conditions", "exits, else?, every?, by?"),
+    ("rows.sort", rows.sort, "put rows in order", "by, shuffle?"),
+    ("rows.limit", rows.limit, "the first rows, or the last", "most, from?"),
+    ("rows.unique", rows.unique, "take out rows that repeat", "by?, without?"),
+    ("rows.spread", rows.spread, "make a row of every part of a list", "field, as?, keep?"),
+    ("rows.gather", rows.gather, "make one row of all", "into?, fields?, without?, flat?, missing?"),
+    ("rows.group", rows.group, "count over groups of rows", "by?, count"),
+    ("rows.merge", rows.merge, "put several lists together", "inputs, how, on?, keep?, give?, clash?"),
+    ("rows.compare", rows.compare, "compare two lists", "inputs, on, without?"),
+    ("rows.rename", rows.rename, "give fields other names", "names"),
+    ("wait", programs.wait, "wait before going on", "seconds"),
+    ("fail", rows.fail, "stop with a message", "message"),
+)]
+
+
 class CodeOps:
     def __init__(self) -> None:
-        self._ops: dict[str, CodeOp] = {op.name: op for op in BUILTIN}
+        self._ops: dict[str, CodeOp] = {op.name: op for op in (*BUILTIN, *HERE)}
 
     def register(self, name: str, fn: Callable[[dict[str, Any]], Any], description: str, params: str = "") -> None:
         self._ops[name] = CodeOp(name, fn, description, params)
@@ -176,15 +206,20 @@ class CodeOps:
         return sorted(self._ops)
 
     def lines(self) -> str:
-        return "\n".join(op.line() for op in sorted(self._ops.values(), key=lambda o: o.name))
+        return "\n".join(op.line() for op in sorted(self._ops.values(), key=lambda o: o.name) if not op.here)
 
-    def run(self, name: str, args: dict[str, Any]) -> Any:
+    def here(self, name: str) -> bool:
+        """Whether an operation works on the rows that came to its step."""
+        return name in self._ops and self._ops[name].here
+
+    def run(self, name: str, args: dict[str, Any], env: dict[str, Any] | None = None, ctx: Any = None) -> Any:
+        """``env``: the names of the step and ``ctx`` its run, for the operations that work on the rows that came."""
         op = self._ops.get(name)
         if op is None:
             raise CodeOpError(f"unknown code op {name!r}; known: {', '.join(self.names())}")
         try:
-            return op.fn(dict(args or {}))
-        except CodeOpError:
+            return op.fn(dict(args or {}), At(env or {}, ctx)) if op.here else op.fn(dict(args or {}))
+        except StepError:
             raise
         except (KeyError, TypeError, ValueError, ZeroDivisionError, re.error, csv.Error) as exc:
             raise CodeOpError(f"{name}: {type(exc).__name__}: {exc}") from exc
