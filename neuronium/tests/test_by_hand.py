@@ -13,7 +13,7 @@ import pytest
 from neuronium.cli import Printer, Style, main
 from neuronium.learn.backward import _ancestors
 from neuronium.processes import LIMITS
-from neuronium.skills.ir import SkillGraph
+from neuronium.skills.ir import Op, SkillGraph
 from neuronium.skills.ops import HERE
 from neuronium.skills.rows import ASKS
 from neuronium.tools.base import Tool, ToolError, schema
@@ -65,9 +65,11 @@ def test_a_process_put_together_by_hand_costs_the_models_its_steps_name_and_no_m
     by_hand(e, "orders", ORDERS_IN)
     out = e.processes.run("orders", "orders", {"rows": ORDERS})["result"]
     assert out["ok"] and out["output"] == [{"sent_to": "Paris"}, {"sent_to": "Rome"}, {"small": [ORDERS[2]]}]
-    assert sent == [("Paris", "Your order: Thank you"), ("Rome", "Your order: Thank you")]
+    assert sorted(sent) == [("Paris", "Your order: Thank you"), ("Rome", "Your order: Thank you")]  # sent side by side
     assert [c.purpose.split(".")[0] for c in model.calls] == ["thought"] * 2
-    assert "A letter to Paris about order 1" in model.calls[0].messages[-1].content and "JSON Schema" in model.calls[0].messages[-1].content
+    asked = sorted(c.messages[-1].content for c in model.calls)
+    assert [a.partition("\n")[0] for a in asked] == ["A letter to Paris about order 1", "A letter to Rome about order 2"]
+    assert all("JSON Schema" in a for a in asked)
     skipped = e.events.of_run(out["run_id"], ("verify.skipped",))
     assert "by hand" in skipped[0]["data"]["reason"]
 
@@ -201,6 +203,13 @@ def test_the_document_on_it_is_true(make_engine) -> None:
     assert not [k for k in LIMITS if f"`{k}` (" not in text.replace("processes.", "")]
     limits = e.workspace.config["processes"]
     assert all(f"`{k}` ({limits[k]}" in text.replace("processes.", "") for k in LIMITS)
+    # the steps shown one by one are steps, and every setting a step has is named
+    for block in re.findall(r"```json\n(.+?)```", text, re.S)[1:]:
+        step = json.loads(block)
+        g = SkillGraph.from_plan({"steps": [{**START, "id": "orders"}, {**START, "id": "ask"}, step]})
+        assert not g.doubts + g.validate(code=e.ops.names()) and g.op(step["id"]).inside().ops[0].code == "start", step["id"]
+    own = {"id", "name", "meta"}
+    assert not [f for f in Op.__dataclass_fields__ if f not in own and f"`{f}`" not in text and f'"{f}"' not in text]
 
 
 def test_a_process_is_laid_out_from_a_file_and_its_next_version_too(ws, capsys, tmp_path) -> None:

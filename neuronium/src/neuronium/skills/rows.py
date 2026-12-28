@@ -44,6 +44,8 @@ class At:
         """The rows that came, or the ones a template gives, and where each stands."""
         if template in (None, "", INPUT):
             return self.flow.came(), self.flow.places(self.flow.op)
+        if self.flow.unmade(template):
+            return [], []
         return rows(render(template, self.env)), self.flow.of(template)
 
     def fill(self, template: Any, index: int = 0, row: Any = None, over: list[Any] | None = None) -> Any:
@@ -384,6 +386,16 @@ def _of_row(i: int, ask: Callable[[], bool]) -> bool:
         return ask()
     except ValueError as exc:  # it says which row it could not judge
         raise RowsError(f"row {i + 1}: {exc}") from None
+
+
+def leave(a: dict[str, Any], at: At) -> dict[str, Rows]:
+    """The rows of several steps, each by an exit of its own: how a group is left from more places than one (``exits``:
+    ``{"done": "{{check.yes}}", "again": ["{{pause}}", "{{check.no}}"]}``)."""
+    out = {}
+    for name, sources in (a.get("exits") or {}).items():
+        lists = [at.rows(t) for t in (sources if isinstance(sources, list) else [sources])]
+        out[str(name)] = Rows([r for found, _ in lists for r in found], _joined(lists))
+    return out
 
 
 def split(a: dict[str, Any], at: At) -> dict[str, Rows]:

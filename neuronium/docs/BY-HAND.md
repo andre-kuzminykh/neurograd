@@ -27,9 +27,19 @@ neuronium process propose orders --from changed.json                            
 ], "output": "send"}
 ```
 
-A step is one operation: `llm` (one answer of a model), `agent` (a sub-agent with tools), `tool`, `code`, `skill` (another
-graph) or `human` (a question to a person). `after` names what comes before it; a step's `id` or its `name` is how the
-others call it.
+A step is one operation (`kind`):
+
+| `kind` | What it is | Its fields |
+|---|---|---|
+| `llm` | one answer of a model | `prompt`; `strategy`: `direct`, or `cot`, `tot`… to think first; `form` |
+| `agent` | a sub-agent with tools and a graph of its own | `task`, `form` |
+| `tool` | one call of a tool | `tool`, `args` |
+| `code` | an operation of the engine's own | `code`, `args` |
+| `skill` | another graph, by its name; or a group, with the steps in it | `skill`, `inputs`; `graph` |
+| `human` | a question to a person | `prompt` |
+
+`after` names what comes before it; a step's `id` or its `name` is how the others call it. A step may also have `retries`,
+`until` with `max_iter` (done again until a condition is true) and what the next section says.
 
 ## Rows
 
@@ -44,6 +54,9 @@ lines. A step takes them with `$input`:
 | `"gives": "rows"` | what a tool or a model gave is read as rows, those of every item in one list; another word: a record with it in the field of this name |
 | `"retries": 3, "pause": 2` | tried again, after 2 seconds, then 4, then 8 |
 | `"on_error": "pass"` | a row that fails goes on with the reason in its field `error`; without it, the step fails |
+| `"once": true` | it takes the first row that came, and no other |
+| `"never_empty": true` | it gives one empty row where it has nothing to give, so that the steps after it run |
+| `"off": true` | the step is switched off: what came goes on as it is |
 
 **A row knows where it is from.** `$('start').item` is the row of the step `start` that this row came from, however many
 steps lie between them: an order whose lines were spread into rows, sorted and sent is still found. A program that makes
@@ -52,6 +65,45 @@ rows of its own says it with `pairedItem`; where nothing says, the formula fails
 **Exits.** `rows.split` and `rows.compare` sort rows into exits, and a line after them takes one: `"after": "sort.big"`. A
 branch no row went to does not run. A line of the kind `error` takes the rows a step could not work on, each with its reason:
 `{"id": "tell", "on_error": ["send"], …}`.
+
+## Steps inside a step
+
+A step may hold steps of its own: a **group**, `"kind": "skill"` with a `graph` and no name. It is how several steps are
+repeated.
+
+**For every row, or for ten at a time.** The group runs once for each part of the list, and what its last step gives, of all
+parts, is what it gives:
+
+```json
+{"id": "each", "kind": "skill", "name": "Ten at a time", "after": "orders", "foreach": "$input", "batch": 10, "at_once": 1,
+ "graph": {"steps": [
+   {"id": "part", "kind": "code", "code": "start"},
+   {"id": "send", "kind": "tool", "tool": "mail_send", "after": "part", "foreach": "$input", "gives": "rows",
+    "args": {"to": "{{= $json.email }}", "text": "{{= $('orders').item.json.text }}"}},
+   {"id": "rest", "kind": "code", "code": "wait", "args": {"seconds": 5}, "after": "send"}]}}
+```
+
+**Round until it is done.** `again` names the exit of the last step whose rows go through the group once more; the others
+leave it, by the same exits. `max_iter` says how many times round at most (100 unless it is said); rows that are still not
+done then fail the step.
+
+```json
+{"id": "report", "kind": "skill", "name": "Wait for the report", "after": "ask", "again": "no", "max_iter": 30,
+ "graph": {"steps": [
+   {"id": "begin", "kind": "code", "code": "start"},
+   {"id": "rest", "kind": "code", "code": "wait", "args": {"seconds": 10}, "after": "begin"},
+   {"id": "look", "kind": "tool", "tool": "report_state", "args": {"id": "{{= $json.id }}"}, "after": "rest",
+    "foreach": "$input", "gives": "rows"},
+   {"id": "ready", "kind": "code", "code": "rows.split", "after": "look",
+    "args": {"exits": [{"name": "yes", "where": "= $json.state == 'ready'"}], "else": "no"}}]}}
+```
+
+The next step takes `"after": "report.yes"`. Where rows leave from several places, the last step is `rows.leave`, which
+gives each place an exit.
+
+The first step inside, a `start`, gives the rows the group took. The steps inside read the ones around them by their names,
+and a row still knows the row it came from, through the walls of the group in both directions. After a stop the run goes on
+from the part, or the time round, it was at. A group may stand in a group.
 
 ## Formulas
 
@@ -100,6 +152,7 @@ They work on all the rows that came at once and cost no model call. A field is n
 | `rows.compare` | two lists by a key, into `first`, `same`, `different`, `second` | `inputs`, `on`, `without` |
 | `rows.rename` | other names for fields | `names` |
 | `rows.same` | the rows as they came: a place where lines meet | |
+| `rows.leave` | the rows of several steps, each by an exit of its own: the way out of a group | `exits`: `{"done": "{{check.yes}}", "again": "{{rest}}"}` |
 | `script` | a program | `program`, `each` |
 | `wait` | goes on some seconds later, an hour at most | `seconds` |
 | `fail` | stops the process with a message | `message` |
@@ -130,8 +183,6 @@ The next step reads a record and not a text.
 
 ## Not there yet
 
-* Lines cannot lead back: repeat a step with `until`, go over a list with `foreach`, and put several steps to be repeated
-  into a skill.
 * A wait is at most an hour and holds the run; waiting for days, a schedule and a start by an event of another program are on
   the way (NG-1502, NG-1602).
 * A file does not travel in a row: a tool gives its path or its text.

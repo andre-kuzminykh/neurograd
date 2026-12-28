@@ -26,7 +26,8 @@ from .expr import INPUT, MISSING, REF, lookup
 if TYPE_CHECKING:  # pragma: no cover
     from .ir import SkillGraph
 
-SPLITS = ("rows.split", "rows.compare")  # the code operations whose result has exits: {"yes": [...], "no": [...]}
+AROUND = "$steps"  # the input of a group with what its steps read of the graph around it: rows by the steps' names
+RUN = "$run"  # and the one with the zone and the run it belongs to
 FAILED = "!"  # the exit of the rows a step could not work on: they go by its edge ``error``
 START = "start"  # the code operation a process begins with: what it was started with
 STEPS, SECONDS = 400_000, 5.0  # what one formula may take
@@ -46,23 +47,54 @@ class Rows(list):
     """Rows that know where they are from: ``origin`` holds, for each, the places it was made of. Without it a row is
     taken to come from the row of the same number, when as many came as went out, or from the only one that came.
     ``failed``: the rows a step could not work on, each with the number it had and the reason in its field ``error``;
-    they go by the edge ``error``. ``note``: what is to be said of them all."""
+    they go by the edge ``error``. ``note``: what is to be said of them all. ``of``: the same as ``origin`` where only the
+    numbers are known, of the rows that the step worked on (a group, one item of a list)."""
 
     def __init__(self, rows: Iterable[Any] = (), origin: list[list[Place]] | None = None,
-                 failed: list[tuple[int, Any]] | None = None, note: str = "") -> None:
+                 failed: list[tuple[int, Any]] | None = None, note: str = "", of: list[list[int]] | None = None) -> None:
         super().__init__(rows)
-        self.origin, self.failed, self.note = origin, failed or [], note
+        self.origin, self.failed, self.note, self.of = origin, failed or [], note, of
+
+
+class Exits(dict):
+    """The rows a step sorted, by the names of its exits, with the ones it could not work on (``Rows.failed``)."""
+
+    def __init__(self, exits: Any = (), failed: list[tuple[int, Any]] | None = None, note: str = "") -> None:
+        super().__init__(exits)
+        self.failed, self.note = failed or [], note
 
 
 def bare(value: Any) -> tuple[Any, dict[str, Any]]:
-    """What a step made, as plain data, and what is known of its rows beside it (``origin``, ``failed``)."""
+    """What a step made, as plain data, and what is known of its rows beside it (``origin``, ``failed``, ``of``)."""
+    failed = [[i, r] for i, r in getattr(value, "failed", ())]
     if isinstance(value, Rows):
-        more = {"origin": value.origin, "failed": [[i, r] for i, r in value.failed]}
+        more = {"origin": value.origin, "failed": failed, "of": value.of}
         return list(value), {k: v for k, v in more.items() if v}
-    if isinstance(value, dict) and any(isinstance(v, Rows) for v in value.values()):
-        origin = {k: v.origin for k, v in value.items() if isinstance(v, Rows) and v.origin is not None}
-        return {k: list(v) if isinstance(v, Rows) else v for k, v in value.items()}, {"origin": origin} if origin else {}
+    if isinstance(value, dict) and (failed or any(isinstance(v, Rows) for v in value.values())):
+        more = {what: {k: getattr(v, what) for k, v in value.items() if isinstance(v, Rows) and getattr(v, what) is not None}
+                for what in ("origin", "of")}
+        return {k: list(v) if isinstance(v, Rows) else v for k, v in value.items()}, \
+            {k: v for k, v in {**more, "failed": failed}.items() if v}
     return value, {}
+
+
+def knowing(value: Any, about: dict[str, Any]) -> Any:
+    """What ``bare`` took apart, put together again as far as the numbers go (``of``): what an item of a list, or the
+    last time round of a group, came to before a stop."""
+    of = about.get("of")
+    if isinstance(of, dict) and isinstance(value, dict):
+        return Exits({k: Rows(v, of=of.get(k)) if isinstance(v, list) else v for k, v in value.items()})
+    return Rows(value, of=of) if isinstance(of, list) and isinstance(value, list) else value
+
+
+def at_home(value: Any, places: list[Place]) -> Any:
+    """What a group gave (``Rows.of``) with the places of the rows it worked on, which are ``places``."""
+    def told(r: Any) -> Any:
+        if not isinstance(r, Rows) or r.of is None:
+            return r
+        return Rows(r, [[places[k] for k in of if k < len(places)] for of in r.of] if places else None, r.failed, r.note)
+    return Exits({k: told(v) for k, v in value.items()}, value.failed, value.note) if isinstance(value, Exits) \
+        else told(value)
 
 
 def with_error(row: Any, why: str) -> dict[str, Any]:
@@ -106,7 +138,7 @@ class Flow:
         self.items: list[Any] | None = None
         self.offset = 0
         self.about = {"before": self._before(), **(about or {})}
-        self.zone = zone or next((str((o.args or {}).get(ZONE) or "") for o in graph.ops if o.code == START), "")
+        self.zone = next((z for o in graph.ops if o.code == START and (z := str((o.args or {}).get(ZONE) or ""))), zone)
         self._ids = {**{o.name: o.id for o in reversed(graph.ops) if o.name}, **{o.id: o.id for o in graph.ops}}
         self._gave: dict[tuple[str, str], list[Any]] = {}
         self._places: dict[str, list[Place]] = {}
@@ -134,7 +166,7 @@ class Flow:
     def exits(self, op_id: str) -> list[str]:
         """The exits of what a step gave, when it is one that sorts rows into them."""
         op, st = self.graph.op(op_id), self.states.get(op_id)
-        value = read(st.output) if op is not None and op.code in SPLITS and st is not None else None
+        value = read(st.output) if op is not None and st is not None and op.exits() else None
         return list(value) if isinstance(value, dict) else []
 
     def gave(self, op_id: str, exit: str = "") -> list[Any]:
@@ -173,16 +205,18 @@ class Flow:
 
     def _found(self, op_id: str) -> list[Place]:
         op = self.graph.op(op_id)
-        over = (op.foreach if op is not None else "").strip()
+        over = (op.foreach if op is not None and not op.off else "").strip()
         if over and over != INPUT:
             return self.of(over)
-        out = []
-        for e in self.graph.in_edges(op_id, ("data", "cond", "error")):
+        out: list[Place] = []
+        for e in self.graph.in_edges(op_id, ("data", "cond", "error", "fallback")):
             st = self.states.get(e.src)
-            if st is not None and (st.status == "done" or e.kind == "error"):
+            if e.kind == "fallback":  # it does the work of a step that failed: what came to that one comes to it
+                out += self.places(e.src)
+            elif st is not None and (st.status == "done" or e.kind == "error"):
                 label = e.label if e.kind == "data" else FAILED if e.kind == "error" else ""
                 out += [Place(e.src, label, i) for i in range(len(self.gave(e.src, label)))]
-        return out
+        return out[:1] if op is not None and op.once else out
 
     def of(self, template: Any) -> list[Place]:
         """Where the rows stand that a template gives when it is one reference to a step: ``{{orders}}``,
@@ -199,6 +233,11 @@ class Flow:
         value = lookup({src: st.output}, src, path) if st.status == "done" else MISSING
         return [] if value is MISSING else [Place(src, "", 0)] * len(rows(value))
 
+    def unmade(self, template: Any) -> bool:
+        """Whether a template is one reference to a step that did not run: its branch was not taken, and it gave no rows."""
+        m = REF.fullmatch(template.strip()) if isinstance(template, str) else None
+        return m is not None and m.group(1) in self.states and self.states[m.group(1)].status != "done"
+
     def came(self) -> list[Any]:
         """The rows that came to the step: the list it goes over, or what the steps before it gave."""
         if self.items is not None:
@@ -206,13 +245,34 @@ class Flow:
         return [self.gave(p.step, p.exit)[p.index] for p in self.places(self.op)]
 
     def records(self, step: str) -> list[Any] | None:
-        """The rows an earlier step gave, by its id or its name; an input of the run by its name; None: neither."""
+        """The rows an earlier step gave, by its id or its name (a step around the group this one is in, too); an input of
+        the run by its name; None: neither."""
         op_id = self.id_of(step)
         if op_id is not None:
             st = self.states.get(op_id)
             return self.gave(op_id) if st is not None and st.status == "done" else None
         given = self.base.get("inputs") or {}
-        return rows(given[step]) if step in given else None
+        around = (given.get(AROUND) or {}).get(step)
+        return around["rows"] if around else rows(given[step]) if step in given else None
+
+    def inside(self, graph: "SkillGraph", env: dict[str, Any], taken: Rows) -> dict[str, Any]:
+        """What the steps of a group are given: the rows it works on (``taken``, with their numbers here), and what they
+        read of the graph around: values by their names, and of a step's rows the one that each row came from (all of
+        them where they are asked for)."""
+        values, steps = graph.outside()
+        text = json.dumps(graph.to_dict(), ensure_ascii=False)
+        around = {}
+        for step in steps:
+            if (found := self.records(step)) is None:
+                continue
+            at = [self.paired(step, of[0]) if of else 0 if len(found) == 1 else None for of in taken.of or []]
+            name = re.escape(json.dumps(json.dumps(step, ensure_ascii=False)[1:-1], ensure_ascii=False)[1:-1])
+            if not re.search(r"\$\(\s*(?:'|`|\\\")" + name + r"(?:'|`|\\\")\s*\)\s*\??\.\s*(?!item\b)", text) and "$items" not in text:
+                only = sorted({i for i in at if i is not None})
+                found, at = [found[i] for i in only], [None if i is None else only.index(i) for i in at]
+            around[step] = {"rows": found, "paired": at}
+        return {**{v: env[v] for v in values if v in env}, "rows": list(taken), **({AROUND: around} if around else {}),
+                RUN: {"zone": self.zone, "about": {k: v for k, v in self.about.items() if k != "before"}}}
 
     # -- where a row is from ----------------------------------------------------------------------------------------------
     def origin(self, place: Place) -> list[Place]:
@@ -236,8 +296,20 @@ class Flow:
         gave one row gave that one."""
         target, came = self.id_of(step), self.places(self.op)
         index += self.offset
-        at, seen = ([came[index]] if 0 <= index < len(came) else []), set()
-        while at and target is not None:
+        around = ((self.base.get("inputs") or {}).get(AROUND) or {}).get(step) if target is None else None
+        if around:  # a step around the group: its row is told for each row the group began with
+            target = next((o.id for o in self.graph.ops if o.code == START), None)
+        found = self.back(target, came[index]) if target is not None and 0 <= index < len(came) else None
+        if around and found is not None and found < len(around["paired"]):
+            found = around["paired"][found]
+        elif around:
+            found = None
+        return found if found is not None else 0 if len(self.records(step) or ()) == 1 else None
+
+    def back(self, target: str, place: Place) -> int | None:
+        """Which row of the step ``target`` the one that stands at ``place`` came from, gone back over from row to row."""
+        at, seen = [place], set()
+        while at:
             for p in at:
                 if p.step == target:
                     exits = self.exits(target)
@@ -245,7 +317,20 @@ class Flow:
                     return p.index + sum(len(self.gave(target, e)) for e in before)
             seen.update(at)
             at = [q for p in at for q in self.origin(p) if q not in seen]
-        return 0 if len(self.records(step) or ()) == 1 else None
+        return None
+
+    def left(self) -> Any:
+        """What a group gives, with the numbers of the rows it began with that each row came from: the rows of its output,
+        or, where that sorts them into exits, the rows of each. For the flow of a graph that ran to its end, at its
+        output."""
+        start = next((o.id for o in self.graph.ops if o.code == START), "")
+
+        def known(exit: str) -> Rows:
+            found = self.gave(self.op, exit)
+            back = [self.back(start, Place(self.op, exit, i)) for i in range(len(found))]
+            return Rows(found, of=[[] if i is None else [i] for i in back])
+        exits = self.exits(self.op)
+        return Exits({e: known(e) for e in exits}) if exits else known("")
 
 
 class Plain:
@@ -268,6 +353,9 @@ class Plain:
 
     def of(self, template: Any) -> list[Place]:
         return []
+
+    def unmade(self, template: Any) -> bool:
+        return False
 
     def run(self) -> Run:
         return Run(steps=STEPS, seconds=SECONDS)

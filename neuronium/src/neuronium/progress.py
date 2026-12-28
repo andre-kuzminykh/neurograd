@@ -156,7 +156,7 @@ class Progress:
             if item == ITSELF:
                 self._rows[op.id] = (status, _text(error or ""), "", attempts)
 
-    def again(self, op: Any, item: int, times: int, output: Any) -> None:
+    def again(self, op: Any, item: int, times: int, output: Any, about: Mapping[str, Any] | None = None) -> None:
         """An operation that is repeated until it is right was done once more, and is not right yet."""
         if self.store is None:
             return
@@ -164,7 +164,7 @@ class Progress:
             acted = (op.id, item) in self._acting
             self._acting.discard((op.id, item))
             with self.store.transaction(durable=acted or op.kind not in ("tool", "code")):
-                self._write(op.id, item, status="running", iter=times,
+                self._write(op.id, item, status="running", iter=times, about=_json(dict(about)) if about else None,
                             output=_json(kept(as_text(output)) if self._hides(op) else output))
 
     def _hides(self, op: Any) -> bool:

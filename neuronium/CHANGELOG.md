@@ -7,6 +7,14 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **Steps inside a step** (`skills/flow.py`, `skills/runtime.py`, `agent/recursive.py`; NG-1703). A graph has no way back, so
+  several steps could be repeated only as a skill of their own, which read nothing of the graph around it. A step may now
+  hold a graph (`"graph": {"steps": [...]}`): it is run for every row or for so many at a time (`foreach`, `batch`), or the
+  rows that leave it by one exit go round again until they are done (`again`, `max_iter`). The steps inside read those
+  around them by their names, a row keeps where it is from through the walls of the group, and after a stop the run goes on
+  from the part, or the time round, it was at. `rows.leave` gives a group several exits. A step can be switched off
+  (`off`), take only the first row (`once`), or never give nothing (`never_empty`). A step laid out in a file with
+  `"on_error": "pass"` was refused; a list from a branch that was not taken was the text "{{step}}"; both are mended.
 * **A process can be put together by hand from operations** (`skills/flow.py`, `rows.py`, `programs.py`, `form.py`,
   `docs/BY-HAND.md`; NG-1702). A graph passed one value from step to step, so a list had to be taken apart and put together
   by every step. Now what passes is read as rows: a step runs for each (`"foreach": "$input"`), a condition sorts them into

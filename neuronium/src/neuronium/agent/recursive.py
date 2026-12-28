@@ -37,6 +37,7 @@ from ..models.router import role_of
 from ..progress import REPEATED, Progress, made_of
 from ..reason.thoughts import answer_of
 from ..skills.expr import FORMULA, REF, refs, render
+from ..skills.flow import Exits, Flow, Rows, part
 from ..skills.form import answered, schema_of
 from ..skills.ir import OP_KINDS, WAITS, Op, SkillGraph, needs_inputs
 from ..skills.library import Skill
@@ -956,7 +957,7 @@ class Agent:
     # == executing one operation ===================================================================================
     def execute(self, op: Op, env: dict[str, Any], ctx: "Ctx") -> Any:
         e = self.engine
-        if op.kind != "code":  # (what costs nothing is not counted: a process has as many of those as it needs)
+        if op.kind != "code" and not op.graph:  # (what costs nothing is not counted: a process has as many as it needs)
             ctx.budget.charge_op()
         if op.kind == "llm":
             prompt = self.bounded(op.prompt, env, op, ctx)
@@ -1002,6 +1003,8 @@ class Agent:
                 return e.ops.run(op.code, op.args, env, ctx)
             args = render(op.args, env)
             return e.ops.run(op.code, args if isinstance(args, dict) else {})
+        if op.graph:
+            return self.group(op, env, ctx)
         if op.kind == "skill":
             inputs = render(op.inputs, env)
             inputs = dict(inputs) if isinstance(inputs, dict) else {}
@@ -1210,6 +1213,44 @@ class Agent:
         if outcome.status != "ok":
             raise OpError(f"skill {name} failed: {outcome.error}")
         return outcome.output
+
+    def group(self, op: Op, env: dict[str, Any], ctx: "Ctx") -> Any:
+        """The steps of a group (``Op.graph``) on the rows it takes, once: a run of its own, whose steps read the ones
+        around it too. Of a group whose rows go round (``Op.again``) it is one time round, on the rows still to go; what
+        left it before is given with what leaves it now."""
+        e, flow, graph = self.engine, env["$"], op.inside()
+        prev = env.get("prev") if op.again and env.get("iter") else None
+        taken = part(prev, op.again) if prev is not None else None
+        if taken is None:
+            came = flow.came()
+            taken = Rows(came, of=[[i] for i in range(len(came))])
+        of = getattr(taken, "of", None) or [[] for _ in taken]
+        sub, base = self.sub_of(ctx), {"task": env.get("task", ""), **flow.inside(graph, env, taken)}
+        if sub is not None and sub["status"] == "ok" and (had := Progress.load(e.store, sub["id"])) is not None:
+            graph, states = self.runtime.ended(had)  # it had ended, and this step had not said so
+        else:
+            child = e.open_run(op.label(), kind="skill", parent=ctx, depth=ctx.depth, harness=inherited(ctx.harness),
+                               again=sub)
+            child = dataclasses.replace(child, skills=ctx.skills)
+            going = self.left(sub, child)[2] if sub is not None else None
+            try:
+                outcome = self.runtime.run(graph, child, inputs=base, progress=going or self.writes(child, mode="group"))
+            except BudgetExceeded as exc:
+                e.close_run(child, "failed", error=str(exc))
+                raise
+            e.runs.save_graph(child.run_id, outcome.realized(ctx.tools.sensitive))
+            e.close_run(child, outcome.status, output=outcome.output, error=outcome.error or None)
+            if outcome.status != "ok":
+                raise OpError(outcome.error)
+            graph, states = outcome.graph, outcome.states
+        made = Flow(graph, states, graph.output, {"inputs": base}).left()
+
+        def known(rows: Any, before: Any = ()) -> Rows:  # by the numbers of the rows that came to the group
+            back = [[n for k in o for n in (of[k] if k < len(of) else [])] for o in rows.of]
+            return Rows([*before, *rows], of=[*(getattr(before, "of", None) or [[] for _ in before]), *back])
+        if not isinstance(made, Exits):
+            return known(made)
+        return Exits({k: known(v, (part(prev, k) or []) if k != op.again else []) for k, v in made.items()})
 
     # == repair =================================================================================================
     def repair(self, graph: SkillGraph, op: Op, error: str, states: dict[str, OpState], ctx: "Ctx",

@@ -601,6 +601,7 @@ use one IR (`skills/ir.py`).
 | `tool` | `tool`, `args` | one tool call through the permission policy: built-in, MCP, HTTP API or engine memory |
 | `code` | `code`, `args` | one deterministic operation: `template`, `json.parse`, `json.get`, `json.dump`, `text.split`, `text.join`, `text.regex`, `text.replace`, `text.truncate`, `list.filter`, `list.unique`, `list.sort`, `list.take`, `list.flatten`, `list.count`, `math.eval`, `data.csv`, `data.table`; in a graph laid out by hand also the operations on rows (`start`, `rows.*`, `script`, `wait`, `fail`), which no planner is offered ([Rows](#rows)) |
 | `skill` | `skill`, `inputs` | calls another skill as a sub-graph in a child run |
+| `skill` (a group) | `graph`, `again` | steps inside the step, run in a child run on the rows it takes ([Rows](#rows)) |
 | `agent` | `task`, plus `context`, `tools`, `role`, `check`, `mode` | a [sub-agent](#recursion) that plans and runs its own graph |
 | `human` | `prompt` | asks a person (the CLI's prompt, the API's approval queue, the chat) and waits up to `harness.ask_wait`; no answer fails the step ([Asking the person](#asking-the-person)) |
 
@@ -612,6 +613,8 @@ Every op may also carry:
 * `until` with `max_iter`: repeat until the condition holds; `prev` and `iter` are available;
 * `retries`, with a `pause` in seconds that doubles each time;
 * `gives`: what of its result the ops after it read: `rows`, or the name of a field to put it in;
+* `once` (it takes the first row that came), `never_empty` (one empty row where it has none to give), `off` (switched off:
+  what came goes on as it is);
 * `form`: the form of the answer an `llm` or an `agent` op is asked for, a JSON Schema or an example (`skills/form.py`):
   the answer is read, mended and checked by code, sent back once with what is wrong (`output.reformed`), and is a record;
 * `name`.
@@ -642,6 +645,13 @@ hand as people do in automation tools ([BY-HAND.md](BY-HAND.md) is the whole of 
   JavaScript, read and run by an interpreter of our own (`script/`: `parse`, `run`, `library`, `dates`, `patterns`, `world`).
   They reach what they are given and nothing else, with limits on steps, time, one value's size and all a run may fill. A
   program, and a pattern that may search for ever, run in a child process that is killed when its time is over (`apart`);
+* **a group** (`Op.graph`; `Agent.group`) is how several steps are repeated, since a graph has no way back: once for
+  each part of a list (`foreach`, `batch`), or round and round for the rows that leave its last step by the exit `again`,
+  `max_iter` times at most. Each time is a child run. It is given its rows, and of the steps around that its own steps
+  name, the row that each of its rows came from (all of them only where a formula asks for them); it gives the rows of its
+  last step, by the exits that one has, each with the number of the row it began with (`Rows.of`), so that `$('x').item`
+  goes through its walls both ways. After a stop the parts that had ended stand, and so does what had left it in the times
+  round before;
 * **a row that failed** goes by the edge `error` with its reason, or on with it (`on_error: pass`), or fails the op;
 * an op on rows costs no model call and does not count towards `max_total_ops`. A skill whose steps a person laid out
   (`Skill.by_hand`) is not judged by a model unless it has a checklist (`verify.skipped`).

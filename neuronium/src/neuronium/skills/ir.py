@@ -20,6 +20,10 @@ whole sub-graph); ``foreach`` maps an op over a list in parallel.
 What passes between the steps can be read as rows (``flow``): ``"foreach": "$input"`` runs a step once for each row that
 came, ``"when": "$input"`` only when one did, and a formula in any text (``{{= $json.total * 1.2 }}``) reads the row the
 step is at.
+
+A ``skill`` with a ``graph`` of its own and no name is a **group**: steps inside a step, run on the rows it takes, that read
+the steps around them by their names. It is how a list is gone over in parts (``foreach``, ``batch``) and how rows go round
+until they are done (``again``): a graph itself has no way back.
 """
 from __future__ import annotations
 
@@ -95,6 +99,13 @@ class Op:
     # what of it the steps after it read: "" what it made, as it is; "rows": the rows in it, those of every item in one
     # list; another word: a record with it in the field of this name
     gives: str = ""
+    never_empty: bool = False  # it gives one empty row when it had something to work on and has no row to give
+    once: bool = False  # of the rows that came it takes the first, and no other
+    off: bool = False  # a person switched it off: what came to it goes on as it is
+    # a group (a ``skill`` with no name): its steps, as a plan or a graph has them. ``again``: the exit whose rows go
+    # through it once more, ``max_iter`` times at most
+    graph: dict[str, Any] | None = None
+    again: str = ""
     # the form of the answer a model or a sub-agent is asked for: a JSON Schema, or an example of the answer. The answer
     # is read and checked by code, and is then a record and no text (``skills.form``)
     form: Any = None
@@ -104,6 +115,30 @@ class Op:
 
     def label(self) -> str:
         return self.name or self.id
+
+    def inside(self) -> "SkillGraph | None":
+        """The graph of a group."""
+        if not self.graph:
+            return None
+        had = self.__dict__.get("_inside")
+        if had is None or had[0] is not self.graph:
+            had = self.__dict__["_inside"] = (self.graph, SkillGraph.from_plan(copy.deepcopy(self.graph)))
+        return had[1]
+
+    def exits(self) -> list[str]:
+        """The exits a step sorts rows into, by the names its edges may bear; [] for one that has none."""
+        inside = self.inside()
+        if inside is not None:  # those of the last step in it, but for the one that leads round
+            last = inside.op(inside.output)
+            return [n for n in last.exits() if n != self.again] if last is not None else []
+        if self.kind != "code":
+            return []
+        if self.code == "rows.split":
+            named_ = [str(e.get("name") if isinstance(e, dict) else e) for e in self.args.get("exits") or []]
+            return named_ + [str(self.args["else"])] if self.args.get("else") else named_
+        if self.code == "rows.leave":
+            return [str(n) for n in self.args.get("exits") or {}]
+        return ["first", "same", "different", "second"] if self.code == "rows.compare" else []
 
     def templates(self) -> list[Any]:
         args = {k: v for k, v in self.args.items() if k != "program"} if self.code == PROGRAM else self.args
@@ -119,11 +154,15 @@ class Op:
             own, others = named(str(text or ""), kind)
             found |= own
             steps |= others
+        if (inside := self.inside()) is not None:  # what its steps read and do not have is around it
+            own, others = inside.outside()
+            found |= own
+            steps |= others
         return found, steps
 
     def takes_rows(self) -> bool:
         """Whether the operation takes the rows that come to it, and names other steps only to read them."""
-        return INPUT in (self.foreach.strip(), self.when.strip()) or self.code == PROGRAM \
+        return INPUT in (self.foreach.strip(), self.when.strip()) or self.code == PROGRAM or bool(self.graph) \
             or self.code.startswith("rows.") or bool(self.reads()[1]) or bool(_conditions(self)) \
             or _has_formula(self.templates())
 
@@ -137,8 +176,10 @@ class Op:
     def brief(self) -> dict[str, Any]:
         """The operation as a picture of the graph needs it (``SkillGraph.shape``): what it is and, in one line, what
         it does."""
-        what = {"llm": self.prompt, "tool": _args_line(self.args), "code": _args_line(self.args),
-                "skill": _args_line(self.inputs), "agent": self.task, "human": self.prompt}.get(self.kind, "")
+        inside = self.inside()
+        what = " → ".join(o.label() for o in inside.ops if o.code != "start") if inside is not None else {
+            "llm": self.prompt, "tool": _args_line(self.args), "code": _args_line(self.args),
+            "skill": _args_line(self.inputs), "agent": self.task, "human": self.prompt}.get(self.kind, "")
         d = {"id": self.id, "kind": self.kind, "name": self.name, "does": self.tool or self.code or self.skill,
              "what": clip(" ".join(str(what).split()), 240), "strategy": self.strategy if self.kind == "llm" else "",
              "foreach": self.foreach, "when": self.when, "until": self.until}
@@ -159,14 +200,17 @@ class Op:
             if not isinstance(data.get(key, {}), dict):
                 data[key] = {}
         for key in ("prompt", "strategy", "tool", "code", "skill", "task", "when", "foreach", "until", "name", "gives",
-                    "on_error"):
+                    "on_error", "again"):
             if key in data and data[key] is None:
                 data[key] = ""
             elif key in data and not isinstance(data[key], str):
                 data[key] = _as_field(key, data[key])
         data["form"] = data.get("form") or None
+        data["graph"] = data["graph"] if isinstance(data.get("graph"), dict) and data["graph"] else None
+        for key in ("never_empty", "once", "off"):
+            data[key] = data.get(key) is True
         try:
-            data["max_iter"] = max(1, int(data.get("max_iter") or 1))
+            data["max_iter"] = max(1, int(data.get("max_iter") or (100 if data.get("again") else 1)))
             data["retries"] = max(0, min(5, int(data.get("retries") or 0)))
         except (TypeError, ValueError):
             data["max_iter"], data["retries"] = 1, 0
@@ -260,6 +304,14 @@ class SkillGraph:
                     found.append(ref)
         return found
 
+    def outside(self) -> tuple[set[str], set[str]]:
+        """What the steps of a group read and do not have: values by their names, and steps by theirs."""
+        ids = set(self.ids())
+        labels = ids | {o.name for o in self.ops}
+        read = [op.reads() for op in self.ops]
+        return {r for own, _ in read for r in own if r not in ids and r not in RESERVED}, \
+            {s for _, steps in read for s in steps if s not in labels}
+
     def needs(self) -> list[str]:
         """Every input the graph reads: the declared ones, then the ones its templates read undeclared."""
         declared = list(self.inputs or ["task"])
@@ -277,7 +329,7 @@ class SkillGraph:
         ids = set(self.ids())
         by_name = {o.name: o.id for o in reversed(self.ops) if o.name}
         have = {(e.src, e.dst) for e in self.edges}
-        drawn = {e.dst for e in self.edges if e.kind in ("data", "cond")}
+        drawn = {e.dst for e in self.edges if e.kind != "read"}
         for op in self.ops:
             own, steps = op.reads()
             only_read = op.id in drawn and op.takes_rows()
@@ -336,7 +388,15 @@ class SkillGraph:
                 problems.append(f"{op.id}: unknown kind {op.kind!r} (use {', '.join(OP_KINDS)})")
                 continue
             need = _REQUIRED[op.kind]
-            if not getattr(op, need):
+            inside = op.inside() if op.kind == "skill" else None
+            if inside is not None:
+                problems += [f"{op.id}/{why}" for why in inside.doubts + inside.validate(
+                    tools=tools, skills=skills, code=code, can_delegate=can_delegate)]
+                last = inside.op(inside.output)
+                if op.again and (last is None or op.again not in last.exits()):
+                    problems.append(f"{op.id}: its rows are to go round by the exit {op.again!r}, which its last step "
+                                    f"({inside.output}) does not have")
+            elif not getattr(op, need):
                 problems.append(f"{op.id}: a {op.kind} operation needs '{need}'")
             if op.kind == "tool" and tools is not None and op.tool and op.tool not in set(tools):
                 problems.append(f"{op.id}: unknown tool {op.tool!r}")
@@ -352,9 +412,12 @@ class SkillGraph:
                     schema_of(op.form)
                 except FormError as exc:
                     problems.append(f"{op.id}: {exc}")
+        exits = {op.id: op.exits() for op in self.ops}
         for e in self.edges:
             if e.src not in seen or e.dst not in seen:
                 problems.append(f"edge {e.src}->{e.dst} refers to a missing operation")
+            elif e.kind == "data" and e.label and exits[e.src] and e.label not in exits[e.src]:
+                problems.append(f"{e.dst} takes the exit {e.label!r} of {e.src}, which has {', '.join(exits[e.src])}")
             if e.kind not in EDGE_KINDS:
                 problems.append(f"edge {e.src}->{e.dst}: unknown kind {e.kind!r}")
             if e.kind == "cond" and not e.label:
@@ -416,6 +479,8 @@ class SkillGraph:
                 edges.append(Edge(src, op.id, "data", exit) if by_exit else Edge(str(dep), op.id, "data"))
             for key, kind in (("on_error", "error"), ("fallback_for", "fallback")):
                 for src in _as_list(step.get(key)):
+                    if key == "on_error" and src in ON_ERROR and not any(str(s.get("id")) == src for s in steps):
+                        continue  # what it does with a failure of its own (``Op.on_error``), and no step
                     edges.append(Edge(str(src), op.id, kind))
             cond = step.get("if_route") or step.get("route")
             if isinstance(cond, dict) and cond.get("from") and cond.get("label"):

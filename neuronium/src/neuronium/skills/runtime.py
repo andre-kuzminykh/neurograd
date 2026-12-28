@@ -43,7 +43,7 @@ from ..progress import ACTING, ERROR, Had, Progress
 from ..script.world import unwrapped
 from ..util import as_text, clip, extract_json, kept
 from .expr import ExprError, StepError, render, route, truthy
-from .flow import INPUT, START, Flow, Place, Rows, bare, rows, with_error
+from .flow import INPUT, RUN, START, Exits, Flow, Place, Rows, at_home, bare, knowing, part, rows, with_error
 from .ir import WAITS, Op, SkillGraph
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -97,6 +97,13 @@ class Outcome:
                 "error": self.error, "output": kept(output) if self.graph.output in hidden else output}
 
 
+class Base(dict):
+    """The names every step of a run reads, with what its formulas count in and what they are told of it (``Flow``)."""
+
+    zone: str = ""
+    about: dict[str, Any] = {}
+
+
 @dataclass
 class Made:
     """What came of one operation: what it made, or why it failed, and what is known of its rows."""
@@ -132,17 +139,18 @@ class Runtime:
         self.extend = extend
         self.revise = revise
         self.unfinished = unfinished
-        self.zone, self.about = "", {}  # what formulas count in, and what they are told of the run (``flow.Flow``)
 
     def run(self, graph: SkillGraph, ctx: "Ctx", *, inputs: dict[str, Any] | None = None,
             parallel: int | None = None, review: Reviewer | None = None, progress: Progress | None = None) -> Outcome:
         """Run ``graph`` to its end. ``progress``: where what it comes to is written as it goes; one that was read back
         (``Progress.load``) has the graph itself, which goes on from where it stopped."""
-        self.zone = str(ctx.h("zone", "") or "")
-        self.about = {"execution": {"id": ctx.run_id}, "workflow": {"name": ctx.skills[-1] if ctx.skills else ""}}
         inputs = dict(inputs or {})
-        base = {"task": inputs.get("task", ""), "inputs": inputs, **{k: v for k, v in inputs.items()
-                                                                     if k not in ("task", "inputs")}}
+        around = inputs.pop(RUN, None) or {}  # (a group counts in the zone of its process, and is a part of its run)
+        base = Base({"task": inputs.get("task", ""), "inputs": inputs, **{k: v for k, v in inputs.items()
+                                                                          if k not in ("task", "inputs")}})
+        base.zone = str(around.get("zone") or ctx.h("zone", "") or "")
+        base.about = around.get("about") or {"execution": {"id": ctx.run_id},
+                                             "workflow": {"name": ctx.skills[-1] if ctx.skills else ""}}
         # what is counted: the repairs and re-plans left, the re-plans made, the plan's parts, the reviews of its answer
         # and the times the person's words changed it
         count = {"edits": int(ctx.h("max_edits", 3)), "replans": int(ctx.h("max_replans", 1)), "n": 0, "parts": 1,
@@ -303,6 +311,10 @@ class Runtime:
                 self._settled(g, states, i, failed=states[i].status == "failed")
         return g, states, list(had.edits), begun
 
+    def ended(self, progress: Progress) -> tuple[SkillGraph, dict[str, OpState]]:
+        """The graph of a run that had ended, and its states, as they were kept."""
+        return self._taken_up(progress.had, {})[:2]
+
     @staticmethod
     def _afresh(g: SkillGraph, states: dict[str, OpState], begun: dict[str, dict[str, Any]], had: Had) -> None:
         """What failed for good is tried again, and what was left out because of it is ahead again. An operation whose
@@ -430,7 +442,7 @@ class Runtime:
         return True
 
     # -- scheduling ---------------------------------------------------------------------------------------
-    def _ready(self, g: SkillGraph, states: dict[str, OpState], base: dict[str, Any]) -> list[Op]:
+    def _ready(self, g: SkillGraph, states: dict[str, OpState], base: "Base") -> list[Op]:
         ready: list[Op] = []
         for op_id in g.topo():
             op = g.op(op_id)
@@ -612,7 +624,7 @@ class Runtime:
         it), as far as the plan is made."""
         return not g.more and (op.id == g.output or not any(e.src == op.id for e in g.edges))
 
-    def _env(self, g: SkillGraph, base: dict[str, Any], states: dict[str, OpState], op: Op) -> dict[str, Any]:
+    def _env(self, g: SkillGraph, base: "Base", states: dict[str, OpState], op: Op) -> dict[str, Any]:
         env = dict(base)
         nodes = {}
         for oid, s in states.items():
@@ -620,7 +632,7 @@ class Runtime:
                 env[oid] = s.output
             nodes[oid] = {"output": s.output, "status": s.status, "error": s.error}
         env["nodes"] = nodes
-        env["$"] = Flow(g, states, op.id, base, self.zone, self.about)
+        env["$"] = Flow(g, states, op.id, base, base.zone, base.about)
         errors = [states[e.src].error for e in g.in_edges(op.id, ("error", "fallback")) if states[e.src].error]
         if errors:
             env["error"] = "; ".join(errors)
@@ -634,11 +646,16 @@ class Runtime:
         octx.emit("op.start", kind=op.kind, name=op.label(), **({"resumed": True} if was else {}))
         attempts = 0
         try:
-            if op.foreach:
+            flow: Flow = env["$"]
+            if op.off:
+                output = _passed_on(op, flow)
+            elif op.foreach:
                 output, attempts = self._map(op, env, octx, workers, progress, was)
             else:
                 output, attempts = self._loop(op, env, octx, progress, was)
-                output = _given(op, output)
+                output = at_home(_given(op, output), flow.places(op.id))
+            if op.never_empty:
+                output = _never_empty(op, output, flow)
             note = getattr(output, "note", "")
             output, about = bare(output)
             secs = time.monotonic() - t0
@@ -663,7 +680,7 @@ class Runtime:
         to before the run stopped stands (one that failed is tried again when a person goes on with a run that failed);
         the others are gone on with."""
         flow: Flow = env["$"]
-        whole = flow.came() if op.foreach.strip() == INPUT else _each(op.foreach, env)
+        whole = flow.came() if op.foreach.strip() == INPUT else [] if flow.unmade(op.foreach) else _each(op.foreach, env)
         size = max(1, op.batch)
         items = [whole[i:i + size] for i in range(0, len(whole), size)] if op.batch else whole
         limit, note = int(octx.h("max_foreach", 20)), ""
@@ -691,8 +708,14 @@ class Runtime:
         def one(i: int, it: Any, row: dict[str, Any] | None) -> tuple[Any, int] | None:
             if stop.is_set():
                 return None
-            here = flow.over(it if op.batch else whole, i * size if op.batch else 0)
-            return self._item(op, {**env, "item": it, "index": i, "$": here}, octx, progress, row)
+            part_ = op.batch or op.graph  # it is given its own rows, and not all of them with the number of its own
+            here = flow.over((it if op.batch else [it]) if part_ else whole, i * size if part_ else 0)
+            try:
+                return self._item(op, {**env, "item": it, "index": i, "$": here}, octx, progress, row)
+            except Exception:
+                if on_error == "stop":  # at once: the thread takes the next item before anybody reads of this one
+                    stop.set()
+                raise
 
         if items:
             with ThreadPoolExecutor(max_workers=max(1, min(op.at_once or workers, len(items)))) as pool:
@@ -706,7 +729,7 @@ class Runtime:
                         if f is None:
                             if kept_rows[i]["status"] == "failed":
                                 raise OpError(kept_rows[i]["error"])
-                            outputs[i] = kept_rows[i]["output"]
+                            outputs[i] = knowing(kept_rows[i]["output"], kept_rows[i].get("about") or {})
                             continue
                         made = f.result()
                         if made is not None:
@@ -717,8 +740,6 @@ class Runtime:
                         raise
                     except Exception as exc:
                         failed[i] = str(exc)
-                        if on_error == "stop":
-                            stop.set()
         if failed and (on_error == "stop" or on_error == "" and len(failed) == len(items)):
             raise OpError(("every item failed: " if len(failed) == len(items) > 1 else "")
                           + "; ".join(f"item {i}: {failed[i]}" for i in sorted(failed)[:3]))
@@ -726,36 +747,41 @@ class Runtime:
 
     @staticmethod
     def _gathered(op: Op, flow: Flow, whole: list[Any], items: list[Any], outputs: list[Any], failed: dict[int, str],
-                  note: str) -> Rows:
+                  note: str) -> Rows | Exits:
         """What a step that went over a list gives: one part for each item, or the rows of them all in one list
-        (``gives``). An item that failed goes by the edge ``error`` when the step has one, and else stands in the list as
-        what it was, with the reason: it is never taken for a result."""
-        at, size, took = flow.places(op.id), max(1, op.batch), op.takes_rows()
+        (``gives``, a group), by the exits it sorts them into. An item that failed goes by the edge ``error`` when the step
+        has one, and else stands in the list as what it was, with the reason: it is never taken for a result."""
+        at, size, took, exits = flow.places(op.id), max(1, op.batch), op.takes_rows(), op.exits()
         by_edge = took and bool(flow.graph.succs(op.id, ("error",)))
-        out: list[Any] = []
-        origin: list[list[Place]] = []
+        out: dict[str, list[Any]] = {e: [] for e in exits or [""]}
+        origin: dict[str, list[list[Place]]] = {e: [] for e in out}
         aside: list[tuple[int, Any]] = []
         for i, made in enumerate(outputs):
             mine = at[i * size:(i + 1) * size]
             if i in failed:
                 made = [with_error(r, failed[i]) for r in (items[i] if op.batch else [items[i]])] if took \
                     else [{"error": failed[i]}]
-                if by_edge:
+                if by_edge or exits:
                     aside += [(i * size + k, r) for k, r in enumerate(made)]
                     continue
-            else:
-                made = rows(made) if op.gives == "rows" else [_given(op, made)]
-            out += made
-            origin += [[mine[k]] if len(made) == len(mine) else list(mine) if len(mine) == 1 else []
-                       for k in range(len(made))]
+            elif not exits:
+                made = made if isinstance(made, Rows) else rows(made) if op.gives == "rows" else [_given(op, made)]
+            for e in out:
+                got = rows(part(made, e)) if exits else made
+                of = getattr(part(made, e) if exits else made, "of", None)
+                out[e] += got
+                origin[e] += [[mine[k] for k in o if k < len(mine)] for o in of] if of is not None else [
+                    [mine[k]] if len(got) == len(mine) else list(mine) if len(mine) == 1 else [] for k in range(len(got))]
         if failed:
             note = "; ".join(filter(None, [note, f"{len(failed)} of {len(items)} items failed: "
                                            + clip(failed[min(failed)], 160)]))
         if len(items) * size < len(whole):  # what the list had beyond the limit
-            out.append({"error": note.partition("; ")[0]})
-            origin.append([])
-        same = all(o == [p] for o, p in zip(origin, at)) and len(origin) == len(at)  # a row for each: nothing to remember
-        return Rows(out, None if same or not at else origin, aside, note)
+            out[""].append({"error": note.partition("; ")[0]})
+            origin[""].append([])
+        if exits:
+            return Exits({e: Rows(out[e], origin[e] if at else None) for e in out}, aside, note)
+        same = all(o == [p] for o, p in zip(origin[""], at)) and len(origin[""]) == len(at)  # a row for each: nothing
+        return Rows(out[""], None if same or not at else origin[""], aside, note)  # to remember
 
     def _item(self, op: Op, env: dict[str, Any], ctx: "Ctx", progress: Progress, was: dict[str, Any] | None
               ) -> tuple[Any, int]:
@@ -763,10 +789,11 @@ class Runtime:
         t0, ok = time.monotonic(), False
         try:
             out, attempts = self._loop(op, env, ctx.at(item=env["index"]), progress, was)
-            out = bare(out)[0]
-            progress.ended(op, env["index"], output=out, attempts=attempts, seconds=time.monotonic() - t0)
+            plain, about = bare(out)
+            progress.ended(op, env["index"], output=plain, attempts=attempts, seconds=time.monotonic() - t0,
+                           about={k: v for k, v in about.items() if k == "of"})
             ok = True
-            return out, attempts
+            return out if op.graph else plain, attempts
         except BudgetExceeded:
             raise
         except Exception as exc:
@@ -782,7 +809,7 @@ class Runtime:
         (``Ctx.again``), and a call that acts, made and never answered, is asked about before anything else: done, it is
         not made again, whatever ``until`` says of a result nobody kept."""
         begin = min(int((was or {}).get("iter") or 0), max(1, op.max_iter) - 1)
-        prev: Any = was["output"] if was is not None and begin else None
+        prev: Any = knowing(was["output"], was.get("about") or {}) if was is not None and begin else None
         ctx = ctx.at(acting=partial(progress.acting, op, ctx.item))
         at = {"item": ctx.item} if ctx.item >= 0 else {}
         attempts = 0
@@ -814,15 +841,37 @@ class Runtime:
             prev, was = out, None
             if op.until and truthy(op.until, {**e, "output": out, op.id: out}):
                 break
-            if op.until and it < op.max_iter - 1:
+            going = len(rows(part(out, op.again))) if op.again else 0  # the rows of a group that go through it once more
+            if op.again and not going:
+                return Exits({k: v for k, v in out.items() if k != op.again}), attempts
+            if going and it >= op.max_iter - 1:
+                raise OpError(f"it went round {op.max_iter} times (max_iter), and {going} "
+                              f"{'row is' if going == 1 else 'rows are'} still to go round")
+            if (op.until or op.again) and it < op.max_iter - 1:
                 ctx.emit("op.iterate", iter=it + 1, **at)
-                progress.again(op, ctx.item, it + 1, out)
+                progress.again(op, ctx.item, it + 1, *bare(out))
         return prev, attempts
+
+
+def _passed_on(op: Op, flow: Flow) -> Any:
+    """What a step that is switched off gives: the rows that came, by its first exit when it has exits."""
+    came, exits = Rows(flow.came(), [[p] for p in flow.places(op.id)]), op.exits()
+    return Exits({e: came if e == exits[0] else Rows([], []) for e in exits}) if exits else came
+
+
+def _never_empty(op: Op, output: Any, flow: Flow) -> Any:
+    """What a step gives that has nothing to give and is to give something all the same: one empty row, made of all that
+    came."""
+    exits = op.exits()
+    if any(rows(part(output, e)) for e in exits) or not exits and rows(output):
+        return output
+    empty = Rows([{}], [list(flow.places(op.id))], getattr(output, "failed", None), getattr(output, "note", ""))
+    return Exits({**output, exits[0]: empty}, empty.failed, empty.note) if exits else empty
 
 
 def _given(op: Op, output: Any) -> Any:
     """What a step made, as the steps after it read it (``Op.gives``)."""
-    if not op.gives:
+    if not op.gives or op.graph:  # (a group gives the rows of its last step, whatever is said)
         return output
     return Rows(rows(output)) if op.gives == "rows" else {op.gives: output}
 
@@ -878,6 +927,10 @@ def rename_ops(graph: SkillGraph, rename: dict[str, str]) -> None:
             setattr(o, attr, _rename_refs(getattr(o, attr), rename, expr=True))
         o.args = _rename_refs(o.args, rename)
         o.inputs = _rename_refs(o.inputs, rename)
+        if (inside := o.inside()) is not None:  # the steps of a group read those around it
+            inside = inside.copy()
+            rename_ops(inside, {k: v for k, v in rename.items() if k not in set(inside.ids())})
+            o.graph = inside.to_dict()
     for e in graph.edges:
         e.src, e.dst = rename.get(e.src, e.src), rename.get(e.dst, e.dst)
     if graph.output:
