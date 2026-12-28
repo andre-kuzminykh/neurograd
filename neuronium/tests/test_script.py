@@ -172,7 +172,7 @@ def test_a_program_that_runs_apart_has_nothing_of_the_engine_and_is_stopped_in_t
     assert answer["rows"] == [{"b": 0}, {"b": 2}] and answer["logs"] == ["n 2"] and answer["of"] == [[1], [0]]
     assert apart.run({**job, "program": "return {json: {c: $json.a + $itemIndex}}", "each": True})["rows"] == [{"c": 0}, {"c": 2}]
     assert apart.run({**job, "program": "const k = $getWorkflowStaticData('global'); k.n += 1; return {k: k.n}",
-                      "kept": {"n": 4}})["kept"] == {"n": 5}
+                      "kept": {"global": {"n": 4}, "node": {}}})["kept"] == {"global": {"n": 5}, "node": {}}
     for program, why in (("return {e: $env.SOME_KEY}", "secrets"), ("return this.helpers.httpRequest({url: 'x'})", "network"),
                          ("return items[5].json.x", "undefined"), ("retrun 1", ""), ("while (true) {}", ""),
                          ("throw new Error('no stock')", "no stock")):

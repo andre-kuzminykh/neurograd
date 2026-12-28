@@ -179,6 +179,85 @@ def test_the_list_of_a_plan_goes_on_without_the_items_that_failed_and_says_so() 
     assert go(step, list=[ORDERS[1]] * 2, run=picky).states["t"].error.startswith("every item failed: item 0")
 
 
+def choosy(op: Op, env: dict[str, Any], ctx: Any) -> Any:
+    """A model that will not write "bad"."""
+    made = execute(op, env, ctx)
+    if op.kind == "llm" and made == "bad":
+        raise ValueError("no such thing")
+    return made
+
+
+def test_one_step_takes_what_several_others_could_not_work_on() -> None:
+    """Regression: it ran as soon as the first of them had failed, and the rows of the others were lost without a word."""
+    def each(id_: str, after: str) -> dict[str, Any]:
+        return {"id": id_, "kind": "llm", "prompt": "{{= $json.id }}", "foreach": "$input", "gives": "v", "after": after}
+    out = go(START, each("a", "start"), code("wait", "rows.same"), code("wait2", "rows.same", "wait"), each("b", "wait2"),
+             {"id": "bad", "kind": "code", "code": "rows.set", "args": {"fields": {"why": "{{= $json.error }}"}, "keep": ["id"]},
+              "on_error": ["a", "b"]}, code("end", "rows.same", ["a", "b"]),
+             rows=[{"id": 1}, {"id": "bad"}], run=choosy, output="bad")
+    assert out.status == "ok", out.error
+    assert out.output == [{"id": "bad", "why": "no such thing"}] * 2
+    assert out.states["end"].output == [{"v": 1}] * 2
+
+
+def test_a_step_that_handles_failures_may_let_its_own_pass() -> None:
+    out = go(START, {"id": "a", "kind": "llm", "prompt": "bad", "foreach": "$input", "after": "start"},
+             {"id": "h", "kind": "llm", "prompt": "bad", "foreach": "$input", "gives": "v", "on_error": ["a", "pass"]},
+             code("end", "rows.same", "h"), rows=[{"id": 1}], run=choosy)
+    assert out.status == "ok" and out.output == [{"id": 1, "error": "no such thing"}]
+
+
+def test_a_step_off_the_way_that_failed_fails_the_run() -> None:
+    """Regression: the letters were not sent, and the process said that all was well, for the step it ends with was done."""
+    side = {"id": "send", "kind": "llm", "prompt": "bad", "foreach": "$input", "after": "start"}
+    out = go(START, code("end", "rows.same"), side, rows=[{"id": 1}], run=choosy, output="end")
+    assert out.status == "failed" and "send: item 0: no such thing" in out.error and out.states["end"].status == "done"
+    out = go(START, code("end", "rows.same"), side, code("told", "rows.same", []) | {"on_error": "send"}, rows=[{"id": 1}],
+             run=choosy, output="end")
+    assert out.status == "ok" and out.states["told"].output == [{"id": 1, "error": "no such thing"}]  # it is dealt with
+
+
+def test_a_process_with_nothing_to_do_did_well() -> None:
+    """No row got as far as its end: that is no failure, as a condition nothing answers to is. A branch that was taken gives
+    the result in place of the one that was not."""
+    steps = [START, code("big", "rows.split", exits=[{"name": "yes", "where": "= $json.id > 9"}]),
+             code("name", "rows.set", "big.yes", fields={"x": 1}), code("end", "rows.same", "name")]
+    out = go(*steps, rows=ORDERS)
+    assert (out.status, out.output) == ("ok", []) and out.states["end"].status == "skipped"
+    out = go(*steps, code("small", "rows.limit", most=1), rows=ORDERS, output="end")
+    assert out.status == "ok" and out.output == ORDERS[:1]
+
+
+def test_what_a_step_made_may_go_into_a_field_inside_another() -> None:
+    out = go(START, {"id": "a", "kind": "llm", "prompt": "Dear {{= $json.city }}", "foreach": "$input", "after": "start",
+                     "gives": "message.parts.0.text"}, code("b", "rows.set", "a", fields={"t": "{{= $json.message.parts[0].text }}"}, keep="none"),
+             rows=ORDERS[:2])
+    assert out.states["a"].output[0] == {"message": {"parts": [{"text": "Dear Paris"}]}}
+    assert out.output == [{"t": "Dear Paris"}, {"t": "Dear Rome"}]
+
+
+def test_one_row_begins_so_many_seconds_after_the_one_before() -> None:
+    """A service that takes so many calls a minute: they may overlap, and none begins too soon after another."""
+    begun: list[float] = []
+
+    def run(op: Op, env: dict[str, Any], ctx: Any) -> Any:
+        if op.id == "a":
+            begun.append(time.monotonic())
+            time.sleep(0.12)
+        return execute(op, env, ctx)
+    out = go(START, {"id": "a", "kind": "llm", "prompt": "x", "foreach": "$input", "after": "start", "pace": 0.05, "at_once": 3},
+             rows=ORDERS, run=run)
+    assert out.status == "ok"
+    gaps = [b - a for a, b in zip(begun, begun[1:])]
+    assert all(g >= 0.045 for g in gaps) and begun[-1] - begun[0] < 0.24, gaps  # one after another it would take 0.24
+
+
+def test_what_a_person_wrote_on_the_board_is_kept_with_the_steps() -> None:
+    notes = [{"text": "Ask Ann before the first run", "at": [10, 20], "size": [200, 100]}]
+    g = SkillGraph.from_plan({"steps": [START, code("a", "rows.same")], "notes": [*notes, {"at": [1, 1]}, "words"]})
+    assert g.notes == notes and SkillGraph.from_dict(g.to_dict()).notes == notes and not g.doubts
+
+
 def test_a_list_longer_than_a_step_takes_is_never_cut_in_silence() -> None:
     """Regression: a step went over the first 20 items of a list, and nothing said that there were more."""
     many = [{"city": "Paris", "id": i} for i in range(30)]
@@ -355,7 +434,7 @@ def test_steps_that_cost_nothing_stop_with_the_run_too() -> None:
             ctx.budget.cancel("stopped by a person")
         return execute(op, env, c)
     with pytest.raises(BudgetExceeded, match="stopped by a person"):
-        Runtime(stopping).run(SkillGraph.from_plan({"steps": [START, code("a", "rows.same"), code("b", "rows.same")]}), ctx,
+        Runtime(stopping).run(SkillGraph.from_plan({"steps": [START, code("a", "rows.same"), code("b", "rows.same", "a")]}), ctx,
                               inputs={"rows": N})
     assert ran == ["start", "a"]
 

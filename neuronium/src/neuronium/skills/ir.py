@@ -45,7 +45,7 @@ PROGRAM = "script"  # the code operation whose argument ``program`` is a program
 ON_ERROR = ("stop", "pass")  # what a step that goes over a list does with an item that failed (``Op.on_error``)
 RESERVED = {"task", "inputs", "item", "index", "iter", "prev", "error", "nodes", "output"}
 SPEC_KEYS = ("context", "tools", "role", "check", "mode")
-PLAN_KEYS = ("steps", "ops", "edges", "output", "inputs", "more", "remaining")
+PLAN_KEYS = ("steps", "ops", "edges", "output", "inputs", "more", "remaining", "notes")
 NOTHING = {"", "none", "null", "start", "begin"}  # an "after" that names no step because there is none before it
 _REQUIRED = {"llm": "prompt", "tool": "tool", "code": "code", "skill": "skill", "agent": "task", "human": "prompt"}
 
@@ -96,6 +96,7 @@ class Op:
     pause: float = 0.0  # seconds before it is tried again, twice as long each time
     batch: int = 0  # how many items of its list it takes at a time (0: one, and the item is it, not a list of one)
     at_once: int = 0  # how many of them run side by side (0: as the harness says)
+    pace: float = 0.0  # seconds from the beginning of one of them to the beginning of the next, at least
     # what of it the steps after it read: "" what it made, as it is; "rows": the rows in it, those of every item in one
     # list; another word: a record with it in the field of this name
     gives: str = ""
@@ -214,7 +215,7 @@ class Op:
             data["retries"] = max(0, min(5, int(data.get("retries") or 0)))
         except (TypeError, ValueError):
             data["max_iter"], data["retries"] = 1, 0
-        for key, read in (("pause", float), ("batch", int), ("at_once", int)):
+        for key, read in (("pause", float), ("pace", float), ("batch", int), ("at_once", int)):
             try:
                 data[key] = max(read(0), read(data.get(key) or 0))
             except (TypeError, ValueError):
@@ -250,6 +251,8 @@ class SkillGraph:
     # said was left. Only a planner's answer opens a graph (``from_plan``); a stored skill or flow never is open.
     more: bool = False
     remaining: str = ""
+    # what a person wrote on the board beside the steps: ``[{"text", "at", "size"}]``. The engine reads none of it
+    notes: list[dict[str, Any]] = field(default_factory=list)
     # what in a planner's answer does not add up, though the graph read from it may run (``from_plan``): steps written
     # beside the list of steps, a step that waits for one that is not there. The planner is asked once more with it.
     doubts: list[str] = field(default_factory=list, compare=False, repr=False)
@@ -440,6 +443,8 @@ class SkillGraph:
     def to_dict(self) -> dict[str, Any]:
         d = {"ops": [o.to_dict() for o in self.ops], "edges": [e.to_dict() for e in self.edges],
              "output": self.output, "inputs": list(self.inputs)}
+        if self.notes:
+            d["notes"] = [dict(n) for n in self.notes]
         if self.more:  # a trace shows a plan that stopped before its last part
             d["more"], d["remaining"] = True, self.remaining
         return d
@@ -449,7 +454,7 @@ class SkillGraph:
         ops = [Op.from_dict(o) for o in d.get("ops") or [] if isinstance(o, dict)]
         edges = [Edge(str(e.get("src")), str(e.get("dst")), str(e.get("kind") or "data"), str(e.get("label") or ""))
                  for e in d.get("edges") or [] if isinstance(e, dict)]
-        return cls(ops, edges, str(d.get("output") or ""), list(d.get("inputs") or ["task"])).normalize()
+        return cls(ops, edges, str(d.get("output") or ""), list(d.get("inputs") or ["task"]), notes=_notes(d)).normalize()
 
     @classmethod
     def from_plan(cls, plan: Any, *, known: Iterable[str] = ()) -> "SkillGraph":
@@ -480,14 +485,16 @@ class SkillGraph:
             for key, kind in (("on_error", "error"), ("fallback_for", "fallback")):
                 for src in _as_list(step.get(key)):
                     if key == "on_error" and src in ON_ERROR and not any(str(s.get("id")) == src for s in steps):
-                        continue  # what it does with a failure of its own (``Op.on_error``), and no step
+                        op.on_error = src  # what it does with a failure of its own (``Op.on_error``), and no step
+                        continue
                     edges.append(Edge(str(src), op.id, kind))
             cond = step.get("if_route") or step.get("route")
             if isinstance(cond, dict) and cond.get("from") and cond.get("label"):
                 edges.append(Edge(str(cond["from"]), op.id, "cond", str(cond["label"]).lower()))
         declared = plan.get("inputs")  # a flow file may name its inputs; a planner's plan reads the task
         graph = cls(ops, edges, str(plan.get("output") or ""),
-                    [str(n) for n in declared] if isinstance(declared, (list, tuple, dict)) and declared else ["task"])
+                    [str(n) for n in declared] if isinstance(declared, (list, tuple, dict)) and declared else ["task"],
+                    notes=_notes(plan))
         ids = set(graph.ids()) | set(known)
         doubts += [f"{e.dst} waits for {e.src!r}, which is not a step" for e in graph.edges
                    if e.src not in ids and e.src.lower() not in RESERVED | NOTHING]
@@ -532,6 +539,11 @@ class SkillGraph:
             else:
                 lines.append(f"  {e.src} {arrows.get(e.kind, '-->')} {e.dst}")
         return "\n".join(lines)
+
+
+def _notes(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    given = plan.get("notes")
+    return [dict(n) for n in given if isinstance(n, dict) and n.get("text")] if isinstance(given, list) else []
 
 
 def _args_line(args: dict[str, Any]) -> str:

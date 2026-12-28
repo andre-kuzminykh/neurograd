@@ -26,6 +26,7 @@ NO_NET = "a program has no network: make the request a step of its own"
 CARD = "$file"  # the field that makes a record the card of a file: where the file lies
 NEW = "$new"  # the one of a file that a program made: its bytes, not kept yet
 SECOND = " (file)"  # after the name of a file whose record has another field of that name
+ASKED = ("$fromAI", "$fromAi", "$fromai")  # what a model that uses the step as a tool fills in
 
 
 class Around(Protocol):
@@ -187,7 +188,8 @@ def names(around: Around, index: int, run: Run, given: dict[str, Any] | None = N
           kept: dict[str, Any] | None = None) -> Names:
     """The names of a formula, or of a program. ``index``: the record it works on; ``given``: the engine's own names;
     ``each``: for a program, whether it is run once for each record (``item``) or once for all (``items``); ``kept``: what
-    the program wrote down in its earlier runs (``$getWorkflowStaticData()``), and writes now."""
+    the programs wrote down in earlier runs (``$getWorkflowStaticData('global')``: of all of them, ``'node'``: of this one),
+    and write now."""
     about = around.about
     seen: list[Any] = []
 
@@ -233,13 +235,15 @@ def names(around: Around, index: int, run: Run, given: dict[str, Any] | None = N
             "$execution": {"id": "", "mode": "production", **(about.get("execution") or {}), "customData": _notes()},
             "$vars": dict(about.get("vars") or {}), "$prevNode": {"name": about.get("before", ""), "outputIndex": 0,
                                                                   "runIndex": 0},
-            "$fromAI": Native(lambda r, a: (about.get("ai") or {}).get(
-                to_str(a[0]) if a else "", a[3] if len(a) > 3 else undefined), "$fromAI")}
+            **{name: Native(lambda r, a: (about.get("ai") or {}).get(
+                to_str(a[0]) if a else "", a[3] if len(a) > 3 else undefined), name) for name in ASKED}}
     if each is not None:
         later.update({"item": current} if each else {"items": everything})
         made.pop("item", None)
         notes = kept if kept is not None else {}
-        made["$getWorkflowStaticData"] = Native(lambda r, a: notes, "$getWorkflowStaticData")
+        written = Native(lambda r, a: notes.setdefault("node" if a and to_str(a[0]) == "node" else "global", {}),
+                         "$getWorkflowStaticData")
+        made["$getWorkflowStaticData"] = made["getWorkflowStaticData"] = written
         no_net = {n: Native(_no_net, n) for n in ("httpRequest", "httpRequestWithAuthentication", "request",
                                                   "requestWithAuthentication")}
         made["this"] = {"helpers": {
@@ -379,6 +383,25 @@ def named(tree: Any) -> tuple[frozenset[str], frozenset[str]]:
                 own |= _bound(n[2])
             stack.extend(x for x in n if isinstance(x, (tuple, list)))
     return frozenset(n for n in read - own if n not in WORLD and not n.startswith("$")), frozenset(steps)
+
+
+def asked(tree: Any) -> list[dict[str, Any]]:
+    """What a formula or a program asks a model to fill in: ``$fromAI('city', 'where the client lives', 'string', 'Rome')``,
+    each with its ``name``, what is said ``about`` it, its ``type`` and, where there is one, the ``default``."""
+    out: list[dict[str, Any]] = []
+
+    def look(n: Any) -> None:
+        if isinstance(n, tuple) and n and n[0] == "call" and n[1] in [("id", name) for name in ASKED] and n[2]:
+            said = [(_said(a) or [""])[0] if a[0] in ("str", "tpl") else a[1] if a[0] in ("num", "lit") else None for a in n[2]]
+            if said[0]:
+                out.append({"name": str(said[0]).strip(), "about": str(said[1] or "") if len(said) > 1 else "",
+                            "type": str(said[2] or "") if len(said) > 2 else "",
+                            **({"default": said[3]} if len(said) > 3 else {})})
+        if isinstance(n, (tuple, list)):
+            for part in n:
+                look(part)
+    look(tree)
+    return out
 
 
 def _said(node: Any) -> list[str]:

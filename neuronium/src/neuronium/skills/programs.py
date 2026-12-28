@@ -19,6 +19,7 @@ from ..script.world import CARD, NEW
 from ..tools.base import ToolCtx, ToolError
 from .expr import StepError
 from .flow import SECONDS, Rows, read
+from .remembered import who
 
 if TYPE_CHECKING:  # pragma: no cover
     from .rows import At
@@ -28,6 +29,7 @@ _ANY = re.compile(r"\$\(\s*(?!['\"`])|\$items\(\s*(?![)'\"`])|\$node\s*\[\s*(?![
 LONGEST = 3600.0  # seconds one step may wait
 SENT = 30_000_000  # bytes of all the files that a program is given to read
 _READS = re.compile(r"getBinaryData|\bbinary\b[\s\S]*\bdata\b|\$binary\b[\s\S]*\bdata\b")  # it may read what is in one
+_NOTES = re.compile(r"\$?\bgetWorkflowStaticData\b")
 
 
 class ProgramError(StepError):
@@ -71,12 +73,35 @@ def run(a: dict[str, Any], at: "At") -> dict[str, Any]:
         job = script_job(program, at, each=each)
         if _READS.search(program):
             job["files"] = _sent(job["came"], at)
-        return apart.run(job, seconds=float(a.get("seconds") or apart.SECONDS))
+        notes = Notes(at) if _NOTES.search(program) else None
+        if notes is not None:
+            job["kept"] = notes.had
+        answer = apart.run(job, seconds=float(a.get("seconds") or apart.SECONDS))
+        if notes is not None:
+            notes.write(answer.get("kept"))
+        return answer
     except script.ScriptError as exc:
         raise ProgramError(f"the program cannot be read: {exc}") from None
     except apart.Failed as exc:
         said = f" (it said: {' | '.join(exc.logs[-3:])})" if exc.logs else ""
         raise ProgramError(f"{exc}{said}") from None
+
+
+class Notes:
+    """What the programs of a process write down for their next runs: ``global``, which they all share, and ``node``, of
+    this step alone (``$getWorkflowStaticData('node')``). In a run that is of no process they begin empty each time."""
+
+    def __init__(self, at: "At") -> None:
+        self.of = who(at.ctx)
+        self.memory = at.ctx.engine.processes.remembered if self.of is not None else None
+        self.names = {"global": "", "node": self.of.step if self.of is not None else ""}
+        self.had = {k: self.memory.notes(self.of, name) if self.memory is not None else {} for k, name in self.names.items()}
+
+    def write(self, now_: Any) -> None:
+        for k, name in self.names.items():
+            value = now_.get(k) if isinstance(now_, dict) else None
+            if self.memory is not None and isinstance(value, dict) and value != self.had[k]:
+                self.memory.note(self.of, name, value)
 
 
 def _sent(came: list[Any], at: "At") -> dict[str, str]:

@@ -231,12 +231,21 @@ def test_a_request_that_was_sent_and_never_answered_is_not_known_to_have_failed(
     assert not isinstance(said.value, Unsure)  # nothing was sent
 
 
+def test_a_text_with_line_ends_in_a_body_is_sent_as_json_has_it(ask) -> None:
+    """Regression: a body written as a text, with a letter put into it, was refused for the letter's line ends."""
+    assert json.loads(ask("/echo", method="POST", json='{"text": "Dear Ann,\n\tthank you"}')["body"]) == {"text": "Dear Ann,\n\tthank you"}
+
+
 def test_a_list_is_read_page_after_page(ask) -> None:
     ids = [{"id": n} for n in range(1, 7)]
     assert ask("/goods", pages={"query": {"page": "= $pageCount + 1"}}) == ids
     assert ask("/goods", pages={"query": {"page": "= $pageCount + 1"}, "most": 2}) == ids[:4]
     assert ask("/goods", pages={"query": {"page": "= $pageCount + 1"}, "until": "= $response.body[0].id == 3"}) == ids[:4]
     assert [r["items"] for r in ask("/linked", pages={"next": "= $response.body.next"})] == [[1], [2], [3]]
+    # what a formula between the pages is to know of the row, the step gives it: its own texts were filled in before
+    given = {"$json": {"from": 2}, "last": 3}
+    assert ask("/goods", pages={"query": {"page": "= $pageCount + $json.from"}, "until": "= $response.body[0].id >= last",
+                                "given": given}) == ids[2:4]
     with pytest.raises(ToolError, match="is to say where the next page is"):
         ask.engine.tools.get("http_request").check({"url": "http://a.example", "pages": {"most": 3}}, ToolCtx(ask.engine.tools.root))
 

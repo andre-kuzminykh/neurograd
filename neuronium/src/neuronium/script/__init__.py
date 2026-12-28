@@ -17,7 +17,7 @@ from .patterns import Risky
 from .run import Program, Run, result
 from .values import Limit, ScriptError, Thrown, nullish, to_str, truthy
 
-__all__ = ["OPEN", "Limit", "Program", "Risky", "Run", "ScriptError", "Thrown", "fill", "formula", "program",
+__all__ = ["OPEN", "Limit", "Program", "Risky", "Run", "ScriptError", "Thrown", "asked", "fill", "formula", "program",
            "reads", "split", "truthy", "value"]
 OPEN = "{{="  # where a formula in a text begins; it ends with }}
 split = parse.split
@@ -42,6 +42,11 @@ def reads(text: str, kind: str = "formula") -> tuple[frozenset[str], frozenset[s
     """What a formula or a program (``kind``) names of what it is given: the names it reads (its own variables, the
     language's functions and the names with ``$`` left out), and the steps of a process (``$('Orders')``)."""
     return world.named(parse.program(text) if kind == "program" else parse.formula(text))
+
+
+def asked(text: str, kind: str = "formula") -> list[dict[str, Any]]:
+    """What a formula or a program asks a model to fill in (``$fromAI('city', 'where the client lives')``)."""
+    return world.asked(parse.program(text) if kind == "program" else parse.formula(text))
 
 
 def value(text: str, names: dict[str, Any], run: Run | None = None, *, lenient: bool = False) -> Any:

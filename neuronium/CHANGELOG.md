@@ -13,6 +13,12 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
   document, `file.make` makes a CSV, a workbook, a page or a letter, `fs_open` and `fs_save` take files of the project and
   put them back. `html.pick` takes parts of a page by selectors, `convert` turns pages into Markdown, XML into records and
   back. Old files with Russian letters are read as they were written. A card made up by a text from outside opens nothing.
+* **A process answers whoever began it, and remembers what it had** (`skills/rows.py`, `skills/remembered.py`; NG-1703).
+  The step `answer` says what the run gives, while the steps after it go on: one row or all, JSON, a text, a page, a file, an
+  address. `rows.new` lets through the rows that no earlier run had, or only what is newer than all before, so that a process
+  run every hour does each thing once; programs keep notes from run to run (`$getWorkflowStaticData`). A step may begin its
+  items at a pace (`pace`), put its result into a field inside another (`"gives": "message.content"`), handle the failures of
+  several steps and let its own pass; a graph keeps what a person wrote beside the steps (`notes`).
 * **One step for any service, and connections that sign it** (`tools/http.py`, `connections.py`; NG-1608, a part).
   `http_request` sends what a person laid out (a query, JSON, a form, parts with files), reads a list page after page, gives
   JSON as data and anything else as a file, and waits when the service asks for it. A connection stands in the settings under
@@ -755,6 +761,9 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 * **An action whose answer was lost is not made twice** (`skills/runtime.py`, `tools/base.py`, `tools/http.py`). A step with
   `retries` sent an order again when the service had not answered in time, though it may have taken the first one. Now
   such a call is a question to a person, and the steps after it wait for the word.
+* **A step that failed beside the way to the result fails the process** (`skills/runtime.py`). The letters were not sent, and
+  the process said that all was well, for the step it ends with was done. A step that takes the failures of several others
+  now waits for all of them: it ran at the first one, and the rows of the others were lost without a word.
 * **The key of a declared API goes to its own service only** (`tools/http_api.py`). When the service sent the request on to
   another host, the header with the key went there too.
 * **A process whose steps cost nothing stops when a person stops it** (`skills/runtime.py`): only counted steps looked.

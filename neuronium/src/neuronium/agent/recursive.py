@@ -37,7 +37,7 @@ from ..models.router import role_of
 from ..progress import REPEATED, Progress, made_of
 from ..reason.thoughts import answer_of
 from ..skills.expr import FORMULA, REF, refs, render
-from ..skills.flow import Exits, Flow, Rows, part
+from ..skills.flow import Exits, Flow, Rows, part, reply_of
 from ..skills.form import answered, schema_of
 from ..skills.ir import OP_KINDS, WAITS, Op, SkillGraph, needs_inputs
 from ..skills.library import Skill
@@ -1188,7 +1188,7 @@ class Agent:
         if missing:  # the step forgot what the skill reads: a repair can add it
             raise OpError(needs_inputs(f"skill {name!r}", missing) + " (pass it in the step's \"inputs\")")
         task = as_text(inputs.get("task", ""))
-        harness = {**inherited(ctx.harness), "_skill_doc": sk.doc}
+        harness = {**inner(ctx), "_skill_doc": sk.doc}
         child = e.open_run(task or name, kind="skill", parent=ctx, depth=ctx.depth, skill=name, harness=harness,
                            again=sub)
         child = dataclasses.replace(child, skills=ctx.skills + (name,))
@@ -1230,8 +1230,7 @@ class Agent:
         if sub is not None and sub["status"] == "ok" and (had := Progress.load(e.store, sub["id"])) is not None:
             graph, states = self.runtime.ended(had)  # it had ended, and this step had not said so
         else:
-            child = e.open_run(op.label(), kind="skill", parent=ctx, depth=ctx.depth, harness=inherited(ctx.harness),
-                               again=sub)
+            child = e.open_run(op.label(), kind="skill", parent=ctx, depth=ctx.depth, harness=inner(ctx), again=sub)
             child = dataclasses.replace(child, skills=ctx.skills)
             going = self.left(sub, child)[2] if sub is not None else None
             try:
@@ -1245,13 +1244,14 @@ class Agent:
                 raise OpError(outcome.error)
             graph, states = outcome.graph, outcome.states
         made = Flow(graph, states, graph.output, {"inputs": base}).left()
+        answer = getattr(prev, "answer", None) or reply_of(graph, states)  # (the first one that was given is the one)
 
         def known(rows: Any, before: Any = ()) -> Rows:  # by the numbers of the rows that came to the group
             back = [[n for k in o for n in (of[k] if k < len(of) else [])] for o in rows.of]
-            return Rows([*before, *rows], of=[*(getattr(before, "of", None) or [[] for _ in before]), *back])
+            return Rows([*before, *rows], of=[*(getattr(before, "of", None) or [[] for _ in before]), *back], answer=answer)
         if not isinstance(made, Exits):
             return known(made)
-        return Exits({k: known(v, (part(prev, k) or []) if k != op.again else []) for k, v in made.items()})
+        return Exits({k: known(v, (part(prev, k) or []) if k != op.again else []) for k, v in made.items()}, answer=answer)
 
     # == repair =================================================================================================
     def repair(self, graph: SkillGraph, op: Op, error: str, states: dict[str, OpState], ctx: "Ctx",
@@ -1939,9 +1939,10 @@ UNSEEN = {"mcp", "api", "desktop", "agent"}  # tools of other programs: what the
 # shadow run's promise not to act (Regression: a shadow run's sub-agent wrote a file), and what a try does differently
 # from the runs it is to do better than (``learn/ways.py``)
 # (``_person``: whose run it is, NG-1307; how they like answers is for the answer, so it stays with the top run;
-# ``_unseen``: the task of an evaluation's case, whose own past answers no part of the run is shown)
+# ``_unseen``: the task of an evaluation's case, whose own past answers no part of the run is shown;
+# ``_process``, ``_inside``, ``_beside``: whose memory from run to run it is, NG-1703)
 INHERITED = ("_artifacts", "_tools", "_tools_off", "_skills_off", "_sites", "_within", "_model", "_instructions",
-             "_person", "_learns", "_unseen", "_shadow", "_way", "_again")
+             "_person", "_learns", "_unseen", "_shadow", "_way", "_again", "_process", "_inside", "_beside")
 
 
 def step_line(op: Op) -> str:
@@ -1959,6 +1960,11 @@ def inherited(harness: dict[str, Any]) -> dict[str, Any]:
     """The settings a child run inherits: the public knobs, and the private ones in ``INHERITED``."""
     return {k: v for k, v in harness.items() if not k.startswith("_") or k in INHERITED}
 
+
+def inner(ctx: "Ctx") -> dict[str, Any]:
+    """The settings of the steps inside a step (a group, a skill): the inherited ones, and where in the process they stand:
+    what a process remembers is kept by that (``skills/remembered.py``)."""
+    return {**inherited(ctx.harness), "_inside": f"{ctx.harness.get('_inside') or ''}{ctx.node or ''}/"}
 
 
 def doubts(graph: SkillGraph, attempt: int, given: Iterable[str] = ()) -> list[str]:

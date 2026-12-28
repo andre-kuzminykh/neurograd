@@ -30,6 +30,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from .skills.ir import MissingInputs, SkillGraph
+from .skills.remembered import Remembered
 from .stats import sign_test, two_proportions, wilson
 from .util import clip, new_id, now
 
@@ -55,6 +56,7 @@ class Processes:
     def __init__(self, engine: "Engine") -> None:
         self.engine = engine
         engine.store.db.executescript(TABLES)
+        self.remembered = Remembered(engine.store)  # from run to run: the rows that were had, what programs wrote down
 
     @property
     def cfg(self) -> dict[str, Any]:
@@ -258,7 +260,8 @@ class Processes:
         if not self.cfg.get("repair", False):  # static: the pinned graph runs as it is; a failure fails
             harness.update({"max_edits": 0, "max_replans": 0})
         if role == "shadow":
-            harness.update({"_shadow": True, "_unseen": task})  # (nor is it shown what the active version answered)
+            # (nor is it shown what the active version answered; what the process remembers it finds as that one did)
+            harness.update({"_shadow": True, "_unseen": task, "_beside": pair})
         result = self.engine.run(task, skill=proc["skill"], inputs=inputs, harness=harness, kind="process",
                                  record=role == "active")
         self._ran(proc["name"], v["version"], role, result, pair)

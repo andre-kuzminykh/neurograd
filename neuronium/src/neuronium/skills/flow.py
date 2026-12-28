@@ -49,43 +49,50 @@ class Rows(list):
     taken to come from the row of the same number, when as many came as went out, or from the only one that came.
     ``failed``: the rows a step could not work on, each with the number it had and the reason in its field ``error``;
     they go by the edge ``error``. ``note``: what is to be said of them all. ``of``: the same as ``origin`` where only the
-    numbers are known, of the rows that the step worked on (a group, one item of a list)."""
+    numbers are known, of the rows that the step worked on (a group, one item of a list). ``answer``: what the process
+    answers whoever began it, when this step, or one inside it, says so (``rows.answer``)."""
 
     def __init__(self, rows: Iterable[Any] = (), origin: list[list[Place]] | None = None,
-                 failed: list[tuple[int, Any]] | None = None, note: str = "", of: list[list[int]] | None = None) -> None:
+                 failed: list[tuple[int, Any]] | None = None, note: str = "", of: list[list[int]] | None = None,
+                 answer: dict[str, Any] | None = None) -> None:
         super().__init__(rows)
-        self.origin, self.failed, self.note, self.of = origin, failed or [], note, of
+        self.origin, self.failed, self.note, self.of, self.answer = origin, failed or [], note, of, answer
 
 
 class Exits(dict):
-    """The rows a step sorted, by the names of its exits, with the ones it could not work on (``Rows.failed``)."""
+    """The rows a step sorted, by the names of its exits, with the ones it could not work on (``Rows.failed``), and the
+    answer given inside it (``Rows.answer``)."""
 
-    def __init__(self, exits: Any = (), failed: list[tuple[int, Any]] | None = None, note: str = "") -> None:
+    def __init__(self, exits: Any = (), failed: list[tuple[int, Any]] | None = None, note: str = "",
+                 answer: dict[str, Any] | None = None) -> None:
         super().__init__(exits)
-        self.failed, self.note = failed or [], note
+        self.failed, self.note, self.answer = failed or [], note, answer
 
 
 def bare(value: Any) -> tuple[Any, dict[str, Any]]:
-    """What a step made, as plain data, and what is known of its rows beside it (``origin``, ``failed``, ``of``)."""
-    failed = [[i, r] for i, r in getattr(value, "failed", ())]
+    """What a step made, as plain data, and what is known of its rows beside it (``origin``, ``failed``, ``of``,
+    ``answer``)."""
+    failed, answer = [[i, r] for i, r in getattr(value, "failed", ())], getattr(value, "answer", None)
     if isinstance(value, Rows):
-        more = {"origin": value.origin, "failed": failed, "of": value.of}
+        more = {"origin": value.origin, "failed": failed, "of": value.of, "answer": answer}
         return list(value), {k: v for k, v in more.items() if v}
-    if isinstance(value, dict) and (failed or any(isinstance(v, Rows) for v in value.values())):
+    if isinstance(value, dict) and (failed or answer or any(isinstance(v, Rows) for v in value.values())):
         more = {what: {k: getattr(v, what) for k, v in value.items() if isinstance(v, Rows) and getattr(v, what) is not None}
                 for what in ("origin", "of")}
         return {k: list(v) if isinstance(v, Rows) else v for k, v in value.items()}, \
-            {k: v for k, v in {**more, "failed": failed}.items() if v}
+            {k: v for k, v in {**more, "failed": failed, "answer": answer}.items() if v}
     return value, {}
 
 
 def knowing(value: Any, about: dict[str, Any]) -> Any:
     """What ``bare`` took apart, put together again as far as the numbers go (``of``): what an item of a list, or the
     last time round of a group, came to before a stop."""
-    of = about.get("of")
-    if isinstance(of, dict) and isinstance(value, dict):
-        return Exits({k: Rows(v, of=of.get(k)) if isinstance(v, list) else v for k, v in value.items()})
-    return Rows(value, of=of) if isinstance(of, list) and isinstance(value, list) else value
+    of, answer = about.get("of"), about.get("answer")
+    if isinstance(value, dict) and (isinstance(of, dict) or answer):
+        of = of if isinstance(of, dict) else {}
+        return Exits({k: Rows(v, of=of.get(k)) if isinstance(v, list) else v for k, v in value.items()}, answer=answer)
+    return Rows(value, of=of if isinstance(of, list) else None, answer=answer) \
+        if isinstance(value, list) and (isinstance(of, list) or answer) else value
 
 
 def at_home(value: Any, places: list[Place]) -> Any:
@@ -93,9 +100,15 @@ def at_home(value: Any, places: list[Place]) -> Any:
     def told(r: Any) -> Any:
         if not isinstance(r, Rows) or r.of is None:
             return r
-        return Rows(r, [[places[k] for k in of if k < len(places)] for of in r.of] if places else None, r.failed, r.note)
-    return Exits({k: told(v) for k, v in value.items()}, value.failed, value.note) if isinstance(value, Exits) \
-        else told(value)
+        return Rows(r, [[places[k] for k in of if k < len(places)] for of in r.of] if places else None, r.failed, r.note,
+                    answer=r.answer)
+    return Exits({k: told(v) for k, v in value.items()}, value.failed, value.note, value.answer) \
+        if isinstance(value, Exits) else told(value)
+
+
+def reply_of(graph: "SkillGraph", states: dict[str, Any]) -> dict[str, Any] | None:
+    """What a graph answers whoever began it: the first of the answers its steps gave (``rows.answer``)."""
+    return next((a for i in graph.topo() if states[i].status == "done" and (a := states[i].about.get("answer"))), None)
 
 
 def with_error(row: Any, why: str) -> dict[str, Any]:

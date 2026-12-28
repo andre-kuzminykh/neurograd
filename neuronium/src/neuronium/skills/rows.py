@@ -18,12 +18,14 @@ import time
 from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from .. import script
+from ..attached import is_card
 from ..script import Run, apart
 from ..script.dates import DateTime, moment
 from ..script.values import to_str
 from ..util import as_text, clip
 from .expr import FORMULA, INPUT, REF, StepError, render, truthy
-from .flow import SECONDS, STEPS, Place, Plain, Rows, read, rows
+from .flow import SECONDS, STEPS, Place, Plain, Rows, read, rows, shown
+from .remembered import MOST, who
 
 if TYPE_CHECKING:  # pragma: no cover
     from .flow import Flow
@@ -793,6 +795,80 @@ def compare(a: dict[str, Any], at: At) -> dict[str, Rows]:
         out[name].origin.append([w[p] for w, p in ((at1, i), (at2, k))  # type: ignore[union-attr]
                                  if p is not None and p < len(w)])
     return out
+
+
+ANSWERS = ("first", "all", "json", "text", "html", "file", "redirect", "none")
+
+
+def answer(a: dict[str, Any], at: At) -> Any:
+    """What the process answers whoever began it (a request from outside, a form, another process), said as soon as the step
+    is done, while the steps after it go on; the rows go on as they came. ``as``: the ``first`` row or ``all`` of them, or what
+    ``body`` says: ``json``, ``text``, ``html``, a ``file``, an address to go to (``redirect``), ``none``. ``status`` and
+    ``headers`` are for a request over HTTP, ``title`` for a page that shows the answer."""
+    came, where = at.rows(a.get("rows"))
+    row, kind = came[0] if came else None, str(a.get("as") or ("json" if a.get("body") not in (None, "") else "first"))
+    if kind not in ANSWERS:
+        raise RowsError(f"a process answers with one of {', '.join(ANSWERS)}, not with {kind!r}")
+    body: Any = at.fill(a.get("body"), 0, row, came)
+    if kind == "json" and isinstance(body, str):
+        try:
+            body = json.loads(body, strict=False)
+        except ValueError as exc:
+            raise RowsError(f"the answer is not JSON ({exc}): {clip(body, 120)!r}") from None
+    elif kind in ("text", "html", "redirect"):
+        body = shown(body).strip() if kind == "redirect" else shown(body)
+        if kind == "redirect" and not re.match(r"https?://\S+$", body):
+            raise RowsError(f"{clip(body, 80)!r} is no address to send whoever asked to")
+    elif kind == "file" and not is_card(body):
+        raise RowsError("\"body\" is to be a file that the row carries: {{= $binary.bill }}")
+    elif kind in ("first", "all", "none"):
+        body = {"first": row if row is not None else {}, "all": came, "none": None}[kind]
+    headers = at.fill(a.get("headers") or {}, 0, row, came)
+    try:
+        status = int(number(at.fill(a.get("status"), 0, row, came) or (302 if kind == "redirect" else 200)))
+        if not 100 <= status <= 599:
+            raise ValueError
+    except (ValueError, TypeError):
+        raise RowsError(f"{clip(as_text(a.get('status')), 40)!r} is no status of an answer: it is a number such as 200") from None
+    said = {"as": kind, "status": status, "headers": {str(k): shown(v) for k, v in headers.items()} if isinstance(headers, dict)
+            else {}, "body": body, **({"title": shown(at.fill(a["title"], 0, row, came))} if a.get("title") else {})}
+    return Rows(came, [[p] for p in where] if where else None, answer=said)
+
+
+def new(a: dict[str, Any], at: At) -> Any:
+    """The rows that no earlier run of the process had. ``by``: what tells one from another (without it the whole row does);
+    ``after``: ``number`` or ``date``: only what is larger than all that came before; ``most``: how many are remembered;
+    ``name``: steps of one name share what they remember; ``forget``: it lets all of them through and remembers none."""
+    came, where = at.rows(a.get("rows"))
+    of, after = who(at.ctx), str(a.get("after") or "")
+    if after not in ("", "number", "date"):
+        raise RowsError(f"rows come after a number or a date, not after {after!r}")
+    if of is None:
+        return Rows(came, [[p] for p in where] if where else None,
+                    note="this run is of no process: nothing is remembered, and every row is new")
+    memory, name = at.ctx.engine.processes.remembered, str(a.get("name") or of.step)
+    if yesno(a.get("forget") or False):
+        if of.keeps:
+            memory.forget(of.process, name)
+        return same({}, at) if a.get("rows") is None else Rows(came, [[p] for p in where] if where else None)
+    by = a.get("by")
+    if after and by in (None, ""):
+        raise RowsError(f"say which {after} of a row is compared with the ones before (by)")
+    found = [at.fill(by, i, r, came) if by not in (None, "") else r for i, r in enumerate(came)]
+    if after:
+        read_as = number if after == "number" else lambda v: date(v).ms
+        sizes = []
+        for i, v in enumerate(found):
+            try:
+                if v in (None, ""):
+                    raise ValueError
+                sizes.append(float(read_as(v)))
+            except (ValueError, TypeError):
+                raise RowsError(f"row {i + 1}: {clip(as_text(v), 60)!r} is no {after}") from None
+        kept = memory.past(of, name, sizes)
+    else:
+        kept = memory.new(of, name, [_key(v, [], []) for v in found], most=int(number(a.get("most") or MOST)))
+    return Rows([came[i] for i in kept], [[where[i]] for i in kept] if where else None)
 
 
 def fail(a: dict[str, Any], at: At) -> Any:

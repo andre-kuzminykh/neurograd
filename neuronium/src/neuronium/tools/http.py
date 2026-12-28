@@ -34,7 +34,7 @@ if TYPE_CHECKING:  # pragma: no cover
 READS = ("GET", "HEAD", "OPTIONS")  # what changes nothing at the other end
 METHODS = (*READS, "POST", "PUT", "PATCH", "DELETE")
 AGENT = "neuronium/0.1"
-SECONDS = 60.0
+SECONDS = 300.0
 TEXT_MOST = 20_000_000  # bytes of an answer that is read as data
 HOPS = 10  # times a service may send the request on
 WAITS = 3  # times a service that asks for patience is given it, for WAIT seconds at most each
@@ -162,14 +162,13 @@ def _in_quotes(name: str) -> str:
 
 
 def json_body(value: Any) -> bytes:
-    if isinstance(value, str):
+    if isinstance(value, str):  # (a text written into it may have brought line ends, which JSON has another way to write)
         text = value.strip()
         try:
-            json.loads(text)
+            value = json.loads(text, strict=False)
         except ValueError as exc:
             at = getattr(exc, "pos", 0)
             raise ToolError(f"the body is not JSON ({exc}): …{text[max(0, at - 30):at + 30]}…") from None
-        return text.encode("utf-8")
     return json.dumps(value, ensure_ascii=False).encode("utf-8")
 
 
@@ -453,7 +452,7 @@ def request(a: Mapping[str, Any], t: ToolCtx, connections: "Connections") -> Any
     signed = connections.sign(str(a["connection"])) if a.get("connection") else None
     hidden = signed.secrets if signed is not None else ()
     pages = a.get("pages") if isinstance(a.get("pages"), dict) and a.get("pages") else None
-    more = _changed(pages, {"$response": {"body": {}, "headers": {}, "statusCode": 0}, "$pageCount": 0,
+    more = _changed(pages, {**_given(pages), "$response": {"body": {}, "headers": {}, "statusCode": 0}, "$pageCount": 0,
                             "$request": {"url": a.get("url")}}) if pages else {}
     out: list[Any] = []
     for page in range(max(1, int(pages.get("most") or PAGES)) if pages else 1):
@@ -500,6 +499,12 @@ def _seen(got: Answer, page: int) -> dict[str, Any]:
             "$pageCount": page, "$request": {"url": got.url}}
 
 
+def _given(pages: Mapping[str, Any]) -> dict[str, Any]:
+    """What the formulas of ``pages`` know of the row the step is at: they are counted between the pages, when the step's own
+    texts were filled in long ago, so the step says in ``given`` what they are to be given."""
+    return dict(pages["given"]) if isinstance(pages.get("given"), dict) else {}
+
+
 def _said(formula: Any, names: dict[str, Any]) -> Any:
     """A formula of ``pages`` (it begins with "="), or a value as it is."""
     if not isinstance(formula, str) or not formula.startswith("="):
@@ -520,7 +525,7 @@ def _empty(pages: Mapping[str, Any], got: Answer) -> bool:
 def _next(pages: Mapping[str, Any], got: Answer, page: int) -> dict[str, Any]:
     """What the request for the next page has: another address (``next``), or other fields of the query, the body or the
     headers; nothing when this page was the last (``until``) or there is no word of another."""
-    names = _seen(got, page)
+    names = {**_given(pages), **_seen(got, page)}
     if pages.get("until") not in (None, "") and script.truthy(_said(pages["until"], names)):
         return {}
     if pages.get("next") not in (None, ""):

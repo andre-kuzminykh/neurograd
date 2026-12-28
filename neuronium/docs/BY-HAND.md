@@ -39,7 +39,8 @@ A step is one operation (`kind`):
 | `human` | a question to a person | `prompt` |
 
 `after` names what comes before it; a step's `id` or its `name` is how the others call it. A step may also have `retries`,
-`until` with `max_iter` (done again until a condition is true) and what the next section says.
+`until` with `max_iter` (done again until a condition is true) and what the next section says. Beside the steps the file may
+hold `notes`, `[{"text": "Ask Ann first", "at": [40, 200]}]`: what a person wrote on the board, for people only.
 
 ## Rows
 
@@ -49,9 +50,9 @@ lines. A step takes them with `$input`:
 
 | In a step | It means |
 |---|---|
-| `"foreach": "$input"` | once for each row that came; `batch`: so many rows at a time; `at_once`: so many side by side |
+| `"foreach": "$input"` | once for each row that came; `batch`: so many rows at a time; `at_once`: so many side by side; `pace`: one begins so many seconds after the one before it, at least |
 | `"when": "$input"` | once for all of them, and not at all when none came |
-| `"gives": "rows"` | what a tool or a model gave is read as rows, those of every item in one list; another word: a record with it in the field of this name |
+| `"gives": "rows"` | what a tool or a model gave is read as rows, those of every item in one list; another word: a record with it in the field of this name, or of this path (`message.content`) |
 | `"retries": 3, "pause": 2` | tried again, after 2 seconds, then 4, then 8 |
 | `"on_error": "pass"` | a row that fails goes on with the reason in its field `error`; without it, the step fails |
 | `"once": true` | it takes the first row that came, and no other |
@@ -64,7 +65,8 @@ rows of its own says it with `pairedItem`; where nothing says, the formula fails
 
 **Exits.** `rows.split` and `rows.compare` sort rows into exits, and a line after them takes one: `"after": "sort.big"`. A
 branch no row went to does not run. A line of the kind `error` takes the rows a step could not work on, each with its reason:
-`{"id": "tell", "on_error": ["send"], …}`.
+`{"id": "tell", "on_error": ["send"], …}`. One step may take them of several others, and let its own pass:
+`"on_error": ["send", "save", "pass"]`.
 
 ## Steps inside a step
 
@@ -145,6 +147,7 @@ They work on all the rows that came at once and cost no model call. A field is n
 | `rows.sort` | in order | `by`: `"city, -total"`; `shuffle` |
 | `rows.limit` | the first ones | `most`; `from: "end"` |
 | `rows.unique` | takes out repeats | `by` or `without` |
+| `rows.new` | the rows that no earlier run of the process had | `by`: a formula with what tells one from another; `after`: `number` or `date`: only what is larger than all that came before; `most` (10,000); `name`; `forget` |
 | `rows.spread` | a row of every part of a list | `field`, `as`, `keep` |
 | `rows.gather` | one row of all | `into`, or `fields`: `{"names": "customer.name"}` |
 | `rows.group` | totals for each group | `by`; `count`: `[{how, field, as}]`, `how`: `count`, `different`, `sum`, `average`, `least`, `most`, `list`, `first`, `last`, `join` |
@@ -159,12 +162,20 @@ They work on all the rows that came at once and cost no model call. A field is n
 | `html.pick` | takes parts of a page by CSS selectors | `from`; `take`: `[{name, select, what, all}]`, `what`: `text`, `html`, `value` or an attribute; `keep` |
 | `convert` | turns a text into another form | `how`: `html to markdown`, `html to text`, `markdown to html`, `xml to records`, `json to records`, `records to xml`, `records to html`; `from`, `into`, `keep` |
 | `wait` | goes on some seconds later, an hour at most | `seconds` |
+| `answer` | what the process answers whoever began it; its rows go on | `as`: `first`, `all`, `json`, `text`, `html`, `file`, `redirect`, `none`; `body`; `status`, `headers`; `title` |
 | `fail` | stops the process with a message | `message` |
 
 **A condition** is a formula, or parts a person can choose: `{"left": "{{= $json.total }}", "is": ">", "right": 100}`. `is`:
 `exists`, `missing`, `empty`, `filled`, `true`, `false`, `=`, `!=`, `>`, `>=`, `<`, `<=`, `has`, `starts`, `ends`, `matches`,
 and the last four with `not`; `as`: `number`, `date`, `text`, `yesno`, `length`; `case: false`: capital letters do not count.
 Several go into `{"all": […]}` and `{"any": […]}`.
+
+**What a process remembers.** `rows.new` lets a row through once, however many times the process is run: a process that looks
+for letters every hour answers each letter once. The rows count as had from the moment they went through: if the run fails
+after that, go on with it (`resume`), for the next one will not take them again. Steps with the same `name` share what they
+remember, and `"forget": true` makes every row new again. Of a value only its hash is kept. A program writes down what it
+needs next time with `$getWorkflowStaticData('global')`: a record that all programs of the process share, or `'node'`: of this
+step alone. A run in shadow finds all this as the run beside it found it, and writes nothing.
 
 ## Files
 
@@ -213,8 +224,8 @@ as a file there.
 | `json`, `form`, `parts`, `text`, `file` | its body, one of them: `parts` may hold files; `type`: its content type |
 | `connection` | the connection that signs it |
 | `answer`, `into`, `whole`, `any_status` | how the answer is taken: `auto`, `json`, `text`, `file`, `none`; the field for a text or a file; with status and headers; an answer that says it failed is an answer |
-| `pages` | the next page: `next`, a formula with its address, or fields of the `query`, `json`, `form`, `headers` that are formulas of `$response`, `$pageCount`; `until`, `status`, `most` (100), `pause` |
-| `timeout`, `redirects`, `repeat` | seconds (60); `false`: a redirect is the answer; `true`: it changes nothing, though it is a POST |
+| `pages` | the next page: `next`, a formula with its address, or fields of the `query`, `json`, `form`, `headers` that are formulas of `$response`, `$pageCount`; `until`, `status`, `most` (100), `pause`; `given`: other names these formulas know, `{"$json": "{{= $json }}"}` |
+| `timeout`, `redirects`, `repeat` | seconds (300); `false`: a redirect is the answer; `true`: it changes nothing, though it is a POST |
 
 **A connection** is how steps sign in to a service. It stands in the settings under a name of yours, and its secrets in the
 environment or in `secrets.env`:
@@ -245,8 +256,10 @@ The next step reads a record and not a text.
   of them but the time. A limit that is reached fails the run and names its setting; nothing is left out in silence.
 * Nothing plans such a process, and no model judges its answer: it costs the calls its steps make. A checklist set for the
   skill is checked as always.
-* A step that fails fails the run, unless a line `error` or `fallback` leaves it. The run can go on from there once the cause
-  is gone (`neuronium resume RUN`): what was done is not done again.
+* A step that fails fails the run, wherever it stands, unless a line `error` or `fallback` leaves it. The run can go on from
+  there once the cause is gone (`neuronium resume RUN`): what was done is not done again.
+* A run gives what a step `answer` says, else what the `output` gives. When no row got as far as the output, there was nothing
+  to do: the run did well, and gives no rows.
 * A tool that acts asks a person as anywhere else (`permissions`).
 
 ## Not there yet
