@@ -103,6 +103,7 @@ flowchart TB
 | `files.py` | Which files and pages a call is about, and the project's folder as a graph: its files, the links between them, one file read for a person. |
 | `web/` | The page that draws that graph, live or as a recording; the same graph in lines of text; the words of both, in English and in Russian. |
 | `transcript.py` | What a run of the tool loop needs to go on after its process died: its transcript, its calls that act, its owner and lease, and the sweep that finds runs whose process is gone (see [Going on after a crash](#going-on-after-a-crash)). |
+| `oplog.py` | What the steps of a plan or a skill have come to, written as they go, so that a run whose process died goes on from the step it was at (see [Going on after a crash](#going-on-after-a-crash)). |
 | `caller.py` | The tools and the model a run's caller brings, and the calls that wait for the caller's answer (see [A run with its caller's tools and model](#a-run-with-its-callers-tools-and-model)). |
 | `runctx.py` | `Ctx`, a run's context: run id, depth, harness settings, budget, the model call helpers (`ask`, `ask_json`), tool calls through the policy, and `emit`. |
 | `prompts.py` | Every prompt in one registry. Each call names its *purpose* (`plan`, `verify`, `gradient` …). The purpose routes the call to a model role and lets tests script a model per purpose. |
@@ -882,6 +883,18 @@ benefits from depth 2 can learn it.
 * The context given with the task may fill two thirds of `harness.context_tokens` (24,000 when not set); a longer
   one keeps its start and its most recent end, and loses its middle (`context.clipped`).
 
+* **The list of steps** (NG-704, `agent/steps.py`). For a task of three or more steps the model writes, with the tool
+  `steps`, the whole list of what it means to do (`[{what, state}]`, `next`, `now`, `done` or `dropped`), and writes it
+  again when something in it changes. It is asked to do so beside a call of the work, not in a turn of its own, and not
+  for a short task; whether a real model always does was not measured. Each change is a `loop.steps` event, from which
+  the graph shows what is ahead, puts each call in its step, and tells an added or dropped step as a rebuild with the
+  model's reason, or says that it gave none. The list stays word for word when the conversation is summarized, and a
+  continued run has the one it had. What a small model gets wrong is mended: of two steps that are `now` the first is, a
+  step left out is dropped, a done one stays. The list is the model's own word: the check is told of steps never begun,
+  and one the run ended without marking is shown as *not marked as done*. It is offered to the top loop of a run that
+  has tools, under a grant only when the grant names `steps`; a workspace's own tool of that name takes its place;
+  `harness.steps` false turns it off. It is no operation of the realized graph.
+
 The loop's trajectory is saved as a realized graph, so verification, learning and crystallization treat both
 modes the same way.
 
@@ -917,7 +930,10 @@ the plan's repair decides whether to go on without it.
 
 ### Going on after a crash
 
-A run of the tool loop keeps what it needs to go on after its process died (NG-501…504, `transcript.py`):
+A run keeps what it needs to go on after its process died, in every mode: the tool loop (NG-501…504,
+`transcript.py`), and a plan, a skill and a process with the helpers inside them (NG-1501, `oplog.py`).
+
+The tool loop keeps:
 
 * **The transcript** (`transcript`): the loop's conversation, a row per message, nothing cut. It is written before
   every request to the loop's model, in one transaction that is on the disk before the request leaves (a barrier,
@@ -940,25 +956,54 @@ A run of the tool loop keeps what it needs to go on after its process died (NG-5
   taken to be another program's. A run on another machine is judged by its lease, and so is every run on Windows
   (signal 0 would end the process it asks about). A run from before this version (no owner) is left as it is.
 
+A plan, a skill or a process keeps:
+
+* **The graph** (`plans`): what the run was asked, what it does now (a skill, a plan), the graph as it stands, and the
+  counts of its rebuilds; written when the graph starts and each time it is built anew.
+* **The states of its steps** (`op_states`): a row per step and per item of a step over a list: its state, its whole
+  result, its error, attempts and times. A result is written the moment it is made, not when the steps beside it end.
+  A step on its way names the sub-run it started and how many of its rounds (`until`) are over. What a sensitive tool
+  returned is kept as its status line only.
+* **The acts.** A person's leave comes first, then the record that the act starts (on the disk before the tool runs),
+  then the act, then the record of its result. An act is a tool whose risk is `write` or `exec`, or one that sends a
+  file to a chat.
+
+Both keep what the run tree has spent (`runs.spent`), and both are off with `harness.transcript` false. The record of
+steps goes when the run ends `ok`: its realized graph is in `graphs`.
+
 `neuronium resume [run]`, `POST /v1/runs/{id}/resume` and a chat's ▶️ *Continue* go on with such a run, or with
-one that failed or was cancelled (`Engine.resume`). The conversation is read back, and every call of the last turn without a result gets
+one that failed or was cancelled (`Engine.resume`).
+
+**A plan, a skill, a process** (`Runtime.run`, `saved`; `graph.resumed`). What is done is not done again. What was on
+its way starts again: a list from the items it had not got to, a sub-agent or a skill inside its own run from its own
+step, a repeated step from its round. A step that read a screen reads it again if something is still to read its result.
+An act that had started and never said how it ended is asked about: *it was done* or *do it now* (`op.unsure`). With
+nobody to say, the run stops and asks again when it is continued: an act is never made twice unasked. When a person
+goes on with a run that had failed, the step that failed is tried again, with all that waited for it. A run that stopped
+before its plan was made is planned anew, and one that stopped in its check is only checked. A continued process counts
+once among its version's runs, as it ended.
+
+**The tool loop.** The conversation is read back, and every call of the last turn without a result gets
 one, each in its place (`loop.resumed` counts them): the result written when it finished (`restored`); a call that
 only reads, made again (`again`); `TOOL_OUTCOME_UNKNOWN` for a call that acts and started but did not finish, since
-it may have changed something (`unknown`); `TOOL_NOT_STARTED` for one never begun (`not_started`). Every
+it may have changed something (`unknown`); `TOOL_NOT_STARTED` for one never begun (`not_started`). A sub-agent or a
+skill that had started goes on from where it was (`continued`). Every
 `tool_call` then has its answer. The loop goes on under the same run id with the settings it ran with: the
 public ones from the run's row, and the private ones a continuation needs (what "done" means, a caller's grant of
 tools, the context and records given with the task, a chat's permission mode), which the run keeps with it
-(`runs.carried`). It gets a new budget of the workspace's size, and is told the time on its first turn. It has
+(`runs.carried`). It is told the time on its first turn. It has
 read nothing yet, so a change of a file needs a new read. Its result is checked and recorded as any run's is
-(`run.resumed`; `runs.resumes` counts the continuations). A plan, a skill run, a shadow run, an evaluation's run
-and a run from before the transcript kept no conversation and are refused, as are a sub-run (continue its root), a
-run still running, and one that finished `ok`.
+(`run.resumed`; `runs.resumes` counts the continuations).
+
+A continuation counts the time, the model calls, the steps and the tokens the run had spent; the time it lay stopped is
+not counted. When a person goes on with a run that had less than a fifth of some limit left, it gets a new budget; the
+server's own continuation never does. A shadow run, an evaluation's run and a run from before the records kept nothing
+to go on from and are refused, as are a sub-run (continue its root), a run still running, and one that finished `ok`.
 
 With `resume.auto` on, the server continues by itself the runs it finds interrupted when it starts. A continuation
-that finished a whole turn sets `runs.settled`. One that stopped again before that is not continued by itself a
+that finished a whole turn, or a step, sets `runs.settled`. One that stopped again before that is not continued by itself a
 second time (`run.resume_skipped`): a run that kills its process at the same step every time is continued once,
-not forever. A run is continued by itself at most `resume.max_auto` times (3), and each continuation has a budget
-of its own.
+not forever. A run is continued by itself at most `resume.max_auto` times (3), within the one budget.
 
 ### A run with its caller's tools and model
 
@@ -1467,8 +1512,9 @@ config, the keys (`secrets.env`), checklists, eval suites, exported skills and a
 
 | Table | Holds |
 |---|---|
-| `runs` | the run tree: parent and root ids, kind, task, task type, skill, status, output, error, harness, arm, score, tokens, calls, depth, times; a root run's owner and lease, its continuations (`resumes`, `settled`) and the private settings a continuation needs (`carried`) |
+| `runs` | the run tree: parent and root ids, kind, task, task type, skill, status, output, error, harness, arm, score, tokens, calls, depth, times; a root run's owner and lease, its continuations (`resumes`, `settled`), what its tree has spent (`spent`) and the private settings a continuation needs (`carried`) |
 | `transcript`, `tool_calls` | the tool loop's conversation as its next request sends it, and its calls that act, started and finished ([Going on after a crash](#going-on-after-a-crash)) |
+| `plans`, `op_states` | the graph of a plan or a skill as it stands, and what each of its steps has come to, while the run may still go on ([Going on after a crash](#going-on-after-a-crash)) |
 | `events` | the append-only trace of every run (see below) |
 | `graphs` | each run's realized graph (ops, edges and per-op states) |
 | `thoughts` | reasoning graphs of `llm` ops |
@@ -1522,11 +1568,11 @@ stream.
 | the fast path | `fast.answered`, `fast.escalated` (`needs_plan`, `failed_check`, `empty` or `person_added`), `fast.skipped` (with the reason) |
 | the person, as it runs | `person.said`, `person.heard` (`plan`: read by the top plan), `person.withdrew`, `person.took_back`, `plan.revised`, `plan.revise_failed`, `task.amended` |
 | planning | `plan`, `plan.invalid` (with `fallback`: `loop` when the task then went to the tool loop, `one step` when the run may use no tools; `part` for a later part), `plan.mended` (steps whose kind was a tool's or a skill's name), `plan.extended` (`why: check` when the check sent the work back), `plan.sent_back` (the check's issues), `plan.extend_failed`, `plan.unfinished`, `skill.selected`, `skill.skipped`, `skill.judged`, `skill.fallback`, `skill.created`, `skill.refined`, `skill.exists`, `skill.confirmed`, `skill.retired` |
-| the graph | `graph.start`, `graph.end`, `op.start`, `op.end`, `op.skip` (why: a condition, a step that failed), `op.items` and `op.item` (a step over a list), `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed`; `graph.start`, `plan.extended`, `plan.revised` and `repair` carry the graph's `shape`: its steps and its edges as they now are |
+| the graph | `graph.start`, `graph.resumed` (`done`, `left`: a run that stopped goes on), `op.unsure` (an act nobody saw the end of, and what a person said), `graph.end`, `op.start`, `op.end`, `op.skip` (why: a condition, a step that failed), `op.items` and `op.item` (a step over a list), `op.retry`, `op.iterate`, `op.fallback`, `repair`, `repair.failed`; `graph.start`, `graph.resumed`, `plan.extended`, `plan.revised` and `repair` carry the graph's `shape`: its steps and its edges as they now are |
 | recursion | `child.start` (`read_only`), `agent.inline` |
 | the run's caller | `caller` (the tools and the model it brought), `tool.request`, `model.request` |
 | models and tools | `llm.call`, `llm.result`, `output.continued`, `output.retried`, `output.empty` (`{}` came back: asked again without JSON mode), `output.truncated`, `input.clipped`, `thought.done`, `thought.declined`, `tool.call`, `tool.result`, `tool.denied`, `tool.refused`, `tool.error`, `tool.timeout`, `tool.dry_run`, `mcp.error` |
-| loop mode | `loop.turn` (the steps a turn asked for), `loop.call`, `loop.called` (each step; `tool.*`, `llm.*` and what a call opens carry its id), `context.instructions`, `context.time`, `loop.compacted`, `loop.stuck`, `loop.cut` (a turn cut in a call), `loop.sent_back` (the check's issues), `loop.turn_limit`, `loop.resumed`, `step.retry` |
+| loop mode | `loop.turn` (the steps a turn asked for), `loop.steps` (the loop's own list as it now stands: `steps`, `done`, `of`, `added`, `dropped`, `why`), `loop.call`, `loop.called` (each step; `tool.*`, `llm.*` and what a call opens carry its id), `context.instructions`, `context.time`, `loop.compacted`, `loop.stuck`, `loop.cut` (a turn cut in a call), `loop.sent_back` (the check's issues), `loop.turn_limit`, `loop.resumed`, `step.retry` |
 | questions to a person | `question.asked`, `question.answered` (`late`), `question.unanswered`, `question.waiting`, `question.delivered`, `question.withdrawn`, `question.error`, `human.dry_run` |
 | subscriptions | `hook.denied`, `hook.asked`, `hook.rewrote`, `hook.changed`, `hook.reminded`, `hook.continued`, `hook.error` |
 | verification and recording | `verify`, `verify.skipped`, `guard`, `guard.checklist`, `checklist`, `checklist.invalid`, `checklist.refined`, `checklist.undecided`, `counted` |
@@ -1569,6 +1615,7 @@ run is seen live from any process: the bot works, the page's server only reads.
 | `check` | the check found something missing, and the work goes on for it |
 | `retry` · `replace` · `replan` | a step that failed: made once more with other inputs, another step in its place, the rest planned anew |
 | `method` · `loop` · `deeper` | the chosen skill failed and a plan took its place; no plan came out and the tool loop took the task; one quick answer would not do |
+| `steps` | the tool loop added steps to its own list or dropped some |
 | `search` | a step that found nothing was sent to look further |
 | `fallback` · `together` · `resumed` | another model took over; what helped was put together; the work went on after a crash |
 
@@ -1812,7 +1859,7 @@ router.
   names. 🔁 *Try again* under a failure asks the question again. A press that asks again is queued as a message.
 * **The status** has ⏹ *Stop* (`r:<run>:c`), which cancels the run as `/stop` does. Either answers with what the
   task did ("⏹ Stopped. Done so far:" and the steps done, or the actions taken), with ▶️ *Continue* (`r:<run>:p`,
-  `Engine.resume`, for the tool loop; the continued answer takes the stopped one's place) and 🔁 *Try again*. A
+  `Engine.resume`; the continued answer takes the stopped one's place) and 🔁 *Try again*. A
   question the run asks with choices shows them as buttons (`q:<n>`); the first answer wins.
 * **A message while a task runs** ([docs/TELEGRAM-UX.md](TELEGRAM-UX.md), section 6). From the person who asked the
   running task, it goes into it (`Engine.steer`), after a voice message is heard and a file kept; the update is
@@ -1919,7 +1966,7 @@ about rights: it asks the company for every press anew, so a button gives nobody
 | `model` | `provider` (`offline`; `openai`, `openai-compatible`, `vllm`, `sglang`, `llamacpp`, `ollama`, `lmstudio`, `anthropic`), `name`, `base_url`, `api_key_env`, `timeout` (0: 600 s for an answer of a model on your own server, 120 s for others), `retries` (3), `json_mode` (true), `max_tokens` (2048), `context_window` (none: the window in tokens, which sets the loop's compaction threshold), `temperature` (0.0 for OpenAI-compatible endpoints, none for Anthropic; `null`: none), `token_param` (`max_tokens`), `cache` (true, Anthropic), `vision` (false: true shows the pictures `fs_read` reads to the tool loop's model, and a role without it is told a picture's name instead); optional: `top_p`, `seed`, `stop`, `reasoning_effort`, `extra` |
 | `roles` | `{role: {…}}`: any key of `model`, per role; a role on another provider inherits nothing (see [Models and roles](#models-and-roles)) |
 | `embeddings` | `provider` (`hashing`), `dim` (1024), `name`, `base_url`, `api_key_env`, `min_similarity` (0.2 for hashing, 0 for models) |
-| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `check_rounds` (1: how many times an answer goes back to work, in the tool loop and in a plan, when its check fails; 0: a failed answer is only reworded), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_total_tokens` (0: no limit; else the run ends there, with an answer from what it has), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (0: the loop's transcript from the model's `context_window`, else 24000; the rest 24000), `max_foreach` (20), `fast_path` (true), `search_after_all` (true: a plan whose answer is that nothing was found, where a web tool may be used and none was, goes on in the tool loop), `link_sources` (true: an answer drawn from web pages that links too few of its facts gets the links to the pages the run read, in one call), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `cascade` (false: true asks the `cascade` role's model again for a loop turn whose answer has a fault of form), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `tool_timeouts` (`{"default": 300}`: seconds a tool with no time limit of its own may take; a tool's own entry wins; 0: none), `instructions` (`["AGENTS.md", "NEURONIUM.md"]`: the project's instruction files the tool loop's system prompt ends with; `[]`: none), `instructions_chars` (32000), `environment` (true: the tool loop's first user turn states the date, the folder, the system and the permission mode, and a run past an hour is told the time once an hour), `read_before_edit` (true: in the tool loop a file that exists is changed only after the run read it, and while it is as read), `hook_continues` (3: the times a subscription's `on_stop` may send the tool loop on, per run), `step_retries` (5: the times a tool loop step whose model call failed in a passing way is asked again), `ask_person` (true: the tool loop's top run may ask the person a question when someone can answer), `ask_wait` (120: seconds a question is waited for before the run goes on; a plan's `human` step too), `changes` (true: the run's answer says which files it changed in the working folder), `transcript` (true: the tool loop writes its conversation before each request and each call that acts before it runs, so a run whose process died can go on), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
+| `harness` | `engine` (`auto`), `strategy` (`cot`), `k` (3), `verify` (true), `refine` (true), `check_rounds` (1: how many times an answer goes back to work, in the tool loop and in a plan, when its check fails; 0: a failed answer is only reworded), `max_depth` (1), `max_ops` (12), `max_total_ops` (60), `max_llm_calls` (80), `max_seconds` (900), `max_total_tokens` (0: no limit; else the run ends there, with an answer from what it has), `max_replans` (1), `max_edits` (3), `max_turns` (0: no cap; the budget stops the tool loop), `parallel` (4), `tool_top_k` (12), `tool_show_all` (24), `use_memory`, `use_cases`, `use_playbook` (true), `skill_threshold` (0.55, or `"auto"`), `context_tokens` (0: the loop's transcript from the model's `context_window`, else 24000; the rest 24000), `max_foreach` (20), `fast_path` (true), `search_after_all` (true: a plan whose answer is that nothing was found, where a web tool may be used and none was, goes on in the tool loop), `link_sources` (true: an answer drawn from web pages that links too few of its facts gets the links to the pages the run read, in one call), `checklist` (`given`, or `auto`), `improve_target` (1.0), `improve_max_iter` (3), `improve_patience` (1), `skill_tokens` (1200), `skill_judge` (false), `skill_judge_band` (0.15), `guard` (false; true, or a list of tool names), `rules` (""), `guard_checklist` (true), `guard_code` (false: the checklist's conditions as tests evaluated with no model), `checklist_dir` (""), `confirm_writes` (false; true, or a list of tool names), `verify_after` (`any`, `tools`, `writes`), `write_model` (false: true asks the `writer` role's model again for a loop turn that changes something), `cascade` (false: true asks the `cascade` role's model again for a loop turn whose answer has a fault of form), `shell_env` (none: the environment variables `shell` and `python` may see beyond the usual few), `tool_timeouts` (`{"default": 300}`: seconds a tool with no time limit of its own may take; a tool's own entry wins; 0: none), `instructions` (`["AGENTS.md", "NEURONIUM.md"]`: the project's instruction files the tool loop's system prompt ends with; `[]`: none), `instructions_chars` (32000), `environment` (true: the tool loop's first user turn states the date, the folder, the system and the permission mode, and a run past an hour is told the time once an hour), `read_before_edit` (true: in the tool loop a file that exists is changed only after the run read it, and while it is as read), `hook_continues` (3: the times a subscription's `on_stop` may send the tool loop on, per run), `step_retries` (5: the times a tool loop step whose model call failed in a passing way is asked again), `ask_person` (true: the tool loop's top run may ask the person a question when someone can answer), `steps` (true: the tool loop's top run may keep a list of its steps, seen before they are done), `ask_wait` (120: seconds a question is waited for before the run goes on; a plan's `human` step too), `changes` (true: the run's answer says which files it changed in the working folder), `transcript` (true: the tool loop writes its conversation before each request and each call that acts before it runs, and a plan or a skill the result of each step, so a run whose process died can go on), `max_windows` (10), `max_continues` (2), `max_tokens_cap` (8192), `input_chars` (48000) |
 | `ingest` | `extract` (`auto`), `chunk_chars` (1200), `overlap` (150), `max_llm_chunks` (200), `max_file_bytes` (5 MB) |
 | `memory` | `episodes` (true), `rag_types` (`chunk`, `note`), `links` (true), `link_seeds` (5) |
 | `trace` | `full` (true), `max_chars` (20000) |

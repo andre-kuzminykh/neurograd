@@ -133,7 +133,9 @@ def test_install_pair_and_talk_to_your_bot(tmp_path: Path) -> None:
 
 def test_a_company_in_telegram(tmp_path: Path, fake: Any) -> None:
     """The five-minute path of docs/COMPANY.md (NG-1335): two employees, one with a bot of its own, a colleague invited
-    by a code, an action the owner allows by a button, and the record of it all."""
+    by a code, an action the owner allows by a button, and the record of it all.
+    Regression: the question "asks for a yes", marked as allowed, names report.txt too; it was taken for the answer, and
+    on a slow machine the file was looked for before it was written."""
     bots = FakeBotApi((TOKEN, OWN_TOKEN))
     env = model_env(fake, TELEGRAM_BOT_TOKEN=TOKEN, SUPPLIERS_BOT_TOKEN=OWN_TOKEN)
     cli = make_project(tmp_path, env, {"channels": {"telegram": {"api_url": bots.url, "allow_users": [OWNER]}},
@@ -153,8 +155,7 @@ def test_a_company_in_telegram(tmp_path: Path, fake: Any) -> None:
         bots.wait_sent(lambda p: p["chat_id"] == OWNER and "asks for a yes" in p["text"])
         assert not list(cli.root.rglob("report.txt"))
         bots.press(OWNER, "Allow")
-        answer = bots.wait_sent(lambda p: p["chat_id"] == STRANGER and "report.txt" in p["text"] and "Answer" not in p[
-            "text"] and "needs a yes" not in p["text"] and "⏳" not in p["text"])
+        answer = bots.wait_sent(lambda p: p["chat_id"] == STRANGER and "Saved the status report to" in p["text"])
         assert answer["bot"] == TOKEN and (cli.root / "staff" / "reports" / "report.txt").is_file()
         bots.say(STRANGER, "what do you do? /help", token=OWN_TOKEN)
         assert bots.wait_sent(lambda p: p["chat_id"] == STRANGER and p["bot"] == OWN_TOKEN)

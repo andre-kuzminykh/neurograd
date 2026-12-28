@@ -52,6 +52,9 @@ class Ctx:
     # the transcript a run of the tool loop writes before each request, and its calls that act
     # (transcript.Transcript, NG-501…504); None outside the loop or when it is not kept
     transcript: Any = None
+    # the list of steps this run's tool loop keeps (agent.steps.StepList, NG-704), left here after the loop for the
+    # check of its answer; None in a run whose loop is not offered one
+    steps: Any = None
     # the tools this run tree sees when its caller brought its own (caller.RunTools, NG-1201), shared by every
     # run in the tree; None: the workspace's
     registry: Any = None
@@ -61,6 +64,11 @@ class Ctx:
     # what the tool loop's own check said of its last answer (agent.recursive.Judged, NG-1207): the run is judged by
     # it, and the answer is not checked twice; None when the loop checked nothing (``harness.check_rounds`` 0)
     judged: Any = None
+
+    # the record of the steps of this run's plan or skill (oplog.OpLog, NG-1501); None when it is not kept
+    oplog: Any = None
+    # the record of the step, or of the loop's call, that is on its way (oplog.Step, transcript.CallStep); None outside
+    step: Any = None
 
     @property
     def tools(self) -> Any:
@@ -75,10 +83,14 @@ class Ctx:
     def with_node(self, node: str | None, *, final: bool = True) -> "Ctx":
         return dataclasses.replace(self, node=node, final=self.final and final)
 
+    def at_step(self, step: Any) -> "Ctx":
+        """This context for a step on its way (``step``: its record)."""
+        return dataclasses.replace(self, step=step)
+
     def child(self, run_id: str, depth: int | None = None, harness: dict[str, Any] | None = None) -> "Ctx":
         return dataclasses.replace(self, run_id=run_id, depth=self.depth if depth is None else depth,
                                    node=None, harness=harness if harness is not None else self.harness,
-                                   vision=False)  # a run's own loop says whether its model sees
+                                   vision=False, steps=None, oplog=None, step=None)  # a run's own loop says whether its model sees
 
     @property
     def wishes(self) -> list[str]:
@@ -195,6 +207,7 @@ class Ctx:
         tokens = response.usage.total
         self.budget.add_tokens(tokens)
         self.engine.runs.add_usage(self.run_id, tokens)
+        self.budget.keep(self.engine.store)
         result_data: dict[str, Any] = {"purpose": purpose, "role": role, "model": response.model or model.name,
                                        "tokens": tokens, "input": response.usage.input_tokens,
                                        "output": response.usage.output_tokens,

@@ -400,7 +400,9 @@ class Desk(Preferences):
             return
         carried = loads(run.get("carried"), {}) or {}
         engine.runs.set(run_id, carried={**carried, **{k: v for k, v in settings.items() if k in CARRIED}},
-                        harness={**(run.get("harness") or {}), "max_total_tokens": settings["max_total_tokens"]})
+                        harness={**(run.get("harness") or {}), "max_total_tokens": settings["max_total_tokens"]},
+                        # (what is left of the day already leaves out what this run used of it)
+                        spent={**(loads(run.get("spent"), {}) or {}), "tokens": 0})
         self.db.execute("UPDATE approvals SET status='withdrawn', answered=? WHERE run_id=? AND status='waiting'",
                         [now(), run_id])
 

@@ -7,6 +7,19 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **Any run goes on from where it stopped** (`oplog.py`, `skills/runtime.py`; NG-1501). Until now only the tool loop did;
+  a plan, a skill or a process whose process died began again. Now every step's result is written the moment it is made,
+  and `neuronium resume`, `POST /v1/runs/{id}/resume` and ▶️ *Continue* go on from the step the run was at: what is done
+  is not done again, a list goes on from its next item, a sub-agent or a skill inside goes on from its own step. An act
+  that had started and never said how it ended is asked about, and is never made twice unasked. A continuation counts
+  the time and the tokens already spent. **Storage:** schema version 4 (`plans`, `op_states`, `runs.spent`,
+  `tool_calls.child`); an older file is copied and brought to it when it is opened. Tested with scripted models only.
+* **The tool loop keeps a list of its steps** (`agent/steps.py`; NG-704). Without a plan a person saw only what was
+  already done. Now the model writes the steps of a long task with the tool `steps`, beside its first call: the page,
+  the terminal and Telegram show what is ahead before it begins, each call stands in its step, the status says *Step 3
+  of 7*, and an added or dropped step is a rebuild with its reason. The list outlives a summary of the conversation and
+  a continued run; the check is told of steps never begun. `harness.steps` false turns it off. Tested with scripted
+  models only.
 * **The page of the graphs in a new look, with a second view: files** (`web/`, `docs/WATCH-UI.md`; NG-1405). The graph of
   operations is read as a text: chapters for the preparation, the work, the check and every rebuild, named by its reason;
   a light runs round what works and along the way it came. *Files* shows the project's folder as a living map: what the
@@ -692,6 +705,8 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **A read cut off by a crash ends as its step** (`agent/loop.py`): the tool loop made it again under no step, so the page
+  showed the step as failed though the run was kept with it done.
 * **The runs of a process are in the page's list** (`web/graph.js`): one could be opened by its id only.
 * **The check knows which files the work saw and did not open** (`agent/recursive.py`, `prompts.py`; NG-1406). Asked to
   read all the notes, a small model listed three, read two and made up what the third says, and the check passed it with

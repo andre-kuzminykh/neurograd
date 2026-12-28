@@ -92,7 +92,7 @@ neuronium employee run inbox "I have lost my password and the letter to change i
 ```
 
 `models` is the list of models your employees may work on; the workspace's own model stays what it was. An entry may say
-how work is done on it. These four settings spare a very small model what it is bad at, and a big one does not need
+how work is done on it. These five settings spare a very small model what it is bad at, and a big one does not need
 them:
 
 | `harness` | What it does |
@@ -100,6 +100,7 @@ them:
 | `"engine": "loop"` | it goes straight to work, without planning first |
 | `"verify": false` | it does not check its own answers. Better: `"roles": {"critic": {…}}` in the same entry lets another model check them |
 | `"ask_person": false` | it does not ask back |
+| `"steps": false` | it is not offered the list of steps |
 | `"max_depth": 0` | it does not split the task among helpers |
 
 An employee without tools (`--tools ""`) is told nothing of tools, which makes its instructions a tenth as long.

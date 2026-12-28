@@ -12,7 +12,7 @@ what it leaves out: branches, commands, facts of the code, history.
 
 **In one line:** the engine is whole and on one branch; a task is a live graph of operations in the browser, in the
 terminal and in Telegram, beside a living map of the files it reads. What is left first: **the owner's word on the
-page, then the gaps beside other harnesses** (a list of steps in the tool loop, a sandbox).
+page, then the gaps beside other harnesses** (waiting for days, a sandbox).
 
 ### A. Repositories and branches
 
@@ -25,13 +25,13 @@ page, then the gaps beside other harnesses** (a list of steps in the tool loop, 
 
 | Branch | State | What to do with it |
 |---|---|---|
-| **`claude/gallant-fermi-h2wag7`** | **everything**: 18–27.12, with `claude/nifty-cori-e43hhk` merged in (`f9995e5`) | **start here** |
-| `claude/nifty-cori-e43hhk` | the parallel session's branch (AI employees, own models); all of it is in the branch above | push nothing to it |
-| `main` (016b963) | everything up to PR #12; `install.sh` from the README still installs this | the target of a PR, when the owner says yes |
+| **`main`** | **everything**: 18–27.12 came with PR #17 (`d191a8c`); `install.sh` from the README installs this | **start here**; a PR goes into it, merged when the owner says yes |
+| `claude/gallant-fermi-h2wag7` | merged into `main` by PR #17 | push nothing to it |
+| `claude/nifty-cori-e43hhk` | the parallel session's branch (AI employees, own models); all of it is in `main` | push nothing to it |
 | the other `claude/*` | merged, old, or the owner's open drafts (#8, #13, #14, #15) | leave them |
 
 ```bash
-git fetch origin claude/gallant-fermi-h2wag7 && git checkout -B <your-branch> origin/claude/gallant-fermi-h2wag7
+git fetch origin main && git checkout -B <your-branch> origin/main
 ```
 
 Push only to your own branch. **No PR without the owner's yes.** Another session of the owner's works on the product
@@ -86,7 +86,7 @@ company, a real Telegram or Slack with 🕸.
    a plan's `code` step with Python in it could become a call of the `python` tool, when it is allowed, instead of a
    refused plan; a file tool given a list could go over it; an answer that only says "it is in the file" could be judged
    together with that file.
-3. **Then the plan of [NEXT-AGENT.md](NEXT-AGENT.md), section 4, in its order:** the list of steps, results of operations saved
+3. **Then the plan of [NEXT-AGENT.md](NEXT-AGENT.md), section 4, in its order** (1.1, the list of steps, is done): results of operations saved
    as they come, long waits, going back to a step; the harness beside Claude Code and Codex; the business layer; the proof.
 4. **The owner's live test in Telegram** (commands in E): write while a task runs (➕ ⏭ 🔄); ⏹ then ▶️; 👎, say what is
    missing, 🔀; and 🕸. Then read `neuronium trace last --events`.
@@ -94,12 +94,12 @@ company, a real Telegram or Slack with 🕸.
    help; run the τ² offline check (section 3), which was not run since `c7dab61`.
 6. **From the parallel session:** try `neuronium setup slack` in a real workspace; decide what a company needs first of
    "What it does not do" in COMPANY.md; measure `"harness": {"strategy": "direct"}` for models that think by themselves.
-7. **A PR into `main`** when the owner says yes. Then the product's open items (section 8.1; its item 2, the refine step
+7. **The product's open items** (section 8.1; its item 2, the refine step
    without tools, is solved).
 
 ### D. Waiting on the owner
 
-* A PR into `main`: yes or no.
+* The open PRs into `main`: merge or not.
 * The names of their models for the config's `models` (the bot's model list; never write them into code or docs).
 * `learn.cost_weight 0.3`: suggested, because the verifier passes nearly everything and the bandit cannot tell a costly
   strategy from a cheap one.
@@ -110,11 +110,11 @@ company, a real Telegram or Slack with 🕸.
 
 ### E. The owner's VM, and commands to give them
 
-**To try this branch beside an installed engine** (Mac or Linux; its own folder, touches nothing else; it asks for a
+**To try `main` beside an installed engine** (Mac or Linux; its own folder, touches nothing else; it asks for a
 model, search, a voice and a bot's token: for a test, a new bot from @BotFather, not the working one):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/main/install.sh | NEURONIUM_REF=claude/gallant-fermi-h2wag7 NEURONIUM_APP=$HOME/.neuronium-test NEURONIUM_AGENT=$HOME/neuronium-test NEURONIUM_BIN=$HOME/neuronium-test/bin sh
+curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/main/install.sh | NEURONIUM_REF=main NEURONIUM_APP=$HOME/.neuronium-test NEURONIUM_AGENT=$HOME/neuronium-test NEURONIUM_BIN=$HOME/neuronium-test/bin sh
 ```
 
 **The working one:**
@@ -148,8 +148,8 @@ journalctl --user -u neuronium-telegram -n 100
 * **This file is public.** No personal data, no secrets, no model identifiers here, in code, docs or commits.
 * **Before a push:** every suite (section 3), with the real exit code: `… > out.txt 2>&1; echo EXIT=$?`, not a pipe into
   `tail`. `bash neuronium/tests/suite.sh` runs the engine's tests in four parts at once, about a minute. The engine's
-  pytest prints no count of tests: look at the exit codes. CI runs only on a PR or on `main`, so nothing on this branch
-  has been through it.
+  pytest prints no count of tests: look at the exit codes. CI runs only on a PR or on `main`, so a branch
+  with no PR has not been through it.
 * **Every change:** a test (a bug: a docstring that starts `Regression:`), `CHANGELOG.md`, the doc it changes. A new
   route goes into `docs/API.md`, a new purpose into both role tables: tests check both.
 
@@ -398,7 +398,7 @@ All of it is pushed, with tests. **Tested offline only, with scripted models, un
     `neuronium telegram run` against a local stand-in for the Bot API; the real Claude Code and Codex programs
     (flags checked, not logged in).
   * Never run live: Telegram itself, a logged-in Claude Code or Codex, vLLM, macOS, Windows.
-* **The newest work is on `claude/gallant-fermi-h2wag7`** ("Start here"). It holds `claude/vibrant-hopper-clrjap`
+* **The newest work is on `main`** ("Start here"). It holds `claude/vibrant-hopper-clrjap`
   (2026-12-17 and 18, Neuronium only, no PR yet): the harness items of the DeepSeek backlog (section 9). Wave 1 is complete: subscriptions to the agent's events
   (NG-101), read before an edit and `fs_edit` (NG-302, 303), the project's `AGENTS.md` and the environment's lines
   in the loop (NG-407, 408). From wave 2: a question to the person with a wait and a late answer (NG-803), what a
@@ -693,11 +693,11 @@ Give them these, each in its own block. Everything up to PR #12 is in `main`:
 curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/main/install.sh | sh
 ```
 
-To try the newest work before it is merged, install from its branch (an installed bot is updated by commit id:
+To install the newest work; a branch not merged yet is named by `NEURONIUM_REF` (an installed bot is updated by commit id:
 "Start here", E):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/claude/gallant-fermi-h2wag7/install.sh | NEURONIUM_REF=claude/gallant-fermi-h2wag7 sh
+curl -fsSL https://raw.githubusercontent.com/andre-kuzminykh/neurograd/main/install.sh | sh
 ```
 
 1. In Telegram, @BotFather → `/newbot` → copy the token.
@@ -856,9 +856,8 @@ The owner's backlog of 79 items, NG-001 to NG-1112, about 165 person-days, read 
 Wave 1 of the backlog is complete. Not done in it, by choice: Neuronium's own checks as subscriptions (NG-102), and
 plan mode reading `AGENTS.md`.
 
-Resume after a crash (NG-501…504) is done offline; what it does not cover yet: a run of a plan or a skill (no
-transcript; only the tool loop's runs go on), a sub-agent's own loop (its root goes on; the sub-agent's call reads
-as of unknown outcome), the Telegram channel (it does not sweep or continue; `neuronium resume` does), and a live
+Resume after a crash (NG-501…504, and NG-1501 for plans, skills, processes and the helpers inside any run:
+`oplog.py`, tests in `tests/test_resume_steps.py`) is done offline; what it does not cover yet: the Telegram channel (it does not sweep or continue; `neuronium resume` does), and a live
 crash on a paid model (never run).
 
 **Take next, in this order:**

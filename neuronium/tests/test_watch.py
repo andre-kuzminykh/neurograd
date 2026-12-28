@@ -66,7 +66,7 @@ def test_every_code_of_the_graph_is_said_in_both_languages() -> None:
     codes |= {"waiting", "running", "asking", "done", "failed", "skipped", "ok", "cancelled", "interrupted"}
     codes |= {f"v_{v}" for v in (*VERDICTS, "merged")} | {f"d_{d}" for d in ("adopt", "merge", "keep", "open")}
     codes |= {"task", "answer", "llm", "think", "tool", "code", "agent", "skill", "human", "plan", "check", "recall",
-              "learn", "way"}
+              "learn", "way", "step", "unsaid", "unmarked"}
     assert not codes - set(known)
     assert all(len(pair) == 2 and all(pair) for pair in known.values())
     for en, ru in words()["counts"].values():

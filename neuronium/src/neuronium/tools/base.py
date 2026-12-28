@@ -242,14 +242,21 @@ class ToolRegistry:
         changes = changes_of(ctx)
         if changes is not None and tool.risk not in ("read", "internal"):
             changes.prepare()  # the folder as it was before the run's first call that may change it (NG-306)
+        step = getattr(ctx, "step", None)
+        if step is not None:  # NG-1501: leave first, then the record that it starts, then the act
+            step.acting(tool, args)
         try:
             out = _bounded(tool, args, tctx, _time_limit(tool, ctx), emit)
         except ToolError as exc:
+            if step is not None:
+                step.refused()
             emit("tool.result", tool=tool.name, ok=False, error=kept(str(exc)) if sensitive else str(exc),
                  **({"files": touched} if touched else {}))
             return ToolResult(False, error=str(exc))
         except Exception as exc:  # a tool bug is reported, not raised
             # a sensitive tool's own words may quote the screen or the text it typed: only the kind of fault is kept
+            if step is not None:
+                step.refused()
             said = type(exc).__name__ if sensitive else f"{type(exc).__name__}: {exc}"
             emit("tool.result", tool=tool.name, ok=False, error=said, **({"files": touched} if touched else {}))
             return ToolResult(False, error=f"{tool.name} failed: {said}")

@@ -94,6 +94,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # the tool loop's top run may ask the person a question (ask_person) when an approver can answer one; it
         # waits ask_wait seconds (a plan's human step too), then goes on, and a later answer reaches its next turn
         "ask_person": True, "ask_wait": 120,
+        # the tool loop's top run may keep a list of its steps (the tool steps), which the person sees before they are done
+        "steps": True,
         # a run's answer says what it changed in the working folder (workspace.changes): the files added, modified
         # and deleted, by any tool, and the lines the file tools changed; the folder is walked before the run's
         # first call that may change it, and again at its end

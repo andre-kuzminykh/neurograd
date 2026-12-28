@@ -162,6 +162,11 @@ class BudgetExceeded(RuntimeError):
     """A run tree used up what it was allowed: the run stops in words, never silently."""
 
 
+class OutcomeUnknown(BudgetExceeded):
+    """An act was started before its run stopped, and no one said whether it was done (NG-1501): the run stops, for
+    nothing is to be done twice, and asks again when it is continued."""
+
+
 @dataclass
 class Budget:
     """What a whole recursion tree may spend. Sub-agents draw from their root's budget."""
@@ -189,6 +194,44 @@ class Budget:
     # the calls a person did not allow anywhere in the tree, in words: the check is told, and nothing is sent back to
     # work over them (a person's no is final, NG-1209)
     refused: list[str] = field(default_factory=list)
+    root: str = ""  # the run at the tree's root, with which what the tree spent is kept (``keep``); "": it is not
+    settles: str = ""  # a continued root run no step of which has ended since (NG-504)
+    reopen: bool = False  # a person goes on with a run that had failed or was stopped: what failed is tried again
+
+    def keep(self, store: Store) -> None:
+        """Keeps what the tree spent so far with its root run: a continuation counts it (NG-1501)."""
+        if self.root:
+            store.update("runs", {"id": self.root}, {"spent": self.snapshot()})
+
+    def spend(self, spent: dict[str, Any]) -> None:
+        """Counts what the run had spent before it stopped; the time it lay stopped is not its own."""
+        with self._lock:
+            self.llm_calls += int(spent.get("llm_calls") or 0)
+            self.ops += int(spent.get("ops") or 0)
+            self.tokens += int(spent.get("tokens") or 0)
+            self.started -= float(spent.get("seconds") or 0)
+
+    def nearly_spent(self) -> bool:
+        """Whether less than a fifth of any limit is left."""
+        left = self.left()
+        return any(left[k] < limit / 5 for k, limit in (
+            ("llm_calls", self.max_llm_calls), ("ops", self.max_ops), ("seconds", self.max_seconds),
+            ("tokens", self.max_tokens)) if limit)
+
+    def stream(self) -> dict[str, Any]:
+        """What the person said so far, as a plan keeps it."""
+        with self._lock:
+            return {"said": [dict(e) for e in self.said], "heard": sorted(self.heard),
+                    "withdrawn": sorted(self.withdrawn), "planned": self.planned}
+
+    def recall(self, stream: dict[str, Any]) -> None:
+        """What the person said before the run stopped (``stream``). What no part of it had read is left out: whoever
+        continues the run says it again (a chat keeps it)."""
+        with self._lock:
+            self.said = [dict(e) for e in stream.get("said") or []]
+            self.heard = {int(n) for n in stream.get("heard") or []}
+            self.withdrawn = set(range(len(self.said))) - self.heard
+            self.planned = min(int(stream.get("planned") or 0), len(self.said))
 
     def cancel(self, reason: str = "cancelled by a person") -> None:
         """Stop the whole tree at its next model call or operation, and end a wait before a retry at once."""

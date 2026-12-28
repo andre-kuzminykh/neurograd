@@ -55,7 +55,8 @@ the command when it is exactly that text.
   🔁 A step was added: one shop has two addresses (+1)
   ```
 
-  Without a plan the calls made are listed instead, those that go on at the same time each on its own line. Sub-agents
+  A task done without a plan shows the list of steps the model keeps, headed *Step 3 of 7*, with the calls it makes now
+  under the step it is at. With no list either, the calls made are listed instead, those that go on at the same time each on its own line. Sub-agents
   stand under their step, each at what it does (of more than four, how many are done and those that work). A rebuild
   says what changed and why. It has one button, **⏹ Stop** (`/stop`); every redraw sends the button again, since an
   edit without it takes it away. A task continued with ▶️ starts with the steps it had.
@@ -213,7 +214,7 @@ What the bot does with it:
   skill made of it is for it (named for the original task). The turn in the chat keeps the additions, as it keeps
   the answers to a run's questions. 🔄 leaves no turn of its own: the task asked again carries everything.
 * **⏹ Stop keeps the progress**: "⏹ Stopped. Done so far: …" (the steps the status listed), with **▶️ Continue**,
-  which goes on with the same run from its conversation (`Engine.resume`), when it was the tool loop, and
+  which goes on with the same run from where it was (`Engine.resume`), once it had something done, and
   🔁 Try again. What was added and not yet read when it stopped goes on with ▶️; a message written after ⏹ is a
   task of its own. The continued answer takes the stopped one's place in the conversation.
 
