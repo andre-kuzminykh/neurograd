@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import prompts
 from .events import Budget, BudgetExceeded
-from .models.base import Message, ModelError, ModelRequest, ModelResponse, ToolSpec, Truncated
+from .models.base import Image, Message, ModelError, ModelRequest, ModelResponse, ToolSpec, Truncated
 from .models.router import role_of
 from .util import canonical_json, clip, extract_json, kept, short_hash
 
@@ -233,9 +233,10 @@ class Ctx:
         self.emit("llm.result", **result_data)
         return response
 
-    def text(self, purpose: str, system: str | None, user: str, **kw: Any) -> str:
-        """A model's text answer, continued where the output limit cut it off (see ``continued``)."""
-        messages = ([Message("system", system)] if system is not None else []) + [Message("user", user)]
+    def text(self, purpose: str, system: str | None, user: str, *, images: list[Image] | None = None, **kw: Any) -> str:
+        """A model's text answer, continued where the output limit cut it off (see ``continued``). ``images``: the
+        pictures it is shown with the question."""
+        messages = ([Message("system", system)] if system is not None else []) + [Message("user", user, images=images or [])]
         return self.continued(purpose, messages, self.call(purpose, messages=messages, **kw), **kw)
 
     def continued(self, purpose: str, messages: list[Message], response: ModelResponse, **kw: Any) -> str:

@@ -279,6 +279,19 @@ def test_the_agent_searches_inspects_and_proposes(engine) -> None:
     assert entry["target"]["id"] == "list-overdue" and entry["origin"] == "agent"
 
 
+@pytest.mark.parametrize("step", [
+    {"id": "s1", "kind": "skill", "graph": {"steps": [{"id": "a", "kind": "tool", "tool": "fs_write", "args": {
+        "path": "x", "content": "{{task}}"}}]}},
+    {"id": "s1", "kind": "agent", "task": "{{task}}", "tools": ["fs_read", {
+        "name": "note", "tool": "fs_write", "args": {"path": "x", "content": "{{= $fromAI('text') }}"}}]},
+    {"id": "s1", "kind": "agent", "task": "{{task}}", "tools": [{"name": "save", "kind": "skill", "graph": {"steps": [
+        {"id": "a", "kind": "tool", "tool": "fs_write", "args": {"path": "x", "content": "y"}}]}}]}])
+def test_a_proposed_skill_hides_no_tool_that_acts(engine, step: dict) -> None:
+    """Regression: only the steps of the graph itself were looked at, so a tool that acts passed when it stood in a group."""
+    refused = engine.tools.call("skill_propose", {"description": "Save what is said", "graph": {"steps": [step]}})
+    assert not refused.ok and "read-only tools, not fs_write" in refused.error
+
+
 def test_skill_graph_cli(tmp_path, capsys) -> None:
     from neuronium import Engine
     from neuronium.cli import main

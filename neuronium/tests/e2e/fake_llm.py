@@ -32,6 +32,7 @@ from urllib.parse import parse_qs, urlparse
 MARKERS: list[tuple[str, str, str]] = [
     ("doctor", "user", "connectivity check from `neuronium doctor`"),
     ("loop", "system", "calling tools in a loop"),
+    ("loop", "system", "Do the step with your tools"),  # an agent of a process that a person laid out
     ("compact", "user", "Summarise this agent transcript"),
     ("replan", "user", "Re-plan the REMAINING work"),
     ("plan.extend", "user", "This task is planned in parts"),  # the planner's next part: same system prompt
@@ -63,6 +64,7 @@ MARKERS: list[tuple[str, str, str]] = [
     ("cot", "user", "Think step by step, then give the complete final answer after a line 'ANSWER:'"),
     ("records.answer", "system", "You answer from the company's TYPED RECORDS"),
     ("direct", "system", "You are the RESPONDER"),
+    ("worker", "system", "You do one step of a process that a person laid out"),
     ("worker", "system", "You are part of Neuronium"),
 ]
 

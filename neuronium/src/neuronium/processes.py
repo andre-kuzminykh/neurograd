@@ -133,6 +133,7 @@ class Processes:
         shadow beside the active one unless ``shadow`` is False. ``ValueError`` says what of the steps cannot be."""
         name = str(name).strip()
         graph = SkillGraph.from_plan(plan)
+        graph.by_hand = True
         e = self.engine
         problems = graph.doubts + graph.validate(tools=[t.name for t in e.tools.list()], code=e.ops.names(),
                                                  skills=[s.name for s in e.skills.list()])

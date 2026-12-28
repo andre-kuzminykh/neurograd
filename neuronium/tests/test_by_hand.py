@@ -211,8 +211,9 @@ def test_the_document_on_it_is_true(make_engine) -> None:
             g = SkillGraph.from_plan(step)
             assert not g.doubts + g.validate(tools=e.tools.names(), code=e.ops.names())
             continue
-        g = SkillGraph.from_plan({"steps": [{**START, "id": "orders"}, {**START, "id": "ask"}, step]})
-        assert not g.doubts + g.validate(code=e.ops.names()) and g.op(step["id"]).inside().ops[0].code == "start", step["id"]
+        g = SkillGraph.from_plan({"steps": [{**START, "id": i} for i in ("start", "orders", "ask")] + [step]})
+        assert not g.doubts + g.validate(code=e.ops.names()), step["id"]
+        assert all(op.inside().ops[0].code == "start" for op in g.every() if op.graph)
     own = {"id", "name", "meta"}
     assert not [f for f in Op.__dataclass_fields__ if f not in own and f"`{f}`" not in text and f'"{f}"' not in text]
 

@@ -7,6 +7,17 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **A step of a process laid out by hand asks a model with your words, and an agent in it uses your steps as tools**
+  (`agent/by_hand.py`, `skills/ir.py`, `skills/remembered.py`, `prompts.py`; NG-1703). Such a step was told what the engine
+  tells its own agent: that the request was the name of the process and is to be answered in its language, what else the
+  engine can do, lessons and similar tasks of earlier runs, with the words of other customers among them; and an agent's
+  answer was judged by one or two more model calls. Now it is told what its person wrote (`system`, `prompt` or `task`), and
+  costs the calls it makes. An agent works in the tool loop with exactly the `tools` it is given: names of tools, and steps:
+  a request with all but the number filled in, a program, a group, a question to a person, another agent; the model fills in
+  what stands there as `$fromAI('number', 'what it is')`. `talk` goes on with a conversation from run to run, by a key;
+  `pictures` shows the pictures a row carries; `turns`, `check`, `mode` and `role` say how it works. After a stop an agent
+  goes on inside the tool it was in. What asks whether a graph acts or reads the world now sees the steps inside its steps:
+  a skill proposed by an agent could hide a tool that writes in a group.
 * **Files pass between the steps of a process** (`attached.py`, `markup.py`, `skills/papers.py`, `tools/files.py`; NG-1703).
   A row could hold a text or a number, so a bill, a table or a picture stopped at the step that got it. Now a row carries a
   file as a card, formulas and programs read it (`$binary.bill`), `file.read` gives the rows of a table or the text of a

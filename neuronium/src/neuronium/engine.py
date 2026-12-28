@@ -81,7 +81,7 @@ Approver = Callable[[dict[str, Any]], Any]
 CALLER_ONLY: dict[str, Any] = {"environment": False, "instructions": [], "changes": False, "use_memory": False}
 # what the store keeps of a run, by its id: ``Engine.forget`` deletes it
 RUN_TABLES = ("events", "transcript", "tool_calls", "graphs", "op_states", "thoughts", "feedback", "cases", "approvals",
-              "run_checks", "arm_pulls")
+              "run_checks", "arm_pulls", "process_talks")
 MEMORY_TOOLS = ["memory_search", "memory_ask", "records_ask", "records_find", "records_get"]
 
 
@@ -1393,12 +1393,14 @@ class Engine:
             if not isinstance(raw, dict):
                 raise ToolError("give the graph as a plan: {\"steps\": [...], \"output\": \"s1\"}")
             graph = SkillGraph.from_plan(raw) if "steps" in raw else SkillGraph.from_dict(raw)
+            graph.by_hand = False  # (only a person's own is)
             problems = graph.validate(tools=self.tools.names(), skills=self.skills.names(), code=self.ops.names())
             problems += self.skill_rag.composition(graph)
             if problems:
                 raise ToolError("the graph is not valid: " + "; ".join(problems[:6]))
-            risky = sorted({op.tool for op in graph.ops if op.kind == "tool"
-                            and (self.tools.get(op.tool) is None or self.tools.get(op.tool).risk not in ("read", "internal"))})
+            called = {op.tool for op in graph.every() if op.kind == "tool"}
+            risky = sorted(n for n in called if self.tools.get(n) is None
+                           or self.tools.get(n).risk not in ("read", "internal"))
             if risky:
                 raise ToolError(f"a proposed skill may only use read-only tools, not {', '.join(risky)}; "
                                 "a person adds such skills with `neuronium skills add`")

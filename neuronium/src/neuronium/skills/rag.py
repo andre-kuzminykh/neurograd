@@ -336,7 +336,7 @@ class SkillRAG:
     def composition(self, graph: SkillGraph) -> list[str]:
         """Problems of a plan's skill calls: a skill op that does not pass an input the skill needs."""
         problems = []
-        for op in graph.ops:
+        for op in graph.every():
             if op.kind != "skill" or not op.skill:
                 continue
             sk = self.engine.skills.get(op.skill)

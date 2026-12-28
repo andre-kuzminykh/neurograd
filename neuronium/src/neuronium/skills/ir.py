@@ -31,11 +31,11 @@ import copy
 import json
 import re
 from dataclasses import asdict, dataclass, field
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 from .. import script
 from ..util import as_text, clip
-from .expr import FORMULA, INPUT, REF, named, names, refs, unread
+from .expr import FORMULA, INPUT, REF, formulas, named, names, refs, unread
 from .form import FormError, schema_of
 
 OP_KINDS = ("llm", "tool", "code", "skill", "agent", "human")
@@ -44,7 +44,11 @@ WAITS = ("data", "cond", "read")  # the edges whose source is done before the ta
 PROGRAM = "script"  # the code operation whose argument ``program`` is a program and no text with references
 ON_ERROR = ("stop", "pass")  # what a step that goes over a list does with an item that failed (``Op.on_error``)
 RESERVED = {"task", "inputs", "item", "index", "iter", "prev", "error", "nodes", "output"}
-SPEC_KEYS = ("context", "tools", "role", "check", "mode")
+SPEC_KEYS = ("context", "tools", "role", "check", "mode", "turns")
+LOOP_CALLS = ("delegate", "ask_person", "steps")  # what an agent may be given beside tools: the calls of its own loop
+# the settings of a step that make no sense in one an agent uses as a tool: it is made once, when the agent calls it
+_AS_A_TOOL = ("foreach", "when", "until", "again", "batch", "gives", "retries", "once", "off", "never_empty", "on_error")
+TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 PLAN_KEYS = ("steps", "ops", "edges", "output", "inputs", "more", "remaining", "notes")
 NOTHING = {"", "none", "null", "start", "begin"}  # an "after" that names no step because there is none before it
 _REQUIRED = {"llm": "prompt", "tool": "tool", "code": "code", "skill": "skill", "agent": "task", "human": "prompt"}
@@ -70,7 +74,7 @@ def _as_field(key: str, value: Any) -> str:
     if isinstance(value, list) and all(isinstance(v, str) for v in value):
         if key == "foreach" and len(value) == 1 and REF.fullmatch(value[0].strip()):
             return value[0].strip()  # ["{{s1}}"]: over what s1 gave
-        if key in ("prompt", "task"):
+        if key in ("prompt", "task", "system"):
             return "\n".join(value)
     return as_text(value) if isinstance(value, (list, dict)) else str(value)
 
@@ -110,6 +114,11 @@ class Op:
     # the form of the answer a model or a sub-agent is asked for: a JSON Schema, or an example of the answer. The answer
     # is read and checked by code, and is then a record and no text (``skills.form``)
     form: Any = None
+    # of a step that asks a model in a process laid out by hand (``agent.by_hand``): what it is told whatever it works on; the
+    # files with the pictures it is shown; the conversation it goes on with: ``{"key": whose, "last": how many exchanges}``
+    system: str = ""
+    pictures: Any = None
+    talk: dict[str, Any] | None = None
     # an item of its list that fails: "stop": the step fails; "pass": its row goes on with the reason in ``error``
     on_error: str = ""
     meta: dict[str, Any] = field(default_factory=dict)
@@ -141,9 +150,36 @@ class Op:
             return [str(n) for n in self.args.get("exits") or {}]
         return ["first", "same", "different", "second"] if self.code == "rows.compare" else []
 
+    def held(self) -> list["Op"]:
+        """The steps an agent may use as tools (``tools`` of its spec, beside the names of tools), each by its name."""
+        given = self.meta.get("tools")
+        if self.kind != "agent" or not isinstance(given, list):
+            return []
+        had = self.__dict__.get("_held")
+        if had is None or had[0] is not given:
+            had = self.__dict__["_held"] = (given, [_op_of({"kind": "tool", **s, "id": str(s.get("name") or s.get("id") or "")})
+                                                    for s in given if isinstance(s, dict)])
+        return had[1]
+
+    def asks(self) -> list[dict[str, Any]]:
+        """What a model that uses the step as a tool fills in, each thing once: ``$fromAI('city', 'where the client lives')``
+        in its fields, its program or its conditions (``script.asked``)."""
+        said = [(f, "formula") for t in self.templates() for f in formulas(t)]
+        said += [(str(self.args.get("program") or ""), "program")] if self.code == PROGRAM else []
+        said += [(c.lstrip()[1:], "formula") for _, c in _conditions(self)]
+        found: dict[str, dict[str, Any]] = {}
+        for text, kind in said:
+            try:
+                for one in script.asked(text, kind):
+                    found.setdefault(one["name"], one)
+            except script.ScriptError:  # (``_unread`` says it)
+                continue
+        return list(found.values())
+
     def templates(self) -> list[Any]:
         args = {k: v for k, v in self.args.items() if k != "program"} if self.code == PROGRAM else self.args
-        return [self.prompt, self.task, args, self.inputs, self.foreach]
+        return [self.prompt, self.task, args, self.inputs, self.foreach, self.system, self.pictures, self.talk,
+                *(self.meta.get(k) for k in ("context", "check", "about"))]
 
     def reads(self) -> tuple[set[str], set[str]]:
         """What the operation names: values by their names (steps by their ids, inputs), and the steps its formulas and
@@ -159,13 +195,17 @@ class Op:
             own, others = inside.outside()
             found |= own
             steps |= others
+        for tool in self.held():
+            own, others = tool.reads()
+            found |= own
+            steps |= others
         return found, steps
 
     def takes_rows(self) -> bool:
         """Whether the operation takes the rows that come to it, and names other steps only to read them."""
         return INPUT in (self.foreach.strip(), self.when.strip()) or self.code == PROGRAM or bool(self.graph) \
             or self.code.startswith("rows.") or bool(self.reads()[1]) or bool(_conditions(self)) \
-            or _has_formula(self.templates())
+            or _has_formula(self.templates()) or any(tool.takes_rows() for tool in self.held())
 
     def describe(self) -> str:
         body = {"llm": self.prompt, "tool": f"{self.tool} {self.args}", "code": f"{self.code} {self.args}",
@@ -201,12 +241,14 @@ class Op:
             if not isinstance(data.get(key, {}), dict):
                 data[key] = {}
         for key in ("prompt", "strategy", "tool", "code", "skill", "task", "when", "foreach", "until", "name", "gives",
-                    "on_error", "again"):
+                    "on_error", "again", "system"):
             if key in data and data[key] is None:
                 data[key] = ""
             elif key in data and not isinstance(data[key], str):
                 data[key] = _as_field(key, data[key])
-        data["form"] = data.get("form") or None
+        data["form"], data["pictures"] = data.get("form") or None, data.get("pictures") or None
+        talk = data.get("talk")
+        data["talk"] = {"key": talk} if isinstance(talk, str) and talk else talk if isinstance(talk, dict) and talk else None
         data["graph"] = data["graph"] if isinstance(data.get("graph"), dict) and data["graph"] else None
         for key in ("never_empty", "once", "off"):
             data[key] = data.get(key) is True
@@ -253,6 +295,9 @@ class SkillGraph:
     remaining: str = ""
     # what a person wrote on the board beside the steps: ``[{"text", "at", "size"}]``. The engine reads none of it
     notes: list[dict[str, Any]] = field(default_factory=list)
+    # a person laid it out (a process put together by hand, a flow file): its steps that ask a model are told what that
+    # person wrote, and nothing of the engine's own (``agent.by_hand``), in every run of it and of what is made from it
+    by_hand: bool = False
     # what in a planner's answer does not add up, though the graph read from it may run (``from_plan``): steps written
     # beside the list of steps, a step that waits for one that is not there. The planner is asked once more with it.
     doubts: list[str] = field(default_factory=list, compare=False, repr=False)
@@ -263,6 +308,16 @@ class SkillGraph:
 
     def ids(self) -> list[str]:
         return [o.id for o in self.ops]
+
+    def every(self) -> Iterator[Op]:
+        """Its operations and those that stand in them: the steps of a group, the steps an agent uses as tools. What asks
+        whether a graph does something (acts, reads the world, calls a skill) asks these."""
+        todo = list(self.ops)
+        while todo:
+            op = todo.pop(0)
+            yield op
+            inside = op.inside()
+            todo += [*(inside.ops if inside is not None else ()), *op.held()]
 
     def preds(self, op_id: str, kinds: Iterable[str] = WAITS) -> list[str]:
         ks = set(kinds)
@@ -373,6 +428,8 @@ class SkillGraph:
     def validate(self, *, tools: Iterable[str] | None = None, skills: Iterable[str] | None = None,
                  code: Iterable[str] | None = None, can_delegate: bool = True, max_ops: int | None = None
                  ) -> list[str]:
+        """What of the graph cannot be. In one that a person laid out, what they name must be there: also each tool an
+        agent is given (a planner's slip in that list costs nothing, and is not worth asking it again)."""
         problems: list[str] = []
         if not self.ops:
             return ["the graph has no operations"]
@@ -393,6 +450,7 @@ class SkillGraph:
             need = _REQUIRED[op.kind]
             inside = op.inside() if op.kind == "skill" else None
             if inside is not None:
+                inside.by_hand = self.by_hand
                 problems += [f"{op.id}/{why}" for why in inside.doubts + inside.validate(
                     tools=tools, skills=skills, code=code, can_delegate=can_delegate)]
                 last = inside.op(inside.output)
@@ -410,6 +468,10 @@ class SkillGraph:
             if op.kind == "agent" and not can_delegate:
                 problems.append(f"{op.id}: delegation to a sub-agent is not available at this depth")
             problems += [f"{op.id}: {why}" for why in _unread(op)]
+            problems += [f"{op.id}: {why}" for why in _bad_tools(op, tools if self.by_hand else None)]
+            for tool in op.held():
+                problems += [f"{op.id}/{why}" for why in SkillGraph([tool], [], tool.id, by_hand=self.by_hand).validate(
+                    tools=tools, skills=skills, code=code, can_delegate=can_delegate)]
             if op.form is not None:
                 try:
                     schema_of(op.form)
@@ -445,6 +507,8 @@ class SkillGraph:
              "output": self.output, "inputs": list(self.inputs)}
         if self.notes:
             d["notes"] = [dict(n) for n in self.notes]
+        if self.by_hand:
+            d["by_hand"] = True
         if self.more:  # a trace shows a plan that stopped before its last part
             d["more"], d["remaining"] = True, self.remaining
         return d
@@ -454,7 +518,8 @@ class SkillGraph:
         ops = [Op.from_dict(o) for o in d.get("ops") or [] if isinstance(o, dict)]
         edges = [Edge(str(e.get("src")), str(e.get("dst")), str(e.get("kind") or "data"), str(e.get("label") or ""))
                  for e in d.get("edges") or [] if isinstance(e, dict)]
-        return cls(ops, edges, str(d.get("output") or ""), list(d.get("inputs") or ["task"]), notes=_notes(d)).normalize()
+        return cls(ops, edges, str(d.get("output") or ""), list(d.get("inputs") or ["task"]), notes=_notes(d),
+                   by_hand=d.get("by_hand") is True).normalize()
 
     @classmethod
     def from_plan(cls, plan: Any, *, known: Iterable[str] = ()) -> "SkillGraph":
@@ -473,10 +538,7 @@ class SkillGraph:
         steps, doubts = _steps(plan)
         for i, step in enumerate(steps):
             step.setdefault("id", f"s{i + 1}")
-            op = Op.from_dict(step)
-            for key in SPEC_KEYS:  # a sub-agent's spec: curated context, tool grant, model role, postcondition
-                if step.get(key) not in (None, "", []):
-                    op.meta[key] = step[key]
+            op = _op_of(step)
             ops.append(op)
             for dep in _as_list(step.get("after")):
                 src, dot, exit = str(dep).partition(".")  # "check.yes": by the exit "yes" of the step "check"
@@ -539,6 +601,37 @@ class SkillGraph:
             else:
                 lines.append(f"  {e.src} {arrows.get(e.kind, '-->')} {e.dst}")
         return "\n".join(lines)
+
+
+def _op_of(step: dict[str, Any]) -> Op:
+    """A step as a plan has it: a sub-agent's spec (its context, its tools, the role of its model, its postcondition) and
+    what a tool is ``about`` stand beside its other fields. No tools (``[]``) is something said, too."""
+    op = Op.from_dict(step)
+    for key in (*SPEC_KEYS, "about"):
+        if step.get(key) not in (None, "", []) or key == "tools" and step.get(key) == []:
+            op.meta[key] = step[key]
+    return op
+
+
+def _bad_tools(op: Op, known: Iterable[str] | None) -> list[str]:
+    """What of the tools an agent is given cannot be: a name no tool has (``known``), a step that is not one to be called."""
+    given = op.meta.get("tools") if op.kind == "agent" else None
+    if not isinstance(given, list):
+        return [] if given is None or known is None else [f"its tools are to be a list, not {clip(as_text(given), 60)!r}"]
+    out, seen = [], [str(t) for t in given if not isinstance(t, dict)]
+    out += [f"its tools name {t!r}, which is not there" for t in seen if known is not None and t not in {*known, *LOOP_CALLS}]
+    for tool in op.held():
+        if not TOOL_NAME.fullmatch(tool.id) or tool.id in LOOP_CALLS or tool.id.startswith("skill__"):
+            out.append(f"a step it uses as a tool needs a name of letters, digits, _ and -, and not {tool.id!r}")
+        elif tool.id in seen:
+            out.append(f"two of its tools are called {tool.id!r}")
+        seen.append(tool.id)
+        extra = [k for k in _AS_A_TOOL if getattr(tool, k) != getattr(Op(tool.id, tool.kind), k)]
+        out += [f"{tool.id} has {', '.join(extra)}: a step used as a tool is made once each time it is called; "
+                "put such steps into a group"] if extra else []
+        out += [f"{tool.id}: what the model fills in is called {a['name']!r}; use letters, digits, _ and - only"
+                for a in tool.asks() if not TOOL_NAME.fullmatch(a["name"])]
+    return out
 
 
 def _notes(plan: dict[str, Any]) -> list[dict[str, Any]]:

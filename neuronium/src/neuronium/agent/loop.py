@@ -38,13 +38,14 @@ from ..events import BudgetExceeded, Unsettled
 from ..models.base import CallCut, ContextOverflow, Image, Message, ModelError, ModelResponse, ToolCall, ToolSpec
 from ..progress import REPEATED
 from ..runctx import CONTEXT_TOKENS
+from ..skills.expr import StepError
 from ..skills.ir import Edge, Op, SkillGraph
-from ..skills.runtime import OpState, Outcome
+from ..skills.runtime import OpError, OpState, Outcome
 from ..store import loads
 from ..tools.builtin import FileLedger
 from ..transcript import NOT_STARTED, OUTCOME_UNKNOWN, Transcript, tail_calls
 from ..util import as_text, canonical_json, clip, estimate_tokens, head_tail, kept
-from . import project
+from . import by_hand, project
 from .hooks import HOOK_CONTINUES, Call, Result
 from .questions import Questions
 from .steps import STEPS, Steps, offered
@@ -218,6 +219,7 @@ class ToolLoop:
     def _run(self, task: str, context: str, ctx: "Ctx", resume: "list[Message] | None" = None) -> Outcome:
         e = self.agent.engine
         max_depth = int(ctx.h("max_depth", 1))
+        step = ctx.harness.get("_step")  # it is an agent of a process that a person laid out (``by_hand.Told``)
         tools = self.agent.tools_for(task, ctx)
         allowed = self.agent.granted(ctx)  # a caller's exact grant: delegation only when named, no skills
         delegate = ctx.depth < max_depth and (allowed is None or "delegate" in allowed)
@@ -281,6 +283,9 @@ class ToolLoop:
             messages = self._close_tail(list(resume), ctx, skill_tools, task)
             last, turns = self._replay(messages, graph, states, skill_tools, ctx)
             told -= TIME_EVERY  # it may go on a day later: its first turn is told the time
+        elif step is not None:
+            messages = step.messages(task, ctx, [s.name for s in specs], self._environment(ctx), compute=compute,
+                                     delegate=delegate)
         else:
             messages = [Message("system", prompts.loop_system(ctx.depth, max_depth, delegate=delegate,
                                                               confirm=confirm or None, compute=compute,
@@ -352,7 +357,7 @@ class ToolLoop:
             calls = [c for c in resp.tool_calls if not self._lists(c, ctx)]  # what the turn does; its list is no step
             noted = {n: self._note(c, ctx, resp.text, alone=not calls) for n, c in enumerate(resp.tool_calls)
                      if self._lists(c, ctx)}
-            made = [_op(f"t{len(graph.ops) + n}", call, skill_tools) for n, call in enumerate(calls, 1)]
+            made = [_op(f"t{len(graph.ops) + n}", call, skill_tools, ctx) for n, call in enumerate(calls, 1)]
             if made:
                 ctx.emit("loop.turn", n=turns, ops=[op.brief() for op in made], after=list(last))
             results = self._call_all(calls, ctx, skill_tools, task,
@@ -571,11 +576,11 @@ class ToolLoop:
 
     def _call(self, call: ToolCall, ctx: "Ctx", skill_tools: dict[str, str], task: str = "",
               steps: "Callable[[], str] | None" = None, sub: dict[str, Any] | None = None) -> tuple[str, bool]:
-        """One call of the model's: a sub-agent, a skill, or a registered tool, which ``harness.guard`` may check
-        first against the context's rules (``steps``: what the run knows so far, built only when a check runs).
-        The workspace's subscriptions see it first and its result after (NG-101): they may refuse it, ask a person,
-        change its arguments, and change what the model reads of its result. ``sub``: the sub-run it was in when the run
-        stopped, which goes on (NG-1501)."""
+        """One call of the model's: a sub-agent, a skill, a step of the process this agent stands in (``by_hand.Own``), or
+        a registered tool, which ``harness.guard`` may check first against the context's rules (``steps``: what the run
+        knows so far, built only when a check runs). The workspace's subscriptions see it first and its result after
+        (NG-101): they may refuse it, ask a person, change its arguments, and change what the model reads of its result.
+        ``sub``: the sub-run it was in when the run stopped, which goes on (NG-1501)."""
         e = self.agent.engine
         why = self.agent.blocked(call.name, ctx)
         if why:  # a name the model was not shown: not a way round
@@ -585,6 +590,16 @@ class ToolLoop:
             ctx.emit("tool.error", tool=call.name, error="the run's budget of tool calls is spent")
             return "ERROR: the run's budget of tool calls is spent; this call was not made", False
         args = call.arguments if isinstance(call.arguments, dict) else {}
+        written, own = call, by_hand.own_of(call.name, ctx)
+        if own is not None and own.calls:  # a call of a tool with the rest of it filled in: from here on, that tool's
+            try:
+                if lacks := own.lacks(args):
+                    raise StepError(f"{call.name}: missing argument(s) {lacks}")
+                call, ctx, own = own.called(call, args), ctx.at(registry=own.ctx.registry), None
+            except StepError as exc:
+                ctx.emit("tool.error", tool=call.name, error=clip(str(exc), 300))
+                return f"ERROR: {exc}", False
+            args = call.arguments
         hooks, asked = e.loop_hooks, False
         if len(hooks):
             verdict = hooks.before_tool(Call(call.name, args, "loop", call.id), ctx)
@@ -598,10 +613,10 @@ class ToolLoop:
         risk = self._risk(call, skill_tools, ctx)
         journal = ctx.transcript if ctx.transcript is not None and risk != "read" else None
         if journal is not None:
-            if risk in REPEATED or ctx.tools.get(call.name) is None:
-                journal.started(call, risk, args)
+            if risk in REPEATED or own is not None or ctx.tools.get(call.name) is None:
+                journal.started(written, risk, args)
             else:
-                ctx = ctx.at(acting=lambda _tool: journal.started(call, risk, args))
+                ctx = ctx.at(acting=lambda _tool: journal.started(written, risk, args))
         text, ok = self._dispatch(call, args, ctx, skill_tools, task, steps, asked, sub)
         if len(hooks):
             shown = pictures(text)
@@ -610,7 +625,7 @@ class ToolLoop:
             text, ok = (Pictured(seen.text, shown) if shown and ok and seen.ok and seen.text == text else seen.text,
                         seen.ok)
         if journal is not None:
-            journal.finished(call, str(text), ok, risk, args)
+            journal.finished(written, str(text), ok, risk, args)
         return text, ok
 
     def _risk(self, call: ToolCall, skill_tools: dict[str, str], ctx: "Ctx") -> str:
@@ -652,14 +667,17 @@ class ToolLoop:
             places, called, subs = self._places(messages, seq, ctx, skill_tools)
             for n, call in missing:
                 row, at = written.get(n), ctx.with_node(places[n]) if n in places else ctx
+                own = by_hand.own_of(call.name, ctx)
+                own = own if own is not None and own.opens else None  # (another is a tool like any)
                 if self._lists(call, ctx):
                     text, kind = self._note(call, ctx, messages[seq].content), "again"
                 elif row and row.get("status") == "finished":
                     text, kind = str(row.get("result") or ""), "restored"
-                elif (sub := self._sub_of(call, row, skill_tools, subs)) is not None:
-                    subs.remove(sub)
+                elif (sub := self._sub_of(call, row, skill_tools, subs) if own is None else
+                      self.agent.engine.runs.sub(ctx.run_id, places.get(n))) is not None:
+                    subs = [s for s in subs if s["id"] != sub["id"]]
                     text, kind = self._step(call, places.get(n), ctx, skill_tools, task, sub=sub)[0], "sub_runs"
-                elif self._risk(call, skill_tools, ctx) in REPEATED:
+                elif own is not None or self._risk(call, skill_tools, ctx) in REPEATED:  # (it had begun nothing)
                     text, kind = self._step(call, places.get(n), ctx, skill_tools, task)[0], "again"
                 elif row and ctx.tools.get(call.name) is not None:  # (a sub-agent with no run of its own did nothing yet)
                     kind = self._cut_short(call, row, at, task)
@@ -686,8 +704,9 @@ class ToolLoop:
         """What becomes of a call that acts, under way when the run stopped: ``confirmed`` (a person says it was done),
         ``again`` (it was not, and is made now), ``unknown`` (nobody says). What it may have changed on this computer the
         model can look at itself, and nobody is asked (NG-1501; ``row``: the call as it was written)."""
-        tool = ctx.tools.get(call.name)
-        if call.name in LOOKED_AT or tool.source == "agent" or ctx.tools.sensitive(call.name):
+        own = by_hand.own_of(call.name, ctx)
+        tool = ctx.tools.get(own.op.tool if own is not None else call.name)
+        if tool.name in LOOKED_AT or tool.source == "agent" or ctx.tools.sensitive(call.name):
             return "unknown"
         try:
             return "confirmed" if self.agent.was_done(call.name, "", loads(row.get("args"), {}), task, ctx) else "again"
@@ -701,7 +720,7 @@ class ToolLoop:
         between the two) is told of now."""
         ops, called, subs = self.agent.engine.runs.last_turn(ctx.run_id)
         calls = [(n, c) for n, c in enumerate(messages[seq].tool_calls) if not self._lists(c, ctx)]
-        made = [_op("", c, skill_tools) for _, c in calls]
+        made = [_op("", c, skill_tools, ctx) for _, c in calls]
         if [(o.get("kind"), o.get("name")) for o in ops] != [(op.kind, op.name) for op in made]:
             before = sum(not self._lists(c, ctx) for m in messages[:seq] for c in m.tool_calls)
             ops, called, subs = [{**op.brief(), "id": f"t{before + n}"} for n, op in enumerate(made, 1)], set(), []
@@ -740,7 +759,7 @@ class ToolLoop:
                     break
                 replies.setdefault(x.tool_call_id, x.content)
             calls = [c for c in m.tool_calls if not ToolLoop._lists(c, ctx)]
-            made = [_op(f"t{len(graph.ops) + n}", call, skill_tools) for n, call in enumerate(calls, 1)]
+            made = [_op(f"t{len(graph.ops) + n}", call, skill_tools, ctx) for n, call in enumerate(calls, 1)]
             for call, op in zip(calls, made):
                 text = replies.get(call.id, "")
                 ok = not text.startswith(("ERROR", OUTCOME_UNKNOWN, NOT_STARTED))
@@ -756,10 +775,10 @@ class ToolLoop:
                   ) -> tuple[str, bool]:
         """The call itself, once the grant, the budget and the subscriptions let it go ahead (``asked``: a
         subscription wants a person's yes for it; ``sub``: the sub-run it goes on in)."""
-        e = self.agent.engine
+        e, own = self.agent.engine, by_hand.own_of(call.name, ctx)
         try:
-            if asked and (call.name == "delegate" or call.name in skill_tools) and not self._yes(call.name, args,
-                                                                                                 ctx):
+            if asked and (call.name == "delegate" or call.name in skill_tools or own is not None) \
+                    and not self._yes(call.name, args, ctx):
                 ctx.emit("tool.denied", tool=call.name, reason="a person did not allow it")
                 ctx.budget.refused.append(f"{call.name}: a person did not allow it")
                 return f"ERROR: {call.name} was not allowed: a person was asked and did not say yes", False
@@ -774,6 +793,8 @@ class ToolLoop:
             if call.name in skill_tools:
                 out = self.agent.call_skill(skill_tools[call.name], {"task": str(args.get("task") or "")}, ctx, sub=sub)
                 return as_text(out), True
+            if own is not None:
+                return own.made(self.agent, args, ctx, again="running" if sub is not None else ""), True
             if self.agent.guarded(call.name, ctx):
                 refused = "" if ctx.harness.get("_shadow") else ctx.tools.precheck(call.name, args, ctx)
                 if refused:  # a call that cannot go ahead is not worth the check's model call
@@ -787,18 +808,22 @@ class ToolLoop:
             return (Pictured(res.text(), res.images) if res.ok and res.images else res.text()), res.ok
         except BudgetExceeded:
             raise
+        except (StepError, OpError) as exc:  # why a step could not be done, in words
+            ctx.emit("tool.error", tool=call.name, error=clip(str(exc), 300))
+            return f"ERROR: {exc}", False
         except Exception as exc:  # a failing tool is an answer the model can react to; recorded for a reader
             ctx.emit("tool.error", tool=call.name, error=clip(f"{type(exc).__name__}: {exc}", 300))
             return f"ERROR: {type(exc).__name__}: {exc}", False
 
     @staticmethod
     def _can_ask(ctx: "Ctx", allowed: "set[str] | None") -> bool:
-        """``ask_person`` is offered to the top loop of a run (a sub-agent reports what it needs instead) when the
-        workspace has a person to ask: an approver, and not one that says it answers no questions (the terminal's
-        prompt with no terminal); ``harness.ask_person`` false turns it off, and a caller's exact grant must name it."""
+        """``ask_person`` is offered to the top loop of a run (a sub-agent reports what it needs instead, unless it is a
+        step of a process that names it) when the workspace has a person to ask: an approver, and not one that says it
+        answers no questions (the terminal's prompt with no terminal); ``harness.ask_person`` false turns it off, and a
+        caller's exact grant must name it."""
         approver = ctx.engine.approver
         return (approver is not None and getattr(approver, "answers_questions", True) is not False
-                and ctx.depth == 0 and bool(ctx.h("ask_person", True))
+                and (ctx.depth == 0 or ctx.harness.get("_step") is not None) and bool(ctx.h("ask_person", True))
                 and (allowed is None or "ask_person" in allowed))
 
     # -- its list of steps (NG-704) ----------------------------------------------------------------------------
@@ -1194,8 +1219,10 @@ def _after(graph: SkillGraph, last: list[str], made: list[Op]) -> list[str]:
     return [op.id for op in made] or last
 
 
-def _op(oid: str, call: ToolCall, skill_tools: dict[str, str]) -> Op:
+def _op(oid: str, call: ToolCall, skill_tools: dict[str, str], ctx: "Ctx") -> Op:
     args = call.arguments if isinstance(call.arguments, dict) else {}
+    if (own := by_hand.own_of(call.name, ctx)) is not None:  # a step of the process, as its person laid it out
+        return own.as_made(oid, args)
     if call.name == "delegate":
         return Op(oid, "agent", name="delegate", task=str(args.get("task") or ""),
                   meta={"context": args.get("context", "")} if args.get("context") else {})

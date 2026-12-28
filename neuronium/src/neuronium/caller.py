@@ -300,7 +300,8 @@ class RunTools(ToolRegistry):
         return self.own.get(name) or self.base.get(name)
 
     def sensitive(self, name: str | None) -> bool:
-        return False if str(name or "") in self.own else self.base.sensitive(name)
+        own = self.own.get(str(name or ""))
+        return bool(own.meta.get("sensitive")) if own is not None else self.base.sensitive(name)
 
 
 def check_tools(tools: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:

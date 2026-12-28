@@ -41,11 +41,12 @@ from ..skills.flow import Exits, Flow, Rows, part, reply_of
 from ..skills.form import answered, schema_of
 from ..skills.ir import OP_KINDS, WAITS, Op, SkillGraph, needs_inputs
 from ..skills.library import Skill
+from ..skills.remembered import place
 from ..skills.runtime import DoneError, OpError, OpState, Outcome, Runtime, UnsureError, join_part
 from ..tools.base import LOOK, LOOKS
 from ..transcript import Transcript
 from ..util import as_text, canonical_json, clip, head_tail, kept, share, short_hash, tokenize
-from . import project, rulecode
+from . import by_hand, project, rulecode
 from .hooks import Call
 from .hooks import Result as HookResult
 from .loop import WHY, ToolLoop
@@ -573,6 +574,9 @@ class Agent:
     def context(self, task: str, ctx: "Ctx", *, told: bool = True) -> tuple[str, dict[str, Any]]:
         """What the task is done with: lessons, similar cases, skills, memory. ``told`` False: not said in the trace (a
         run that goes on read it before)."""
+        if ctx.harness.get("_exact"):  # in a process laid out by hand: it is told what it was given (``agent.by_hand``)
+            return self.context_text({}, ctx), {"playbook": [], "cases": [], "skills": [], "matches": [], "listed": [],
+                                                "blocks": {}}
         e = self.engine
         pb = e.playbook.select(task, k=6, min_relevance=float(e.workspace.config["learn"].get(
             "lesson_min_relevance", 0.15))) if ctx.h("use_playbook", True) else []
@@ -687,7 +691,8 @@ class Agent:
         under a grant only when named. A sub-agent's grant is never wider than its parent's (``run_child``).
         Tools the person switched off (``_tools_off``) are never in it."""
         grant = ctx.harness.get("_tools")
-        return None if grant is None else ({str(n) for n in grant} | set(self.memory_tools())) - self.off(ctx)
+        own = set() if ctx.harness.get("_exact") else set(self.memory_tools())
+        return None if grant is None else ({str(n) for n in grant} | own) - self.off(ctx)
 
     def off(self, ctx: "Ctx", what: str = "tools") -> set[str]:
         """What the person switched off for this run (``_tools_off``, ``_skills_off``: a chat's choice): no plan,
@@ -735,7 +740,7 @@ class Agent:
     def tools_for(self, task: str, ctx: "Ctx") -> list["Tool"]:
         """The tools a task may use, in name order: the same set gives the same bytes, so a prompt cache can
         serve them."""
-        tools, memory = ctx.tools, self.memory_tools()
+        tools, memory = ctx.tools, [] if ctx.harness.get("_exact") else self.memory_tools()
         grant = ctx.harness.get("_tools")
         if grant is not None:
             named = [t for t in (tools.get(str(n)) for n in grant) if t is not None]
@@ -955,10 +960,13 @@ class Agent:
         return SkillGraph.single("{{task}}")
 
     # == executing one operation ===================================================================================
-    def execute(self, op: Op, env: dict[str, Any], ctx: "Ctx") -> Any:
+    def execute(self, op: Op, env: dict[str, Any], ctx: "Ctx", *, counted: bool = False) -> Any:
+        """One operation. ``counted``: its place in the run's budget is taken already (a step an agent uses as a tool)."""
         e = self.engine
-        if op.kind != "code" and not op.graph:  # (what costs nothing is not counted: a process has as many as it needs)
-            ctx.budget.charge_op()
+        if op.kind != "code" and not op.graph and not counted:  # (what costs nothing is not counted: a process has as
+            ctx.budget.charge_op()                               # many as it needs)
+        if op.kind in ("llm", "agent") and by_hand.laid_out(env):  # it is told what its person wrote, and no more
+            return by_hand.asked(self, op, env, ctx)
         if op.kind == "llm":
             prompt = self.bounded(op.prompt, env, op, ctx)
             system = self.system(ctx, as_text(env.get("task", "")), given=True)
@@ -973,6 +981,8 @@ class Agent:
                 raise OpError(f"{op.tool} is not one of the tools this run may use{prompts.switched_off(why)}")
             args = render(op.args, env)
             args = args if isinstance(args, dict) else {}
+            if (own := by_hand.own_of(op.tool, ctx)) is not None:  # a step of a process, which its agent uses as a tool
+                return own.made(self, args, ctx)
             hooks, asked = e.loop_hooks, False
             if len(hooks):  # the workspace's subscriptions see a plan's tool steps as they see the loop's calls
                 verdict = hooks.before_tool(Call(op.tool, args, "plan", op.id), ctx)
@@ -1126,10 +1136,11 @@ class Agent:
 
     def run_child(self, task: str, ctx: "Ctx", *, context: str = "", tools: Any = None, role: str | None = None,
                   check: str = "", mode: str | None = None, skill_doc: str = "", read_only: bool = False,
-                  sub: dict[str, Any] | None = None) -> Result:
+                  sub: dict[str, Any] | None = None, own: dict[str, Any] | None = None) -> Result:
         """Spawn a sub-agent one level deeper: its own run, context, tool grant and postcondition. ``read_only``
         (NG-1208): it is granted the tools of its parent that only read, and nothing else. ``sub``: the run it had when
-        its parent stopped (NG-1501): one that had finished gives its result, another goes on."""
+        its parent stopped (NG-1501): one that had finished gives its result, another goes on. ``own``: settings of this
+        sub-agent alone (``agent.by_hand``)."""
         e = self.engine
         if sub is not None and sub["status"] == "ok":
             return Result(sub["id"], "ok", made_of(e.store, sub["id"], sub["output"]), sub["score"],
@@ -1144,6 +1155,7 @@ class Agent:
             harness["_tools"] = [str(t) for t in tools if parent is None or str(t) in {str(p) for p in parent}]
         if role:
             harness["_role"] = str(role)
+        harness.update(own or {})
         child = e.open_run(task, kind="agent", parent=ctx, depth=ctx.depth + 1, harness=harness, again=sub)
         child = dataclasses.replace(child, skills=ctx.skills)
         try:
@@ -1220,6 +1232,7 @@ class Agent:
         around it too. Of a group whose rows go round (``Op.again``) it is one time round, on the rows still to go; what
         left it before is given with what leaves it now."""
         e, flow, graph = self.engine, env["$"], op.inside()
+        graph.by_hand = flow.graph.by_hand
         prev = env.get("prev") if op.again and env.get("iter") else None
         taken = part(prev, op.again) if prev is not None else None
         if taken is None:
@@ -1502,8 +1515,8 @@ class Agent:
         return found is not None and found.risk != "read"
 
     def does(self, op: Op, ctx: "Ctx") -> bool:
-        """Whether a step of a plan may have changed something: a tool whose risk is not "read", a skill with such a
-        step, a sub-agent that was not granted only tools that read."""
+        """Whether a step of a plan may have changed something: a tool whose risk is not "read", a skill or a group with
+        such a step, a sub-agent that was not granted only tools that read."""
         def reads(name: Any) -> bool:
             tool = ctx.tools.get(str(name))
             return tool is not None and tool.risk == "read"
@@ -1511,7 +1524,10 @@ class Agent:
             return not reads(op.tool)
         if op.kind == "agent":
             granted = op.meta.get("tools")
-            return not (isinstance(granted, list) and granted and all(reads(t) for t in granted))
+            return not (isinstance(granted, list) and granted and all(reads(t) for t in granted if not isinstance(t, dict))
+                        and not any(self.does(t, ctx) for t in op.held()))
+        if (inside := op.inside()) is not None:
+            return any(self.does(o, ctx) for o in inside.ops)
         if op.kind == "skill" and op.skill not in ctx.skills:
             sk = self.engine.skills.get(op.skill)
             inner = dataclasses.replace(ctx, skills=ctx.skills + (op.skill,))
@@ -1783,6 +1799,8 @@ class Agent:
     # == recording and crystallization ==============================================================================
     def record(self, task: str, ctx: "Ctx", result: Result, outcome: Outcome, chosen: Skill | None, *,
                replaced: str | None = None) -> None:
+        if ctx.harness.get("_exact"):  # what a step of a process did is no experience for other tasks: its next run is
+            return                     # told what it was given, and what one customer said must not reach another
         e = self.engine
         ok = result.passed
         person = str(ctx.harness.get("_person") or "")  # whose words the case and the episode hold
@@ -1938,11 +1956,12 @@ UNSEEN = {"mcp", "api", "desktop", "agent"}  # tools of other programs: what the
 # private settings a sub-run keeps: a gate's trial covers the whole tree, and so does a caller's grant of tools, a
 # shadow run's promise not to act (Regression: a shadow run's sub-agent wrote a file), and what a try does differently
 # from the runs it is to do better than (``learn/ways.py``)
-# (``_person``: whose run it is, NG-1307; how they like answers is for the answer, so it stays with the top run;
+# (``_exact``: a step of a process laid out by hand, told what it was given and shown nothing the engine remembers;
+# ``_person``: whose run it is, NG-1307; how they like answers is for the answer, so it stays with the top run;
 # ``_unseen``: the task of an evaluation's case, whose own past answers no part of the run is shown;
 # ``_process``, ``_inside``, ``_beside``: whose memory from run to run it is, NG-1703)
 INHERITED = ("_artifacts", "_tools", "_tools_off", "_skills_off", "_sites", "_within", "_model", "_instructions",
-             "_person", "_learns", "_unseen", "_shadow", "_way", "_again", "_process", "_inside", "_beside")
+             "_person", "_learns", "_unseen", "_shadow", "_way", "_again", "_process", "_inside", "_beside", "_exact")
 
 
 def step_line(op: Op) -> str:
@@ -1964,7 +1983,7 @@ def inherited(harness: dict[str, Any]) -> dict[str, Any]:
 def inner(ctx: "Ctx") -> dict[str, Any]:
     """The settings of the steps inside a step (a group, a skill): the inherited ones, and where in the process they stand:
     what a process remembers is kept by that (``skills/remembered.py``)."""
-    return {**inherited(ctx.harness), "_inside": f"{ctx.harness.get('_inside') or ''}{ctx.node or ''}/"}
+    return {**inherited(ctx.harness), "_inside": f"{ctx.harness.get('_inside') or ''}{place(ctx)}/"}
 
 
 def doubts(graph: SkillGraph, attempt: int, given: Iterable[str] = ()) -> list[str]:

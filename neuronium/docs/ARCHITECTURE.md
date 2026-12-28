@@ -602,7 +602,7 @@ use one IR (`skills/ir.py`).
 | `code` | `code`, `args` | one deterministic operation: `template`, `json.parse`, `json.get`, `json.dump`, `text.split`, `text.join`, `text.regex`, `text.replace`, `text.truncate`, `list.filter`, `list.unique`, `list.sort`, `list.take`, `list.flatten`, `list.count`, `math.eval`, `data.csv`, `data.table`; in a graph laid out by hand also the operations on rows (`start`, `rows.*`, `file.*`, `html.pick`, `convert`, `script`, `wait`, `fail`), which no planner is offered ([Rows](#rows)) |
 | `skill` | `skill`, `inputs` | calls another skill as a sub-graph in a child run |
 | `skill` (a group) | `graph`, `again` | steps inside the step, run in a child run on the rows it takes ([Rows](#rows)) |
-| `agent` | `task`, plus `context`, `tools`, `role`, `check`, `mode` | a [sub-agent](#recursion) that plans and runs its own graph |
+| `agent` | `task`, plus `context`, `tools`, `role`, `check`, `mode`, `turns` | a [sub-agent](#recursion) that plans and runs its own graph; in a graph laid out by hand, one that works in the tool loop ([Rows](#rows)) |
 | `human` | `prompt` | asks a person (the CLI's prompt, the API's approval queue, the chat) and waits up to `harness.ask_wait`; no answer fails the step ([Asking the person](#asking-the-person)) |
 
 Every op may also carry:
@@ -617,6 +617,8 @@ Every op may also carry:
   what came goes on as it is);
 * `form`: the form of the answer an `llm` or an `agent` op is asked for, a JSON Schema or an example (`skills/form.py`):
   the answer is read, mended and checked by code, sent back once with what is wrong (`output.reformed`), and is a record;
+* `system`, `talk`, `pictures` (an `llm` or an `agent` op laid out by hand): what it is told whatever it works on, the
+  conversation it goes on with, the files whose pictures it is shown ([Rows](#rows));
 * `name`.
 
 ### Edges
@@ -645,6 +647,20 @@ hand as people do in automation tools ([BY-HAND.md](BY-HAND.md) is the whole of 
   JavaScript, read and run by an interpreter of our own (`script/`: `parse`, `run`, `library`, `dates`, `patterns`, `world`).
   They reach what they are given and nothing else, with limits on steps, time, one value's size and all a run may fill. A
   program, and a pattern that may search for ever, run in a child process that is killed when its time is over (`apart`);
+* **a step that asks a model** (`agent/by_hand.py`) is told what its person wrote (`system`, then `prompt` or `task`) and
+  what a step of a process is (`prompts.step_system`), with the product's own instructions and the date: no lessons, no
+  similar cases, nothing of the memory, no word on what else the engine can do; its sub-runs leave no case. The graph itself
+  bears the mark (`SkillGraph.by_hand`: set by `lay_out`, by a flow file, by a skill whose source is `hand`; never by a
+  planner), so an evaluation, a probe or a learner's edit runs such a step as the process does. An `agent` works in the tool
+  loop in a run one level deeper, granted exactly the tools it names (`_exact`), with no check and no refinement unless it
+  has a `check`; `mode: "plan"` has it plan first;
+* **a step an agent uses as a tool** (`Op.held`, `by_hand.Own`) stands in the agent's `tools` beside names. Its schema is what
+  its formulas and programs ask of the model (`$fromAI`, `script.asked`). One of the kind `tool` is a name for a call with the
+  rest filled in: subscriptions, the check before actions, the policy, the person and the events see the tool behind it; its
+  result is written in the transcript under the model's own call. A group or an agent is a sub-run, which goes on after a
+  stop. `SkillGraph.every` goes over the steps inside steps, for whatever asks what a graph does;
+* **a conversation** (`Op.talk`) is kept with the process by a key (`process_talks`, `skills/remembered.py`), read before the
+  question and written after the answer, once for each call however often the run was stopped;
 * **a group** (`Op.graph`; `Agent.group`) is how several steps are repeated, since a graph has no way back: once for
   each part of a list (`foreach`, `batch`), or round and round for the rows that leave its last step by the exit `again`,
   `max_iter` times at most. Each time is a child run. It is given its rows, and of the steps around that its own steps

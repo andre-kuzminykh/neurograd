@@ -2,7 +2,8 @@
 
 Its rows: ``rows.new`` lets through the ones that no earlier run of the process had, so that one that is run every hour
 answers each letter once. Its notes: what a program writes down for its next run (``$getWorkflowStaticData()``), such as
-the number it had come to.
+the number it had come to. Its talks: what was said and answered in each conversation it holds, by the key that tells one
+from another (``Op.talk``): the words of one person never reach another whose key is not the same.
 
 A row counts as had from the moment it was let through: when the run fails after that, whoever goes on with the run goes on
 with these rows, and the next run does not take them again, for nobody knows what was done with them. A step that is run
@@ -16,7 +17,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Iterable
 
 from ..store import Store, loads
-from ..util import now, short_hash
+from ..util import head_tail, now, short_hash
 from .expr import StepError
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -28,10 +29,17 @@ CREATE TABLE IF NOT EXISTS process_seen (
 CREATE INDEX IF NOT EXISTS process_seen_value ON process_seen(process, name, value);
 CREATE TABLE IF NOT EXISTS process_notes (
     process TEXT, name TEXT, value TEXT, ts TEXT, PRIMARY KEY (process, name));
+CREATE TABLE IF NOT EXISTS process_talks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, process TEXT, key TEXT, said TEXT, answered TEXT, run_id TEXT, root TEXT, call TEXT,
+    ts TEXT);
+CREATE INDEX IF NOT EXISTS process_talks_key ON process_talks(process, key);
 """
 MOST = 10_000  # values a step remembers, unless it says otherwise
 NOTES_MOST = 1_000_000  # characters of what a program writes down
 SIZES = 50  # how many of the largest values are kept: a run in shadow asks what the largest was before the one beside it
+TALK = 5  # exchanges of a conversation a step reads, unless it says otherwise
+TALKS_MOST = 500  # exchanges of one conversation that are kept
+SAID_MOST = 20_000  # characters kept of what was said, and of the answer
 
 
 @dataclass(frozen=True)
@@ -54,9 +62,15 @@ def who(ctx: "Ctx | None") -> Who | None:
     if ctx is None or not process:
         return None
     run = ctx.engine.runs.get(ctx.run_id) or {}
-    return Who(process, f"{ctx.harness.get('_inside') or ''}{ctx.node or ''}", str(run.get("root_id") or ctx.run_id),
+    return Who(process, f"{ctx.harness.get('_inside') or ''}{place(ctx)}", str(run.get("root_id") or ctx.run_id),
                f"{ctx.run_id}/{ctx.node}/{ctx.item}", str(ctx.harness.get("_beside") or ""),
                bool(ctx.record and not ctx.harness.get("_shadow")))
+
+
+def place(ctx: "Ctx") -> str:
+    """The step a call is made in, by its id: of one that an agent uses as a tool, by its name among the agent's tools
+    (``_place``), for its node is another each time it is called."""
+    return str(ctx.harness.get("_place") or ctx.node or "")
 
 
 class Remembered:
@@ -126,6 +140,32 @@ class Remembered:
         if of.keeps:
             self.store.execute("INSERT OR REPLACE INTO process_notes (process, name, value, ts) VALUES (?,?,?,?)",
                                [of.process, name, text, now()])
+
+
+    # -- talks ------------------------------------------------------------------------------------------------------
+    def talk(self, of: Who, key: str, last: int = TALK) -> list[tuple[str, str]]:
+        """The last exchanges of a conversation, the oldest first: what was said, and what was answered."""
+        had = self.store.query("SELECT said, answered FROM process_talks WHERE process=? AND key=? AND call<>? AND root<>? "
+                               "ORDER BY id DESC LIMIT ?", [of.process, key, of.call, of.beside, max(0, int(last))])
+        return [(r["said"], r["answered"]) for r in reversed(had)]
+
+    def told(self, of: Who, key: str, said: str, answered: str, run_id: str) -> None:
+        """One more exchange. ``run_id``: the run it was in, with which it is forgotten (``Engine.forget``)."""
+        if not of.keeps:
+            return
+        with self.store.transaction():
+            self.store.execute("DELETE FROM process_talks WHERE process=? AND key=? AND call=?", [of.process, key, of.call])
+            self.store.execute(
+                "INSERT INTO process_talks (process, key, said, answered, run_id, root, call, ts) VALUES (?,?,?,?,?,?,?,?)",
+                [of.process, key, head_tail(said, SAID_MOST), head_tail(answered, SAID_MOST), run_id, of.root, of.call, now()])
+            self.store.execute(
+                "DELETE FROM process_talks WHERE process=? AND key=? AND id NOT IN (SELECT id FROM process_talks WHERE "
+                "process=? AND key=? ORDER BY id DESC LIMIT ?)", [of.process, key, of.process, key, TALKS_MOST])
+
+    def hush(self, process: str, key: str | None = None) -> int:
+        """Forgets one conversation of a process, or all; how many exchanges there were."""
+        return self.store.execute("DELETE FROM process_talks WHERE process=?" + ("" if key is None else " AND key=?"),
+                                  [process, *([] if key is None else [key])]).rowcount
 
 
 def _parts(values: list[str], size: int = 500) -> Iterable[list[str]]:

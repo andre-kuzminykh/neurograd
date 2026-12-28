@@ -225,10 +225,11 @@ class Evals:
         todo = [graph]
         while todo:
             g = todo.pop()
-            if {op.kind for op in g.ops} - REUSABLE_OPS:
+            every = list(g.every())
+            if {op.kind for op in every} - REUSABLE_OPS:
                 return None
-            for op in g.ops:
-                if op.kind == "skill" and op.skill not in skills:
+            for op in every:
+                if op.kind == "skill" and op.skill and op.skill not in skills:
                     sk = e.skills.get(op.skill)
                     skills[op.skill] = [sk.version, sk.status, short_hash(sk.doc or "")] if sk else None
                     if sk is not None:

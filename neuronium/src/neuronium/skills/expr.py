@@ -69,6 +69,14 @@ def names(template: Any) -> tuple[set[str], set[str]]:
     return found, steps
 
 
+def formulas(template: Any) -> list[str]:
+    """The formulas that stand in a template, each as it is written."""
+    if isinstance(template, str):
+        return [p[1] for p in _parts(template) if not isinstance(p, str)]
+    found = template.values() if isinstance(template, dict) else template if isinstance(template, list) else ()
+    return [f for v in found for f in formulas(v)]
+
+
 def _parts(text: str) -> list[str | tuple[bool, str]]:
     """A text as its plain parts and its formulas; one whose formulas cannot be taken apart is all plain (``unread``
     says why)."""

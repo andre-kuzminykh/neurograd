@@ -31,8 +31,8 @@ A step is one operation (`kind`):
 
 | `kind` | What it is | Its fields |
 |---|---|---|
-| `llm` | one answer of a model | `prompt`; `strategy`: `direct`, or `cot`, `tot`… to think first; `form` |
-| `agent` | a sub-agent with tools and a graph of its own | `task`, `form` |
+| `llm` | one answer of a model | `prompt`, `system`, `form` ([more](#a-step-that-asks-a-model)) |
+| `agent` | a model that works with tools until it is done | `task`, `system`, `tools`, `form` ([more](#a-step-that-asks-a-model)) |
 | `tool` | one call of a tool | `tool`, `args` |
 | `code` | an operation of the engine's own | `code`, `args` |
 | `skill` | another graph, by its name; or a group, with the steps in it | `skill`, `inputs`; `graph` |
@@ -241,6 +241,48 @@ and got no answer may have been done: it is not sent again by itself, whatever `
 there it goes by the line `error` or on with its reason (`on_error`), and where neither is laid out the run stops there, and
 asks when it is gone on with.
 
+## A step that asks a model
+
+An `llm` step is one answer. An `agent` works with tools, turn by turn, until it is done. Either is told what you wrote for
+it, the date and the rules of the product that runs the process, and **nothing else of the engine's**: no lessons, no similar
+tasks, nothing it remembers. So what one customer said does not reach another. No model judges the answer unless you ask.
+
+```json
+{"id": "help", "kind": "agent", "after": "start", "foreach": "$input", "gives": "answer",
+ "system": "You answer the customers of a flower shop, in two or three sentences.",
+ "task": "{{= $json.text }}", "talk": "{{= $json.chat }}",
+ "tools": ["calc",
+   {"name": "find_order", "about": "Finds an order by its number", "kind": "tool", "tool": "http_request",
+    "args": {"url": "https://api.shop.example/orders/{{= $fromAI('number', 'the number of the order') }}", "connection": "shop"}},
+   {"name": "return_money", "about": "Gives the money back for an order", "kind": "skill",
+    "inputs": {"order": "{{= $fromAI('number') }}", "why": "{{= $fromAI('reason', 'why, in one line') }}", "chat": "{{= $json.chat }}"},
+    "graph": {"steps": [
+      {"id": "asked", "kind": "code", "code": "start"},
+      {"id": "boss", "kind": "human", "prompt": "Money back for order {{= $json.order }}: {{= $json.why }}?", "after": "asked"},
+      {"id": "note", "kind": "tool", "tool": "fs_write", "after": "boss",
+       "args": {"path": "returns/{{= $('asked').item.json.order }}.txt", "content": "{{= $json }}"}}]}}]}
+```
+
+| Field | What it says |
+|---|---|
+| `system` | what the model is told whatever it works on: who it is, how it writes, what it does not do |
+| `prompt`; of an agent `task` | what it works on this time |
+| `talk` | the conversation it goes on with: a formula with what tells one from another. `{"key": …, "last": 10}`: it reads the last ten exchanges and not five. The process keeps them (500 of a conversation); a run in shadow reads them and adds none; those of a run that is forgotten go with it |
+| `pictures` | the files whose pictures it is shown: `"{{= $binary.photo }}"`, or `"{{= $binary }}"`, all of the row. A model that sees none (`vision` in its settings) fails the step: what nobody looked at is not described |
+| `form` | the form of the answer, [below](#the-form-of-an-answer) |
+| `role` | which of the models in the settings (`roles`) answers |
+| `strategy` of an `llm` | `direct`, as it is unless you say, or `cot`, `tot`… to think first |
+| `tools` of an `agent` | all it may call: names of tools, and steps. Without the field: what it could call in a task given in words, but for the engine's memory. `ask_person` and `delegate` are names, too |
+| `turns` of an `agent` | how many times over it may call them; unless you say, only the limits of the run stop it |
+| `check` of an `agent` | what its result must be; a second model looks, and sends it back once |
+| `mode` of an `agent` | `plan`: it lays out a graph of its own first, as with a task given in words |
+
+**A step as a tool.** An agent may use steps of yours as tools: a `tool` with everything filled in but one number, a program,
+a group, a question to a person, another agent. The model is shown its `name`, what it is `about` and what is left for it to
+fill in, `$fromAI('number', 'what it is', 'number', 1)`: a name, what it is, its type (`string`, `number`, `boolean`, `json`)
+and what holds when it says nothing. It sees neither the address nor the connection, and cannot change them. A permission is
+asked, and a rule holds, for the tool behind the step, with what it is called with. The steps read the row the agent works on.
+
 ## The form of an answer
 
 A step that asks a model may say the form of the answer: a JSON Schema, or an example, `"form": {"subject": "", "urgent":
@@ -254,8 +296,8 @@ The next step reads a record and not a text.
   helpers), `max_llm_calls` (500), `max_seconds` (3600), `max_foreach` (500 rows through a step that asks a model, an agent
   or a person), `max_rows` (5000 rows through a step that calls a tool). Operations on rows and programs count towards none
   of them but the time. A limit that is reached fails the run and names its setting; nothing is left out in silence.
-* Nothing plans such a process, and no model judges its answer: it costs the calls its steps make. A checklist set for the
-  skill is checked as always.
+* Nothing plans such a process, and no model judges its answer: it costs the calls its steps make, an agent one for each
+  turn. A checklist set for the skill is checked as always.
 * A step that fails fails the run, wherever it stands, unless a line `error` or `fallback` leaves it. The run can go on from
   there once the cause is gone (`neuronium resume RUN`): what was done is not done again.
 * A run gives what a step `answer` says, else what the `output` gives. When no row got as far as the output, there was nothing

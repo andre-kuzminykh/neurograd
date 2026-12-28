@@ -376,7 +376,8 @@ A shadow version never delivers its output, never calls a tool that would change
 the skill's record. Every change of a process is a journal entry.
 
 **Or put together by hand**, step by step, as in an automation tool: rows of data pass between the steps, a formula
-(`{{= $json.price * $json.count }}`) or a short program works on each, and a model is asked only where a step says so.
+(`{{= $json.price * $json.count }}`) or a short program works on each, and a model is asked only where a step says so. An
+agent among the steps works with the tools and the steps you give it, and goes on with each customer's conversation.
 
 ```bash
 neuronium process new orders --from examples/flows/orders.json

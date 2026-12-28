@@ -1143,9 +1143,9 @@ def _load_flow(path: str) -> Any:
     from .skills.ir import SkillGraph
 
     data = _plan_file(path)
-    if isinstance(data, dict) and "steps" in data:
-        return SkillGraph.from_plan(data)
-    return SkillGraph.from_dict(data)
+    graph = SkillGraph.from_plan(data) if isinstance(data, dict) and "steps" in data else SkillGraph.from_dict(data)
+    graph.by_hand = True  # it is run as it is written
+    return graph
 
 
 def cmd_flow(app: App) -> int:
