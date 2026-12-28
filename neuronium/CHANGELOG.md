@@ -7,6 +7,18 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **Files pass between the steps of a process** (`attached.py`, `markup.py`, `skills/papers.py`, `tools/files.py`; NG-1703).
+  A row could hold a text or a number, so a bill, a table or a picture stopped at the step that got it. Now a row carries a
+  file as a card, formulas and programs read it (`$binary.bill`), `file.read` gives the rows of a table or the text of a
+  document, `file.make` makes a CSV, a workbook, a page or a letter, `fs_open` and `fs_save` take files of the project and
+  put them back. `html.pick` takes parts of a page by selectors, `convert` turns pages into Markdown, XML into records and
+  back. Old files with Russian letters are read as they were written. A card made up by a text from outside opens nothing.
+* **One step for any service, and connections that sign it** (`tools/http.py`, `connections.py`; NG-1608, a part).
+  `http_request` sends what a person laid out (a query, JSON, a form, parts with files), reads a list page after page, gives
+  JSON as data and anything else as a file, and waits when the service asks for it. A connection stands in the settings under
+  a name, its secrets in the environment: they go to its own hosts only, and are in no step, no trace and no error. A
+  tool's risk may now depend on its arguments (`Tool.risk_for`): a request that reads is not asked about as one that writes.
+  New event: `tool.waits`.
 * **Steps inside a step** (`skills/flow.py`, `skills/runtime.py`, `agent/recursive.py`; NG-1703). A graph has no way back, so
   several steps could be repeated only as a skill of their own, which read nothing of the graph around it. A step may now
   hold a graph (`"graph": {"steps": [...]}`): it is run for every row or for so many at a time (`foreach`, `batch`), or the
@@ -740,6 +752,12 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **An action whose answer was lost is not made twice** (`skills/runtime.py`, `tools/base.py`, `tools/http.py`). A step with
+  `retries` sent an order again when the service had not answered in time, though it may have taken the first one. Now
+  such a call is a question to a person, and the steps after it wait for the word.
+* **The key of a declared API goes to its own service only** (`tools/http_api.py`). When the service sent the request on to
+  another host, the header with the key went there too.
+* **A process whose steps cost nothing stops when a person stops it** (`skills/runtime.py`): only counted steps looked.
 * **On the page, work after a person's words stands in the frame named after them** (`web/graph.js`): the tool loop's
   turns went back into the frame *Work* above it. And a summary of the history made in the middle of the work stood in
   *Preparation*, at the beginning; now it stands where the work was.

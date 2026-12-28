@@ -346,7 +346,7 @@ def test_a_small_tool_set_is_shown_whole_even_to_a_short_message(make_engine) ->
     them. A registry of up to ``tool_show_all`` tools is shown whole; a larger one keeps the ranked ``tool_top_k``."""
     e, model = make_engine({"loop": "Done.", **DONE}, NO_EXPLORE)
     domain = ("book_flight", "cancel_reservation", "update_baggage", "refund_order", "change_seat")
-    for name in domain[: 24 - len(e.tools.names())]:  # the registry holds tool_show_all (24) tools, a domain's among them
+    for name in domain[: 24 - len(e.tools.offered())]:  # the registry holds tool_show_all (24) tools, a domain's among them
         e.tools.add(Tool(name, f"{name.replace('_', ' ')} for a customer", schema({"id": "string"}),
                          lambda args, ctx: "ok"))
     assert "book_flight" in e.tools.names()
@@ -355,7 +355,7 @@ def test_a_small_tool_set_is_shown_whole_even_to_a_short_message(make_engine) ->
         return {t.name for t in _calls(model, "loop")[-1].tools if t.name not in ("delegate", "steps") and "__" not in t.name}
 
     e.run("yes, go ahead", mode="loop")
-    assert shown() == set(e.tools.names()) and len(shown()) == 24
+    assert shown() == {t.name for t in e.tools.offered()} and len(shown()) == 24
     e.run("yes, go ahead", mode="loop", harness={"tool_show_all": 0})
     assert len(shown()) == 12
 

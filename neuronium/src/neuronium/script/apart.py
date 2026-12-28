@@ -6,8 +6,8 @@ on memory), reads its job as one JSON text and answers with one. It is stopped w
 
 The job: ``program``; ``each``: once for every row and not once for all; ``came``: the rows that came to the step;
 ``steps``: the rows of the earlier steps that the program may name, and for each of the rows that came which of them it is
-from (``paired``); ``given``: the engine's own names; ``zone``; ``about``; ``kept``: what the program wrote down in its
-earlier runs. The answer: ``rows``, of every row it was run for one part when ``each``; ``of``: for each of them the rows
+from (``paired``); ``files``: what is in the files of the rows that came, for a program that reads them; ``given``: the
+engine's own names; ``zone``; ``about``; ``kept``: what the program wrote down in its earlier runs. The answer: ``rows``, of every row it was run for one part when ``each``; ``of``: for each of them the rows
 it says it was made of; ``logs``; ``kept``; or ``error``.
 
 A formula comes here only when its pattern may take for ever on its text (``patterns.Risky``): ``formula`` instead of
@@ -15,6 +15,7 @@ A formula comes here only when its pattern may take for ever on its text (``patt
 """
 from __future__ import annotations
 
+import base64
 import json
 import subprocess
 import sys
@@ -80,6 +81,16 @@ class _Around:
         found = (self.job.get("steps") or {}).get(step, {}).get("paired") or []
         return found[index] if 0 <= index < len(found) else None
 
+    def file(self, card: dict[str, Any]) -> bytes:
+        from .values import error
+        from .world import CARD
+
+        found = (self.job.get("files") or {}).get(card.get(CARD))
+        if found is None:
+            raise error("Error", f"what is in {card.get('name') or 'the file'} cannot be read by a program: it is too large, "
+                                 "or did not come to this step")
+        return base64.b64decode(found)
+
 
 def _limited(seconds: float, megabytes: int) -> None:
     try:
@@ -101,7 +112,7 @@ def work(job: dict[str, Any]) -> dict[str, Any]:
     from .parse import program
     from .run import Program, Run, result
     from .values import Limit, ScriptError, Thrown
-    from .world import made_of, names, unwrapped
+    from .world import made_of, names, packed, unwrapped
 
     limits, logs = job.get("limits") or {}, []
     kept = job.get("kept") if isinstance(job.get("kept"), dict) else {}
@@ -116,7 +127,7 @@ def work(job: dict[str, Any]) -> dict[str, Any]:
     def once(ready: Any, index: int, each: bool) -> Any:
         run = running()
         made = names(around, index, run, job.get("given") or {}, each=each, kept=kept)
-        return result(ready.run(made, run), run)
+        return result(packed(ready.run(made, run)), run)
 
     try:
         if "formula" in job:

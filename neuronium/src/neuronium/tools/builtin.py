@@ -33,7 +33,7 @@ from typing import Any, Callable, Iterable, Mapping
 from ..changes import changes_of
 from ..models.base import MAX_IMAGE_BYTES, image_of
 from ..util import clip, head_tail
-from .base import SPILL_DIR, Shown, Tool, ToolCtx, ToolError, _safe, schema, spill
+from .base import FILES_DIR, SPILL_DIR, Shown, Tool, ToolCtx, ToolError, _safe, root_run, schema, spill
 from .documents import decode_text, is_binary, kind_of, read_document
 
 SKIP_DIRS = {".git", ".neuronium", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache",
@@ -43,14 +43,15 @@ MAX_READ = 40_000
 
 def confine(root: Path, path: str) -> Path:
     """The path inside the workspace, or ``ToolError``. Neuronium's own folder (``.neuronium``: its settings, the
-    keys in ``secrets.env``, its records) is out of bounds too, but for the run's spilled outputs: a tool that could
-    read the keys or rewrite the permissions would hand a prompt injection both."""
+    keys in ``secrets.env``, its records) is out of bounds too, but for what runs set aside there (long outputs, the
+    files their steps pass on): a tool that could read the keys or rewrite the permissions would hand a prompt injection
+    both."""
     base = root.resolve()
     target = (base / (path or ".")).resolve()
     if target != base and base not in target.parents:
         raise ToolError(f"{path!r} is outside the workspace")
-    own, spilled = base / ".neuronium", (base / SPILL_DIR).resolve()
-    if (target == own or own in target.parents) and not (target == spilled or spilled in target.parents):
+    own, aside = base / ".neuronium", [(base / d).resolve() for d in (SPILL_DIR, FILES_DIR)]
+    if (target == own or own in target.parents) and not any(target == d or d in target.parents for d in aside):
         raise ToolError(f"{path!r} is in Neuronium's own folder (its settings, keys and records), which tools do "
                         "not read or change")
     return target
@@ -75,9 +76,9 @@ def theirs(t: ToolCtx) -> Callable[[Path], bool]:
     if not person or t.ctx is None:
         return lambda path: False
     root = t.root.resolve()
-    run = (t.ctx.engine.runs.get(t.ctx.run_id) or {}).get("root_id") or t.ctx.run_id
+    run = _safe(root_run(t.ctx))
     closed = [(root / PEOPLE_DIR, root / PEOPLE_DIR / _safe(person)),
-              (root / SPILL_DIR, root / SPILL_DIR / _safe(str(run)))]
+              *((root / aside, root / aside / run) for aside in (SPILL_DIR, FILES_DIR))]
 
     def inside(path: Path) -> bool:
         real = path.resolve()
@@ -462,7 +463,7 @@ def http_get(args: dict[str, Any], t: ToolCtx) -> str:
     may_open(url, t)
     req = urllib.request.Request(url, headers={"User-Agent": "neuronium/0.1"})
     try:
-        opener = urllib.request.build_opener(_Hops(lambda to: may_open(to, t, hop=True)), *_near(t))
+        opener = urllib.request.build_opener(_Hops(lambda to: may_open(to, t, hop=True)), *near(t))
         with opener.open(req, timeout=float(args.get("timeout") or 20)) as resp:
             raw = resp.read(3_000_000).decode("utf-8", errors="replace")
             ctype = resp.headers.get("Content-Type", "")
@@ -487,25 +488,28 @@ class _Hops(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _near(t: ToolCtx) -> list[Any]:
+def near(t: ToolCtx, *, known: bool = False, reached: list[str] | None = None) -> list[Any]:
     """The connections of a run that must stay out of the network it is in (``may_open``): each looks at the address it
     reached, before it sends anything. A name that led elsewhere when it was looked up a moment ago does not get past.
-    Through a proxy there is nothing to look at: the proxy connects, by its own rules."""
+    Through a proxy there is nothing to look at: the proxy connects, by its own rules. ``known``: the address is one that
+    the settings name. ``reached`` gets the host when there is a connection to it: from then on something may be sent."""
     sites = (getattr(t.ctx, "harness", None) or {}).get("_sites")
-    if sites is None:
+    if (sites is None or known) and reached is None:
         return []
 
     def checked(base: Any, req: urllib.request.Request) -> Any:
         host = (urllib.parse.urlsplit(req.full_url).hostname or "").lower()
-        if req.has_proxy() or getattr(req, "_tunnel_host", None) or any(host in str(p).lower() for p in sites):
-            return base
+        free = sites is None or known or req.has_proxy() or getattr(req, "_tunnel_host", None) or \
+            any(host in str(p).lower() for p in sites)
 
         class Checked(base):  # type: ignore[misc, valid-type]
             def connect(self) -> None:
                 super().connect()
-                if not ipaddress.ip_address(str(self.sock.getpeername()[0]).partition("%")[0]).is_global:
+                if not free and not ipaddress.ip_address(str(self.sock.getpeername()[0]).partition("%")[0]).is_global:
                     self.close()
                     raise ToolError(f"{host} is inside the network this runs in")
+                if reached is not None:
+                    reached.append(host)
         return Checked
 
     class Plain(urllib.request.HTTPHandler):

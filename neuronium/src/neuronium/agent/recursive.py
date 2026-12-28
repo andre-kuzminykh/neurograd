@@ -41,7 +41,7 @@ from ..skills.flow import Exits, Flow, Rows, part
 from ..skills.form import answered, schema_of
 from ..skills.ir import OP_KINDS, WAITS, Op, SkillGraph, needs_inputs
 from ..skills.library import Skill
-from ..skills.runtime import OpError, OpState, Outcome, Runtime, join_part
+from ..skills.runtime import DoneError, OpError, OpState, Outcome, Runtime, UnsureError, join_part
 from ..tools.base import LOOK, LOOKS
 from ..transcript import Transcript
 from ..util import as_text, canonical_json, clip, head_tail, kept, share, short_hash, tokenize
@@ -721,7 +721,7 @@ class Agent:
         """The tool names a plan of this run may use."""
         allowed = self.granted(ctx)
         off = self.off(ctx)
-        return [n for n in ctx.tools.names() if n not in off] if allowed is None else sorted(allowed)
+        return [t.name for t in ctx.tools.offered() if t.name not in off] if allowed is None else sorted(allowed)
 
     def skill_names(self, ctx: "Ctx") -> list[str]:
         """The skills a plan of this run may call: all but those the person switched off."""
@@ -744,7 +744,7 @@ class Agent:
             # a set of up to tool_show_all tools is shown whole: a short message ("yes, go ahead") shares no word
             # with the tool it needs, so ranking it could only drop that tool; larger sets keep the top tool_top_k
             k = int(ctx.h("tool_top_k", 12))
-            total = len(tools.names())
+            total = len(tools.offered())
             chosen = tools.select(task, total if total <= int(ctx.h("tool_show_all", 24)) else k, include=memory)
         off = self.off(ctx)
         return sorted((t for t in chosen if t.name not in off), key=lambda t: t.name)
@@ -995,7 +995,7 @@ class Agent:
                 if seen.text != res.content:
                     return seen.text
             if not res.ok:
-                raise OpError(res.error or f"{op.tool} failed")
+                raise {"unsure": UnsureError, "done": DoneError}.get(res.once, OpError)(res.error or f"{op.tool} failed")
             # a step whose result is read as rows gets what the tool gave: as text, a long one is cut for a model
             return res.data if op.gives and res.data is not None else res.content
         if op.kind == "code":
@@ -1046,18 +1046,19 @@ class Agent:
         sub = self.engine.runs.sub(ctx.run_id, ctx.node, ctx.item) if ctx.again else None
         return None if sub is None or (sub["status"] == "ok" and ctx.again == "failed") else sub
 
-    def unfinished(self, op: Op, env: dict[str, Any], ctx: "Ctx") -> tuple[bool, Any]:
-        """A step whose call that acts was made, and the run stopped before it answered (``was_done``): True, with what
-        the steps after it read, when it was done; False when it was not and is to be made now."""
-        done = self.was_done(op.tool, op.name, render(op.args, env), as_text(env.get("task", "")), ctx)
-        return done, prompts.done_before(op.tool) if done else None
+    def unfinished(self, op: Op, env: dict[str, Any], ctx: "Ctx", why: str = "") -> tuple[bool, Any]:
+        """A step whose call that acts was made and never answered (``was_done``): True, with what the steps after it
+        read, when it was done; False when it was not and is to be made now. ``why``: what is known of it, when the run
+        did not stop and the service did not answer."""
+        done = self.was_done(op.tool, op.name, render(op.args, env), as_text(env.get("task", "")), ctx, why)
+        return done, prompts.done_before(op.tool, bool(why)) if done else None
 
-    def was_done(self, tool: str, name: str, args: Any, task: str, ctx: "Ctx") -> bool:
-        """Whether a call that acts, made just before the run stopped, was done: nothing here says it, so a person does
-        (NG-1501). With nobody to say (``Unsettled``), or a person who stops here (a cancel), the call stays as it is
-        written: whoever goes on with the run is asked again."""
+    def was_done(self, tool: str, name: str, args: Any, task: str, ctx: "Ctx", why: str = "") -> bool:
+        """Whether a call that acts, made and never answered, was done: nothing here says it, so a person does (NG-1501).
+        With nobody to say (``Unsettled``), or a person who stops here (a cancel), the call stays as it is written:
+        whoever goes on with the run is asked again."""
         shown = {k: clip(as_text(v), 300) for k, v in args.items()} if isinstance(args, dict) else {}
-        question, options = prompts.unfinished(tool, name, canonical_json(shown) if shown else "", task)
+        question, options = prompts.unfinished(tool, name, canonical_json(shown) if shown else "", task, why)
         for again in (False, True):
             asked = self.engine.ask_person(question if not again else prompts.unfinished_again(question, task), ctx,
                                            options=options)
@@ -1070,7 +1071,7 @@ class Agent:
                 raise BudgetExceeded(ctx.budget.cancelled)
             if asked.state != "answered":
                 break
-        raise Unsettled(prompts.unsettled(tool))
+        raise Unsettled(prompts.unsettled(tool, why))
 
     def bounded(self, template: Any, env: dict[str, Any], op: Op, ctx: "Ctx") -> str:
         """A prompt rendered with each value it reads whole at most ``input_chars`` long (head and tail kept,
@@ -1168,7 +1169,7 @@ class Agent:
 
         def repeats(name: str) -> bool:
             tool = tools.get(name)
-            return tool is not None and tool.risk in REPEATED
+            return tool is not None and tool.risk_for is None and tool.risk in REPEATED
         return transcript, [], Progress.load(store, run["id"], hide=tools.sensitive, repeats=repeats,
                                              afresh=run["status"] in ("failed", "cancelled"))
 
@@ -1548,7 +1549,7 @@ class Agent:
         if not rules or not ctx.h("guard_checklist", True):
             return "", None
         grant = self.granted(ctx)
-        names = sorted(n for n in (grant if grant is not None else ctx.tools.names())
+        names = sorted(n for n in (grant if grant is not None else (t.name for t in ctx.tools.offered()))
                        if self.guarded(n, ctx))
         if not names:
             return "", None

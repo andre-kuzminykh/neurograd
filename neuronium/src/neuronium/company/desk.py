@@ -324,7 +324,8 @@ class Desk(Preferences):
         found = self.engine_of(e.id).tools.get(tool)
         if found is None:
             return Decision("deny", "tool_not_given", detail=tool)
-        return decide(who, e, Action("tool", tool, found.risk, dict(args or {}), who.id if who else ""), roles=self.roles(),
+        risk = found.risk_of(dict(args or {}))
+        return decide(who, e, Action("tool", tool, risk, dict(args or {}), who.id if who else ""), roles=self.roles(),
                       used=used, people=self.who_may_allow())
 
     def begin(self, who: Person | None, ref: str, *, surface: str = "", chat: str = "", scope: str = "",
@@ -430,8 +431,8 @@ class Desk(Preferences):
         if e.id == OWN:
             return out
         teaches = e.learns and role is not None and "teach" in role.rights
-        off = [t.name for t in engine.tools.list()
-               if not offered(e, t.name) or (e.mode == "read-only" and t.risk not in SAFE)
+        off = [t.name for t in engine.tools.list()  # (one whose risk is by its arguments is judged at each call)
+               if not offered(e, t.name) or (e.mode == "read-only" and t.risk not in SAFE and t.risk_for is None)
                or (t.name == "skill_propose" and not teaches)]
         out.update({"_person": work.scope, "_learns": teaches, "_permission_mode": e.mode,
                     "_instructions": prompts.employee(e.name, e.does, e.instructions),
@@ -470,7 +471,7 @@ class Desk(Preferences):
         if work is None and engine is self.engine:
             return None
         if work is None:
-            work = self._teaching.get(id(engine)) if tool.risk in SAFE else None
+            work = self._teaching.get(id(engine)) if tool.risk_of(args) in SAFE else None
             if work is None:
                 return Gate("deny", "unknown", why="nobody asked for this run")
         d = self.judge(work, tool, args)
@@ -489,8 +490,9 @@ class Desk(Preferences):
             return Decision("deny", "no_right", detail="teach")  # a skill is for everybody who asks this employee
         limited = who is not None and limits_of(who, role).get("tokens_per_day", 0)
         used = self.used_today(who.id) if who is not None and limited else {}
-        d = decide(who, e, Action("tool", tool.name, tool.risk, dict(args), work.person), roles=roles, used=used,
-                   people=self.who_may_allow() if tool.risk not in SAFE else ())
+        risk = tool.risk_of(dict(args))
+        d = decide(who, e, Action("tool", tool.name, risk, dict(args), work.person), roles=roles, used=used,
+                   people=self.who_may_allow() if risk not in SAFE else ())
         budget = work.engine.live.get(work.run_id)
         if limited and budget is not None:  # another run of the same person may have spent since this one began
             budget.max_tokens = budget.tokens + max(1, limited - used["tokens"])

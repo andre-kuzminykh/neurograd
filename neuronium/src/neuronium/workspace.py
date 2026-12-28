@@ -118,12 +118,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # in the variable dsn_env names); min_similarity: the floor of a vector hit (the embedder's own when unset)
     "passages": {"backend": "sqlite", "path": "passages.db", "dsn_env": "NEURONIUM_PG_DSN", "min_similarity": None},
     "trace": {"full": True, "max_chars": 20000},
+    # the files that the steps of a run pass on (docs/BY-HAND.md) are removed after so many days (0: never)
+    "files": {"keep_days": 30},
     # a run of the tool loop whose process died is "interrupted" when `neuronium serve` starts; auto: the server
     # continues it, once, and again only after a continuation that finished a turn, max_auto times at most
     "resume": {"auto": False, "max_auto": 3},
     "permissions": {"mode": "ask", "allow": [], "deny": []},
     "mcp_servers": {},
     "apis": {},
+    # how the steps of a process sign in to other services: a name of yours → {"hosts": ["api.shop.example"],
+    # "headers": {"X-Key": "${SHOP_KEY}"}} (also "query", "basic": [user, password]). ${NAME} is read from the
+    # environment or secrets.env; a secret goes to the connection's own hosts only (``connections.py``)
+    "connections": {},
     # subscriptions to the agent's events, in order: [{"name", "use": "module:attr", "options", "required"}]
     # (agent/hooks.py): code between the model and the tools that may refuse, ask, rewrite or shorten
     "loop_hooks": [],

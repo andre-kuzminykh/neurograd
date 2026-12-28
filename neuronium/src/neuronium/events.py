@@ -281,7 +281,7 @@ class Budget:
                 raise BudgetExceeded(f"model-call budget of {self.max_llm_calls} calls used up (max_llm_calls)")
             if self.max_tokens and self.tokens >= self.max_tokens:
                 raise BudgetExceeded(f"token budget of {self.max_tokens} tokens used up")
-        self._check_time()
+        self.check()
 
     def add_tokens(self, tokens: int) -> None:
         with self._lock:
@@ -292,13 +292,13 @@ class Budget:
             self.ops += 1
             if self.ops > self.max_ops:
                 raise BudgetExceeded(f"operation budget of {self.max_ops} operations used up (max_total_ops)")
-        self._check_time()
+        self.check()
 
     def try_op(self) -> bool:
         """Charge one operation if there is room for it; False, charging nothing, when there is none. A caller
         that can still answer without the operation (the tool loop) stops in words instead of failing the run.
         Time and cancellation raise as for any operation."""
-        self._check_time()
+        self.check()
         with self._lock:
             if self.ops >= self.max_ops:
                 return False
@@ -312,13 +312,22 @@ class Budget:
             with self._lock:
                 self.started = min(time.monotonic(), self.started + float(seconds))
 
+    def pause(self, seconds: float) -> None:
+        """A wait that is no work of the run's: a step says so, or a service asks for it. A person's stop ends it, and the
+        run with it, at once."""
+        began = time.monotonic()
+        self.stopped.wait(max(0.0, float(seconds)))
+        self.give_back(time.monotonic() - began)
+        self.check()
+
     def left(self) -> dict[str, float]:
         """What the tree may still spend: model calls, operations, seconds and tokens."""
         return {"llm_calls": self.max_llm_calls - self.llm_calls, "ops": self.max_ops - self.ops,
                 "seconds": self.max_seconds - (time.monotonic() - self.started),
                 "tokens": self.max_tokens - self.tokens if self.max_tokens else float("inf")}
 
-    def _check_time(self) -> None:
+    def check(self) -> None:
+        """Raises when a person stopped the tree, or its time is used up."""
         if self.cancelled:
             raise BudgetExceeded(self.cancelled)
         if time.monotonic() - self.started > self.max_seconds:

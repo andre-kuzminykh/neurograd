@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from conftest import FakeCtx
 
+from neuronium.events import BudgetExceeded
 from neuronium.skills.expr import render
 from neuronium.skills.flow import Plain
 from neuronium.skills.form import FormError, answered, schema_of
@@ -24,7 +25,7 @@ ORDERS = [{"id": 1, "city": "Paris", "price": 10, "count": 3, "lines": [{"sku": 
           {"id": 3, "city": "Paris", "price": 7.5, "count": 2, "lines": [{"sku": "c"}]}]
 
 
-def code(id_: str, name: str, after: str | list[str] = "start", **args: Any) -> dict[str, Any]:
+def code(id_: str, name: str, after: str | list[str] = "start", /, **args: Any) -> dict[str, Any]:
     return {"id": id_, "kind": "code", "code": name, "args": args, "after": after}
 
 
@@ -338,8 +339,25 @@ def test_a_wait_ends_when_the_run_is_stopped() -> None:
     ctx = FakeCtx()
     threading.Timer(0.05, ctx.budget.cancel, ["stopped by a person"]).start()
     t0 = time.monotonic()
-    go(START, code("w", "wait", seconds=30), rows=N, ctx=ctx)
+    with pytest.raises(BudgetExceeded, match="stopped by a person"):
+        go(START, code("w", "wait", seconds=30), code("b", "rows.same"), rows=N, ctx=ctx)
     assert time.monotonic() - t0 < 10
+
+
+def test_steps_that_cost_nothing_stop_with_the_run_too() -> None:
+    """Regression: only steps that were counted asked whether the run was stopped, so one of operations on rows alone went
+    on to its end after a person had stopped it."""
+    ctx, ran = FakeCtx(), []
+
+    def stopping(op: Any, env: dict[str, Any], c: Any) -> Any:
+        ran.append(op.id)
+        if op.id == "a":
+            ctx.budget.cancel("stopped by a person")
+        return execute(op, env, c)
+    with pytest.raises(BudgetExceeded, match="stopped by a person"):
+        Runtime(stopping).run(SkillGraph.from_plan({"steps": [START, code("a", "rows.same"), code("b", "rows.same")]}), ctx,
+                              inputs={"rows": N})
+    assert ran == ["start", "a"]
 
 
 def test_what_cannot_be_read_is_said_before_the_run() -> None:

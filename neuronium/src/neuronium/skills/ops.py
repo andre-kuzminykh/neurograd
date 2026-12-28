@@ -17,9 +17,10 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from ..tools.base import ToolError
 from ..tools.builtin import safe_eval_math
 from ..util import as_text, extract_json
-from . import programs, rows
+from . import papers, programs, rows
 from .expr import StepError
 from .rows import At
 
@@ -188,6 +189,10 @@ HERE: list[CodeOp] = [CodeOp(name, fn, description, params, True) for name, fn, 
     ("rows.merge", rows.merge, "put several lists together", "inputs, how, on?, keep?, give?, clash?"),
     ("rows.compare", rows.compare, "compare two lists", "inputs, on, without?"),
     ("rows.rename", rows.rename, "give fields other names", "names"),
+    ("file.read", papers.read_file, "what is in the file a row carries: a table, JSON or a text", "file?, as?, into?, keep?"),
+    ("file.make", papers.make_file, "make a file: a table of the rows, or one of a text for each", "as, text?, name?, into?"),
+    ("html.pick", papers.pick, "take parts of a page by selectors", "from, take, keep?"),
+    ("convert", papers.convert, "turn a page into Markdown, XML into records, and back", "how, from?, into?, keep?"),
     ("wait", programs.wait, "wait before going on", "seconds"),
     ("fail", rows.fail, "stop with a message", "message"),
 )]
@@ -222,5 +227,7 @@ class CodeOps:
             return op.fn(dict(args or {}), At(env or {}, ctx)) if op.here else op.fn(dict(args or {}))
         except StepError:
             raise
+        except ToolError as exc:  # a file that is gone, or cannot be read
+            raise CodeOpError(str(exc)) from None
         except (KeyError, TypeError, ValueError, ZeroDivisionError, re.error, csv.Error) as exc:
             raise CodeOpError(f"{name}: {type(exc).__name__}: {exc}") from exc

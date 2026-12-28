@@ -27,7 +27,9 @@ from .agent.recursive import Agent, Result
 from .bench import Bench
 from .caller import MAX_INSTRUCTIONS, Call, CallerModel, CallerTools, Exchange, check_model
 from .changes import Changes
+from .attached import forget_files
 from .checklist import Checker, Checklist, better, issues_of, journal_form, meets, regressed, render
+from .connections import Connections
 from .data import DataGraph, GraphRAG, Ingestor, Search
 from .data.graph import TEXT_TYPES
 from .data.search import hidden
@@ -61,6 +63,8 @@ from .skills.ops import CodeOps
 from .store import Store, loads
 from .tools.base import Tool, ToolCtx, ToolError, ToolRegistry, remove_spill, schema
 from .tools.builtin import builtin_tools
+from .tools.files import file_tools
+from .tools.http import http_tool
 from .tools.http_api import api_tools
 from .tools.agents import agent_tools
 from .tools.search import search_tools
@@ -170,8 +174,9 @@ class Engine:
         desk_cfg = dict(cfg.get("desktop") or {})
         desk_cfg["stop_file"] = desk_cfg.get("stop_file") or str(workspace.home / STOP_FILE)
         self.desktop, desktop_ops = desktop_tools(desk_cfg, identity=cfg.get("identity"))
-        for tool in builtin_tools() + self._engine_tools() + api_tools(cfg.get("apis") or {}, workspace.expand) + \
-                search_tools(cfg.get("search") or {}, workspace.secret) + \
+        self.connections = Connections(workspace)
+        for tool in builtin_tools() + file_tools() + [http_tool(self.connections)] + self._engine_tools() + \
+                api_tools(cfg.get("apis") or {}, workspace.expand) + search_tools(cfg.get("search") or {}, workspace.secret) + \
                 agent_tools(cfg.get("agents") or {}, workspace.secret) + desktop_ops:
             self.tools.add(tool)
         self.mcp_clients: dict[str, McpClient] = {}
@@ -443,6 +448,7 @@ class Engine:
         for rid in ids:
             self.graph.delete_notes(f"run:{rid}")
             remove_spill(self.tools.root, rid)
+        forget_files(self.tools.root, root)
         return {"run_id": root, "runs": len(ids), "forgotten": True}
 
     # -- what a run's caller brings (NG-1201…1206) --------------------------------------------------------------

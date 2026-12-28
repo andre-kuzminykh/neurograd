@@ -614,17 +614,20 @@ _UNFINISHED_WORDS = {
 _CYRILLIC = re.compile("[а-яё]", re.I)
 
 
-def unfinished(tool: str, name: str, args: str, task: str) -> tuple[str, list[str]]:
-    """The question to a person about a call that acts, made just before its run stopped (NG-1501), and the answers it
-    offers, in the language of the task. The person may have to look in the other system: it says what was to be done."""
+def unfinished(tool: str, name: str, args: str, task: str, why: str = "") -> tuple[str, list[str]]:
+    """The question to a person about a call that acts, made just before its run stopped (NG-1501) or never answered
+    (``why``: what is known of it), and the answers it offers, in the language of the task. The person may have to look in
+    the other system: it says what was to be done."""
     ru = bool(_CYRILLIC.search(task))
     what = f"«{name}» ({tool})" if name and name != tool else tool
     if ru:
-        text = (f"Работа прервалась, когда выполнялось действие {what}" + (f" с данными {args}" if args else "")
+        text = ((f"Действие {what} отправлено" if why else f"Работа прервалась, когда выполнялось действие {what}")
+                + (f" с данными {args}" if args else "") + (f", а ответа нет: {why}" if why else "")
                 + ". Успело оно сделаться или нет, отсюда не видно, и само оно не повторится. Проверьте, пожалуйста: "
                   "оно сделано?")
     else:
-        text = (f"The run stopped while {what} was under way" + (f", with {args}" if args else "")
+        text = ((f"{what} was sent" if why else f"The run stopped while {what} was under way")
+                + (f", with {args}" if args else "") + (f", and no answer came: {why}" if why else "")
                 + ". Whether it was done cannot be seen from here, and it is not done again by itself. Please check: was "
                   "it done?")
     return text, [_UNFINISHED[k][ru] for k in ("done", "again", "stop")]
@@ -646,19 +649,21 @@ def unfinished_said(answer: Any) -> str:
     return ""
 
 
-def done_before(tool: str) -> str:
+def done_before(tool: str, unanswered: bool = False) -> str:
     """What the steps after such a call read of it, when the person said it was done."""
-    return f"({tool} was done before the run stopped: a person confirmed it. What it returned was not kept.)"
+    return f"({tool} was done, though no answer came: a person confirmed it.)" if unanswered else \
+        f"({tool} was done before the run stopped: a person confirmed it. What it returned was not kept.)"
 
 
 def unfinished_stop(tool: str) -> str:
     return f"stopped by a person, who was asked whether {tool} had been done"
 
 
-def unsettled(tool: str) -> str:
+def unsettled(tool: str, why: str = "") -> str:
     """Why a run ends that could not learn whether its call was done."""
-    return (f"the run had stopped while {tool} was under way, and nobody said whether it was done, so it was not done "
-            "again and nothing went on from it; continue the run to be asked once more")
+    head = f"{tool} was sent and never answered ({why})" if why else f"the run had stopped while {tool} was under way"
+    return (f"{head}, and nobody said whether it was done, so it was not done again and nothing went on from it; continue "
+            "the run to be asked once more")
 
 
 def guard_blocked(name: str, reason: str, instead: str = "") -> str:

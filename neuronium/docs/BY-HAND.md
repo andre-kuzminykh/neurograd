@@ -154,6 +154,10 @@ They work on all the rows that came at once and cost no model call. A field is n
 | `rows.same` | the rows as they came: a place where lines meet | |
 | `rows.leave` | the rows of several steps, each by an exit of its own: the way out of a group | `exits`: `{"done": "{{check.yes}}", "again": "{{rest}}"}` |
 | `script` | a program | `program`, `each` |
+| `file.read` | what is in a file the row carries: the rows of a table (CSV, Excel), records (JSON), text (PDF, Word, a page) | `file`; `as`: `table`, `json`, `text`, `base64`; `into`; `keep`; `sheet`, `header`, `skip`, `delimiter`, `encoding` |
+| `file.make` | a file of the rows, or of a text for each | `as`: `csv`, `tsv`, `xlsx`, `json`, `text`, `html`, `markdown`, `xml`, `base64`; `text` or `from`; `name`; `into`; `fields`; `each`; `keep`; `header`, `delimiter`, `sheet`, `bom` |
+| `html.pick` | takes parts of a page by CSS selectors | `from`; `take`: `[{name, select, what, all}]`, `what`: `text`, `html`, `value` or an attribute; `keep` |
+| `convert` | turns a text into another form | `how`: `html to markdown`, `html to text`, `markdown to html`, `xml to records`, `json to records`, `records to xml`, `records to html`; `from`, `into`, `keep` |
 | `wait` | goes on some seconds later, an hour at most | `seconds` |
 | `fail` | stops the process with a message | `message` |
 
@@ -161,6 +165,70 @@ They work on all the rows that came at once and cost no model call. A field is n
 `exists`, `missing`, `empty`, `filled`, `true`, `false`, `=`, `!=`, `>`, `>=`, `<`, `<=`, `has`, `starts`, `ends`, `matches`,
 and the last four with `not`; `as`: `number`, `date`, `text`, `yesno`, `length`; `case: false`: capital letters do not count.
 Several go into `{"all": […]}` and `{"any": […]}`.
+
+## Files
+
+A row carries a file in a field, as a card with its name, type and size; the bytes lie in the folder of the run
+(`.neuronium/files`) for 30 days after the last one came (`files.keep_days`), or until the run is forgotten. A formula reads
+it as `$binary.invoice`: `{{= $binary.invoice.fileName }}`; a field that takes a file gets the card, `{{= $binary.invoice }}`.
+
+```json
+{"steps": [
+  {"id": "take", "kind": "tool", "tool": "fs_open", "args": {"path": "sales/*.xlsx"}, "gives": "rows"},
+  {"id": "rows", "kind": "code", "code": "file.read", "after": "take"},
+  {"id": "sums", "kind": "code", "code": "rows.group", "after": "rows",
+   "args": {"by": ["city"], "count": [{"how": "sum", "field": "total", "as": "total"}]}},
+  {"id": "book", "kind": "code", "code": "file.make", "after": "sums", "args": {"as": "xlsx", "name": "by city"}},
+  {"id": "save", "kind": "tool", "tool": "fs_save", "after": "book", "foreach": "$input", "gives": "rows",
+   "args": {"file": "{{= $binary.file }}", "path": "reports/"}}
+], "output": "save"}
+```
+
+The tool `fs_open` takes files of the project into the rows, `fs_save` puts one back (it writes: it asks, unless the
+permissions allow it). A program gets the bytes with `this.helpers.getBinaryDataBuffer(0, "invoice")` and gives a new file
+with `prepareBinaryData`. A text from outside that looks like a card opens nothing: only files that a step of a process gave
+can be opened, and by an employee only those of its own run.
+
+## Requests to other services
+
+`http_request` sends one request and gives what the service answers: JSON as data, a text in the field `data`, anything else
+as a file there.
+
+```json
+{"steps": [
+  {"id": "start", "kind": "code", "code": "start"},
+  {"id": "goods", "kind": "tool", "tool": "http_request", "after": "start", "gives": "rows",
+   "args": {"url": "https://api.shop.example/goods", "query": {"state": "new"}, "connection": "shop",
+            "pages": {"query": {"page": "= $pageCount + 1"}}}},
+  {"id": "order", "kind": "tool", "tool": "http_request", "after": "goods", "foreach": "$input", "gives": "rows",
+   "retries": 2, "pause": 2,
+   "args": {"method": "POST", "url": "https://api.shop.example/orders", "connection": "shop",
+            "json": {"goods": "{{= $json.id }}", "count": 10}}}
+], "output": "order"}
+```
+
+| Setting | What it says |
+|---|---|
+| `method`, `url`, `query`, `headers` | the request; a list in the query gives its name many times (`arrays`: `brackets`, `indices`) |
+| `json`, `form`, `parts`, `text`, `file` | its body, one of them: `parts` may hold files; `type`: its content type |
+| `connection` | the connection that signs it |
+| `answer`, `into`, `whole`, `any_status` | how the answer is taken: `auto`, `json`, `text`, `file`, `none`; the field for a text or a file; with status and headers; an answer that says it failed is an answer |
+| `pages` | the next page: `next`, a formula with its address, or fields of the `query`, `json`, `form`, `headers` that are formulas of `$response`, `$pageCount`; `until`, `status`, `most` (100), `pause` |
+| `timeout`, `redirects`, `repeat` | seconds (60); `false`: a redirect is the answer; `true`: it changes nothing, though it is a POST |
+
+**A connection** is how steps sign in to a service. It stands in the settings under a name of yours, and its secrets in the
+environment or in `secrets.env`:
+
+    "connections": {"shop": {"hosts": ["api.shop.example"], "headers": {"X-Key": "${SHOP_KEY}"}}}
+
+`headers`, `query` and `basic` (`["user", "${PASSWORD}"]`) are what it adds. **A secret goes to the hosts of its connection
+and nowhere else**: not to an address that came with the data, nor to where a service sends the request on. It does not stand
+in the step, in what is kept of a run, or in an error.
+
+**What is sent once is sent once.** A service that asks to wait (429, 503) is waited for. A request that changes something
+and got no answer may have been done: it is not sent again by itself, whatever `retries` says. A person is asked; with nobody
+there it goes by the line `error` or on with its reason (`on_error`), and where neither is laid out the run stops there, and
+asks when it is gone on with.
 
 ## The form of an answer
 
@@ -185,4 +253,5 @@ The next step reads a record and not a text.
 
 * A wait is at most an hour and holds the run; waiting for days, a schedule and a start by an event of another program are on
   the way (NG-1502, NG-1602).
-* A file does not travel in a row: a tool gives its path or its text.
+* Services by name (a mail box, a table in the cloud, a messenger) and a sign-in through a browser: today every service that
+  takes a key works through `http_request` and a connection.

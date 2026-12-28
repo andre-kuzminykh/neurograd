@@ -204,8 +204,13 @@ def test_the_document_on_it_is_true(make_engine) -> None:
     limits = e.workspace.config["processes"]
     assert all(f"`{k}` ({limits[k]}" in text.replace("processes.", "") for k in LIMITS)
     # the steps shown one by one are steps, and every setting a step has is named
-    for block in re.findall(r"```json\n(.+?)```", text, re.S)[1:]:
-        step = json.loads(block)
+    whole = [json.loads(b) for b in re.findall(r"```json\n(.+?)```", text, re.S)[1:]]
+    assert len([b for b in whole if "steps" in b]) == 2  # (they are run in test_papers.py and test_http_step.py)
+    for step in whole:
+        if "steps" in step:
+            g = SkillGraph.from_plan(step)
+            assert not g.doubts + g.validate(tools=e.tools.names(), code=e.ops.names())
+            continue
         g = SkillGraph.from_plan({"steps": [{**START, "id": "orders"}, {**START, "id": "ask"}, step]})
         assert not g.doubts + g.validate(code=e.ops.names()) and g.op(step["id"]).inside().ops[0].code == "start", step["id"]
     own = {"id", "name", "meta"}

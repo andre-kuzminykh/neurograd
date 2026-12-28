@@ -838,6 +838,10 @@ class OpGraph:
 
     _on_tool_refused = _on_tool_error = _on_tool_denied
 
+    def _on_tool_waits(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
+        """The service that a tool asks has too much to do, and is given the time it asks for."""
+        self._line(self._where(flow, op), "waits", f"{d.get('host')}: {d.get('seconds')} s")
+
     def _on_tool_timeout(self, flow: _Flow, op: str, d: dict[str, Any]) -> None:
         self._line(self._where(flow, op), "timeout", d.get("seconds"), tool=d.get("tool"))
 

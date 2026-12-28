@@ -11,20 +11,20 @@
     }
 
 ``{param}`` in the URL is filled (URL-encoded) from the call's arguments; ``${NAME}`` in headers is read
-from the environment, so no secret is ever written in the config. GET is a ``network`` risk, any other
-method a ``write`` — the default policy asks before it runs.
+from the environment, so no secret is ever written in the config, and goes to the host of the ``url`` only. GET is a
+``network`` risk, any other method a ``write`` — the default policy asks before it runs.
 """
 from __future__ import annotations
 
 import json
 import re
-import urllib.error
 import urllib.parse
-import urllib.request
 from typing import Any, Callable
 
+from ..connections import Signed
 from ..util import head_tail
 from .base import Tool, ToolCtx, ToolError, schema
+from .http import Request, failed, send
 
 _PARAM = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
@@ -45,6 +45,8 @@ def _api_tool(name: str, spec: dict[str, Any], expand: Callable[[str], str]) -> 
     required = [p for p in _PARAM.findall(url_tpl)]
     risk = spec.get("risk") or ("network" if method == "GET" else "write")
     timeout = float(spec.get("timeout") or 30)
+    parts = urllib.parse.urlsplit(_PARAM.sub("x", url_tpl))  # the headers go to this service, and on to no other
+    host = f"{parts.scheme.lower()}://{parts.netloc.rpartition('@')[2].lower()}"
 
     def run(args: dict[str, Any], t: ToolCtx) -> str:
         used = set()
@@ -61,24 +63,18 @@ def _api_tool(name: str, spec: dict[str, Any], expand: Callable[[str], str]) -> 
         elif method != "GET":
             body = json.dumps(rest if spec.get("body") is None else _render(spec["body"], args),
                               ensure_ascii=False).encode("utf-8")
-        headers = {"User-Agent": "neuronium/0.1", "Accept": "application/json, text/plain, */*"}
-        headers.update({k: expand(str(v)) for k, v in (spec.get("headers") or {}).items()})
-        if body is not None:
-            headers.setdefault("Content-Type", "application/json")
-        req = urllib.request.Request(url, data=body, headers=headers, method=method)
+        mine = {str(k): expand(str(v)) for k, v in (spec.get("headers") or {}).items()}
+        signed = Signed(mine, hosts=(host,), secrets=tuple(v for k, v in mine.items() if "${" in str(spec["headers"][k])))
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read(2_000_000).decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:400]
-            raise ToolError(f"{name}: HTTP {exc.code}: {detail}") from exc
-        except Exception as exc:
-            raise ToolError(f"{name}: cannot reach the API: {exc}") from exc
-        try:
-            raw = json.dumps(json.loads(raw), ensure_ascii=False, indent=1)
-        except (json.JSONDecodeError, ValueError):
-            pass
-        return head_tail(raw, int(spec.get("max_chars") or 20_000))
+            got = send(Request(method, url, {} if body is None else {"Content-Type": "application/json"}, body, timeout,
+                               repeats=risk in ("read", "network")), t, signed)
+        except ToolError as exc:
+            raise type(exc)(f"{name}: {exc}") from None
+        if not 200 <= got.status < 300:
+            raise ToolError(f"{name}: {failed(got, signed.secrets)}")
+        said = got.data()
+        return head_tail(said if isinstance(said, str) else json.dumps(said, ensure_ascii=False, indent=1),
+                         int(spec.get("max_chars") or 20_000))
 
     return Tool(f"api__{name}"[:64], str(spec.get("description") or f"{method} {url_tpl}"),
                 schema(props, required), run, risk, source="api",

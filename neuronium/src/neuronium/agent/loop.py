@@ -624,7 +624,7 @@ class ToolLoop:
         if name == "delegate" or name in skill_tools or name.startswith("skill__"):
             return "exec"
         tool = ctx.tools.get(name)
-        return str(tool.risk) if tool is not None else "read"
+        return tool.risk_of(call.arguments) if tool is not None else "read"
 
     @staticmethod
     def _settle(ctx: "Ctx") -> None:

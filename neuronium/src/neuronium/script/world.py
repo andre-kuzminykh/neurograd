@@ -5,20 +5,27 @@ steps before gave, the time, the run. The names are the ones that people who bui
 ``$('Orders').item``, ``.first()``, ``.all()`` the records of an earlier step (``.item``: the one that this record came
 from) · ``$now``, ``$today`` · ``$itemIndex`` · ``$workflow``, ``$execution``, ``$vars``.
 
-A record is written ``{json: …}`` there, as they expect. Next to them stand the engine's own names, as they are:
-``task``, ``inputs``, ``item`` and every step by its id.
+A record is written ``{json: …, binary: …}`` there, as they expect: its fields, and the files it carries (``$binary``).
+Next to them stand the engine's own names, as they are: ``task``, ``inputs``, ``item`` and every step by its id.
+
+A file in a record is a card that names it (``neuronium.attached``). In a formula it is a ``File``: its name and type, and
+its bytes when somebody who has them gives them (``Around.file``).
 """
 from __future__ import annotations
 
+import base64
 from typing import Any, Callable, Protocol
 
 from .dates import DateTime
-from .library import WORLD
+from .library import WORLD, Buffer, bytes_of
 from .run import Run
-from .values import Native, Thing, error, plain, prop_name, to_int, to_str, undefined
+from .values import Native, Thing, error, grown, plain, prop_name, to_int, to_str, undefined
 
 NO_ENV = "the environment holds the server's secrets: a formula reads none of it; give the step what it needs"
 NO_NET = "a program has no network: make the request a step of its own"
+CARD = "$file"  # the field that makes a record the card of a file: where the file lies
+NEW = "$new"  # the one of a file that a program made: its bytes, not kept yet
+SECOND = " (file)"  # after the name of a file whose record has another field of that name
 
 
 class Around(Protocol):
@@ -34,6 +41,9 @@ class Around(Protocol):
 
     def paired(self, step: str, index: int) -> int | None:
         """Which record of an earlier step the step's record ``index`` came from; None when nothing says."""
+
+    def file(self, card: dict[str, Any]) -> bytes:
+        """What is in a file that a record carries."""
 
 
 class Names(dict):
@@ -51,9 +61,60 @@ class Names(dict):
         return value
 
 
-def item(record: Any, index: int = 0) -> dict[str, Any]:
-    """A record as formulas have it: its fields under ``json``; a text or a number is the field ``data``."""
-    return {"json": record if isinstance(record, dict) else {"data": record}, "binary": {},
+def is_card(value: Any) -> bool:
+    """Whether a value is the card of a file."""
+    return isinstance(value, dict) and isinstance(value.get(CARD), str)
+
+
+class File(Thing):
+    """A file that a record carries, as ``$binary.invoice``: what people know of one there."""
+
+    kind = "File"
+
+    def __init__(self, card: dict[str, Any], around: Around | None = None) -> None:
+        self.card, self.around = card, around
+
+    def bytes(self) -> bytes:
+        read = getattr(self.around, "file", None)
+        if read is None:
+            raise error("Error", f"what is in {self.card.get('name') or 'the file'} cannot be read here")
+        return read(self.card)
+
+    def get(self, key: str) -> Any:
+        name, kind = to_str(self.card.get("name") or ""), to_str(self.card.get("type") or "application/octet-stream")
+        size = self.card.get("size") or 0
+        if key == "data":
+            data = self.bytes()
+            grown(len(data) * 4 // 3)
+            return base64.b64encode(data).decode("ascii")
+        return {"fileName": name, "mimeType": kind, "fileExtension": name.rpartition(".")[2] if "." in name else "",
+                "fileSize": size_told(size), "bytes": size, "id": self.card[CARD], "name": name, "type": kind, "size": size,
+                "fileType": next((k for k in ("image", "audio", "video", "text") if kind.startswith(k)),
+                                 {"application/json": "json", "application/pdf": "pdf"}.get(kind, undefined)),
+                }.get(key, super().get(key))
+
+    def string(self) -> str:
+        return to_str(self.card.get("name") or "")
+
+    def plain(self) -> Any:
+        return self.card
+
+
+def size_told(size: Any) -> str:
+    """Bytes as a person reads them: 48.2 kB."""
+    size, unit = float(size or 0), 0
+    while size >= 1000 and unit < 4:
+        size, unit = size / 1000, unit + 1
+    return f"{size:.3g} {('B', 'kB', 'MB', 'GB', 'TB')[unit]}" if size < 1000 else f"{size:.0f} TB"
+
+
+def item(record: Any, index: int = 0, around: Around | None = None) -> dict[str, Any]:
+    """A record as formulas have it: its fields under ``json`` (a text or a number is the field ``data``), the files it
+    carries under ``binary``."""
+    if not isinstance(record, dict):
+        record = {"data": record}
+    files = {k.removesuffix(SECOND): File(v, around) for k, v in record.items() if is_card(v)}
+    return {"json": {k: v for k, v in record.items() if not is_card(v)} if files else record, "binary": files,
             "pairedItem": {"item": index}}
 
 
@@ -76,13 +137,13 @@ class Step(Thing):
         if at is None:
             raise error("Error", f"nothing says which of the {len(found)} records of {self.name!r} this record came "
                                  "from: take .first(), .last() or .all()")
-        return item(found[at], at) if -len(found) <= at < len(found) else undefined
+        return item(found[at], at, self.around) if -len(found) <= at < len(found) else undefined
 
     def get(self, key: str) -> Any:
         if key == "item":
             return self.one(self.around.paired(self.name, self.index))
         if key == "all":
-            return Native(lambda run, args: [item(r, i) for i, r in enumerate(self.items())], key)
+            return Native(lambda run, args: [item(r, i, self.around) for i, r in enumerate(self.items())], key)
         if key == "first":
             return Native(lambda run, args: self.one(0), key)
         if key == "last":
@@ -92,9 +153,9 @@ class Step(Thing):
                 self.name, to_int(args[0]) if args else self.index)), key)
         if key == "isExecuted":
             return self.around.records(self.name) is not None
-        if key in ("json", "data"):  # $node["Orders"].json
-            return self.one(self.around.paired(self.name, self.index))["json"]
-        if key in ("params", "context", "binary"):
+        if key in ("json", "data", "binary"):  # $node["Orders"].json
+            return self.one(self.around.paired(self.name, self.index))["binary" if key == "binary" else "json"]
+        if key in ("params", "context"):
             return {}
         if key == "name":
             return self.name
@@ -137,18 +198,18 @@ def names(around: Around, index: int, run: Run, given: dict[str, Any] | None = N
 
     def current() -> Any:
         found = came()
-        return item(found[index], index) if index < len(found) else undefined
+        return item(found[index], index, around) if index < len(found) else undefined
 
     def last() -> Any:
         found = came()
-        return item(found[-1], len(found) - 1) if found else undefined
+        return item(found[-1], len(found) - 1, around) if found else undefined
 
-    def record() -> Any:
+    def record(part: str = "json") -> Any:
         found = current()
-        return found["json"] if found is not undefined else {}
+        return found[part] if found is not undefined else {}
 
     def everything() -> list[Any]:
-        return [item(r, i) for i, r in enumerate(came())]
+        return [item(r, i, around) for i, r in enumerate(came())]
 
     def moment() -> DateTime:
         return DateTime(run.now(), run.zone, run.locale)
@@ -160,10 +221,10 @@ def names(around: Around, index: int, run: Run, given: dict[str, Any] | None = N
         return Step(to_str(args[0]), around, index).get("all").call(r, undefined, []) if args else everything()
 
     inputs = {"all": Native(lambda r, a: everything(), "all"), "last": Native(lambda r, a: last(), "last"),
-              "first": Native(lambda r, a: item(came()[0]) if came() else undefined, "first"),
+              "first": Native(lambda r, a: item(came()[0], 0, around) if came() else undefined, "first"),
               "params": {}, "context": {"noItemsLeft": True, "currentRunIndex": 0}}
     later: dict[str, Callable[[], Any]] = {
-        "$json": record, "$binary": dict, "$input": lambda: {**inputs, "item": current()}, "$data": record,
+        "$json": record, "$binary": lambda: record("binary"), "$input": lambda: {**inputs, "item": current()}, "$data": record,
         "$node": lambda: Steps(around, index), "$now": moment, "$today": lambda: moment().start("days"),
         "$env": _refused(NO_ENV), "$secrets": _refused(NO_ENV)}
     made = {**(given or {}), "$": Native(step, "$"), "$items": Native(items_of, "$items"), "$itemIndex": index,
@@ -179,13 +240,35 @@ def names(around: Around, index: int, run: Run, given: dict[str, Any] | None = N
         made.pop("item", None)
         notes = kept if kept is not None else {}
         made["$getWorkflowStaticData"] = Native(lambda r, a: notes, "$getWorkflowStaticData")
-        made["this"] = {"helpers": {n: Native(_no_net, n) for n in ("httpRequest", "httpRequestWithAuthentication",
-                                                                    "request", "requestWithAuthentication")}}
+        no_net = {n: Native(_no_net, n) for n in ("httpRequest", "httpRequestWithAuthentication", "request",
+                                                  "requestWithAuthentication")}
+        made["this"] = {"helpers": {
+            **no_net, "prepareBinaryData": Native(_prepared, "prepareBinaryData"),
+            "getBinaryDataBuffer": Native(lambda r, a: Buffer(_file_of(everything(), a).bytes()), "getBinaryDataBuffer")}}
+        made["$helpers"] = made["helpers"] = made["this"]["helpers"]
     return Names(made, later)
 
 
 def _no_net(run: Any, args: list[Any]) -> Any:
     raise error("Error", NO_NET)
+
+
+def _file_of(came: list[Any], args: list[Any]) -> File:
+    """``getBinaryDataBuffer(0, 'invoice')``: a file of a record that came to the step."""
+    at, name = to_int(args[0]) if args else 0, to_str(args[1]) if len(args) > 1 else "data"
+    found = came[at]["binary"].get(name) if 0 <= at < len(came) else None
+    if found is None:
+        raise error("Error", f"record {at} carries no file {name!r}")
+    return found
+
+
+def _prepared(run: Any, args: list[Any]) -> Any:
+    """``prepareBinaryData(bytes, 'a.png', 'image/png')``: a new file, for a program to give."""
+    given = [*args, undefined, undefined]
+    name = "" if given[1] in (undefined, None) else to_str(given[1])
+    made = {"data": Buffer(bytes_of(args[0]) if args else b"").text("base64"), "fileName": name,
+            "mimeType": "" if given[2] in (undefined, None) else to_str(given[2])}
+    return {**made, **({"fileExtension": name.rpartition(".")[2]} if "." in name else {})}
 
 
 def _notes() -> dict[str, Any]:
@@ -201,14 +284,50 @@ def _notes() -> dict[str, Any]:
             "get": Native(lambda r, a: said.get(prop_name(a[0]) if a else "", undefined), "get")}
 
 
+_WRAPPED = {"json", "binary", "pairedItem", "index", "error"}
+
+
+def packed(value: Any) -> Any:
+    """What a program returned, with the bytes of the files it made as text: before it is made plain data, where bytes would
+    be a list of numbers."""
+    for v in value if isinstance(value, list) else [value]:
+        files = v.get("binary") if isinstance(v, dict) and set(v) <= _WRAPPED else None
+        for f in files.values() if isinstance(files, dict) else ():
+            if isinstance(f, dict) and isinstance(f.get("data"), Buffer):
+                f["data"] = f["data"].text("base64")
+    return value
+
+
 def unwrapped(value: Any) -> Any:
-    """What a program returned, with every ``{json: …}`` as the record it holds."""
+    """What a program returned, with every ``{json: …, binary: …}`` as the record it holds: its fields and its files, those
+    that came to it and those it made (``NEW``)."""
     if isinstance(value, list):
         return [unwrapped(v) if isinstance(v, dict) else v for v in value]
-    if isinstance(value, dict) and isinstance(value.get("json"), dict) and set(value) <= {
-            "json", "binary", "pairedItem", "index", "error"}:
-        return value["json"]
-    return value
+    if not (isinstance(value, dict) and set(value) <= _WRAPPED and (
+            isinstance(value.get("json"), dict) or "json" not in value and isinstance(value.get("binary"), dict))):
+        return value
+    made = value.get("json") or {}
+    files = value.get("binary") if isinstance(value.get("binary"), dict) else {}
+    for name, f in files.items():
+        if is_card(f) or isinstance(f, dict) and isinstance(f.get("data"), str):
+            made = with_file(made, name, f if is_card(f) else {NEW: {
+                "data": f["data"], "name": f.get("fileName") or "", "type": f.get("mimeType") or ""}})
+    return made
+
+
+def with_file(record: dict[str, Any], name: str, card: dict[str, Any]) -> dict[str, Any]:
+    """A record with a file in the field ``name``; next to it, when the record has another value there."""
+    taken = name in record and not is_card(record[name]) and NEW not in (record[name] if isinstance(record[name], dict) else {})
+    return {**record, name + SECOND if taken else name: card}
+
+
+def file_in(record: Any, name: str = "") -> dict[str, Any] | None:
+    """The card of a file that a record carries, by the name of its field; the first one when no name is given."""
+    if not isinstance(record, dict):
+        return None
+    if name:
+        return next((record[k] for k in (name, name + SECOND) if is_card(record.get(k))), None)
+    return next((v for v in record.values() if is_card(v)), None)
 
 
 def made_of(value: Any) -> list[list[int] | None]:

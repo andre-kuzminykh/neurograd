@@ -19,6 +19,7 @@ from copy import copy
 from typing import TYPE_CHECKING, Any, Callable, Iterable, NamedTuple
 
 from ..script.run import Run
+from ..script.values import error
 from ..script.world import names
 from ..util import as_text
 from .expr import INPUT, MISSING, REF, lookup
@@ -131,9 +132,9 @@ def part(value: Any, exit: str) -> Any:
 class Flow:
     """What a step of a graph that runs can reach of the others. It is what formulas ask (``script.world.Around``)."""
 
-    def __init__(self, graph: "SkillGraph", states: dict[str, Any], op: str, base: dict[str, Any],
-                 zone: str = "", about: dict[str, Any] | None = None) -> None:
-        self.graph, self.states, self.op, self.base = graph, states, op, base
+    def __init__(self, graph: "SkillGraph", states: dict[str, Any], op: str, base: dict[str, Any], zone: str = "",
+                 about: dict[str, Any] | None = None, files: Callable[[dict[str, Any]], bytes] | None = None) -> None:
+        self.graph, self.states, self.op, self.base, self.files = graph, states, op, base, files
         # the list the step goes over, or the part of it that it takes at once, and how many rows stand before that part
         self.items: list[Any] | None = None
         self.offset = 0
@@ -151,6 +152,15 @@ class Flow:
     def run(self) -> Run:
         """The limits of one formula, and the zone it counts in."""
         return Run(steps=STEPS, seconds=SECONDS, zone=self.zone)
+
+    def file(self, card: dict[str, Any]) -> bytes:
+        """What is in a file that a row carries (``$binary.invoice.data``)."""
+        if self.files is None:
+            raise error("Error", f"what is in {card.get('name') or 'the file'} cannot be read here")
+        try:
+            return self.files(card)
+        except RuntimeError as exc:  # it is gone, or was no file of this run
+            raise error("Error", str(exc)) from None
 
     def over(self, items: list[Any], offset: int = 0) -> "Flow":
         """The same for one part of the list the step goes over."""

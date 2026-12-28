@@ -599,7 +599,7 @@ use one IR (`skills/ir.py`).
 |---|---|---|
 | `llm` | `prompt`, `strategy`, `form` | one reasoning step, run as its own [reasoning graph](#the-reasoning-graph) |
 | `tool` | `tool`, `args` | one tool call through the permission policy: built-in, MCP, HTTP API or engine memory |
-| `code` | `code`, `args` | one deterministic operation: `template`, `json.parse`, `json.get`, `json.dump`, `text.split`, `text.join`, `text.regex`, `text.replace`, `text.truncate`, `list.filter`, `list.unique`, `list.sort`, `list.take`, `list.flatten`, `list.count`, `math.eval`, `data.csv`, `data.table`; in a graph laid out by hand also the operations on rows (`start`, `rows.*`, `script`, `wait`, `fail`), which no planner is offered ([Rows](#rows)) |
+| `code` | `code`, `args` | one deterministic operation: `template`, `json.parse`, `json.get`, `json.dump`, `text.split`, `text.join`, `text.regex`, `text.replace`, `text.truncate`, `list.filter`, `list.unique`, `list.sort`, `list.take`, `list.flatten`, `list.count`, `math.eval`, `data.csv`, `data.table`; in a graph laid out by hand also the operations on rows (`start`, `rows.*`, `file.*`, `html.pick`, `convert`, `script`, `wait`, `fail`), which no planner is offered ([Rows](#rows)) |
 | `skill` | `skill`, `inputs` | calls another skill as a sub-graph in a child run |
 | `skill` (a group) | `graph`, `again` | steps inside the step, run in a child run on the rows it takes ([Rows](#rows)) |
 | `agent` | `task`, plus `context`, `tools`, `role`, `check`, `mode` | a [sub-agent](#recursion) that plans and runs its own graph |
@@ -652,7 +652,21 @@ hand as people do in automation tools ([BY-HAND.md](BY-HAND.md) is the whole of 
   last step, by the exits that one has, each with the number of the row it began with (`Rows.of`), so that `$('x').item`
   goes through its walls both ways. After a stop the parts that had ended stand, and so does what had left it in the times
   round before;
+* **a file** is a field of a row that holds a card (`{"$file": path, "name", "type", "size"}`, `attached.py`): the bytes lie
+  in `.neuronium/files/<root run>/` until the run is forgotten or nothing came there for `files.keep_days`. A card opens a
+  file of these folders only, and an employee's run its own only. `skills/papers.py` reads files into rows and makes them
+  (`file.read`, `file.make`), takes pages apart (`html.pick`) and turns texts from one form into another (`convert`), over
+  `markup.py`; the tools `fs_open` and `fs_save` take files of the project and put them back;
+* **a request to a service** is the tool `http_request` (`tools/http.py`), signed by a **connection** (`connections.py`):
+  the names of the hosts a secret may go to, and what to add to a request, the secret itself from the environment. Its risk
+  is by its method (`Tool.risk_for`). Declared APIs (`apis`) go the same way;
+* tools that stand only in what a person lays out (`meta["by_hand"]`: these three) are offered to no model, and count for
+  nothing in what one is shown, unless a step or a grant names them;
 * **a row that failed** goes by the edge `error` with its reason, or on with it (`on_error: pass`), or fails the op;
+* **a call that acts and got no answer** (`tools.base.Unsure`: a time limit, a line that broke, a gateway that gave up) is not
+  made again by `retries`. The person is asked whether it was done, as after a stop
+  ([Going on after a crash](#going-on-after-a-crash)); with nobody there it goes the way laid out for errors, and else the run
+  ends `Unsettled`. One that was done and whose answer cannot be read (`Done`) fails with no second call;
 * an op on rows costs no model call and does not count towards `max_total_ops`. A skill whose steps a person laid out
   (`Skill.by_hand`) is not judged by a model unless it has a checklist (`verify.skipped`).
 
@@ -2036,7 +2050,9 @@ about rights: it asks the company for every press anew, so a button gives nobody
 | `resume` | `auto` (false: `neuronium serve` continues by itself the runs it finds interrupted when it starts, once, and again only after a continuation that finished a turn), `max_auto` (3) |
 | `permissions` | `mode` (`ask`), `allow`, `deny` |
 | `mcp_servers` | `{name: {command, args, env}}` |
-| `apis` | `{name: {method, url, headers, params, description, risk}}` |
+| `apis` | `{name: {method, url, headers, params, description, risk}}`: a service as a tool of the agent |
+| `connections` | `{name: {hosts, headers, query, basic}}`: how the steps of a process sign in to a service ([BY-HAND.md](BY-HAND.md#requests-to-other-services)) |
+| `files` | `keep_days` (30): how long the files that pass between the steps of a process are kept after the last came; 0: always |
 | `learn` | `gate` (`eval`), `no_eval` (`low-risk`), `promote_after` (2), `retire_after` (3), `promote_by` (`count`, or `bound`), `promote_target` (0.6), `holdout` (0), `noise_runs` (0), `window` (0), `cost_weight` (0), `auto_skills` (true), `crystallize_min_score` (0.7), `tolerance` (0), `on_feedback` (`auto`), `max_gradients` (8), `max_prompt_rules` (8), `explore` (true), `lesson_min_relevance` (0.15), `baseline_cache` (true), `baseline_cache_hours` (24); not set by default: `gate_cases` (20), `train_on_simulated` (false) |
 | `server` | `host` (127.0.0.1), `port` (8765), `token_env` (`NEURONIUM_API_TOKEN`), `approval_timeout` (300) |
 | `channels.telegram` | `token_env` (`TELEGRAM_BOT_TOKEN`), `allow_users` (none: nobody), `admins` (none: every allowed user), `mode` (`ask`, `auto`, `read-only`), `history` (20), `context_tokens` (6000), `steer` (true: a message written while the person's task runs goes into it), `max_runs_per_hour` (30), `approval_timeout` (300), `deny_reply` (true), `engine` (`auto`, `plan`, `loop`), `language` (`en`, `ru`, or `auto`: the one each person writes in), `api_url` (`https://api.telegram.org`), `status_every` (3; 0: no status message), `keep_files_days` (30; 0: forever) |

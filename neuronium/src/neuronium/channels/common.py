@@ -155,7 +155,7 @@ def tool_group(tool: Tool) -> str:
         return source
     if source in ("desktop", "agent"):
         return "agents" if source == "agent" else "desktop"
-    if name in ("web_search", "http_get") or name.startswith("web_"):
+    if name in ("web_search", "http_get", "http_request") or name.startswith("web_"):
         return "web"
     for prefix, group in (("fs_", "files"), ("memory_", "memory"), ("records_", "records"), ("skill_", "skills")):
         if name.startswith(prefix):

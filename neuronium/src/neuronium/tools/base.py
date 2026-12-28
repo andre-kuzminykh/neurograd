@@ -27,7 +27,8 @@ READ_LIMIT = 200_000  # the longest result kept for the rules' tests (harness.gu
 READS_KEPT = 500  # results kept for them, the latest
 TOOL_TIMEOUT = 300.0  # seconds a tool without a time limit of its own may take (harness.tool_timeouts)
 SPILL_AT = 50_000  # characters: a longer result of any tool goes to a file of the run, the model gets head and tail
-SPILL_DIR = ".neuronium/spill"  # the one part of Neuronium's own folder tools may read
+SPILL_DIR = ".neuronium/spill"  # the parts of Neuronium's own folder that tools may read: what a run set aside…
+FILES_DIR = ".neuronium/files"  # …and the files its steps pass on (``attached``)
 LOOK = "look"  # ``_shadow`` of a try of another way (learn/ways.py): it reads, the network too, and never acts
 LOOKS = ("read", "network")  # the risks of the tools such a run may call
 _spilled = itertools.count(1)
@@ -40,6 +41,15 @@ class No(str):
 
 class ToolError(RuntimeError):
     """A tool refused or failed; the message is shown to the model and the person."""
+
+
+class Unsure(ToolError):
+    """A call that changes something was made, and nothing says whether it was done: it is not made again by itself."""
+
+
+class Done(ToolError):
+    """A call that changes something was made and was done, and what it gave cannot be used: making it again would do it
+    twice."""
 
 
 @dataclass
@@ -64,6 +74,18 @@ class Tool:
     # run before the permissions and a person are asked: a ``ToolError`` it raises refuses the call (a change of a
     # file the run has not read, NG-302), so nobody is asked to allow a call that cannot go ahead
     check: Callable[[dict[str, Any], ToolCtx], None] | None = None
+    # the risk of one call, by its arguments, where that is less than what the tool may do (a request that only reads)
+    risk_for: Callable[[dict[str, Any]], str] | None = None
+
+    def risk_of(self, args: dict[str, Any] | None) -> str:
+        """The risk of a call with these arguments."""
+        return self.risk if self.risk_for is None else self.risk_for(args or {})
+
+    @property
+    def by_hand(self) -> bool:
+        """Whether it stands only where a process is put together by hand, or where a step names it: no model is offered it
+        by itself."""
+        return bool(self.meta.get("by_hand"))
 
     def spec(self) -> ToolSpec:
         return ToolSpec(self.name, self.description, self.parameters)
@@ -91,6 +113,8 @@ class ToolResult:
     data: Any = None
     error: str | None = None
     images: list[Image] = field(default_factory=list)  # pictures a tool showed (``Shown``), for the loop's model
+    # a call that failed and is not to be made again by itself: ``unsure`` (nothing says whether it was done), ``done``
+    once: str = ""
 
     def text(self) -> str:
         return self.content if self.ok else f"ERROR: {self.error}"
@@ -149,6 +173,10 @@ class ToolRegistry:
         self._load()
         return [t for n, t in sorted(self._tools.items()) if source is None or t.source == source]
 
+    def offered(self) -> list[Tool]:
+        """The tools a model may be shown: all but those that stand only in processes put together by hand."""
+        return [t for t in self.list() if not t.by_hand]
+
     def select(self, query: str, k: int = 12, *, include: Iterable[str] = (), exclude: Iterable[str] = ()
                ) -> list[Tool]:
         """The ``k`` tools most relevant to ``query`` (always including ``include``): BM25 over each tool's name
@@ -161,7 +189,7 @@ class ToolRegistry:
         self._load()
         skip = set(exclude)
         forced = [self._tools[n] for n in include if n in self._tools and n not in skip]
-        rest = [t for t in self._tools.values() if t.name not in skip and t not in forced]
+        rest = [t for t in self._tools.values() if t.name not in skip and t not in forced and not t.by_hand]
         scores = bm25(stems(query), [stems(f"{t.name.replace('_', ' ')} {t.description}") for t in rest])
         ranked = sorted(zip(scores, rest), key=lambda st: (-st[0], st[1].name))
         return (forced + [t for _, t in ranked])[: max(k, len(forced))]
@@ -186,31 +214,31 @@ class ToolRegistry:
         tool = self.get(name)
         emit = ctx.emit if ctx is not None else (lambda *a, **k: None)
         if tool is None:
-            known = ", ".join(self.names()[:40])
+            known = ", ".join(t.name for t in self.offered()[:40])
             return ToolResult(False, error=f"unknown tool {name!r}; available: {known}")
         sensitive = bool(tool.meta.get("sensitive"))  # what a screen shows: the records keep its status only
         missing = [k for k in (tool.parameters or {}).get("required") or [] if k not in args]
         if missing:
             return ToolResult(False, error=f"{name}: missing argument(s) {', '.join(missing)}")
-        known = declared(tool, args)  # what the rules are read against
+        known, risk = declared(tool, args), tool.risk_of(args)  # what the rules are read against
         gated = self.gate(tool, known, ctx) if self.gate is not None else None
         if gated is not None and gated.verdict == "deny":
-            emit("tool.denied", tool=tool.name, risk=tool.risk, args=_preview_args(args), reason=gated.reason)
+            emit("tool.denied", tool=tool.name, risk=risk, args=_preview_args(args), reason=gated.reason)
             if ctx is not None:
                 ctx.budget.refused.append(f"{tool.name}: {gated.why}")
             return ToolResult(False, error=f"{tool.name} was not allowed: {gated.why}")
         shadow = ctx.harness.get("_shadow") if ctx is not None else None
-        if shadow and tool.risk != "read" and not (shadow == LOOK and tool.risk == "network"):
+        if shadow and risk != "read" and not (shadow == LOOK and risk == "network"):
             # a shadow run (and an injection probe) never acts and never asks a person: it says what it would do; a
             # try of another way (``LOOK``) reads the network too, as the permissions allow
-            emit("tool.dry_run", tool=tool.name, risk=tool.risk, args=_preview_args(args, 2000))
+            emit("tool.dry_run", tool=tool.name, risk=risk, args=_preview_args(args, 2000))
             return ToolResult(True, f"(shadow run: {tool.name} was not called; it would have been called with "
                                     f"{clip(str(_preview_args(args)), 300)})")
         refused = self.precheck(tool, args, ctx)
         if refused:
             emit("tool.refused", tool=tool.name, error=refused)
             return ToolResult(False, error=refused)
-        decision = self.policy.check(tool.name, tool.risk, known)
+        decision = self.policy.check(tool.name, risk, known)
         if gated is not None and gated.verdict == "ask" and decision == "allow":
             decision = "ask"
         if decision == "ask" and tool.meta.get("caller"):
@@ -219,9 +247,9 @@ class ToolRegistry:
             decision = "ask"
         asked = decision == "ask" and approver is not None
         if asked:  # whoever watches the run sees it wait for a person, and for how long
-            emit("approval.asked", tool=tool.name, risk=tool.risk)
+            emit("approval.asked", tool=tool.name, risk=risk)
         if decision == "ask":
-            answer = approver({"kind": "tool", "tool": tool.name, "risk": tool.risk, "args": args,
+            answer = approver({"kind": "tool", "tool": tool.name, "risk": risk, "args": args,
                                "run_id": ctx.run_id if ctx else None, "node": ctx.node if ctx else None,
                                **({"by": list(gated.by)} if gated is not None else {})}) \
                 if approver else False
@@ -233,24 +261,25 @@ class ToolRegistry:
         if asked:
             emit("approval.answered", tool=tool.name, allowed=decision == "allow")
         if decision == "deny":
-            emit("tool.denied", tool=tool.name, risk=tool.risk, args=_preview_args(args))
+            emit("tool.denied", tool=tool.name, risk=risk, args=_preview_args(args))
             if asked and ctx is not None:
                 ctx.budget.refused.append(f"{tool.name}: {why}")
-            return ToolResult(False, error=f"{tool.name} was not allowed ({tool.risk})"
+            return ToolResult(False, error=f"{tool.name} was not allowed ({risk})"
                                            + (f": {why}" if asked else "; change permissions or approve it"))
         touched, tctx = about(tool, known, self.root), ToolCtx(self.root, ctx)
         emit("tool.call", tool=tool.name, args=_preview_args(args), **({"files": touched} if touched else {}))
         changes = changes_of(ctx)
-        if changes is not None and tool.risk not in ("read", "internal"):
+        if changes is not None and risk not in ("read", "internal"):
             changes.prepare()  # the folder as it was before the run's first call that may change it (NG-306)
-        if tool.risk not in REPEATED and getattr(ctx, "acting", None) is not None:
+        if risk not in REPEATED and getattr(ctx, "acting", None) is not None:
             ctx.acting(tool.name)  # allowed and about to be made: a run that stops now cannot say if it was (NG-1501)
         try:
             out = _bounded(tool, args, tctx, _time_limit(tool, ctx), emit)
         except ToolError as exc:
             emit("tool.result", tool=tool.name, ok=False, error=kept(str(exc)) if sensitive else str(exc),
                  **({"files": touched} if touched else {}))
-            return ToolResult(False, error=str(exc))
+            return ToolResult(False, error=str(exc),
+                              once="unsure" if isinstance(exc, Unsure) else "done" if isinstance(exc, Done) else "")
         except Exception as exc:  # a tool bug is reported, not raised
             # a sensitive tool's own words may quote the screen or the text it typed: only the kind of fault is kept
             said = type(exc).__name__ if sensitive else f"{type(exc).__name__}: {exc}"
@@ -287,14 +316,10 @@ def spill(text: str, t: ToolCtx, tool: str, limit: int) -> str:
     when the run ends (``remove_spill``)."""
     if len(text) <= limit:
         return text
-    run_id = getattr(t.ctx, "run_id", None) if t.ctx is not None else None
+    run_id = root_run(t.ctx)  # a sub-agent's spills belong to its whole tree: they go when the run at its root ends
     if not run_id:
         return head_tail(text, limit)
-    try:  # a sub-agent's spills belong to its whole tree: they go when the run at its root ends
-        run_id = (t.ctx.engine.runs.get(run_id) or {}).get("root_id") or run_id  # type: ignore[union-attr]
-    except Exception:  # pragma: no cover - a stand-in context with no run store
-        pass
-    folder = t.root / SPILL_DIR / _safe(str(run_id))
+    folder = t.root / SPILL_DIR / _safe(run_id)
     path = folder / f"{next(_spilled):04d}-{_safe(tool)}.txt"
     try:
         folder.mkdir(parents=True, exist_ok=True)
@@ -312,6 +337,15 @@ def remove_spill(root: Path, run_id: str) -> None:
     import shutil
 
     shutil.rmtree(root / SPILL_DIR / _safe(run_id), ignore_errors=True)
+
+
+def root_run(ctx: "Ctx | None") -> str:
+    """The run at the root of the tree that ``ctx`` belongs to; "" where no run is."""
+    run_id = getattr(ctx, "run_id", None) or ""
+    try:
+        return str((ctx.engine.runs.get(run_id) or {}).get("root_id") or run_id)  # type: ignore[union-attr]
+    except Exception:  # pragma: no cover - a stand-in context with no run store
+        return str(run_id)
 
 
 def _safe(name: str) -> str:
@@ -360,10 +394,12 @@ def _bounded(tool: Tool, args: dict[str, Any], tctx: ToolCtx, limit: float | Non
     worker.join(limit)
     if worker.is_alive():
         tctx.cancel.set()
-        emit("tool.timeout", tool=tool.name, seconds=limit, risk=tool.risk)
-        note = "" if tool.risk == "read" else (" It may still finish in the background: look at what it changes "
-                                               "before calling it again.")
-        raise ToolError(f"{tool.name} gave no answer within {limit:g}s; the run went on without it.{note}")
+        risk = tool.risk_of(args)
+        emit("tool.timeout", tool=tool.name, seconds=limit, risk=risk)
+        note = "" if risk == "read" else (" It may still finish in the background: look at what it changes "
+                                          "before calling it again.")
+        raise (ToolError if risk in REPEATED else Unsure)(
+            f"{tool.name} gave no answer within {limit:g}s; the run went on without it.{note}")
     if "exc" in box:
         raise box["exc"]
     return box.get("out")

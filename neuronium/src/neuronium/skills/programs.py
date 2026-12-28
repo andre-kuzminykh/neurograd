@@ -3,14 +3,20 @@
 The program is in the everyday part of JavaScript (``neuronium.script``) and runs in a process of its own
 (``script.apart``): it is given the rows that came to the step and the ones of the earlier steps it names, and reaches
 nothing else. ``each``: it is run once for every row (``$json``, ``item``) and not once for all (``$input.all()``,
-``items``)."""
+``items``). It may read the files its rows carry and make new ones (``binary``): the engine sends it the bytes, and keeps
+what it made."""
 from __future__ import annotations
 
+import base64
 import re
 from typing import TYPE_CHECKING, Any
 
 from .. import script
+from ..attached import cards, keep, open_card
 from ..script import apart
+from ..script.library import bytes_of
+from ..script.world import CARD, NEW
+from ..tools.base import ToolCtx, ToolError
 from .expr import StepError
 from .flow import SECONDS, Rows, read
 
@@ -20,6 +26,8 @@ if TYPE_CHECKING:  # pragma: no cover
 # a program that names a step by something it counts may mean any of them
 _ANY = re.compile(r"\$\(\s*(?!['\"`])|\$items\(\s*(?![)'\"`])|\$node\s*\[\s*(?!['\"`])")
 LONGEST = 3600.0  # seconds one step may wait
+SENT = 30_000_000  # bytes of all the files that a program is given to read
+_READS = re.compile(r"getBinaryData|\bbinary\b[\s\S]*\bdata\b|\$binary\b[\s\S]*\bdata\b")  # it may read what is in one
 
 
 class ProgramError(StepError):
@@ -60,7 +68,10 @@ def run(a: dict[str, Any], at: "At") -> dict[str, Any]:
     if not program.strip():
         raise ProgramError("the program is empty")
     try:
-        return apart.run(script_job(program, at, each=each), seconds=float(a.get("seconds") or apart.SECONDS))
+        job = script_job(program, at, each=each)
+        if _READS.search(program):
+            job["files"] = _sent(job["came"], at)
+        return apart.run(job, seconds=float(a.get("seconds") or apart.SECONDS))
     except script.ScriptError as exc:
         raise ProgramError(f"the program cannot be read: {exc}") from None
     except apart.Failed as exc:
@@ -68,9 +79,41 @@ def run(a: dict[str, Any], at: "At") -> dict[str, Any]:
         raise ProgramError(f"{exc}{said}") from None
 
 
+def _sent(came: list[Any], at: "At") -> dict[str, str]:
+    """What is in the files of the rows that came, as far as there is room (``SENT``); one that is gone is not there."""
+    out, room = {}, SENT
+    for card in (c for row in came for c in cards(row).values()):
+        if card[CARD] not in out and (size := int(card.get("size") or 0)) <= room:
+            try:
+                out[card[CARD]] = base64.b64encode(open_card(_here(at), card)).decode("ascii")
+                room -= size
+            except ToolError:
+                continue
+    return out
+
+
+def _here(at: "At") -> ToolCtx:
+    if getattr(at.ctx, "tools", None) is None:
+        raise ProgramError("files are read and made only in a run")
+    return ToolCtx(at.ctx.tools.root, at.ctx)
+
+
+def _kept(value: Any, at: "At") -> Any:
+    """What a program gave, with the files it made kept: a card in place of the bytes."""
+    if isinstance(value, list):
+        return [_kept(v, at) for v in value]
+    if isinstance(value, dict) and any(isinstance(v, dict) and NEW in v for v in value.values()):
+        return {k: keep(_here(at), bytes_of(v[NEW]["data"], "base64"), v[NEW].get("name") or "", v[NEW].get("type") or "")
+                if isinstance(v, dict) and isinstance(v.get(NEW), dict) else v for k, v in value.items()}
+    return value
+
+
 def step(a: dict[str, Any], at: "At") -> Any:
     answer, places = run(a, at), at.flow.places(at.flow.op)
-    made = answer["rows"]
+    try:
+        made = _kept(answer["rows"], at)
+    except ToolError as exc:
+        raise ProgramError(str(exc)) from None
     if a.get("each"):
         out, origin = [], []
         for i, row in enumerate(made):
@@ -101,6 +144,5 @@ def wait(a: dict[str, Any], at: "At") -> Any:
     if seconds > LONGEST:
         raise RowsError(f"a step waits {LONGEST:g} seconds at most, not {seconds:g}")
     if seconds > 0 and at.ctx is not None:
-        at.ctx.budget.stopped.wait(seconds)
-        at.ctx.budget.give_back(seconds)
+        at.ctx.budget.pause(seconds)
     return same({}, at)

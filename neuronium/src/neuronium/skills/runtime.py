@@ -38,9 +38,11 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Callable, Collection
 
 from .. import script
-from ..events import BudgetExceeded
+from ..attached import open_card
+from ..events import BudgetExceeded, Unsettled
 from ..progress import ACTING, ERROR, Had, Progress
 from ..script.world import unwrapped
+from ..tools.base import ToolCtx
 from ..util import as_text, clip, extract_json, kept
 from .expr import ExprError, StepError, render, route, truthy
 from .flow import INPUT, RUN, START, Exits, Flow, Place, Rows, at_home, bare, knowing, part, rows, with_error
@@ -56,6 +58,14 @@ NOT_REACHED, SUPERSEDED = "not reached", "superseded by a re-plan"
 
 class OpError(RuntimeError):
     """An operation failed; the message is what the repairer and the trace see."""
+
+
+class UnsureError(OpError):
+    """A call that changes something was made, and nothing says whether it was done (``tools.base.Unsure``)."""
+
+
+class DoneError(OpError):
+    """A call that changes something was done, and what it gave cannot be used (``tools.base.Done``)."""
 
 
 @dataclass
@@ -98,10 +108,12 @@ class Outcome:
 
 
 class Base(dict):
-    """The names every step of a run reads, with what its formulas count in and what they are told of it (``Flow``)."""
+    """The names every step of a run reads, with what its formulas count in, what they are told of it, and what opens the
+    files that its rows carry (``Flow``)."""
 
     zone: str = ""
     about: dict[str, Any] = {}
+    files: Callable[[dict[str, Any]], bytes] | None = None
 
 
 @dataclass
@@ -125,9 +137,9 @@ Extender = Callable[[SkillGraph, dict[str, OpState], "Ctx", int], "SkillGraph | 
 Reviser = Callable[[SkillGraph, dict[str, OpState], "Ctx", list[str], int], "SkillGraph | None"]
 # (graph that reached its output, states, ctx, number of the review) -> the steps still needed, or None when it is done
 Reviewer = Callable[[SkillGraph, dict[str, OpState], "Ctx", int], "SkillGraph | None"]
-# (an operation whose call that acts was made and never answered, what it reads, ctx) -> whether it was done, and what the
-# steps after it read of it then; it raises when nobody says
-Unfinished = Callable[[Op, dict[str, Any], "Ctx"], "tuple[bool, Any]"]
+# (an operation whose call that acts was made and never answered, what it reads, ctx, what is known of it) -> whether it
+# was done, and what the steps after it read of it then; it raises ``Unsettled`` when nobody says
+Unfinished = Callable[[Op, dict[str, Any], "Ctx", str], "tuple[bool, Any]"]
 UNSTARTED = ("pending", "dormant", "fallback")
 
 
@@ -149,6 +161,7 @@ class Runtime:
         base = Base({"task": inputs.get("task", ""), "inputs": inputs, **{k: v for k, v in inputs.items()
                                                                           if k not in ("task", "inputs")}})
         base.zone = str(around.get("zone") or ctx.h("zone", "") or "")
+        base.files = lambda card: open_card(ToolCtx(ctx.tools.root, ctx), card)
         base.about = around.get("about") or {"execution": {"id": ctx.run_id},
                                              "workflow": {"name": ctx.skills[-1] if ctx.skills else ""}}
         # what is counted: the repairs and re-plans left, the re-plans made, the plan's parts, the reviews of its answer
@@ -632,7 +645,7 @@ class Runtime:
                 env[oid] = s.output
             nodes[oid] = {"output": s.output, "status": s.status, "error": s.error}
         env["nodes"] = nodes
-        env["$"] = Flow(g, states, op.id, base, base.zone, base.about)
+        env["$"] = Flow(g, states, op.id, base, base.zone, base.about, base.files)
         errors = [states[e.src].error for e in g.in_edges(op.id, ("error", "fallback")) if states[e.src].error]
         if errors:
             env["error"] = "; ".join(errors)
@@ -808,6 +821,7 @@ class Runtime:
         row when it had begun before the run stopped: the times it was repeated stand, a sub-run it was in goes on
         (``Ctx.again``), and a call that acts, made and never answered, is asked about before anything else: done, it is
         not made again, whatever ``until`` says of a result nobody kept."""
+        ctx.budget.check()  # (a step that costs nothing is not counted, and stops with the run all the same)
         begin = min(int((was or {}).get("iter") or 0), max(1, op.max_iter) - 1)
         prev: Any = knowing(was["output"], was.get("about") or {}) if was is not None and begin else None
         ctx = ctx.at(acting=partial(progress.acting, op, ctx.item))
@@ -818,24 +832,24 @@ class Runtime:
             if was is not None and was["status"] == ACTING:
                 if self.unfinished is None:
                     raise OpError("the run stopped while it was under way: whether it was done is not known")
-                done, out = self.unfinished(op, e, ctx)
+                done, out = self.unfinished(op, e, ctx, "")
                 if done:
                     return out, attempts
             last: BaseException | None = None
             for a in range(op.retries + 1):
                 attempts += 1
                 try:
-                    out = self.execute(op, e, ctx.at(again=str(was["status"])) if was is not None else ctx)
+                    out = self._sent(op, e, ctx.at(again=str(was["status"])) if was is not None else ctx)
                     break
-                except BudgetExceeded:
+                except (BudgetExceeded, DoneError, UnsureError):
                     raise
                 except Exception as exc:
                     last, was = exc, None
                     progress.returned(op, ctx.item)
                     if a < op.retries:
                         ctx.emit("op.retry", attempt=a + 1, error=clip(str(exc), 200), **at)
-                        if op.pause and ctx.budget.stopped.wait(op.pause * 2 ** a):
-                            raise
+                        if op.pause:
+                            ctx.budget.pause(op.pause * 2 ** a)
             else:
                 raise last if last else OpError("failed")
             prev, was = out, None
@@ -851,6 +865,26 @@ class Runtime:
                 ctx.emit("op.iterate", iter=it + 1, **at)
                 progress.again(op, ctx.item, it + 1, *bare(out))
         return prev, attempts
+
+    def _sent(self, op: Op, env: dict[str, Any], ctx: "Ctx") -> Any:
+        """What an operation makes. When it is a call that acts, was sent and was never answered, a person says whether it
+        was done, and it is made again only when they say that it was not. With nobody to say, it fails where the graph
+        says what is done with a step that fails, and else ends the run, which asks again when somebody goes on with it.
+        Regression: ``retries`` sent such a call again by itself, and one order was placed twice."""
+        while True:
+            try:
+                return self.execute(op, env, ctx)
+            except UnsureError as exc:
+                if self.unfinished is None:
+                    raise
+                try:
+                    done, out = self.unfinished(op, env, ctx, str(exc))
+                except Unsettled:
+                    if op.on_error == "pass" or env["$"].graph.succs(op.id, ("error",)):
+                        raise exc from None
+                    raise
+                if done:
+                    return out
 
 
 def _passed_on(op: Op, flow: Flow) -> Any:
