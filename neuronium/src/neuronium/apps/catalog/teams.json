@@ -1,0 +1,19 @@
+{
+  "app": "teams", "title": ["Microsoft Teams", "Microsoft Teams"], "family": "microsoft",
+  "about": ["Messages into channels and chats", "Сообщения в каналы и чаты"],
+  "docs": "https://learn.microsoft.com/en-us/graph/api/resources/teams-api-overview",
+  "hosts": ["graph.microsoft.com"], "base": "https://graph.microsoft.com/v1.0",
+  "ways": ["microsoft"], "scopes": ["ChannelMessage.Send", "ChatMessage.Send", "Chat.ReadWrite", "Channel.ReadBasic.All", "Team.ReadBasic.All"],
+  "check": "GET /me", "who": "=$json.displayName", "pages": {"next": "=$json['@odata.nextLink']"},
+  "fields": {"team": {"title": ["Team", "Команда"], "help": ["its id or the address of a channel", "её id или адрес канала"], "cut": "[?&]groupId=([\\w-]+)"}, "channel": {"title": ["Channel", "Канал"], "help": ["its id", "его id"]}, "chat": {"title": ["Chat", "Чат"], "help": ["its id", "его id"]},
+             "text": {"title": ["Text", "Текст"], "help": ["HTML", "HTML"], "kind": "long"}, "message": {"title": ["In answer to", "В ответ на"], "help": ["the id of the message", "id сообщения"]}},
+  "actions": {
+    "send": {"title": ["Write into a channel", "Написать в канал"], "request": "POST /teams/{team}/channels/{channel}/messages", "need": ["team", "channel", "text"], "json": {"body": {"contentType": "html", "content": "=text"}}},
+    "reply": {"title": ["Answer in a channel", "Ответить в канале"], "request": "POST /teams/{team}/channels/{channel}/messages/{message}/replies", "need": ["team", "channel", "message", "text"], "json": {"body": {"contentType": "html", "content": "=text"}}},
+    "chat": {"title": ["Write into a chat", "Написать в чат"], "request": "POST /chats/{chat}/messages", "need": ["chat", "text"], "json": {"body": {"contentType": "html", "content": "=text"}}},
+    "teams": {"title": ["What teams there are", "Какие есть команды"], "request": "GET /me/joinedTeams", "rows": "=$json.value"},
+    "channels": {"title": ["The channels of a team", "Каналы команды"], "request": "GET /teams/{team}/channels", "need": ["team"], "rows": "=$json.value"},
+    "chats": {"title": ["What chats there are", "Какие есть чаты"], "request": "GET /me/chats", "rows": "=$json.value"},
+    "make_channel": {"title": ["Make a channel", "Создать канал"], "request": "POST /teams/{team}/channels", "need": ["team", "name"], "may": ["about"], "fields": {"name": {"title": ["Its name", "Название"], "to": "displayName"}, "about": {"title": ["What it is for", "Для чего он"], "to": "description"}}}
+  }
+}

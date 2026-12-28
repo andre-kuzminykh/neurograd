@@ -272,7 +272,10 @@ class Api:
         r("POST", "/v1/playbook", self.playbook_add, "{section, text}")
         r("POST", "/v1/playbook/(?P<pid>[^/]+)", self.playbook_status, "{status: active|retired}")
         r("GET", "/v1/harness", self.harness_list, "harness variants: ?type=&all=")
-        r("GET", "/v1/tools", self.tools_list, "tools with their risk and permission")
+        r("GET", "/v1/tools", self.tools_list, "tools with their risk and permission: ?source=")
+        r("GET", "/v1/apps", self.apps_list, "the services that steps of a process can work with")
+        r("GET", "/v1/apps/(?P<name>[^/]+)", self.apps_get, "one of them: how it is signed in to, what can be done there, field by field")
+        r("GET", "/v1/connections", self.connections_list, "what steps sign in to services with, and what each still lacks; never a value")
         r("GET", "/v1/evals", self.evals_list, "eval suites")
         r("POST", "/v1/evals/(?P<suite>[^/]+)/run", self.evals_run, "run a suite")
         r("POST", "/v1/bench", self.bench_run,
@@ -1156,12 +1159,27 @@ class Api:
         return {"arms": self.engine.harness.arms(query.get("type") or None,
                                                  status=None if self._flag(query, "all") else "active")}
 
-    def tools_list(self, **_: Any) -> Any:
-        e = self.engine
-        return {"mode": e.tools.policy.mode,
+    def tools_list(self, query: dict[str, str], **_: Any) -> Any:
+        """What steps of a process do in other services is only counted, unless it is asked for (``?source=app``)."""
+        e, source = self.engine, query.get("source") or None
+        return {"mode": e.tools.policy.mode, "apps": len(e.tools.list("app")),
                 "tools": [{"name": t.name, "risk": t.risk, "source": t.source, "description": t.description,
                            "parameters": t.parameters, "permission": e.tools.policy.check(t.name, t.risk, {})}
-                          for t in e.tools.list()]}
+                          for t in e.tools.list(source) if source or t.source != "app"]}
+
+    def apps_list(self, **_: Any) -> Any:
+        apps = self.engine.connections.apps
+        return {"apps": [{**{k: v for k, v in a.to_dict().items() if k != "ways"}, "actions": [{"name": x.name, "title": list(x.title)} for x in a.actions.values()],
+                          "signs_in": bool(a.ways)} for a in apps.values()], "wrong": apps.wrong}
+
+    def apps_get(self, name: str, **_: Any) -> Any:
+        apps = self.engine.connections.apps
+        if name not in apps:
+            raise HttpError(404, f"no app {name!r}")
+        return apps[name].to_dict()
+
+    def connections_list(self, **_: Any) -> Any:
+        return {"connections": self.engine.connections.listed()}
 
     def evals_list(self, **_: Any) -> Any:
         return {"suites": [{"name": s, "cases": len(self.engine.evals.load(s))} for s in self.engine.evals.suites()]}

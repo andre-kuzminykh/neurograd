@@ -1,0 +1,33 @@
+{
+  "app": "hubspot", "title": ["HubSpot", "HubSpot"],
+  "about": ["Contacts, companies, deals, tickets", "Контакты, компании, сделки, обращения"],
+  "docs": "https://developers.hubspot.com/docs/reference/api/crm/objects",
+  "hosts": ["api.hubapi.com"], "base": "https://api.hubapi.com",
+  "ways": {"token": {"title": ["The token of a private app", "Токен частного приложения"], "help": ["Settings → Integrations → Private apps → Create, with the scopes crm.objects.contacts, companies, deals (read and write) and tickets.", "Settings → Integrations → Private apps → Create, с правами crm.objects.contacts, companies, deals (чтение и запись) и tickets."],
+    "ask": {"token": {"title": ["Token", "Токен"], "secret": true}}, "headers": {"Authorization": "Bearer {token}"}}},
+  "check": "GET /account-info/v3/details", "who": "='portal ' + $json.portalId",
+  "fields": {
+    "kind": {"title": ["What", "Что"], "help": ["contacts, companies, deals, tickets, tasks, notes", "contacts, companies, deals, tickets, tasks, notes"], "usual": "contacts"},
+    "id": {"title": ["Which one", "Какая запись"], "help": ["its id", "её id"]},
+    "fields": {"title": ["Fields", "Поля"], "help": ["{\"firstname\": \"Ann\", \"lifecyclestage\": \"lead\"}", "{\"firstname\": \"Анна\", \"lifecyclestage\": \"lead\"}"], "kind": "record"},
+    "columns": {"title": ["Which fields to give back", "Какие поля вернуть"], "kind": "list"},
+    "with": {"title": ["Tied to", "Связать с"], "help": ["[{\"to\": {\"id\": \"…\"}, \"types\": […]}]", "[{\"to\": {\"id\": \"…\"}, \"types\": […]}]"], "kind": "list"}
+  },
+  "actions": {
+    "put_contact": {"title": ["Add a contact or change it", "Добавить контакт или изменить"], "help": ["found by the email", "находится по почте"], "request": "POST /crm/v3/objects/contacts/batch/upsert", "again": true, "need": ["email"], "may": ["fields"],
+      "json": {"inputs": ["={id: email, idProperty: 'email', properties: {...(fields || {}), email: email}}"]}, "gives": "={...$json.results[0], vid: Number($json.results[0].id), isNew: $json.results[0].new}", "fields": {"email": {"title": ["Email", "Почта"]}}},
+    "find": {"title": ["Find records", "Найти записи"], "request": "POST /crm/v3/objects/{kind}/search", "reads": true, "may": ["kind", "query", "where", "order", "down", "columns"], "rows": "=$json.results", "pages": {"json": {"after": "=$json.paging?.next?.after"}}, "size": ["limit", 100],
+      "json": {"query": "=query", "filterGroups": "=where ? [{filters: (Array.isArray(where) ? where : Object.entries(where).map(([k, v]) => ({column: k, value: v}))).map(w => w.propertyName ? w : ({propertyName: w.column, operator: {'=': 'EQ', '!=': 'NEQ', '<': 'LT', '<=': 'LTE', '>': 'GT', '>=': 'GTE', contains: 'CONTAINS_TOKEN', filled: 'HAS_PROPERTY', empty: 'NOT_HAS_PROPERTY'}[w.is || '='], value: w.is == 'filled' || w.is == 'empty' ? undefined : String(w.value)}))}] : undefined",
+        "properties": "=columns", "sorts": "=order ? [{propertyName: order, direction: down ? 'DESCENDING' : 'ASCENDING'}] : undefined"}, "fields": {
+        "query": {"title": ["The words", "Слова"]}, "where": {"title": ["Only where", "Только где"], "help": ["{\"email\": \"a@b.example\"}, or [{\"column\": \"amount\", \"is\": \">\", \"value\": 100}]", "{\"email\": \"a@b.example\"} или [{\"column\": \"amount\", \"is\": \">\", \"value\": 100}]"], "kind": "any"},
+        "order": {"title": ["In the order of the field", "По порядку поля"]}, "down": {"title": ["The largest first", "Сначала большие"], "kind": "yesno"}}},
+    "get": {"title": ["Take a record", "Взять запись"], "request": "GET /crm/v3/objects/{kind}/{id}", "need": ["id"], "may": ["kind", "columns", "by"], "query": {"properties": "=columns ? columns.join(',') : undefined"}, "fields": {"by": {"title": ["It is found by the field", "Искать по полю"], "help": ["email; empty: the id", "email; пусто: id"], "to": "idProperty"}}},
+    "make": {"title": ["Add a record", "Добавить запись"], "request": "POST /crm/v3/objects/{kind}", "need": ["fields"], "may": ["kind", "with"], "json": {"properties": "=fields"}, "fields": {"with": {"to": "associations"}}},
+    "change": {"title": ["Change a record", "Изменить запись"], "request": "PATCH /crm/v3/objects/{kind}/{id}", "again": true, "need": ["id", "fields"], "may": ["kind"], "json": {"properties": "=fields"}},
+    "remove": {"title": ["Move a record to the bin", "Убрать запись в корзину"], "request": "DELETE /crm/v3/objects/{kind}/{id}", "again": true, "need": ["id"], "may": ["kind"], "gives": "={id: id, deleted: true}"},
+    "tie": {"title": ["Tie two records together", "Связать две записи"], "request": "PUT /crm/v4/objects/{kind}/{id}/associations/default/{other_kind}/{other}", "again": true, "need": ["id", "other_kind", "other"], "may": ["kind"], "fields": {
+      "other_kind": {"title": ["With what", "С чем"], "help": ["companies", "companies"]}, "other": {"title": ["With which one", "С какой записью"], "help": ["its id", "её id"]}}},
+    "pipelines": {"title": ["What stages there are", "Какие есть этапы"], "request": "GET /crm/v3/pipelines/{kind}", "may": ["kind"], "fields": {"kind": {"usual": "deals"}}, "gives": "=$json.results"},
+    "owners": {"title": ["Who works there", "Кто там работает"], "request": "GET /crm/v3/owners", "rows": "=$json.results", "pages": {"query": {"after": "=$json.paging?.next?.after"}}, "size": ["limit", 500]}
+  }
+}

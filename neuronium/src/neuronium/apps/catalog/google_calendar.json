@@ -1,0 +1,48 @@
+{
+  "app": "google_calendar", "title": ["Google Calendar", "Google Календарь"], "family": "google",
+  "about": ["Events and free time", "События и свободное время"],
+  "docs": "https://developers.google.com/calendar/api/v3/reference",
+  "hosts": ["www.googleapis.com"], "base": "https://www.googleapis.com/calendar/v3",
+  "ways": ["google", "google_service"], "scopes": ["https://www.googleapis.com/auth/calendar"],
+  "check": "GET https://openidconnect.googleapis.com/v1/userinfo", "who": "=$json.email",
+  "hints": {"HTTP 404": "is the name of the calendar right (its address, or \"primary\"), and may this account see it?"},
+  "fields": {
+    "calendar": {"title": ["Calendar", "Календарь"], "help": ["its address; empty: the main one", "его адрес; пусто: основной"], "usual": "primary"},
+    "event": {"title": ["Event", "Событие"], "help": ["its id", "его id"]},
+    "title": {"title": ["What it is", "Название"], "to": "summary"},
+    "start": {"title": ["Begins", "Начало"], "help": ["a day alone is a whole day", "только дата: событие на весь день"], "kind": "date", "make": "=$isDay(value) ? {date: value} : {dateTime: $time(value), timeZone: zone}"},
+    "end": {"title": ["Ends", "Конец"], "help": ["empty: an hour later", "пусто: через час"], "kind": "date", "make": "=$isDay(value) ? {date: value == start ? $day(value, 1) : value} : {dateTime: $time(value), timeZone: zone}"},
+    "zone": {"title": ["Time zone", "Часовой пояс"], "help": ["Europe/Moscow; only for events that repeat", "Europe/Moscow; нужен повторяющимся событиям"], "to": "-"},
+    "about": {"title": ["Description", "Описание"], "kind": "long", "to": "description"},
+    "place": {"title": ["Where", "Где"], "to": "location"},
+    "people": {"title": ["Who is invited", "Кто приглашён"], "help": ["their addresses", "их адреса"], "kind": "list", "to": "attendees", "make": "=value.map(p => typeof p == 'string' ? {email: p} : p)"},
+    "tell": {"title": ["Tell the guests", "Сообщить гостям"], "choices": ["all", "externalOnly", "none"], "to": "query:sendUpdates"},
+    "repeat": {"title": ["Repeats", "Повторяется"], "help": ["RRULE:FREQ=WEEKLY;COUNT=5", "RRULE:FREQ=WEEKLY;COUNT=5"], "kind": "list", "to": "recurrence"},
+    "colour": {"title": ["Colour", "Цвет"], "help": ["a number from 1 to 11", "номер от 1 до 11"], "to": "colorId"},
+    "busy": {"title": ["Shown as", "Показывать как"], "choices": ["opaque", "transparent"], "to": "transparency"},
+    "visible": {"title": ["Who sees it", "Кто видит"], "choices": ["default", "public", "private", "confidential"], "to": "visibility"},
+    "own_id": {"title": ["An id of your own", "Свой id"], "help": ["the same one is not made twice", "с тем же id событие не создастся дважды"], "to": "id"},
+    "reminders": {"title": ["Reminders", "Напоминания"], "help": ["{\"useDefault\": false, \"overrides\": [{\"method\": \"popup\", \"minutes\": 10}]}", "{\"useDefault\": false, \"overrides\": [{\"method\": \"popup\", \"minutes\": 10}]}"], "kind": "record"},
+    "meet": {"title": ["With a video call", "С видеозвонком"], "kind": "yesno"}
+  },
+  "actions": {
+    "make": {"title": ["Make an event", "Создать событие"], "request": "POST /calendars/{calendar}/events", "need": ["start"], "may": ["calendar", "title", "end", "about", "place", "people", "tell", "meet", "repeat", "zone", "colour", "busy", "visible", "reminders", "own_id"],
+      "query": {"conferenceDataVersion": "=meet ? 1 : undefined"},
+      "json": {"start": "=$isDay(start) ? {date: start} : {dateTime: $time(start), timeZone: zone}",
+               "end": "=$isDay(start) ? {date: !end || $day(end) == start ? $day(start, 1) : $day(end)} : {dateTime: end ? $time(end) : DateTime.fromISO($time(start), {setZone: true}).plus({hours: 1}).toISO(), timeZone: zone}",
+               "conferenceData": "=meet ? {createRequest: {requestId: Math.random().toString(36).slice(2), conferenceSolutionKey: {type: 'hangoutsMeet'}}} : undefined"}},
+    "change": {"title": ["Change an event", "Изменить событие"], "request": "PATCH /calendars/{calendar}/events/{event}", "again": true, "need": ["event"], "may": ["calendar", "title", "start", "end", "about", "place", "people", "tell", "repeat", "zone", "colour", "busy", "visible", "reminders"]},
+    "get": {"title": ["Take an event", "Взять событие"], "request": "GET /calendars/{calendar}/events/{event}", "need": ["event"], "may": ["calendar"]},
+    "remove": {"title": ["Delete an event", "Удалить событие"], "request": "DELETE /calendars/{calendar}/events/{event}", "again": true, "need": ["event"], "may": ["calendar", "tell"], "gives": "={id: event, deleted: true}"},
+    "list": {"title": ["Find events", "Найти события"], "request": "GET /calendars/{calendar}/events", "may": ["calendar", "from", "to", "query", "each", "order", "changed"], "rows": "=$json.items", "pages": {"query": {"pageToken": "=$json.nextPageToken"}}, "size": ["maxResults", 2500],
+      "query": {"timeMin": "=$time(from)", "timeMax": "=$time(to)", "q": "=query", "singleEvents": "=each", "orderBy": "=order", "updatedMin": "=$time(changed)"}, "fields": {
+        "from": {"title": ["From", "С"], "kind": "date"}, "to": {"title": ["To", "По"], "kind": "date"}, "query": {"title": ["The words", "Слова"]},
+        "each": {"title": ["Each time of a repeating one", "Каждый раз повторяющегося"], "kind": "yesno", "usual": true},
+        "order": {"title": ["In the order of", "По порядку"], "choices": ["startTime", "updated"]},
+        "changed": {"title": ["Changed after", "Изменены после"], "kind": "date"}}},
+    "free": {"title": ["When it is busy", "Когда занято"], "request": "POST /freeBusy", "reads": true, "need": ["from", "to"], "may": ["calendar", "zone"],
+      "json": {"timeMin": "=$time(from)", "timeMax": "=$time(to)", "timeZone": "=zone", "items": ["={id: calendar}"]}, "gives": "={calendar: calendar, available: $json.calendars[calendar].busy.length == 0, busy: $json.calendars[calendar].busy}", "fields": {
+        "from": {"title": ["From", "С"], "kind": "date"}, "to": {"title": ["To", "По"], "kind": "date"}}},
+    "calendars": {"title": ["What calendars there are", "Какие календари есть"], "request": "GET /users/me/calendarList", "rows": "=$json.items", "pages": {"query": {"pageToken": "=$json.nextPageToken"}}, "size": ["maxResults", 250]}
+  }
+}

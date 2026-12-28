@@ -1,0 +1,53 @@
+{
+  "app": "slack", "title": ["Slack", "Slack"],
+  "about": ["Messages, channels, people, files", "Сообщения, каналы, люди, файлы"],
+  "docs": "https://docs.slack.dev/reference/methods",
+  "hosts": ["slack.com", "files.slack.com"], "base": "https://slack.com/api",
+  "ways": {"bot": {"title": ["The token of a bot", "Токен бота"], "help": [
+      "At api.slack.com/apps: Create New App → OAuth & Permissions → Bot Token Scopes: chat:write, chat:write.public, channels:read, channels:history, groups:read, users:read, users:read.email, files:write, files:read, reactions:write → Install to Workspace. The token begins with xoxb-.",
+      "На api.slack.com/apps: Create New App → OAuth & Permissions → Bot Token Scopes: chat:write, chat:write.public, channels:read, channels:history, groups:read, users:read, users:read.email, files:write, files:read, reactions:write → Install to Workspace. Токен начинается с xoxb-."],
+    "ask": {"token": {"title": ["Token", "Токен"], "secret": true}}, "headers": {"Authorization": "Bearer {token}"}}},
+  "check": "POST /auth.test", "who": "=`${$json.user}, ${$json.team}`",
+  "fault": "=$json.ok === false ? $json.error + ($json.needed ? ` (${$json.needed})` : '') + ($json.response_metadata?.messages ? `: ${$json.response_metadata.messages.join('; ')}` : '') : ''",
+  "hints": {
+    "not_in_channel": "invite the app into the channel: /invite @its-name", "channel_not_found": "use the id of the channel (C…): it stands at the end of its description; a closed channel is seen only by an app that was invited",
+    "missing_scope": "give the app this scope at api.slack.com/apps → OAuth & Permissions, and install it again", "invalid_auth": "the token is not taken: neuronium connect", "invalid_blocks": "look at the blocks in Slack's Block Kit Builder"},
+  "fields": {
+    "channel": {"title": ["Channel", "Канал"], "help": ["#general, its id (C…), or the id of a person (U…)", "#general, его id (C…) или id человека (U…)"], "cut": "/archives/([A-Z0-9]+)"},
+    "text": {"title": ["Text", "Текст"], "help": ["*bold*, _slanted_, <https://…|a link>, <@U123>", "*жирный*, _курсив_, <https://…|ссылка>, <@U123>"], "kind": "long"},
+    "blocks": {"title": ["Blocks", "Блоки"], "help": ["as Block Kit Builder makes them", "из Block Kit Builder"], "kind": "any", "make": "=Array.isArray(value) ? value : value.blocks || [value]"},
+    "thread": {"title": ["In the thread of", "В ветке сообщения"], "help": ["ts of the message it answers", "ts сообщения, на которое ответ"], "to": "thread_ts"},
+    "message": {"title": ["Message", "Сообщение"], "help": ["its ts", "его ts"], "to": "ts"},
+    "person": {"title": ["Person", "Человек"], "help": ["the id: U…", "id: U…"], "to": "user"}
+  },
+  "pages": {"query": {"cursor": "=$json.response_metadata?.next_cursor"}},
+  "actions": {
+    "send": {"title": ["Send a message", "Отправить сообщение"], "request": "POST /chat.postMessage", "need": ["channel"], "may": ["text", "blocks", "attachments", "thread", "everyone", "marks", "links", "media", "name", "icon"], "gives": "={...$json, message_timestamp: $json.ts}", "fields": {
+      "attachments": {"title": ["Attachments", "Вложения"], "help": ["the older look of a message", "прежний вид сообщений"], "kind": "any"},
+      "everyone": {"title": ["Into the channel as well", "И в канал тоже"], "kind": "yesno", "to": "reply_broadcast"},
+      "marks": {"title": ["Marks in the text", "Разметка в тексте"], "kind": "yesno", "to": "mrkdwn"},
+      "links": {"title": ["Show what links lead to", "Показывать, куда ведут ссылки"], "kind": "yesno", "to": "unfurl_links"}, "media": {"title": ["Show pictures of links", "Показывать картинки из ссылок"], "kind": "yesno", "to": "unfurl_media"},
+      "name": {"title": ["As whom", "От имени"], "to": "username"}, "icon": {"title": ["With the icon", "Со значком"], "help": [":robot_face:", ":robot_face:"], "to": "icon_emoji"}}},
+    "change": {"title": ["Change a message", "Изменить сообщение"], "request": "POST /chat.update", "again": true, "need": ["channel", "message"], "may": ["text", "blocks"]},
+    "remove": {"title": ["Delete a message", "Удалить сообщение"], "request": "POST /chat.delete", "again": true, "need": ["channel", "message"]},
+    "upload": {"title": ["Send a file", "Отправить файл"], "does": "slack.upload", "may": ["file", "text", "channel", "name", "title", "comment", "thread"], "fields": {
+      "file": {"title": ["File", "Файл"], "kind": "file"}, "text": {"title": ["Or a text as a file", "Или текст как файл"], "help": ""}, "channel": {"help": ["its id (C…)", "его id (C…)"]},
+      "name": {"title": ["The file's name", "Имя файла"]}, "title": {"title": ["Its title", "Заголовок"]}, "comment": {"title": ["Words with it", "Слова к нему"]}, "thread": {"to": ""}}},
+    "download": {"title": ["Take a file", "Скачать файл"], "request": "GET /files.info", "need": ["file"], "gives": "=$json.file", "fields": {"file": {"title": ["File", "Файл"], "help": ["its id: F…; the address in url_private is then taken by \"Any request\"", "его id: F…; сам файл берут по адресу url_private через «Любой запрос»"]}}},
+    "history": {"title": ["The messages of a channel", "Сообщения канала"], "request": "GET /conversations.history", "need": ["channel"], "may": ["after", "before"], "rows": "=$json.messages", "size": ["limit", 200],
+      "query": {"oldest": "=after ? String(DateTime.fromISO($time(after)).toSeconds()) : undefined", "latest": "=before ? String(DateTime.fromISO($time(before)).toSeconds()) : undefined"}, "fields": {
+        "channel": {"help": ["its id (C…)", "его id (C…)"]}, "after": {"title": ["Later than", "Позже чем"], "kind": "date"}, "before": {"title": ["Earlier than", "Раньше чем"], "kind": "date"}}},
+    "replies": {"title": ["The messages of a thread", "Сообщения ветки"], "request": "GET /conversations.replies", "need": ["channel", "message"], "rows": "=$json.messages", "size": ["limit", 200]},
+    "react": {"title": ["Put a reaction", "Поставить реакцию"], "request": "POST /reactions.add", "need": ["channel", "message", "emoji"], "fields": {"message": {"to": "timestamp"}, "emoji": {"title": ["Reaction", "Реакция"], "help": ["thumbsup", "thumbsup"], "to": "name", "cut": "^:?([^:]+):?$"}}},
+    "find": {"title": ["Find messages", "Найти сообщения"], "help": ["needs the token of a person", "нужен токен человека"], "request": "GET /search.messages", "need": ["query"], "gives": "=$json.messages.matches", "query": {"count": 100}, "fields": {"query": {"title": ["The words", "Слова"]}}},
+    "channels": {"title": ["What channels there are", "Какие каналы есть"], "request": "GET /conversations.list", "may": ["what"], "rows": "=$json.channels", "size": ["limit", 200], "query": {"types": "=what", "exclude_archived": true}, "fields": {
+      "what": {"title": ["Which", "Какие"], "help": ["public_channel,private_channel,im", "public_channel,private_channel,im"], "usual": "public_channel"}}},
+    "channel": {"title": ["What is known of a channel", "Сведения о канале"], "request": "GET /conversations.info", "need": ["channel"], "gives": "=$json.channel"},
+    "make_channel": {"title": ["Make a channel", "Создать канал"], "request": "POST /conversations.create", "need": ["name"], "may": ["closed"], "gives": "=$json.channel", "fields": {
+      "name": {"title": ["Its name", "Название"], "help": ["small letters and -", "строчные буквы и -"]}, "closed": {"title": ["Closed", "Закрытый"], "kind": "yesno", "to": "is_private"}}},
+    "invite": {"title": ["Invite into a channel", "Пригласить в канал"], "request": "POST /conversations.invite", "again": true, "need": ["channel", "people"], "fields": {"people": {"title": ["Whom", "Кого"], "help": ["ids of people", "id людей"], "kind": "list", "to": "users", "make": "=value.join(',')"}}},
+    "person": {"title": ["What is known of a person", "Сведения о человеке"], "request": "GET /users.info", "need": ["person"], "gives": "=$json.user"},
+    "person_by_email": {"title": ["Find a person by their address", "Найти человека по почте"], "request": "GET /users.lookupByEmail", "need": ["email"], "gives": "=$json.user", "fields": {"email": {"title": ["Email", "Почта"]}}},
+    "people": {"title": ["Who is there", "Кто там есть"], "request": "GET /users.list", "rows": "=$json.members", "size": ["limit", 200]}
+  }
+}

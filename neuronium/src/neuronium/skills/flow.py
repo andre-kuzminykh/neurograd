@@ -148,6 +148,11 @@ def part(value: Any, exit: str) -> Any:
     return value.get(exit) if isinstance(value, dict) else None
 
 
+def zone_of(graph: "SkillGraph", zone: str = "") -> str:
+    """The time zone that a graph counts in: its start's own, else the one around it."""
+    return next((z for o in graph.ops if o.code == START and (z := str((o.args or {}).get(ZONE) or ""))), zone)
+
+
 class Flow:
     """What a step of a graph that runs can reach of the others. It is what formulas ask (``script.world.Around``)."""
 
@@ -158,7 +163,7 @@ class Flow:
         self.items: list[Any] | None = None
         self.offset = 0
         self.about = {"before": self._before(), **(about or {})}
-        self.zone = next((z for o in graph.ops if o.code == START and (z := str((o.args or {}).get(ZONE) or ""))), zone)
+        self.zone = zone_of(graph, zone)
         self._ids = {**{o.name: o.id for o in reversed(graph.ops) if o.name}, **{o.id: o.id for o in graph.ops}}
         self._gave: dict[tuple[str, str], list[Any]] = {}
         self._places: dict[str, list[Place]] = {}
@@ -257,9 +262,9 @@ class Flow:
     def of(self, template: Any) -> list[Place]:
         """Where the rows stand that a template gives when it is one reference to a step: ``{{orders}}``,
         ``{{check.yes}}``, or ``$input``."""
-        if isinstance(template, str) and template.strip() == INPUT:
-            return self.places(self.op)
         m = REF.fullmatch(template.strip()) if isinstance(template, str) else None
+        if isinstance(template, str) and template.strip() == INPUT or m is not None and m.groups() == (INPUT, ""):
+            return self.places(self.op)
         if m is None or m.group(1) not in self.states:
             return []
         src, path = m.group(1), m.group(2)[1:]

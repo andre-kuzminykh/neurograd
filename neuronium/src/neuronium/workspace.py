@@ -224,8 +224,9 @@ class Workspace:
         self.home = Path(home)
         self.project_root = Path(project_root)
         self.env = dict(os.environ if env is None else env)
-        for name, value in read_env_file(self.home / SECRETS_FILE).items():
-            self.env.setdefault(name, value)  # a variable set in the environment wins over the file
+        self._outer = frozenset(self.env)  # a variable set in the environment wins over the file
+        self._seen = self._marks() if config is None else None
+        self.env.update({k: v for k, v in read_env_file(self.home / SECRETS_FILE).items() if k not in self._outer})
         file_cfg = {}
         cfg_path = self.home / "config.json"
         if config is None and cfg_path.exists():
@@ -239,6 +240,28 @@ class Workspace:
             value = env_value(self.env, var).strip()
             if value:
                 self.config[section][key] = value
+
+    def _marks(self) -> tuple[int, ...]:
+        """When the settings and the secrets were last written."""
+        def at(name: str) -> int:
+            try:
+                return (self.home / name).stat().st_mtime_ns
+            except OSError:
+                return 0
+        return at("config.json"), at(SECRETS_FILE)
+
+    def reread(self) -> None:
+        """Takes in the connections and the secrets that another command wrote meanwhile: ``neuronium connect`` beside a
+        server that runs. The other settings are read when a program starts; a config given in code is left alone."""
+        if self._seen is None or self._seen == (now := self._marks()):
+            return
+        try:
+            made = json.loads((self.home / "config.json").read_text(encoding="utf-8")) if now[0] else {}
+        except (OSError, ValueError):  # it is being written: the next call sees it whole
+            return
+        self._seen = now
+        self.config["connections"] = self.file_config["connections"] = dict(made.get("connections") or {}) if isinstance(made, dict) else {}
+        self.env.update({k: v for k, v in read_env_file(self.home / SECRETS_FILE).items() if k not in self._outer})
 
     # -- locations -------------------------------------------------------------------------------
     @property
@@ -322,6 +345,19 @@ class Workspace:
             ignore.write_text("\n".join([*lines, SECRETS_FILE]) + "\n", encoding="utf-8")
         self.env[name] = value
         return path
+
+    def forget_secret(self, name: str) -> bool:
+        """Takes a key out of ``secrets.env``; whether it was there."""
+        path = self.home / SECRETS_FILE
+        kept = read_env_file(path)
+        if kept.pop(name, None) is None:
+            return False
+        lines = [line for line in path.read_text(encoding="utf-8").splitlines()
+                 if line.strip().removeprefix("export ").split("=", 1)[0].strip() != name]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        if name not in self._outer:
+            self.env.pop(name, None)
+        return True
 
     # -- config editing ------------------------------------------------------------------------------
     def get(self, dotted: str, default: Any = None) -> Any:

@@ -247,6 +247,8 @@ class Op:
                 data[key] = ""
             elif key in data and not isinstance(data[key], str):
                 data[key] = _as_field(key, data[key])
+            if key in ("foreach", "when") and (m := REF.fullmatch(data.get(key, "").strip())) and m.groups() == (INPUT, ""):
+                data[key] = INPUT  # {{$input}}: the same rows, written as they are in the other fields
         data["form"], data["pictures"] = data.get("form") or None, data.get("pictures") or None
         talk = data.get("talk")
         data["talk"] = {"key": talk} if isinstance(talk, str) and talk else talk if isinstance(talk, dict) and talk else None
@@ -736,8 +738,9 @@ def _conditions(op: Op) -> list[tuple[str, str]]:
 
 
 def _has_formula(value: Any) -> bool:
+    """Whether a template has a formula, or names the rows that came (``{{$input}}``)."""
     if isinstance(value, str):
-        return FORMULA in value
+        return FORMULA in value or INPUT in value and any(m.group(1) == INPUT for m in REF.finditer(value))
     found = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
     return any(_has_formula(v) for v in found)
 

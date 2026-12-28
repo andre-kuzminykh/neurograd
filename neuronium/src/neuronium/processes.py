@@ -76,7 +76,7 @@ def _misfits(graph: SkillGraph, tools: Any) -> list[str]:
         if not takes or not isinstance(op.args, dict):
             continue
         lacks = [k for k in tool.parameters.get("required") or [] if k not in op.args]
-        extra = [k for k in op.args if k not in takes] if tool.source == "builtin" else []
+        extra = [k for k in op.args if k not in takes] if tool.source in ("builtin", "app") else []
         out += [f"{op.label()}: {tool.name} is not given {', '.join(lacks)}"] if lacks else []
         out += [f"{op.label()}: {tool.name} takes no {', '.join(extra)}; it takes {', '.join(takes)}"] if extra else []
     return out

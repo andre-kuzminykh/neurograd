@@ -1,0 +1,21 @@
+{
+  "app": "reddit", "title": ["Reddit", "Reddit"],
+  "about": ["Posts and comments", "Записи и комментарии"],
+  "docs": "https://www.reddit.com/dev/api",
+  "hosts": ["oauth.reddit.com"], "base": "https://oauth.reddit.com",
+  "ways": {"browser": {"title": ["Through a browser", "Через браузер"], "help": ["At reddit.com/prefs/apps: create an app of the kind \"web app\" with the redirect http://127.0.0.1:8719/.", "На reddit.com/prefs/apps: создайте приложение вида «web app» с адресом возврата http://127.0.0.1:8719/."],
+    "ask": {"client_id": {"title": ["Client ID", "ID клиента"], "help": ["under the name of the app", "под названием приложения"]}, "client_secret": {"title": ["Client secret", "Секрет клиента"], "secret": true}}, "headers": {"Authorization": "Bearer {access}"},
+    "oauth2": {"authorize": "https://www.reddit.com/api/v1/authorize", "token": "https://www.reddit.com/api/v1/access_token", "auth": "basic", "proof": false, "more": {"duration": "permanent"}}}},
+  "scopes": ["identity", "read", "submit"], "check": "GET /api/v1/me", "who": "=$json.name",
+  "pages": {"query": {"after": "=$json.data.after"}}, "size": ["limit", 100],
+  "fields": {"place": {"title": ["Subreddit", "Сабреддит"], "help": ["its name without r/", "название без r/"], "cut": "(?:^|/)r/([^/?]+)"}, "post": {"title": ["Post", "Запись"], "help": ["its id or address", "её id или адрес"], "cut": "/comments/(\\w+)"}, "text": {"title": ["Text", "Текст"], "kind": "long"}},
+  "actions": {
+    "posts": {"title": ["The posts of a subreddit", "Записи сабреддита"], "request": "GET /r/{place}/{order}", "need": ["place"], "may": ["order", "time"], "rows": "=$json.data.children.map(c => c.data)", "query": {"raw_json": 1}, "fields": {
+      "order": {"title": ["Which", "Какие"], "choices": ["hot", "new", "top", "rising", "controversial"], "usual": "new"}, "time": {"title": ["For", "За"], "choices": ["hour", "day", "week", "month", "year", "all"], "to": "t"}}},
+    "find": {"title": ["Find posts", "Найти записи"], "request": "GET /r/{place}/search", "need": ["place", "query"], "may": ["order", "time"], "rows": "=$json.data.children.map(c => c.data)", "query": {"raw_json": 1, "restrict_sr": "=place != 'all'"}, "fields": {
+      "place": {"help": ["its name; all: everywhere", "название; all: везде"], "usual": "all"}, "query": {"title": ["The words", "Слова"], "to": "q"}, "order": {"title": ["In the order of", "По порядку"], "choices": ["relevance", "hot", "top", "new", "comments"], "to": "sort"}, "time": {"title": ["For", "За"], "choices": ["hour", "day", "week", "month", "year", "all"], "to": "t"}}},
+    "get": {"title": ["Take a post with its comments", "Взять запись с комментариями"], "request": "GET /comments/{post}", "need": ["post"], "query": {"raw_json": 1}, "gives": "={...$json[0].data.children[0].data, comments: $json[1].data.children.map(c => c.data)}"},
+    "make": {"title": ["Publish a post", "Опубликовать запись"], "request": "POST /api/submit", "body": "form", "need": ["place", "title"], "may": ["text", "link"], "form": {"api_type": "json", "sr": "=place", "kind": "=link ? 'link' : 'self'"}, "gives": "=$json.json.data", "fields": {"title": {"title": ["Title", "Заголовок"]}, "link": {"title": ["Or a link", "Или ссылка"], "to": "url"}}},
+    "comment": {"title": ["Write a comment", "Написать комментарий"], "request": "POST /api/comment", "body": "form", "need": ["post", "text"], "form": {"api_type": "json", "thing_id": "=/^t\\d_/.test(post) ? post : 't3_' + post"}, "gives": "=$json.json.data.things[0].data"}
+  }
+}

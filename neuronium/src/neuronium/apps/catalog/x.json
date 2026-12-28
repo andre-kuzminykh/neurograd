@@ -1,0 +1,21 @@
+{
+  "app": "x", "title": ["X (Twitter)", "X (Twitter)"],
+  "about": ["Posts", "Публикации"],
+  "docs": "https://docs.x.com/x-api",
+  "hosts": ["api.x.com"], "base": "https://api.x.com/2",
+  "ways": {"browser": {"title": ["Through a browser", "Через браузер"], "help": ["At developer.x.com: a project with an app → User authentication settings → Native or Web app, callback http://127.0.0.1:8719/. The Client ID and the secret go here.", "На developer.x.com: проект с приложением → User authentication settings → Native или Web App, callback http://127.0.0.1:8719/. Client ID и секрет вводятся здесь."],
+    "ask": {"client_id": {"title": ["Client ID", "ID клиента"]}, "client_secret": {"title": ["Client secret", "Секрет клиента"], "secret": true}}, "headers": {"Authorization": "Bearer {access}"},
+    "oauth2": {"authorize": "https://x.com/i/oauth2/authorize", "token": "https://api.x.com/2/oauth2/token", "auth": "basic"}}},
+  "scopes": ["tweet.read", "tweet.write", "users.read", "like.write", "offline.access"],
+  "check": "GET /users/me", "who": "='@' + $json.data.username",
+  "hints": {"HTTP 403": "is this allowed on your plan of X, and to this app (Read and write)?", "HTTP 429": "the plan of X allows no more for now"},
+  "fields": {"text": {"title": ["Text", "Текст"], "kind": "long"}, "post": {"title": ["Post", "Публикация"], "help": ["its address or id", "её адрес или id"], "cut": "/status/(\\d+)"}},
+  "actions": {
+    "post": {"title": ["Publish a post", "Опубликовать запись"], "request": "POST /tweets", "need": ["text"], "may": ["answers", "quotes", "media"], "json": {"reply": "=answers ? {in_reply_to_tweet_id: answers} : undefined", "media": "=media ? {media_ids: media} : undefined"}, "gives": "=$json.data", "fields": {
+      "answers": {"title": ["In answer to", "В ответ на"], "cut": "/status/(\\d+)"}, "quotes": {"title": ["Quoting", "Цитата"], "cut": "/status/(\\d+)", "to": "quote_tweet_id"}, "media": {"title": ["Pictures that are there already", "Уже загруженные картинки"], "help": ["their ids", "их id"], "kind": "list"}}},
+    "remove": {"title": ["Delete a post", "Удалить запись"], "request": "DELETE /tweets/{post}", "again": true, "need": ["post"], "gives": "=$json.data"},
+    "find": {"title": ["Find posts of the last week", "Найти записи за неделю"], "request": "GET /tweets/search/recent", "need": ["query"], "query": {"tweet.fields": "created_at,author_id,public_metrics,lang"}, "rows": "=$json.data", "pages": {"query": {"next_token": "=$json.meta.next_token"}}, "size": ["max_results", 100, 10], "fields": {"query": {"title": ["The words", "Слова"]}}},
+    "person": {"title": ["What is known of a person", "Сведения о человеке"], "request": "GET /users/by/username/{name}", "need": ["name"], "query": {"user.fields": "description,public_metrics,created_at,verified"}, "gives": "=$json.data", "fields": {"name": {"title": ["Name", "Имя"], "help": ["@name", "@имя"], "cut": "^@?(\\w+)$"}}},
+    "posts": {"title": ["The posts of a person", "Записи человека"], "request": "GET /users/{person}/tweets", "need": ["person"], "query": {"tweet.fields": "created_at,public_metrics"}, "rows": "=$json.data", "pages": {"query": {"pagination_token": "=$json.meta.next_token"}}, "size": ["max_results", 100, 10], "fields": {"person": {"title": ["Person", "Человек"], "help": ["the number, from \"What is known of a person\"", "номер, из «Сведения о человеке»"]}}}
+  }
+}

@@ -16,16 +16,18 @@ an app (``apps``) has its hosts and its way to sign in from the app's descriptio
 from __future__ import annotations
 
 import base64
+import hashlib
 import re
 import urllib.parse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fnmatch import fnmatch
 from typing import TYPE_CHECKING, Any, Iterable, Mapping
 
 from .tools.base import ToolError
+from .workspace import SECRETS_FILE, read_env_file
 
 if TYPE_CHECKING:  # pragma: no cover
-    from .apps import App
+    from .apps import App, Apps
     from .workspace import Workspace
 
 NAMED = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -71,10 +73,24 @@ def allowed(url: str, hosts: Iterable[str]) -> bool:
 class Connections:
     """The connections of a workspace."""
 
-    def __init__(self, workspace: "Workspace", apps: "Mapping[str, App] | None" = None) -> None:
-        self.workspace, self.apps = workspace, apps or {}
+    def __init__(self, workspace: "Workspace", apps: "Apps | None" = None) -> None:
+        self.workspace, self._apps = workspace, apps
+        self.passes: dict[str, tuple[str, float]] = {}  # what services gave to sign in with for an hour or so (``apps.sign``)
+
+    @property
+    def apps(self) -> "Apps":
+        """The apps there are, read when they are first asked for."""
+        if self._apps is None:
+            from .apps import apps_of
+            self._apps = apps_of(self.workspace.home)
+        return self._apps
+
+    def share(self, other: "Connections") -> None:
+        """Signs in as another's do: the engine of an AI employee, with the connections of the workspace it works in."""
+        self.workspace, self.passes, self._apps = other.workspace, other.passes, other._apps
 
     def all(self) -> dict[str, dict[str, Any]]:
+        self.workspace.reread()
         made = self.workspace.config.get("connections") or {}
         return {str(k): dict(v) for k, v in made.items() if isinstance(v, dict)}
 
@@ -85,38 +101,82 @@ class Connections:
             raise ToolError(f"there is no connection {name!r}{there}: make it with neuronium connect {_quoted(name)}")
         return found[name]
 
-    def of_app(self, app: str) -> list[str]:
-        """The names of the connections to an app."""
-        return [n for n, c in self.all().items() if c.get("app") == app]
-
-    def missing(self, name: str) -> list[str]:
-        """The variables a connection needs that are not set."""
-        env = self.workspace.env
-        return [n for n in dict.fromkeys(self._names(self.get(name), name)) if not env.get(n)]
-
-    def _names(self, made: Mapping[str, Any], name: str) -> list[str]:
-        app = self.apps.get(str(made.get("app") or ""))
-        texts = [_texts({k: v for k, v in made.items() if k != "hosts"})]
+    def app_of(self, name: str, app: "App | None" = None) -> "App | None":
+        """The app that a connection is to: of a house of several (``google``), the one that is asked for, else all of them
+        as one."""
+        said = str(self.get(name).get("app") or "")
+        if not said:
+            return None
         if app is not None:
-            texts.append([_value_of(made, name, v) for v in app.needs(made)])
-        return [n for t in texts for one in t for n in NAMED.findall(one)]
+            return app
+        house = self.apps.house(said)
+        if not house:
+            raise ToolError(f"the connection {name!r} is to the app {said!r}, which is not known")
+        return house[0] if len(house) == 1 else replace(house[0], hosts=tuple(dict.fromkeys(h for a in house for h in a.hosts)),
+                                                        scopes=tuple(dict.fromkeys(s for a in house for s in a.scopes)))
 
-    def values(self, name: str) -> dict[str, str]:
-        """What an app's connection knows: its values by their names, secrets from the environment."""
-        made = self.get(name)
-        app = self.apps.get(str(made.get("app") or ""))
-        wanted = [*(app.values if app is not None else ()), *(made.get("values") or {})]
-        return {v: self.workspace.expand(_value_of(made, name, v)) for v in dict.fromkeys(wanted)}
+    def named(self, app: "App", name: str = "", *, complete: bool = False) -> str:
+        """The connection that a step signs in to an app with: the one it names, else the only one there is to that app."""
+        ours = {app.name, app.family} - {""}
+        if name:
+            if str(self.get(name).get("app") or "") not in ours:
+                raise ToolError(f"the connection {name!r} is not to {app.title[0]}")
+        else:
+            there = [n for n, c in self.all().items() if c.get("app") in ours]
+            if not there:
+                raise ToolError(f"{app.title[0]} is not connected: neuronium connect {app.of}")
+            name = there[0] if len(there) == 1 else next((n for n in (app.name, app.family) if n in there), "")
+            if not name:
+                raise ToolError(f"there are several connections to {app.title[0]} ({', '.join(sorted(there))}): say which one in \"connection\"")
+        if complete:
+            self._whole(name, app)
+        return name
 
-    def sign(self, name: str) -> Signed:
-        """What the connection adds to a request; ``ToolError`` when it is not complete."""
-        made = self.get(name)
-        app = self.apps.get(str(made.get("app") or ""))
-        if made.get("app") and app is None:
-            raise ToolError(f"the connection {name!r} is to the app {made['app']!r}, which is not known")
-        if missing := self.missing(name):
+    def _whole(self, name: str, app: "App | None") -> None:
+        if missing := self.missing(name, app):
             raise ToolError(f"the connection {name!r} is not complete: {', '.join(missing)} "
                             f"{'is' if len(missing) == 1 else 'are'} not set (neuronium connect {_quoted(name)})")
+
+    def missing(self, name: str, app: "App | None" = None) -> list[str]:
+        """The variables a connection needs that are not set."""
+        env, made = self.workspace.env, self.get(name)
+        app = self.app_of(name, app)
+        texts = _texts({k: v for k, v in made.items() if k != "hosts"})
+        if app is not None:
+            texts += [_value_of(made, name, v) for v in app.needs(made)]
+        return [n for n in dict.fromkeys(n for one in texts for n in NAMED.findall(one)) if not env.get(n)]
+
+    def listed(self) -> list[dict[str, Any]]:
+        """The connections as they may be shown: what each is to and what it lacks, and no value of any."""
+        out = []
+        for name, made in sorted(self.all().items()):
+            one: dict[str, Any] = {"name": name, "app": str(made.get("app") or "") or None, "missing": [], "ready": False}
+            try:
+                one["missing"] = self.missing(name)
+                one["ready"] = not one["missing"]
+            except ToolError as exc:  # an app that is not known
+                one["problem"] = str(exc)
+            if not one["app"]:
+                one["hosts"] = [str(h) for h in made.get("hosts") or ()]
+            out.append(one)
+        return out
+
+    def values(self, name: str, app: "App | None" = None) -> dict[str, str]:
+        """What an app's connection knows: its values by their names, secrets from the environment."""
+        made = self.get(name)
+        app = self.app_of(name, app)
+        way = app.way(made) if app is not None else None
+        wanted = [*(way.ask if way is not None else ()), *(["refresh"] if way is not None and way.oauth2 else []), *(made.get("values") or {})]
+        found = {v: self.workspace.expand(_value_of(made, name, v)) for v in dict.fromkeys(wanted)}
+        if "refresh" in found:  # a service may change it each time: the last one is in the file, whatever the environment had
+            found["refresh"] = read_env_file(self.workspace.home / SECRETS_FILE).get(variable(name, "refresh")) or found["refresh"]
+        return found
+
+    def sign(self, name: str, app: "App | None" = None) -> Signed:
+        """What the connection adds to a request; ``ToolError`` when it is not complete. ``app``: which one of a house."""
+        made = self.get(name)
+        app = self.app_of(name, app)
+        self._whole(name, app)
         if app is not None:
             return app.sign(self, name, made)
         hosts = tuple(str(h) for h in made.get("hosts") or ())
@@ -154,7 +214,10 @@ def _value_of(made: Mapping[str, Any], name: str, value: str) -> str:
 
 
 def variable(name: str, value: str) -> str:
-    """The environment variable that holds a value of a connection: ``SHOP_KEY`` for ``key`` of ``shop``."""
+    """The environment variable that holds a value of a connection: ``SHOP_KEY`` for ``key`` of ``shop``. A name in other
+    letters is told by a short mark, or all such names would share one variable."""
+    if not name.isascii():
+        name = "C_" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:6]
     made = re.sub(r"[^A-Z0-9]+", "_", f"{name}_{value}".upper()).strip("_")
     return made if made[:1].isalpha() else f"C_{made}"
 

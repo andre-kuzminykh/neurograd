@@ -384,7 +384,8 @@ neuronium process new orders --from examples/flows/orders.json
 neuronium process run orders --input rows=@examples/orders.json    # 9 steps, 0 model calls
 ```
 
-[docs/BY-HAND.md](docs/BY-HAND.md) has the steps, the formulas and the operations on rows.
+[docs/BY-HAND.md](docs/BY-HAND.md) has the steps, the formulas and the operations on rows. 39 services have steps of their
+own: Google Sheets, Gmail, Telegram, Slack, Notion, PostgreSQL and more ([docs/APPS.md](docs/APPS.md)).
 
 **Or brought over from n8n**: the file of a workflow becomes such a process, and a report says of every node whether it works,
 needs a connection, or is to be finished by hand ([docs/N8N.md](docs/N8N.md)).

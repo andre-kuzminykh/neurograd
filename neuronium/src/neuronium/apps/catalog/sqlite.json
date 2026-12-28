@@ -1,0 +1,6 @@
+{
+  "app": "sqlite", "title": ["SQLite", "SQLite"], "same": "postgres",
+  "about": ["A database in one file", "База данных в одном файле"],
+  "check": "sql.check", "who": "=$json.who",
+  "ways": {"file": {"title": ["A file", "Файл"], "ask": {"path": {"title": ["The file of the database", "Файл базы"], "help": ["its path; it is made when there is none", "путь к нему; если файла нет, он создаётся"]}}}}
+}

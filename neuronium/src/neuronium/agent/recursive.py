@@ -36,7 +36,7 @@ from ..models.base import Truncated
 from ..models.router import role_of
 from ..progress import REPEATED, Progress, made_of
 from ..reason.thoughts import answer_of
-from ..skills.expr import FORMULA, REF, refs, render
+from ..skills.expr import FORMULA, MISSING, REF, lookup, refs, render
 from ..skills.flow import Exits, Flow, Rows, part, reply_of
 from ..skills.form import answered, schema_of
 from ..skills.ir import OP_KINDS, WAITS, Op, SkillGraph, needs_inputs
@@ -1101,9 +1101,9 @@ class Agent:
             return head_tail(said, limit)
         for m in REF.finditer(template):
             name = m.group(1)
-            if m.group(2) or name not in env or name in sizes:
+            if m.group(2) or name in sizes or (value := lookup(env, name)) is MISSING:
                 continue  # a field read ({{s1.title}}) takes a part of a value, not the whole of it
-            text = env[name] if isinstance(env[name], str) else as_text(env[name])
+            text = value if isinstance(value, str) else as_text(value)
             if len(text) > limit:
                 short[name], sizes[name] = head_tail(text, limit), len(text)
         said = render(template, short, shorten)

@@ -7,6 +7,15 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **39 services have steps of their own, and are connected by one command** (`apps/`, `connect.py`, `docs/APPS.md`; NG-1608).
+  Google Sheets, Gmail, Drive, Docs and Calendar, Outlook, any mailbox, Telegram, WhatsApp, Slack, Discord, Notion, Airtable,
+  Supabase, PostgreSQL, MySQL, SQLite, Redis, HubSpot, Jira, GitHub and others: a process could only send them raw requests.
+  Each is a file of JSON that says what can be done there, field by field, in two languages; one of your own goes into
+  `.neuronium/apps/`. `neuronium connect NAME` asks what the service needs, a sign-in through a browser included, keeps the
+  secrets apart and checks them; `neuronium apps [NAME]` lists what there is; `GET /v1/apps`, `GET /v1/connections` too.
+  The workspace has tables of its own (`tables`), with no service at all. Databases were tried on real servers, the rest on
+  doubles: no action has been asked of a live account yet.
+* **`{{$input}}` in a field of a step is all the rows that came to it**: ten rows go to a sheet in one request.
 * **A workflow made in n8n becomes a process here** (`n8n/`, `docs/N8N.md`; NG-1703). `process new NAME --from FILE`, `flow show
   FILE` and `POST /v1/processes` take the file that n8n exports: its nodes become steps, its lines their order, what goes
   round becomes a group, its expressions and programs work as they are written; agents come with their memory, tools and the
@@ -782,6 +791,8 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **The last places of a budget go to the calls that were named first** (`agent/loop.py`). Of two files read side by side with
+  room for one, which was read was up to chance.
 * **An action whose answer was lost is not made twice** (`skills/runtime.py`, `tools/base.py`, `tools/http.py`). A step with
   `retries` sent an order again when the service had not answered in time, though it may have taken the first one. Now
   such a call is a question to a person, and the steps after it wait for the word.

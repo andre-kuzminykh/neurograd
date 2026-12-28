@@ -1,0 +1,28 @@
+{
+  "app": "clickup", "title": ["ClickUp", "ClickUp"],
+  "about": ["Tasks and lists", "Задачи и списки"],
+  "docs": "https://developer.clickup.com/reference",
+  "hosts": ["api.clickup.com"], "base": "https://api.clickup.com/api/v2",
+  "ways": {"token": {"title": ["A personal token", "Личный токен"], "help": ["ClickUp → Settings → Apps → API Token.", "ClickUp → Settings → Apps → API Token."], "ask": {"token": {"title": ["Token", "Токен"], "secret": true}}, "headers": {"Authorization": "{token}"}}},
+  "check": "GET /user", "who": "=$json.user.username",
+  "fields": {
+    "list": {"title": ["List", "Список"], "help": ["its id or address", "его id или адрес"], "cut": "/li/(\\d+)"}, "task": {"title": ["Task", "Задача"], "help": ["its id or address", "её id или адрес"], "cut": "/t/([\\w-]+)"},
+    "space": {"title": ["Space", "Пространство"], "help": ["its id", "его id"]}, "team": {"title": ["Workspace", "Рабочее пространство"], "help": ["its id: the number in the address", "его id: число в адресе"]}, "folder": {"title": ["Folder", "Папка"], "help": ["its id", "её id"]},
+    "title": {"title": ["What to do", "Что сделать"], "to": "name"}, "text": {"title": ["Details", "Подробности"], "kind": "long", "to": "markdown_content"},
+    "status": {"title": ["State", "Состояние"], "help": ["as the list calls it", "как называет список"]}, "priority": {"title": ["Priority", "Важность"], "help": ["1 urgent, 2 high, 3 normal, 4 low", "1 срочно, 2 высокая, 3 обычная, 4 низкая"], "kind": "number"},
+    "due": {"title": ["Until", "Срок"], "kind": "date", "to": "due_date", "make": "=DateTime.fromISO($time(value)).toMillis()"}, "tags": {"title": ["Tags", "Метки"], "kind": "list"}
+  },
+  "actions": {
+    "make": {"title": ["Add a task", "Добавить задачу"], "request": "POST /list/{list}/task", "need": ["list", "title"], "may": ["text", "status", "priority", "due", "tags", "people", "parent"], "fields": {"people": {"title": ["Whose it is", "Исполнители"], "help": ["the numbers of people", "номера людей"], "kind": "list", "to": "assignees"}, "parent": {"title": ["Inside the task", "Внутри задачи"]}}},
+    "change": {"title": ["Change a task", "Изменить задачу"], "request": "PUT /task/{task}", "again": true, "need": ["task"], "may": ["title", "text", "status", "priority", "due"]},
+    "get": {"title": ["Take a task", "Взять задачу"], "request": "GET /task/{task}", "need": ["task"]},
+    "remove": {"title": ["Delete a task", "Удалить задачу"], "request": "DELETE /task/{task}", "again": true, "need": ["task"], "gives": "={id: task, deleted: true}"},
+    "find": {"title": ["The tasks of a list", "Задачи списка"], "request": "GET /list/{list}/task", "need": ["list"], "may": ["closed", "status"], "rows": "=$json.tasks", "pages": {"query": {"page": "=$json.last_page === false ? $page : ''"}}, "query": {"include_closed": "=closed", "statuses[]": "=status ? [status] : undefined"}, "fields": {"closed": {"title": ["Closed ones too", "И закрытые"], "kind": "yesno"}}},
+    "comment": {"title": ["Write a comment", "Написать комментарий"], "request": "POST /task/{task}/comment", "need": ["task", "text"], "may": ["tell"], "fields": {"text": {"title": ["Text", "Текст"], "to": "comment_text"}, "tell": {"title": ["Tell everyone", "Сообщить всем"], "kind": "yesno", "to": "notify_all"}}},
+    "make_list": {"title": ["Make a list", "Создать список"], "request": "POST /space/{space}/list", "need": ["space", "title"]},
+    "make_list_in_folder": {"title": ["Make a list in a folder", "Создать список в папке"], "request": "POST /folder/{folder}/list", "need": ["folder", "title"]},
+    "lists": {"title": ["The lists of a space", "Списки пространства"], "request": "GET /space/{space}/list", "need": ["space"], "gives": "=$json.lists"},
+    "spaces": {"title": ["What spaces there are", "Какие есть пространства"], "request": "GET /team/{team}/space", "need": ["team"], "gives": "=$json.spaces"},
+    "teams": {"title": ["What workspaces there are", "Какие есть рабочие пространства"], "request": "GET /team", "gives": "=$json.teams"}
+  }
+}

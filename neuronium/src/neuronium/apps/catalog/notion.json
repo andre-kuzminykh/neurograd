@@ -1,0 +1,36 @@
+{
+  "app": "notion", "title": ["Notion", "Notion"],
+  "about": ["Rows of tables and the text of pages", "Строки таблиц и текст страниц"],
+  "docs": "https://developers.notion.com/reference",
+  "hosts": ["api.notion.com"], "base": "https://api.notion.com/v1", "headers": {"Notion-Version": "2022-06-28"},
+  "ways": {"token": {"title": ["The secret of an integration", "Секрет интеграции"], "help": ["At notion.so/my-integrations: New integration. Then in the page or the table: ••• → Connections → add it.", "На notion.so/my-integrations: New integration. Затем на странице или в таблице: ••• → Connections → добавьте её."],
+    "ask": {"token": {"title": ["Secret", "Секрет"], "secret": true}}, "headers": {"Authorization": "Bearer {token}"}}},
+  "check": "GET /users/me", "who": "=$json.bot?.workspace_name || $json.name",
+  "hints": {"HTTP 404": "open the page or the table to the integration: ••• → Connections"},
+  "fields": {
+    "table": {"title": ["Table", "Таблица"], "help": ["its address (Copy link to view)", "её адрес (Copy link to view)"]},
+    "page": {"title": ["Page", "Страница"], "help": ["its address or id", "её адрес или id"]},
+    "row": {"title": ["Columns", "Столбцы"], "help": ["{\"Name\": \"Ann\", \"Status\": \"Done\"}", "{\"Имя\": \"Анна\", \"Статус\": \"Готово\"}"], "kind": "record"},
+    "title": {"title": ["Its name", "Название"]},
+    "text": {"title": ["The text inside", "Текст внутри"], "help": ["Markdown", "Markdown"], "kind": "long"},
+    "icon": {"title": ["Icon", "Значок"], "help": ["an emoji, or the address of a picture", "эмодзи или адрес картинки"]},
+    "full": {"title": ["As Notion has it", "Как отдаёт сам Notion"], "kind": "yesno"},
+    "style": {"title": ["How the columns are called", "Как называть столбцы"], "help": ["own: Due date; property: property_due_date", "own: Due date; property: property_due_date"], "choices": ["own", "property"], "usual": "own"}
+  },
+  "actions": {
+    "find": {"title": ["Find rows of a table", "Найти строки таблицы"], "does": "notion.find", "reads": true, "need": ["table"], "may": ["where", "any", "order", "down", "filter", "full", "style", "limit", "all"], "fields": {
+      "where": {"title": ["Only where", "Только где"], "help": ["{\"Status\": \"New\"}, or [{\"column\": \"Total\", \"is\": \">\", \"value\": 100}]", "{\"Статус\": \"Новый\"} или [{\"column\": \"Сумма\", \"is\": \">\", \"value\": 100}]"], "kind": "any"},
+      "any": {"title": ["Any of the conditions is enough", "Достаточно любого условия"], "kind": "yesno"}, "order": {"title": ["In the order of the column", "По порядку столбца"]}, "down": {"title": ["The largest first", "Сначала большие"], "kind": "yesno"},
+      "filter": {"title": ["Or a filter as Notion takes it", "Или фильтр самого Notion"], "kind": "record"}}},
+    "add": {"title": ["Add a row to a table", "Добавить строку в таблицу"], "does": "notion.add", "need": ["table"], "may": ["title", "row", "text", "icon", "full", "style"]},
+    "change": {"title": ["Change a row", "Изменить строку"], "does": "notion.change", "again": true, "need": ["page", "row"], "may": ["icon", "full", "style"]},
+    "page": {"title": ["Read a page", "Прочитать страницу"], "does": "notion.page", "reads": true, "need": ["page"], "may": ["text", "full", "style"], "fields": {"text": {"title": ["With its text", "С текстом"], "kind": "yesno", "usual": true, "help": ""}}},
+    "make": {"title": ["Make a page", "Создать страницу"], "does": "notion.make", "need": ["parent", "title"], "may": ["text", "icon", "full", "style"], "fields": {"parent": {"title": ["Inside the page", "Внутри страницы"], "help": ["its address or id", "её адрес или id"]}}},
+    "write": {"title": ["Add a text to a page", "Дописать на страницу"], "does": "notion.write", "need": ["page", "text"]},
+    "remove": {"title": ["Move a page to the bin", "Убрать страницу в корзину"], "request": "PATCH /pages/{page}", "again": true, "need": ["page"], "json": {"archived": true}, "fields": {"page": {"cut": "([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f-]{27})(?:\\?|$)"}}},
+    "search": {"title": ["Find pages and tables by their name", "Найти страницы и таблицы по названию"], "request": "POST /search", "reads": true, "may": ["query", "what"], "rows": "=$json.results", "pages": {"json": {"start_cursor": "=$json.has_more ? $json.next_cursor : ''"}}, "size": ["page_size", 100],
+      "json": {"query": "=query", "filter": "=what ? {property: 'object', value: what} : undefined"}, "fields": {"query": {"title": ["The words", "Слова"]}, "what": {"title": ["Only", "Только"], "choices": ["page", "database"]}}},
+    "table": {"title": ["What columns a table has", "Какие столбцы у таблицы"], "request": "GET /databases/{table}", "need": ["table"], "fields": {"table": {"cut": "([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f-]{27})(?:\\?|$)"}}},
+    "people": {"title": ["Who is there", "Кто там есть"], "request": "GET /users", "rows": "=$json.results", "pages": {"query": {"start_cursor": "=$json.has_more ? $json.next_cursor : ''"}}, "size": ["page_size", 100]}
+  }
+}

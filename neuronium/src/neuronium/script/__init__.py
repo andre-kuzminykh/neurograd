@@ -15,9 +15,9 @@ from typing import Any
 from . import parse, world
 from .patterns import Risky
 from .run import Program, Run, result
-from .values import Limit, ScriptError, Thrown, nullish, to_str, truthy
+from .values import Limit, Native, ScriptError, Thrown, nullish, to_str, truthy
 
-__all__ = ["OPEN", "Limit", "Program", "Risky", "Run", "ScriptError", "Thrown", "asked", "fill", "formula", "program",
+__all__ = ["OPEN", "Limit", "Native", "Program", "Risky", "Run", "ScriptError", "Thrown", "asked", "fill", "formula", "program",
            "reads", "split", "truthy", "value"]
 OPEN = "{{="  # where a formula in a text begins; it ends with }}
 split = parse.split

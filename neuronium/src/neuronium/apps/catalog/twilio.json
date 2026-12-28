@@ -1,0 +1,15 @@
+{
+  "app": "twilio", "title": ["Twilio", "Twilio"],
+  "about": ["SMS, WhatsApp and calls", "SMS, WhatsApp и звонки"],
+  "docs": "https://www.twilio.com/docs/usage/api",
+  "hosts": ["api.twilio.com"], "base": "https://api.twilio.com/2010-04-01/Accounts/{account}",
+  "ways": {"token": {"title": ["The account and its token", "Аккаунт и его токен"], "help": ["Both stand on the first page of console.twilio.com.", "Оба стоят на первой странице console.twilio.com."], "ask": {"account": {"title": ["Account SID", "Account SID"]}, "token": {"title": ["Auth token", "Auth token"], "secret": true}}, "basic": ["{account}", "{token}"]}},
+  "check": "GET .json", "who": "=$json.friendly_name",
+  "fields": {"from": {"title": ["From", "С номера"], "help": ["your number of Twilio", "ваш номер Twilio"], "to": "From"}, "to": {"title": ["To", "Кому"], "help": ["+15550001122", "+79990001122"], "to": "To"}, "text": {"title": ["Text", "Текст"], "kind": "long"}},
+  "actions": {
+    "sms": {"title": ["Send an SMS", "Отправить SMS"], "request": "POST /Messages.json", "body": "form", "need": ["from", "to", "text"], "may": ["pictures"], "fields": {"text": {"to": "Body"}, "pictures": {"title": ["Pictures", "Картинки"], "help": ["their addresses", "их адреса"], "kind": "list", "to": "MediaUrl"}}},
+    "whatsapp": {"title": ["Send to WhatsApp", "Отправить в WhatsApp"], "request": "POST /Messages.json", "body": "form", "need": ["from", "to", "text"], "fields": {"from": {"make": "=value.startsWith('whatsapp:') ? value : 'whatsapp:' + value"}, "to": {"make": "=value.startsWith('whatsapp:') ? value : 'whatsapp:' + value"}, "text": {"to": "Body"}}},
+    "call": {"title": ["Call and say", "Позвонить и сказать"], "request": "POST /Calls.json", "body": "form", "need": ["from", "to", "text"], "may": ["language"], "form": {"Twiml": "=`<Response><Say${language ? ` language=\"${language}\"` : ''}>${text.replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</Say></Response>`"}, "fields": {"language": {"title": ["Language", "Язык"], "help": ["en-US", "ru-RU"], "cut": "^([A-Za-z-]+)$"}}},
+    "messages": {"title": ["The latest messages", "Последние сообщения"], "request": "GET /Messages.json", "may": ["from", "to"], "rows": "=$json.messages", "pages": {"next": "=$json.next_page_uri ? 'https://api.twilio.com' + $json.next_page_uri : ''"}, "size": ["PageSize", 1000]}
+  }
+}

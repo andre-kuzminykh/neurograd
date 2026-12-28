@@ -64,6 +64,23 @@ def test_rows_go_from_step_to_step_through_branches_and_come_together() -> None:
     assert out.output == [{"kind": "big", "sum_total": 230, "n": 2}, {"kind": "small", "sum_total": 0, "n": 1}]
 
 
+def test_a_step_may_take_all_the_rows_that_came_in_one_of_its_fields() -> None:
+    """A service that writes ten rows in one request is given the ten of them, and each knows the order it came from."""
+    save = {"id": "save", "kind": "tool", "tool": "x", "args": {"rows": "{{$input}}", "first": "{{$input.0.city}}"}, "gives": "rows", "after": "big.yes", "when": "{{$input}}"}
+    steps = [START, code("big", "rows.split", exits=[{"name": "yes", "where": "= $json.price > 9"}], **{"else": "no"}), save,
+             code("told", "rows.set", "save", fields={"was": "{{= $('start').item.json.id }}"}, keep=[])]
+    out = go(*steps, rows=ORDERS)
+    assert out.states["save"].output == [{"rows": ORDERS[:2], "first": "Paris"}]
+    out = go(*steps, rows=ORDERS, run=lambda op, env, ctx: execute(op, env, ctx) if op.kind == "code" else render(op.args, env)["rows"])
+    assert out.output == [{"was": 1}, {"was": 2}]
+    assert go(*steps[:3], rows=ORDERS[2:]).states["save"].status == "skipped"
+    say = {"id": "say", "kind": "llm", "prompt": "Orders: {{$input}}", "after": "start"}
+    assert go(START, say, rows=[{"id": 1}]).output == 'Orders: [{"id": 1}]'
+    assert SkillGraph.from_plan({"steps": [START, {**save, "after": "start", "foreach": "{{ $input }}"}]}).op("save").foreach == "$input"
+    assert Op.from_dict({"id": "s", "kind": "tool", "args": {"rows": "{{$input}}"}}).takes_rows() and not Op.from_dict(
+        {"id": "s", "kind": "tool", "args": {"rows": "$input"}}).takes_rows()
+
+
 def test_a_branch_nothing_goes_by_is_not_run_and_the_steps_after_it_go_on() -> None:
     out = go(START, code("i", "rows.split", exits=[{"name": "none", "where": "= $json.id > 9"}], **{"else": "rest"}),
              {"id": "never", "kind": "llm", "prompt": "no", "after": "i.none"},

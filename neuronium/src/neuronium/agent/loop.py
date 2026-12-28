@@ -550,20 +550,29 @@ class ToolLoop:
             if len(group) == 1:
                 done.append(self._step(*group[0], ctx, skill_tools, task, steps))
                 continue
+            held = [self._held(c, ctx) for c, _ in group]  # in their order: the last places of a budget go to the first of them
             with ThreadPoolExecutor(max_workers=min(8, len(group))) as pool:
-                done += [f.result() for f in [pool.submit(self._step, c, oid, ctx, skill_tools, task, steps)
-                                              for c, oid in group]]
+                done += [f.result() for f in [pool.submit(self._step, c, oid, ctx, skill_tools, task, steps, held=h)
+                                              for (c, oid), h in zip(group, held)]]
         return done
 
+    def _held(self, call: ToolCall, ctx: "Ctx") -> tuple[str, str]:
+        """Why a call may not be made: this run may not use the tool, or has no place left for a call. Nothing: it may,
+        and has taken its place."""
+        if why := self.agent.blocked(call.name, ctx):  # a name the model was not shown: not a way round
+            return "denied", why
+        return ("", "") if ctx.budget.try_op() else ("spent", "")
+
     def _step(self, call: ToolCall, oid: str | None, ctx: "Ctx", skill_tools: dict[str, str], task: str,
-              steps: "Callable[[], str] | None" = None, sub: dict[str, Any] | None = None) -> tuple[str, bool]:
+              steps: "Callable[[], str] | None" = None, sub: dict[str, Any] | None = None,
+              held: tuple[str, str] | None = None) -> tuple[str, bool]:
         """One call as a step of the run's graph: when it began (one that acts waits for those before it) and how it
-        ended, traced under its id. ``sub``: see ``_call``."""
+        ended, traced under its id. ``sub``, ``held``: see ``_call``."""
         at = ctx.with_node(oid) if oid else ctx
         at.emit("loop.call", tool=call.name)
         t0, text, ok = monotonic(), "", False
         try:
-            text, ok = self._call(call, at, skill_tools, task, steps, sub)
+            text, ok = self._call(call, at, skill_tools, task, steps, sub, held)
             return text, ok
         finally:
             self._called(call, at, text, ok, monotonic() - t0)
@@ -575,18 +584,20 @@ class ToolLoop:
                 **({"preview" if ok else "error": shown} if shown else {}))
 
     def _call(self, call: ToolCall, ctx: "Ctx", skill_tools: dict[str, str], task: str = "",
-              steps: "Callable[[], str] | None" = None, sub: dict[str, Any] | None = None) -> tuple[str, bool]:
+              steps: "Callable[[], str] | None" = None, sub: dict[str, Any] | None = None,
+              held: tuple[str, str] | None = None) -> tuple[str, bool]:
         """One call of the model's: a sub-agent, a skill, a step of the process this agent stands in (``by_hand.Own``), or
         a registered tool, which ``harness.guard`` may check first against the context's rules (``steps``: what the run
         knows so far, built only when a check runs). The workspace's subscriptions see it first and its result after
         (NG-101): they may refuse it, ask a person, change its arguments, and change what the model reads of its result.
-        ``sub``: the sub-run it was in when the run stopped, which goes on (NG-1501)."""
+        ``sub``: the sub-run it was in when the run stopped, which goes on (NG-1501). ``held``: what ``_held`` said, when
+        it was asked already."""
         e = self.agent.engine
-        why = self.agent.blocked(call.name, ctx)
-        if why:  # a name the model was not shown: not a way round
+        what, why = self._held(call, ctx) if held is None else held
+        if what == "denied":
             ctx.emit("tool.denied", tool=call.name, reason=why)
             return f"ERROR: {call.name} is not one of the tools this run may use{prompts.switched_off(why)}", False
-        if not ctx.budget.try_op():  # the run can still answer: the loop stops before its next turn
+        if what:  # the run can still answer: the loop stops before its next turn
             ctx.emit("tool.error", tool=call.name, error="the run's budget of tool calls is spent")
             return "ERROR: the run's budget of tool calls is spent; this call was not made", False
         args = call.arguments if isinstance(call.arguments, dict) else {}

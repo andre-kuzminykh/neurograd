@@ -1837,7 +1837,7 @@ def cmd_doctor(app: App) -> int:
 def cmd_tools(app: App) -> int:
     a = app.args
     e = app.open(trace=False)
-    tools = e.tools.list(a.source)
+    tools = [t for t in e.tools.list(a.source) if a.source or t.source != "app"]
     if a.json:
         _json([{"name": t.name, "risk": t.risk, "source": t.source, "description": t.description,
                 "parameters": t.parameters} for t in tools])
@@ -1845,6 +1845,8 @@ def cmd_tools(app: App) -> int:
     for t in tools:
         decision = e.tools.policy.check(t.name, t.risk, {})
         _out(f"{t.name:32} {t.risk:8} {t.source:14} {decision:5}  {clip(t.description, 70)}")
+    if not a.source and (more := len(e.tools.list("app"))):
+        _out(f"\n{more} more are what steps of a process can do in other services: neuronium apps")
     return 0
 
 
@@ -2320,6 +2322,66 @@ def cmd_plugins(app: App) -> int:
              f" · journal {out.get('journal')} (simulated)")
         return 0
     raise SystemExit(f"neuronium: unknown plugins command {what!r}")
+
+
+def cmd_connect(app: App) -> int:
+    """`connect`: what is connected; `connect NAME`: signs in to a service, by questions; `--check`, `--remove`."""
+    from .connect import Connect
+    from .tools.base import ToolError
+    from .workspace import Workspace
+
+    a = app.args
+    c = Connect(Workspace.find(None, a.workspace), lang=a.lang or "")
+    try:
+        if a.check:
+            return max((c.check(n) for n in ([a.name] if a.name else sorted(c.all.all()))), default=0)
+        if not a.name:
+            if a.json:
+                _json(c.all.listed())
+                return 0
+            return c.show()
+        return c.remove(a.name) if a.remove else c.make(a.name, app=a.app or "", how=a.how or "")
+    except ToolError as exc:
+        _err(f"neuronium: {exc}")
+        return 1
+    except KeyboardInterrupt:
+        _err("\nstopped")
+        return 130
+
+
+def cmd_apps(app: App) -> int:
+    """`apps`: the services that steps of a process can work with; `apps NAME`: what can be done there, field by field."""
+    from .connect import language
+    from .connections import Connections
+    from .workspace import Workspace
+
+    a = app.args
+    workspace = Workspace.find(None, a.workspace)
+    made = Connections(workspace)
+    apps, ru = made.apps, (a.lang or language(workspace.env)) == "ru"
+    if a.name and not apps.house(a.name):
+        raise KeyError(f"no app {a.name!r}: neuronium apps lists them")
+    if a.json:
+        _json([x.to_dict() for x in apps.house(a.name)] if a.name else [{k: v for k, v in x.to_dict().items() if k not in ("ways", "actions")} | {
+            "actions": list(x.actions)} for x in apps.values()])
+        return 0
+    for file, why in apps.wrong.items():
+        _err(f"{file}: {why}")
+    if not a.name:
+        used = {str(c.get("app")) for c in made.all().values()}
+        for x in apps.values():
+            _out(f"{'*' if {x.name, x.family} & used or not x.ways else ' '} {x.name:17} {x.title[ru]}: {x.about[ru]}")
+        _out("\n* подключено или не требует входа; подключить: neuronium connect ИМЯ; что умеет: neuronium apps ИМЯ" if ru else
+             "\n* connected, or needs no signing in; to connect: neuronium connect NAME; what it can do: neuronium apps NAME")
+        return 0
+    for x in apps.house(a.name):
+        _out(app.style.bold(f"{x.title[ru]}: {x.about[ru]}"))
+        for act in x.actions.values():
+            _out(f"  app__{x.name}__{act.name}  {act.title[ru]}" + (f" ({act.help[ru]})" if act.help[ru] else ""))
+            for f in act.fields.values():
+                more = [f.help[ru], ", ".join(map(str, f.choices)), f"= {f.usual}" if f.usual is not None else ""]
+                _out(app.style.dim(f"      {f.name + ('*' if f.need else ''):14} {f.title[ru]}" + "".join(f"; {m}" for m in more if m)))
+    return 0
 
 
 PROCESS_ACTIONS = ["list", "new", "show", "run", "propose", "shadow", "approve", "reject", "rollback", "heal",
@@ -2887,6 +2949,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--force", action="store_true", help="approve without enough shadow pairs (journaled)")
     sp.add_argument("--window", type=int, help="drift: compare the last N runs with the earlier ones")
     sp.add_argument("--reason")
+
+    sp = add("connect", cmd_connect, "sign in to a service for the steps of processes: connect NAME (telegram, google, a "
+                                     "name of yours); without a name: what is connected")
+    sp.add_argument("name", nargs="?", help="an app (neuronium apps), or a name of yours for a connection")
+    sp.add_argument("--app", help="the app, when the connection is called otherwise")
+    sp.add_argument("--how", help="the way to sign in, when there are several")
+    sp.add_argument("--check", action="store_true", help="ask the service whether it takes the connection (all of them without a name)")
+    sp.add_argument("--remove", action="store_true", help="remove the connection and its secrets")
+    sp.add_argument("--lang", choices=["en", "ru"], help="the language of the questions (default: the terminal's)")
+
+    sp = add("apps", cmd_apps, "the services that steps of processes can work with; apps NAME: what can be done there")
+    sp.add_argument("name", nargs="?")
+    sp.add_argument("--lang", choices=["en", "ru"])
 
     sp = add("security", cmd_security, "the security suite: probe (injection attack success rate) | scan TEXT | list")
     sp.add_argument("what", nargs="?", choices=["probe", "scan", "list"])

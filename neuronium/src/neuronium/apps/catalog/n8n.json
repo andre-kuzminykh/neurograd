@@ -1,0 +1,24 @@
+{
+  "app": "n8n", "title": ["n8n", "n8n"],
+  "about": ["The workflows of your own n8n", "Процессы вашего n8n"],
+  "docs": "https://docs.n8n.io/api",
+  "hosts": ["{site}"], "base": "{site}/api/v1",
+  "ways": {"key": {"title": ["An API key", "Ключ API"], "help": ["In n8n: Settings → n8n API → Create an API key.", "В n8n: Settings → n8n API → Create an API key."], "ask": {"site": {"title": ["Address of your n8n", "Адрес вашего n8n"], "kind": "site"}, "key": {"title": ["Key", "Ключ"], "secret": true}}, "headers": {"X-N8N-API-KEY": "{key}"}}},
+  "check": "GET /workflows?limit=1",
+  "pages": {"query": {"cursor": "=$json.nextCursor"}}, "size": ["limit", 250],
+  "fields": {"workflow": {"title": ["Workflow", "Процесс"], "help": ["its id or address", "его id или адрес"], "cut": "/workflow/(\\w+)"}, "run": {"title": ["Execution", "Запуск"], "help": ["its number", "его номер"]}, "content": {"title": ["The workflow", "Процесс"], "help": ["{\"name\": \"…\", \"nodes\": […], \"connections\": {…}, \"settings\": {}}", "{\"name\": \"…\", \"nodes\": […], \"connections\": {…}, \"settings\": {}}"], "kind": "record"}},
+  "actions": {
+    "workflows": {"title": ["All workflows", "Все процессы"], "request": "GET /workflows", "may": ["active", "tags", "name"], "rows": "=$json.data", "fields": {"active": {"title": ["Only those that are on", "Только включённые"], "kind": "yesno"}, "tags": {"title": ["With the tags", "С метками"]}, "name": {"title": ["With the name", "С названием"]}}},
+    "get": {"title": ["Take a workflow", "Взять процесс"], "request": "GET /workflows/{workflow}", "need": ["workflow"]},
+    "make": {"title": ["Add a workflow", "Добавить процесс"], "request": "POST /workflows", "need": ["content"], "json": "={name: content.name, nodes: content.nodes, connections: content.connections, settings: content.settings || {}, staticData: content.staticData}"},
+    "change": {"title": ["Change a workflow", "Изменить процесс"], "request": "PUT /workflows/{workflow}", "again": true, "need": ["workflow", "content"], "json": "={name: content.name, nodes: content.nodes, connections: content.connections, settings: content.settings || {}, staticData: content.staticData}"},
+    "remove": {"title": ["Delete a workflow", "Удалить процесс"], "request": "DELETE /workflows/{workflow}", "again": true, "need": ["workflow"]},
+    "on": {"title": ["Switch a workflow on", "Включить процесс"], "request": "POST /workflows/{workflow}/activate", "again": true, "need": ["workflow"]},
+    "off": {"title": ["Switch a workflow off", "Выключить процесс"], "request": "POST /workflows/{workflow}/deactivate", "again": true, "need": ["workflow"]},
+    "runs": {"title": ["Its executions", "Запуски"], "request": "GET /executions", "may": ["workflow", "state", "data"], "rows": "=$json.data", "fields": {"workflow": {"to": "workflowId"}, "state": {"title": ["How they ended", "Чем кончились"], "choices": ["error", "success", "waiting"], "to": "status"}, "data": {"title": ["With their data", "С данными"], "kind": "yesno", "to": "includeData"}}},
+    "run": {"title": ["Take an execution", "Взять запуск"], "request": "GET /executions/{run}", "need": ["run"], "may": ["data"], "fields": {"data": {"title": ["With its data", "С данными"], "kind": "yesno", "to": "includeData"}}},
+    "remove_run": {"title": ["Delete an execution", "Удалить запуск"], "request": "DELETE /executions/{run}", "again": true, "need": ["run"]},
+    "audit": {"title": ["Look for weak places", "Проверить безопасность"], "request": "POST /audit", "reads": true},
+    "make_credential": {"title": ["Add a credential", "Добавить доступ"], "request": "POST /credentials", "need": ["name", "kind", "data"], "fields": {"name": {"title": ["Its name", "Название"]}, "kind": {"title": ["Its kind", "Вид"], "to": "type"}, "data": {"title": ["What is in it", "Содержимое"], "kind": "record"}}}
+  }
+}

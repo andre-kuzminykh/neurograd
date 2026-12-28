@@ -2,7 +2,8 @@
 
 Templates: ``{{task}}``, ``{{inputs.name}}``, ``{{s1}}`` (an op's output), ``{{s1.field.0}}`` (into JSON),
 ``{{nodes.s1.output}}``, ``{{item}}`` / ``{{index}}`` (inside ``foreach``), ``{{iter}}`` / ``{{prev}}`` (inside a
-loop), ``{{error}}`` (inside an error handler). A template that is exactly one reference yields the raw value
+loop), ``{{error}}`` (inside an error handler), ``{{$input}}`` (all the rows that came to the step: ``flow``). A template
+that is exactly one reference yields the raw value
 (a list stays a list); otherwise values are inserted as text. Unknown references are left visible.
 
 Formulas: ``{{= $json.price * 1.2 }}`` counts with the small language of ``script`` (the everyday part of JavaScript)
@@ -26,7 +27,7 @@ from .. import script
 from ..script import apart
 from ..util import as_text, clip, extract_json
 
-REF = re.compile(r"\{\{\s*([A-Za-z_][\w\-]*)((?:\.[\w\-]+)*)\s*\}\}")
+REF = re.compile(r"\{\{\s*(\$input|[A-Za-z_][\w\-]*)((?:\.[\w\-]+)*)\s*\}\}")
 FORMULA = script.OPEN  # {{= … }}
 INPUT = "$input"  # what came to a step (``flow``): in ``foreach``, once for each row; in ``when``, only if there is one
 _ROUTE = re.compile(r"ROUTE\s*[:=]\s*([\w\-]+)", re.I)
@@ -56,7 +57,7 @@ def names(template: Any) -> tuple[set[str], set[str]]:
     if isinstance(template, str):
         for written in _parts(template):
             if isinstance(written, str):
-                found.update(m.group(1) for m in REF.finditer(written))
+                found.update(m.group(1) for m in REF.finditer(written) if m.group(1) != INPUT)
             else:
                 own, others = named(written[1])
                 found |= own
@@ -117,9 +118,9 @@ MISSING = object()
 
 
 def lookup(env: dict[str, Any], name: str, path: str = "") -> Any:
-    if name not in env:
+    if name not in env and not (name == INPUT and env.get("$")):
         return MISSING
-    value = env[name]
+    value = env[name] if name in env else list(env["$"].came())
     for part in [p for p in path.split(".") if p]:
         value = _step(value, part)
         if value is MISSING:

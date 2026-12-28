@@ -1,0 +1,19 @@
+{
+  "app": "onedrive", "title": ["OneDrive", "OneDrive"], "family": "microsoft",
+  "about": ["Files and folders", "Файлы и папки"],
+  "docs": "https://learn.microsoft.com/en-us/graph/api/resources/onedrive",
+  "hosts": ["graph.microsoft.com"], "base": "https://graph.microsoft.com/v1.0",
+  "ways": ["microsoft"], "scopes": ["Files.ReadWrite.All"],
+  "check": "GET /me/drive", "who": "=$json.owner?.user?.displayName", "pages": {"next": "=$json['@odata.nextLink']"},
+  "fields": {"file": {"title": ["File", "Файл"], "help": ["its id", "его id"]}, "folder": {"title": ["Folder", "Папка"], "help": ["its id; empty: the root", "её id; пусто: корень"]}, "name": {"title": ["Name", "Название"]}},
+  "actions": {
+    "upload": {"title": ["Put a file there", "Загрузить файл"], "does": "onedrive.upload", "may": ["file", "text", "name", "folder"], "fields": {"file": {"title": ["File", "Файл"], "help": ["{{= $binary.invoice }}", "{{= $binary.invoice }}"], "kind": "file"}, "text": {"title": ["Or a text", "Или текст"], "kind": "long"}}},
+    "download": {"title": ["Take a file", "Скачать файл"], "request": "GET /me/drive/items/{file}/content", "need": ["file"], "answer": "file"},
+    "get": {"title": ["What is known of a file", "Сведения о файле"], "request": "GET /me/drive/items/{file}", "need": ["file"]},
+    "find": {"title": ["Find files", "Найти файлы"], "request": "GET /me/drive/root/search(q='{query}')", "need": ["query"], "rows": "=$json.value", "size": ["$top", 200], "fields": {"query": {"title": ["The words", "Слова"]}}},
+    "list": {"title": ["What is in a folder", "Что в папке"], "request": "GET /me/drive/items/{folder}/children", "may": ["folder"], "rows": "=$json.value", "size": ["$top", 200], "fields": {"folder": {"usual": "root"}}},
+    "make_folder": {"title": ["Make a folder", "Создать папку"], "request": "POST /me/drive/items/{folder}/children", "need": ["name"], "may": ["folder"], "json": {"folder": "={}", "@microsoft.graph.conflictBehavior": "rename"}, "fields": {"folder": {"usual": "root"}}},
+    "remove": {"title": ["Delete a file", "Удалить файл"], "request": "DELETE /me/drive/items/{file}", "again": true, "need": ["file"], "gives": "={id: file, deleted: true}"},
+    "share": {"title": ["Make a link to a file", "Сделать ссылку на файл"], "request": "POST /me/drive/items/{file}/createLink", "again": true, "need": ["file"], "may": ["kind", "whom"], "gives": "=$json.link", "fields": {"kind": {"title": ["To do what", "Что можно"], "choices": ["view", "edit"], "usual": "view", "to": "type"}, "whom": {"title": ["To whom", "Кому"], "choices": ["anonymous", "organization"], "usual": "organization", "to": "scope"}}}
+  }
+}

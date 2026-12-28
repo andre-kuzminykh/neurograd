@@ -50,6 +50,8 @@ src/neuronium/
                    graph (search, typed io, composition check, calibration); flow.py, rows.py, programs.py, form.py:
                    the rows that pass between steps laid out by hand, and the operations on them (docs/BY-HAND.md)
   script/          the language of formulas and programs in steps: an interpreter that reaches only what it is given
+  apps/            services as data (docs/APPS.md): catalog/*.json, one runner (__init__.py), signing in (sign.py), and the
+                   functions for what a description cannot say; connect.py: `neuronium connect`, connections.py
   reason/          reasoning graphs inside llm ops
   data/            data graph, ingestion, search, agentic GraphRAG
   records/         typed records: schema (ER), bi-temporal store, alarms, records RAG as of a date
@@ -75,7 +77,7 @@ tests/             one file per area; conftest.py has the fixtures, scripts.py s
   suite.sh         the whole suite in parallel parts
   e2e/             user journeys through the real surfaces (CLI, HTTP API, MCP server) as subprocesses,
                    against fake_llm.py: an OpenAI- and Anthropic-compatible scripted model on 127.0.0.1
-docs/              ARCHITECTURE, API, RESEARCH; BY-HAND (a process laid out step by step); COMPANY and OWN-MODELS (AI employees), TELEGRAM-UX
+docs/              ARCHITECTURE, API, RESEARCH; BY-HAND (a process laid out step by step), APPS (the services it works with); COMPANY and OWN-MODELS (AI employees), TELEGRAM-UX
 examples/          flows, an eval suite and a config (all checked by tests/test_cli.py); an invented company with its
                    handbook (tests/test_cli_company.py) and the Slack app's manifest (tests/test_slack.py)
 ```

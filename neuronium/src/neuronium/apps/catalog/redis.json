@@ -1,0 +1,23 @@
+{
+  "app": "redis", "title": ["Redis", "Redis"],
+  "about": ["Values by a key, lists, counters", "Значения по ключу, списки, счётчики"],
+  "docs": "https://redis.io/docs/latest/commands",
+  "check": "redis.check", "who": "=$json.who",
+  "ways": {"password": {"title": ["A server", "Сервер"], "ask": {"host": {"title": ["Server", "Сервер"], "usual": "localhost"}, "port": {"title": ["Port", "Порт"], "usual": "6379", "need": false}, "user": {"title": ["User", "Пользователь"], "need": false},
+    "password": {"title": ["Password", "Пароль"], "secret": true, "need": false}, "database": {"title": ["Database", "База"], "help": ["its number", "её номер"], "usual": "0", "need": false}, "ssl": {"title": ["SSL", "SSL"], "help": ["yes or no", "yes или no"], "need": false}}}},
+  "fields": {
+    "key": {"title": ["Key", "Ключ"]}, "value": {"title": ["Value", "Значение"], "kind": "any"}, "into": {"title": ["Into the field", "В поле"], "usual": "value"}, "lasts": {"title": ["Forget after, seconds", "Забыть через, секунд"], "kind": "number"},
+    "kind": {"title": ["What it is", "Что это"], "choices": ["auto", "text", "record", "list", "set"], "usual": "auto"}
+  },
+  "actions": {
+    "get": {"title": ["Take a value", "Взять значение"], "does": "redis.get", "reads": true, "need": ["key"], "may": ["into", "kind"]},
+    "set": {"title": ["Write a value down", "Записать значение"], "does": "redis.set", "again": true, "need": ["key"], "may": ["value", "lasts", "kind"]},
+    "delete": {"title": ["Delete a key", "Удалить ключ"], "does": "redis.delete", "again": true, "need": ["key"]},
+    "count": {"title": ["Count one more", "Увеличить счётчик"], "does": "redis.count", "need": ["key"], "may": ["by", "lasts"], "fields": {"by": {"title": ["By", "На сколько"], "kind": "number", "usual": 1}}},
+    "push": {"title": ["Add to a list", "Добавить в список"], "does": "redis.push", "need": ["key", "value"], "may": ["first"], "fields": {"key": {"title": ["List", "Список"]}, "first": {"title": ["At its beginning", "В начало"], "kind": "yesno"}}},
+    "pop": {"title": ["Take out of a list", "Забрать из списка"], "does": "redis.pop", "need": ["key"], "may": ["last", "into"], "fields": {"key": {"title": ["List", "Список"]}, "last": {"title": ["From its end", "С конца"], "kind": "yesno"}}},
+    "keys": {"title": ["What keys there are", "Какие есть ключи"], "does": "redis.keys", "reads": true, "may": ["pattern"], "fields": {"pattern": {"title": ["That look like", "Похожие на"], "help": ["order:*", "order:*"], "usual": "*"}}},
+    "tell": {"title": ["Tell a channel", "Сообщить в канал"], "does": "redis.tell", "need": ["channel", "value"], "fields": {"channel": {"title": ["Channel", "Канал"]}}},
+    "do": {"title": ["Any command", "Любая команда"], "does": "redis.do", "need": ["words"], "fields": {"words": {"title": ["Its words", "Слова команды"], "help": ["[\"SETNX\", \"lock\", \"1\"]", "[\"SETNX\", \"lock\", \"1\"]"], "kind": "any"}}}
+  }
+}

@@ -46,7 +46,7 @@ from ..tools.base import ToolCtx
 from ..util import as_text, clip, extract_json, kept
 from .expr import ExprError, StepError, render, route, truthy
 from .flow import (INPUT, RUN, START, Exits, Flow, Place, Rows, at_home, bare, knowing, part, reply_of, rows, some_failed,
-                   with_error)
+                   with_error, zone_of)
 from .ir import WAITS, Op, SkillGraph
 from .rows import put
 
@@ -163,7 +163,9 @@ class Runtime:
         around = inputs.pop(RUN, None) or {}  # (a group counts in the zone of its process, and is a part of its run)
         base = Base({"task": inputs.get("task", ""), "inputs": inputs, **{k: v for k, v in inputs.items()
                                                                           if k not in ("task", "inputs")}})
-        base.zone = str(around.get("zone") or ctx.h("zone", "") or "")
+        base.zone = zone_of(graph, str(around.get("zone") or ctx.h("zone", "") or ""))
+        if base.zone != str(ctx.h("zone", "") or ""):  # (its tools count in it too)
+            ctx = ctx.at(harness={**ctx.harness, "zone": base.zone})
         base.files = lambda card: open_card(ToolCtx(ctx.tools.root, ctx), card)
         base.about = around.get("about") or {"execution": {"id": ctx.run_id},
                                              "workflow": {"name": ctx.skills[-1] if ctx.skills else ""}}

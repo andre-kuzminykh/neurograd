@@ -1,0 +1,21 @@
+{
+  "app": "pipedrive", "title": ["Pipedrive", "Pipedrive"],
+  "about": ["People, companies, deals", "Люди, компании, сделки"],
+  "docs": "https://developers.pipedrive.com/docs/api/v1",
+  "hosts": ["api.pipedrive.com"], "base": "https://api.pipedrive.com/v1",
+  "ways": {"token": {"title": ["A personal token", "Личный токен"], "help": ["Pipedrive → Personal preferences → API.", "Pipedrive → Personal preferences → API."], "ask": {"token": {"title": ["Token", "Токен"], "secret": true}}, "headers": {"x-api-token": "{token}"}}},
+  "check": "GET /users/me", "who": "=$json.data.name",
+  "fields": {
+    "kind": {"title": ["What", "Что"], "choices": ["persons", "organizations", "deals", "leads", "notes", "activities", "products"], "usual": "persons"}, "id": {"title": ["Which one", "Какая запись"], "help": ["its number", "её номер"]},
+    "fields": {"title": ["Fields", "Поля"], "help": ["{\"name\": \"Ann\", \"email\": [\"ann@shop.example\"]}", "{\"name\": \"Анна\", \"email\": [\"ann@shop.example\"]}"], "kind": "record"}
+  },
+  "actions": {
+    "make": {"title": ["Add a record", "Добавить запись"], "request": "POST /{kind}", "need": ["kind", "fields"], "json": "=fields", "gives": "=$json.data"},
+    "change": {"title": ["Change a record", "Изменить запись"], "request": "PUT /{kind}/{id}", "again": true, "need": ["kind", "id", "fields"], "json": "=fields", "gives": "=$json.data"},
+    "get": {"title": ["Take a record", "Взять запись"], "request": "GET /{kind}/{id}", "need": ["kind", "id"], "gives": "=$json.data"},
+    "remove": {"title": ["Delete a record", "Удалить запись"], "request": "DELETE /{kind}/{id}", "again": true, "need": ["kind", "id"], "gives": "=$json.data"},
+    "find": {"title": ["Find records", "Найти записи"], "request": "GET /{kind}/search", "need": ["kind", "query"], "may": ["exact", "by"], "rows": "=($json.data?.items || []).map(i => i.item)", "pages": {"query": {"start": "=$json.additional_data?.pagination?.next_start"}}, "size": ["limit", 100], "fields": {
+      "query": {"title": ["The words", "Слова"], "help": ["two letters at least", "не меньше двух букв"], "to": "term"}, "exact": {"title": ["Exactly", "Точно"], "kind": "yesno", "to": "exact_match"}, "by": {"title": ["In the fields", "В полях"], "help": ["name,email,phone", "name,email,phone"], "to": "fields"}}},
+    "list": {"title": ["All records", "Все записи"], "request": "GET /{kind}", "need": ["kind"], "rows": "=$json.data", "pages": {"query": {"start": "=$json.additional_data?.pagination?.next_start"}}, "size": ["limit", 500]}
+  }
+}

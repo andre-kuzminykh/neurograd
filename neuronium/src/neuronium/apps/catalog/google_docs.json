@@ -1,0 +1,25 @@
+{
+  "app": "google_docs", "title": ["Google Docs", "Google Документы"], "family": "google",
+  "about": ["Documents made of a text", "Документы из текста"],
+  "docs": "https://developers.google.com/docs/api/reference/rest",
+  "hosts": ["docs.googleapis.com", "www.googleapis.com"], "base": "https://docs.googleapis.com",
+  "ways": ["google", "google_service"], "scopes": ["https://www.googleapis.com/auth/documents", "https://www.googleapis.com/auth/drive"],
+  "check": "GET https://openidconnect.googleapis.com/v1/userinfo", "who": "=$json.email",
+  "hints": {"HTTP 403": "give the account that signs in access to the document, and switch the Docs and the Drive interfaces on in its project"},
+  "fields": {
+    "document": {"title": ["Document", "Документ"], "help": ["its address, as the browser shows it", "его адрес из строки браузера"], "cut": "/d/([\\w-]+)"},
+    "text": {"title": ["Text", "Текст"], "kind": "long"}
+  },
+  "actions": {
+    "make": {"title": ["Make a document", "Создать документ"], "does": "docs.make", "need": ["title"], "may": ["text", "folder", "look"], "fields": {
+      "title": {"title": ["Its name", "Название"]}, "text": {"help": ["Markdown: headings, lists and tables become the look of the document", "Markdown: заголовки, списки и таблицы станут оформлением"]},
+      "folder": {"title": ["Folder of the drive", "Папка на Диске"], "cut": "/folders/([\\w-]+)"}, "look": {"title": ["The text is", "Текст это"], "choices": ["markdown", "html", "plain"], "usual": "markdown"}}},
+    "read": {"title": ["Read a document", "Прочитать документ"], "does": "docs.get", "reads": true, "need": ["document"], "may": ["full"], "fields": {"full": {"title": ["As Google has it", "Как он устроен у Google"], "kind": "yesno"}}},
+    "append": {"title": ["Add a text at the end", "Дописать в конец"], "request": "POST /v1/documents/{document}:batchUpdate", "need": ["document", "text"], "json": {"requests": ["={insertText: {text: text, endOfSegmentLocation: {}}}"]}},
+    "insert": {"title": ["Add a text at the beginning", "Вставить в начало"], "request": "POST /v1/documents/{document}:batchUpdate", "need": ["document", "text"], "json": {"requests": ["={insertText: {text: text, location: {index: 1}}}"]}},
+    "fill": {"title": ["Fill a template in", "Заполнить шаблон"], "help": ["puts values in the place of words of the document", "ставит значения на место слов документа"], "request": "POST /v1/documents/{document}:batchUpdate", "again": true, "need": ["document", "values"], "may": ["exact"],
+      "json": {"requests": "=Object.entries(values).map(([k, v]) => ({replaceAllText: {containsText: {text: k, matchCase: !!exact}, replaceText: String(v ?? '')}}))"}, "fields": {
+        "values": {"title": ["What for what", "Что на что"], "help": ["{\"<name>\": \"Ann\"}", "{\"<имя>\": \"Анна\"}"], "kind": "record"}, "exact": {"title": ["Capital letters count", "Различать заглавные"], "kind": "yesno"}}},
+    "change": {"title": ["Change a document", "Изменить документ"], "help": ["as Google's batchUpdate takes it", "запросами batchUpdate самого Google"], "request": "POST /v1/documents/{document}:batchUpdate", "need": ["document", "requests"], "fields": {"requests": {"title": ["Requests", "Запросы"], "kind": "list"}}}
+  }
+}

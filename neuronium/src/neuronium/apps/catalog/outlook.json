@@ -1,0 +1,37 @@
+{
+  "app": "outlook", "title": ["Outlook", "Outlook"], "family": "microsoft",
+  "about": ["Letters and events of a Microsoft mailbox", "Письма и события ящика Microsoft"],
+  "docs": "https://learn.microsoft.com/en-us/graph/api/resources/mail-api-overview",
+  "hosts": ["graph.microsoft.com"], "base": "https://graph.microsoft.com/v1.0",
+  "ways": ["microsoft"], "scopes": ["Mail.ReadWrite", "Mail.Send", "Calendars.ReadWrite"],
+  "check": "GET /me", "who": "=$json.mail || $json.userPrincipalName",
+  "pages": {"next": "=$json['@odata.nextLink']"},
+  "fields": {
+    "message": {"title": ["Letter", "Письмо"], "help": ["its id", "его id"]}, "to": {"title": ["To", "Кому"], "help": ["several: with commas", "несколько: через запятую"], "kind": "any"}, "subject": {"title": ["Subject", "Тема"]},
+    "text": {"title": ["Text", "Текст"], "kind": "long"}, "html": {"title": ["Or as HTML", "Или в HTML"], "kind": "long"}, "cc": {"title": ["Copy to", "Копия"], "kind": "any"}, "bcc": {"title": ["Hidden copy to", "Скрытая копия"], "kind": "any"},
+    "reply_to": {"title": ["Answers go to", "Отвечать на адрес"]}, "files": {"title": ["Files", "Файлы"], "kind": "any"}, "sender": {"title": ["From the address", "С адреса"]},
+    "folder": {"title": ["Folder", "Папка"], "help": ["its id, or inbox, archive, deleteditems", "её id или inbox, archive, deleteditems"]}
+  },
+  "actions": {
+    "send": {"title": ["Send a letter", "Отправить письмо"], "does": "outlook.send", "need": ["to"], "may": ["subject", "text", "html", "cc", "bcc", "reply_to", "files", "sender"]},
+    "draft": {"title": ["Write a draft", "Создать черновик"], "does": "outlook.send", "may": ["to", "subject", "text", "html", "cc", "bcc", "reply_to", "files", "sender", "draft"], "fields": {"draft": {"title": ["It is a draft", "Это черновик"], "kind": "yesno", "usual": true}}},
+    "reply": {"title": ["Answer a letter", "Ответить на письмо"], "request": "POST /me/messages/{message}/{whom}", "need": ["message", "text"], "may": ["whom"], "gives": "={message: message, answered: true}", "fields": {"text": {"to": "comment"}, "whom": {"title": ["To", "Кому"], "choices": ["reply", "replyAll"], "usual": "reply"}}},
+    "get": {"title": ["Take a letter", "Взять письмо"], "request": "GET /me/messages/{message}", "need": ["message"], "may": ["plain"], "headers": {"Prefer": "=plain ? 'outlook.body-content-type=\"text\"' : undefined"}, "fields": {"plain": {"title": ["As text, not HTML", "Текстом, а не HTML"], "kind": "yesno"}}},
+    "files": {"title": ["Take the files of a letter", "Взять файлы письма"], "does": "outlook.files", "reads": true, "need": ["message"], "may": ["files"], "fields": {"files": {"title": ["Into the fields", "В поля"], "help": ["how they begin: attachment_", "начало названий: attachment_"], "kind": "text", "usual": "attachment_"}}},
+    "find": {"title": ["Find letters", "Найти письма"], "request": "GET /me/mailFolders/{folder}/messages", "may": ["folder", "query", "sender", "after", "unread", "filter", "columns"], "rows": "=$json.value", "size": ["$top", 100],
+      "query": {"$search": "=query ? `\"${query.replaceAll('\"', '')}\"` : undefined", "$select": "=columns ? columns.join(',') : undefined", "$orderby": "=query || sender || filter ? undefined : 'receivedDateTime desc'",
+        "$filter": "=[filter, sender ? `from/emailAddress/address eq '${sender.replaceAll(\"'\", \"''\")}'` : '', after ? `receivedDateTime ge ${DateTime.fromISO($time(after)).toUTC().toISO()}` : '', unread ? 'isRead eq false' : ''].filter(Boolean).join(' and ') || undefined"}, "fields": {
+        "folder": {"usual": "inbox"}, "query": {"title": ["The words", "Слова"]}, "sender": {"title": ["From", "От кого"]}, "after": {"title": ["Came after", "Пришли после"], "kind": "date"}, "unread": {"title": ["Unread", "Непрочитанные"], "kind": "yesno"},
+        "filter": {"title": ["Or as Microsoft is asked", "Или запрос самого Microsoft"], "help": ["hasAttachments eq true", "hasAttachments eq true"]}, "columns": {"title": ["Only the fields", "Только поля"], "kind": "list"}}},
+    "change": {"title": ["Mark a letter", "Отметить письмо"], "request": "PATCH /me/messages/{message}", "again": true, "need": ["message"], "may": ["read", "categories", "importance", "subject"], "fields": {
+      "read": {"title": ["Read", "Прочитано"], "kind": "yesno", "to": "isRead"}, "categories": {"title": ["Categories", "Категории"], "kind": "list"}, "importance": {"title": ["Importance", "Важность"], "choices": ["low", "normal", "high"]}}},
+    "move": {"title": ["Move a letter", "Переместить письмо"], "request": "POST /me/messages/{message}/move", "need": ["message", "folder"], "fields": {"folder": {"to": "destinationId"}}},
+    "remove": {"title": ["Delete a letter", "Удалить письмо"], "request": "DELETE /me/messages/{message}", "again": true, "need": ["message"], "gives": "={id: message, deleted: true}"},
+    "folders": {"title": ["What folders there are", "Какие есть папки"], "request": "GET /me/mailFolders", "may": ["hidden"], "rows": "=$json.value", "size": ["$top", 100], "fields": {"hidden": {"title": ["Hidden ones too", "И скрытые"], "kind": "yesno", "to": "includeHiddenFolders"}}},
+    "make_event": {"title": ["Make an event", "Создать событие"], "request": "POST /me/events", "need": ["subject", "start", "end"], "may": ["zone", "text", "place", "people", "online"], "json": {
+      "start": "={dateTime: DateTime.fromISO($time(start)).toUTC().toFormat(\"yyyy-MM-dd'T'HH:mm:ss\"), timeZone: 'UTC'}", "end": "={dateTime: DateTime.fromISO($time(end)).toUTC().toFormat(\"yyyy-MM-dd'T'HH:mm:ss\"), timeZone: 'UTC'}",
+      "body": "=text ? {contentType: 'text', content: text} : undefined", "location": "=place ? {displayName: place} : undefined", "attendees": "=people ? people.map(p => ({emailAddress: {address: p}, type: 'required'})) : undefined", "isOnlineMeeting": "=online"}, "fields": {
+        "start": {"title": ["Begins", "Начало"], "kind": "date"}, "end": {"title": ["Ends", "Конец"], "kind": "date"}, "zone": {"title": ["Time zone", "Часовой пояс"], "to": "-"}, "place": {"title": ["Where", "Где"]}, "people": {"title": ["Who is invited", "Кто приглашён"], "kind": "list"}, "online": {"title": ["With a video call", "С видеозвонком"], "kind": "yesno"}}},
+    "events": {"title": ["The events between two times", "События между двумя моментами"], "request": "GET /me/calendarView", "need": ["start", "end"], "rows": "=$json.value", "size": ["$top", 100], "query": {"startDateTime": "=$time(start)", "endDateTime": "=$time(end)", "$orderby": "start/dateTime"}, "fields": {"start": {"title": ["From", "С"], "kind": "date"}, "end": {"title": ["To", "По"], "kind": "date"}}}
+  }
+}

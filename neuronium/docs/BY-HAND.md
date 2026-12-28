@@ -54,6 +54,7 @@ lines. A step takes them with `$input`:
 |---|---|
 | `"foreach": "$input"` | once for each row that came; `batch`: so many rows at a time; `at_once`: so many side by side; `pace`: one begins so many seconds after the one before it, at least |
 | `"when": "$input"` | once for all of them, and not at all when none came |
+| `"rows": "{{$input}}"` | all of them in one field: a service that writes ten rows in one request gets the ten |
 | `"gives": "rows"` | what a tool or a model gave is read as rows, those of every item in one list; another word: a record with it in the field of this name, or of this path (`message.content`) |
 | `"retries": 3, "pause": 2` | tried again, after 2 seconds, then 4, then 8 |
 | `"on_error": "pass"` | a row that fails goes on with the reason in its field `error`; a step that takes all its rows at once, as a program for all of them does, gives one row with the reason. Without it, the step fails |
@@ -205,6 +206,9 @@ can be opened, and by an employee only those of its own run.
 
 ## Requests to other services
 
+Google Sheets, a mailbox, Telegram, Slack, Notion, PostgreSQL and some thirty others have steps of their own, with a field for
+each thing to fill in, and are connected by a command: [APPS.md](APPS.md). Any other service is asked with `http_request`.
+
 `http_request` sends one request and gives what the service answers: JSON as data, a text in the field `data`, anything else
 as a file there.
 
@@ -230,8 +234,8 @@ as a file there.
 | `pages` | the next page: `next`, a formula with its address, or fields of the `query`, `json`, `form`, `headers` that are formulas of `$response`, `$pageCount`; `until`, `status`, `most` (100), `pause`; `given`: other names these formulas know, `{"$json": "{{= $json }}"}` |
 | `timeout`, `redirects`, `repeat` | seconds (300); `false`: a redirect is the answer; `true`: it changes nothing, though it is a POST |
 
-**A connection** is how steps sign in to a service. It stands in the settings under a name of yours, and its secrets in the
-environment or in `secrets.env`:
+**A connection** is how steps sign in to a service. `neuronium connect shop` makes one by questions. It stands in the settings
+under a name of yours, and its secrets in the environment or in `secrets.env`:
 
     "connections": {"shop": {"hosts": ["api.shop.example"], "headers": {"X-Key": "${SHOP_KEY}"}}}
 
@@ -314,5 +318,3 @@ table of yours.
 
 * A wait is at most an hour and holds the run; waiting for days, a schedule and a start by an event of another program are on
   the way (NG-1502, NG-1602).
-* Services by name (a mail box, a table in the cloud, a messenger) and a sign-in through a browser: today every service that
-  takes a key works through `http_request` and a connection.

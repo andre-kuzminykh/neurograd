@@ -676,7 +676,14 @@ hand as people do in automation tools ([BY-HAND.md](BY-HAND.md) is the whole of 
 * **a request to a service** is the tool `http_request` (`tools/http.py`), signed by a **connection** (`connections.py`):
   the names of the hosts a secret may go to, and what to add to a request, the secret itself from the environment. Its risk
   is by its method (`Tool.risk_for`). Declared APIs (`apis`) go the same way;
-* tools that stand only in what a person lays out (`meta["by_hand"]`: these three and `listen`, which writes down a recording)
+* **a service by its name** is an app (`apps/`, [APPS.md](APPS.md)): a file of JSON with its hosts, the ways to sign in and its
+  actions; one runner (`Api`) makes the request of an action's fields, goes on page after page and tells what the service
+  answered without the secret. `sign.py` keeps a pass until it ends and asks for the next one (a browser's sign-in, an
+  account of a service). What no description can say (a letter with files, rows by the names of a table's columns, SQL) is a
+  function named in `does`. Each action is a tool (`app__slack__send`). `connect.py` makes the connection by questions;
+* **a connection made beside a running server** is seen at the next call: `Workspace.reread` takes in the connections and the
+  secrets when their files changed, and nothing else of the settings;
+* tools that stand only in what a person lays out (`meta["by_hand"]`: these, what apps do, and `listen`, which writes down a recording)
   are offered to no model, and count for nothing in what one is shown, unless a step or a grant names them. What such a step
   gives its tool is checked when the process is laid out (`processes._misfits`);
 * **a row that failed** goes by the edge `error` with its reason, or on with it (`on_error: pass`), or fails the op. An op that
@@ -2080,7 +2087,7 @@ about rights: it asks the company for every press anew, so a button gives nobody
 | `permissions` | `mode` (`ask`), `allow`, `deny` |
 | `mcp_servers` | `{name: {command, args, env}}` |
 | `apis` | `{name: {method, url, headers, params, description, risk}}`: a service as a tool of the agent |
-| `connections` | `{name: {hosts, headers, query, basic}}`: how the steps of a process sign in to a service ([BY-HAND.md](BY-HAND.md#requests-to-other-services)) |
+| `connections` | `{name: {hosts, headers, query, basic}}`, or `{name: {app, how, values, scopes}}` as `neuronium connect` writes it: how the steps of a process sign in to a service ([BY-HAND.md](BY-HAND.md#requests-to-other-services), [APPS.md](APPS.md)) |
 | `files` | `keep_days` (30): how long the files that pass between the steps of a process are kept after the last came; 0: always |
 | `learn` | `gate` (`eval`), `no_eval` (`low-risk`), `promote_after` (2), `retire_after` (3), `promote_by` (`count`, or `bound`), `promote_target` (0.6), `holdout` (0), `noise_runs` (0), `window` (0), `cost_weight` (0), `auto_skills` (true), `crystallize_min_score` (0.7), `tolerance` (0), `on_feedback` (`auto`), `max_gradients` (8), `max_prompt_rules` (8), `explore` (true), `lesson_min_relevance` (0.15), `baseline_cache` (true), `baseline_cache_hours` (24); not set by default: `gate_cases` (20), `train_on_simulated` (false) |
 | `server` | `host` (127.0.0.1), `port` (8765), `token_env` (`NEURONIUM_API_TOKEN`), `approval_timeout` (300) |

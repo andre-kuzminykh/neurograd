@@ -188,6 +188,8 @@ class Desk(Preferences):
         ws.config["model"], ws.config["permissions"] = copy.deepcopy(cfg["model"]), copy.deepcopy(cfg["permissions"])
         engine = Engine(workspace=ws, model=main.router.override, models=main.router.fixed)
         engine.loop_hooks = main.loop_hooks  # the workspace's subscriptions watch an employee's tools too
+        # connections are the workspace's: a right to sign in that a service changes is kept where everybody reads it
+        engine.connections.share(main.connections)
         # the company's rules decide each call (the gate); the policy keeps what the workspace itself forbids
         engine.tools.policy = Policy("read-only" if cfg["permissions"]["mode"] == "read-only" else "auto", (),
                                      cfg["permissions"]["deny"])
@@ -431,9 +433,10 @@ class Desk(Preferences):
         if e.id == OWN:
             return out
         teaches = e.learns and role is not None and "teach" in role.rights
-        off = [t.name for t in engine.tools.list()  # (one whose risk is by its arguments is judged at each call)
-               if not offered(e, t.name) or (e.mode == "read-only" and t.risk not in SAFE and t.risk_for is None)
-               or (t.name == "skill_propose" and not teaches)]
+        # (one whose risk is by its arguments is judged at each call, and so are the hundreds of an app's: ``gate``)
+        off = [t.name for t in engine.tools.list() if t.source != "app" and (
+               not offered(e, t.name) or (e.mode == "read-only" and t.risk not in SAFE and t.risk_for is None)
+               or (t.name == "skill_propose" and not teaches))]
         out.update({"_person": work.scope, "_learns": teaches, "_permission_mode": e.mode,
                     "_instructions": prompts.employee(e.name, e.does, e.instructions),
                     "_tools_off": sorted({*off, *(out.get("_tools_off") or ())}),

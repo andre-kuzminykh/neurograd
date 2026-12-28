@@ -1,0 +1,34 @@
+{
+  "app": "jira", "title": ["Jira", "Jira"],
+  "about": ["Issues of a project", "Задачи проекта"],
+  "docs": "https://developer.atlassian.com/cloud/jira/platform/rest/v2",
+  "hosts": ["{site}"], "base": "{site}/rest/api/2",
+  "ways": {"token": {"title": ["An email and an API token", "Почта и токен API"], "help": ["The token is made at id.atlassian.com/manage-profile/security/api-tokens.", "Токен делают на id.atlassian.com/manage-profile/security/api-tokens."],
+    "ask": {"site": {"title": ["Address of your Jira", "Адрес вашей Jira"], "help": ["https://company.atlassian.net", "https://company.atlassian.net"], "kind": "site"}, "email": {"title": ["Email", "Почта"]}, "token": {"title": ["Token", "Токен"], "secret": true}}, "basic": ["{email}", "{token}"]}},
+  "check": "GET /myself", "who": "=$json.displayName",
+  "fields": {
+    "issue": {"title": ["Issue", "Задача"], "help": ["SALES-12, or its address", "SALES-12 или её адрес"], "cut": "/browse/([A-Z][A-Z0-9_]*-\\d+)"},
+    "project": {"title": ["Project", "Проект"], "help": ["its key: SALES", "его ключ: SALES"]},
+    "title": {"title": ["What is to be done", "Что сделать"]}, "text": {"title": ["Description", "Описание"], "kind": "long"},
+    "kind": {"title": ["Kind", "Вид"], "help": ["Task, Bug, Story", "Task, Bug, Story"]}, "labels": {"title": ["Labels", "Метки"], "kind": "list"},
+    "priority": {"title": ["Priority", "Важность"], "help": ["High", "High"]}, "person": {"title": ["Whose it is", "Исполнитель"], "help": ["accountId of the person", "accountId человека"]},
+    "parent": {"title": ["Inside the issue", "Внутри задачи"], "help": ["its key", "её ключ"]}, "due": {"title": ["Until", "Срок"], "kind": "date"},
+    "more": {"title": ["Other fields", "Другие поля"], "help": ["{\"customfield_10010\": \"…\"}", "{\"customfield_10010\": \"…\"}"], "kind": "record"}
+  },
+  "actions": {
+    "make": {"title": ["Open an issue", "Открыть задачу"], "request": "POST /issue", "need": ["project", "title"], "may": ["kind", "text", "labels", "priority", "person", "parent", "due", "more"],
+      "json": {"fields": "={project: /^\\d+$/.test(project) ? {id: project} : {key: project}, summary: title, issuetype: /^\\d+$/.test(kind) ? {id: kind} : {name: kind}, description: text, labels: labels, priority: priority ? {name: priority} : undefined, assignee: person ? {accountId: person} : undefined, parent: parent ? {key: parent} : undefined, duedate: due ? $day(due) : undefined, ...(more || {})}"}, "fields": {"kind": {"usual": "Task"}}},
+    "change": {"title": ["Change an issue", "Изменить задачу"], "request": "PUT /issue/{issue}", "again": true, "need": ["issue"], "may": ["title", "text", "labels", "priority", "person", "due", "more"], "gives": "={key: issue, changed: true}",
+      "json": {"fields": "={summary: title, description: text, labels: labels, priority: priority ? {name: priority} : undefined, assignee: person ? {accountId: person} : undefined, duedate: due ? $day(due) : undefined, ...(more || {})}"}},
+    "move": {"title": ["Move an issue to another state", "Перевести задачу в другое состояние"], "request": "POST /issue/{issue}/transitions", "again": true, "need": ["issue", "step"], "json": {"transition": {"id": "=step"}}, "gives": "={key: issue, moved: true}", "fields": {"step": {"title": ["By the step", "Переходом"], "help": ["its id: \"What steps there are\"", "его id: «Какие есть переходы»"]}}},
+    "steps": {"title": ["What steps there are", "Какие есть переходы"], "request": "GET /issue/{issue}/transitions", "need": ["issue"], "gives": "=$json.transitions"},
+    "get": {"title": ["Take an issue", "Взять задачу"], "request": "GET /issue/{issue}", "need": ["issue"]},
+    "find": {"title": ["Find issues", "Найти задачи"], "request": "GET /search/jql", "may": ["query", "columns"], "rows": "=$json.issues", "pages": {"query": {"nextPageToken": "=$json.nextPageToken"}}, "size": ["maxResults", 100],
+      "query": {"jql": "=query || 'created >= -30d order by created desc'", "fields": "=columns ? columns.join(',') : '*navigable'"}, "fields": {"query": {"title": ["As Jira is asked (JQL)", "Запрос Jira (JQL)"], "help": ["project = SALES and status = \"To Do\"", "project = SALES and status = \"To Do\""]}, "columns": {"title": ["Which fields", "Какие поля"], "kind": "list"}}},
+    "comment": {"title": ["Write a comment", "Написать комментарий"], "request": "POST /issue/{issue}/comment", "need": ["issue", "text"], "fields": {"text": {"title": ["Text", "Текст"], "to": "body"}}},
+    "comments": {"title": ["The comments of an issue", "Комментарии задачи"], "request": "GET /issue/{issue}/comment", "need": ["issue"], "gives": "=$json.comments"},
+    "attach": {"title": ["Add a file to an issue", "Приложить файл к задаче"], "request": "POST /issue/{issue}/attachments", "need": ["issue", "file"], "parts": {"file": "=file"}, "headers": {"X-Atlassian-Token": "no-check"}, "fields": {"file": {"title": ["File", "Файл"], "kind": "file"}}},
+    "remove": {"title": ["Delete an issue", "Удалить задачу"], "request": "DELETE /issue/{issue}", "again": true, "need": ["issue"], "gives": "={key: issue, deleted: true}"},
+    "people": {"title": ["Find people", "Найти людей"], "request": "GET /user/search", "need": ["query"], "fields": {"query": {"title": ["Name or email", "Имя или почта"]}}}
+  }
+}

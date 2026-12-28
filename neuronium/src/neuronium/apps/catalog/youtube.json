@@ -1,0 +1,44 @@
+{
+  "app": "youtube", "title": ["YouTube", "YouTube"], "family": "google",
+  "about": ["Videos, channels, playlists, comments", "Видео, каналы, плейлисты, комментарии"],
+  "docs": "https://developers.google.com/youtube/v3/docs",
+  "hosts": ["www.googleapis.com"], "base": "https://www.googleapis.com",
+  "ways": ["google"], "scopes": ["https://www.googleapis.com/auth/youtube.force-ssl"],
+  "check": "GET https://openidconnect.googleapis.com/v1/userinfo", "who": "=$json.email",
+  "pages": {"query": {"pageToken": "=$json.nextPageToken"}}, "size": ["maxResults", 50],
+  "fields": {
+    "video": {"title": ["Video", "Видео"], "help": ["its address or id", "его адрес или id"], "cut": "[?&]v=([\\w-]{11})|youtu\\.be/([\\w-]{11})|/(?:shorts|embed|live)/([\\w-]{11})"},
+    "channel": {"title": ["Channel", "Канал"], "help": ["its id (UC…)", "его id (UC…)"], "cut": "(UC[\\w-]{22})"},
+    "playlist": {"title": ["Playlist", "Плейлист"], "help": ["its address or id", "его адрес или id"], "cut": "[?&]list=([\\w-]+)"},
+    "title": {"title": ["Title", "Название"]},
+    "about": {"title": ["Description", "Описание"], "kind": "long"},
+    "visible": {"title": ["Who sees it", "Кто видит"], "choices": ["public", "unlisted", "private"]}
+  },
+  "actions": {
+    "find": {"title": ["Find videos", "Найти видео"], "request": "GET /youtube/v3/search", "may": ["query", "channel", "after", "before", "order", "region", "length"], "rows": "=$json.items",
+      "query": {"part": "snippet", "type": "video", "q": "=query", "channelId": "=channel", "publishedAfter": "=after ? $time(after).slice(0, 19) + 'Z' : undefined", "publishedBefore": "=before ? $time(before).slice(0, 19) + 'Z' : undefined", "order": "=order", "regionCode": "=region", "videoDuration": "=length"}, "fields": {
+        "query": {"title": ["The words", "Слова"]}, "after": {"title": ["Came out after", "Вышли после"], "kind": "date"}, "before": {"title": ["Came out before", "Вышли до"], "kind": "date"},
+        "order": {"title": ["In the order of", "По порядку"], "choices": ["relevance", "date", "rating", "title", "viewCount"], "usual": "relevance"}, "region": {"title": ["Country", "Страна"], "help": ["two letters: US", "две буквы: RU"]},
+        "length": {"title": ["How long", "Длина"], "choices": ["any", "short", "medium", "long"]}}},
+    "get": {"title": ["What is known of a video", "Сведения о видео"], "request": "GET /youtube/v3/videos", "need": ["video"], "query": {"part": "snippet,contentDetails,statistics,status", "id": "=video"}, "gives": "=$json.items[0]"},
+    "captions": {"title": ["The words said in one's own video", "Слова из своего видео"], "does": "youtube.captions", "reads": true, "need": ["video"], "may": ["language"], "fields": {"language": {"title": ["Language", "Язык"], "help": ["en, ru", "en, ru"]}}},
+    "change": {"title": ["Change a video", "Изменить видео"], "request": "PUT /youtube/v3/videos", "again": true, "need": ["video", "title", "category"], "may": ["about", "tags", "visible", "publish"],
+      "query": {"part": "=visible || publish ? 'snippet,status' : 'snippet'"},
+      "json": {"id": "=video", "snippet": {"title": "=title", "categoryId": "=category", "description": "=about", "tags": "=tags"}, "status": "=visible || publish ? {privacyStatus: publish ? 'private' : visible, publishAt: $time(publish)} : undefined"}, "fields": {
+        "category": {"title": ["Category", "Категория"], "help": ["its number: 22 is people, 28 technology", "её номер: 22 люди, 28 технологии"]}, "tags": {"title": ["Tags", "Теги"], "kind": "list"},
+        "publish": {"title": ["Comes out at", "Опубликовать"], "kind": "date"}}},
+    "remove": {"title": ["Delete a video", "Удалить видео"], "request": "DELETE /youtube/v3/videos", "again": true, "need": ["video"], "query": {"id": "=video"}, "gives": "={id: video, deleted: true}"},
+    "channel": {"title": ["What is known of a channel", "Сведения о канале"], "request": "GET /youtube/v3/channels", "may": ["channel", "name"], "query": {"part": "snippet,contentDetails,statistics", "id": "=channel", "forHandle": "=name", "mine": "=channel || name ? undefined : true"}, "gives": "=$json.items[0]", "fields": {
+      "channel": {"help": ["its id; empty: one's own", "его id; пусто: свой"]}, "name": {"title": ["Or by its name", "Или по имени"], "help": ["@name", "@имя"]}}},
+    "playlists": {"title": ["The playlists of a channel", "Плейлисты канала"], "request": "GET /youtube/v3/playlists", "may": ["channel"], "query": {"part": "snippet,contentDetails", "channelId": "=channel", "mine": "=channel ? undefined : true"}, "rows": "=$json.items"},
+    "playlist": {"title": ["The videos of a playlist", "Видео плейлиста"], "request": "GET /youtube/v3/playlistItems", "need": ["playlist"], "query": {"part": "snippet,contentDetails", "playlistId": "=playlist"}, "rows": "=$json.items"},
+    "make_playlist": {"title": ["Make a playlist", "Создать плейлист"], "request": "POST /youtube/v3/playlists", "need": ["title"], "may": ["about", "visible"], "query": {"part": "snippet,status"},
+      "json": {"snippet": {"title": "=title", "description": "=about"}, "status": "=visible ? {privacyStatus: visible} : undefined"}},
+    "add_to_playlist": {"title": ["Add a video to a playlist", "Добавить видео в плейлист"], "request": "POST /youtube/v3/playlistItems", "need": ["playlist", "video"], "query": {"part": "snippet"},
+      "json": {"snippet": {"playlistId": "=playlist", "resourceId": {"kind": "youtube#video", "videoId": "=video"}}}},
+    "remove_playlist": {"title": ["Delete a playlist", "Удалить плейлист"], "request": "DELETE /youtube/v3/playlists", "again": true, "need": ["playlist"], "query": {"id": "=playlist"}, "gives": "={id: playlist, deleted: true}"},
+    "comments": {"title": ["The comments on a video", "Комментарии к видео"], "request": "GET /youtube/v3/commentThreads", "need": ["video"], "query": {"part": "snippet,replies", "videoId": "=video", "textFormat": "plainText"}, "rows": "=$json.items", "size": ["maxResults", 100]},
+    "answer": {"title": ["Answer a comment", "Ответить на комментарий"], "request": "POST /youtube/v3/comments", "need": ["comment", "text"], "query": {"part": "snippet"}, "json": {"snippet": {"parentId": "=comment", "textOriginal": "=text"}}, "fields": {
+      "comment": {"title": ["Comment", "Комментарий"], "help": ["its id", "его id"]}, "text": {"title": ["Text", "Текст"], "kind": "long"}}}
+  }
+}

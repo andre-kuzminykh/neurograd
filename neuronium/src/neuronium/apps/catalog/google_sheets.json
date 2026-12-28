@@ -1,0 +1,45 @@
+{
+  "app": "google_sheets", "title": ["Google Sheets", "Google Таблицы"], "family": "google",
+  "about": ["Rows of a table by the names of its columns", "Строки таблицы по названиям её столбцов"],
+  "docs": "https://developers.google.com/sheets/api/reference/rest",
+  "hosts": ["sheets.googleapis.com"], "base": "https://sheets.googleapis.com",
+  "ways": ["google", "google_service"], "scopes": ["https://www.googleapis.com/auth/spreadsheets"],
+  "check": "GET https://openidconnect.googleapis.com/v1/userinfo", "who": "=$json.email",
+  "hints": {"HTTP 403": "give the account that signs in access to the table, and switch the Sheets interface on in its project", "HTTP 404": "is the address of the table right, and may this account see it?"},
+  "fields": {
+    "document": {"title": ["Table", "Таблица"], "help": ["its address, as the browser shows it", "её адрес из строки браузера"], "cut": "/d/([\\w-]+)"},
+    "sheet": {"title": ["Sheet", "Лист"], "help": ["its name; empty: the first one", "название; пусто: первый"]},
+    "rows": {"title": ["Rows", "Строки"], "help": ["one record or a list: {\"Name\": \"Ann\"}", "запись или список: {\"Имя\": \"Анна\"}"], "kind": "any"},
+    "by": {"title": ["Find by the column", "Искать по столбцу"], "help": ["whose value says which row it is; empty: row_number", "по значению которого узнают строку; пусто: row_number"], "kind": "list"},
+    "where": {"title": ["Only rows with", "Только строки, где"], "help": ["{\"Status\": \"new\"}", "{\"Статус\": \"новый\"}"], "kind": "any"},
+    "any": {"title": ["Any of the conditions is enough", "Достаточно любого условия"], "kind": "yesno"},
+    "range": {"title": ["Cells", "Ячейки"], "help": ["A1:F100; empty: the whole sheet", "A1:F100; пусто: весь лист"]},
+    "header": {"title": ["The row with the names", "Строка с названиями"], "kind": "number", "usual": 1},
+    "first": {"title": ["The first row with data", "Первая строка с данными"], "kind": "number"},
+    "shown": {"title": ["Values as the table shows them", "Значения так, как их видно в таблице"], "help": ["1 200 ₽ and not 1200", "1 200 ₽, а не 1200"], "kind": "yesno"},
+    "raw": {"title": ["Write values as they are", "Записывать как есть"], "help": ["otherwise as if typed in: 5 is a number, =A1 a formula", "иначе как при вводе руками: 5 это число, =A1 формула"], "kind": "yesno"},
+    "extra": {"title": ["A field with no column", "Поле, для которого нет столбца"], "choices": ["add", "skip", "refuse"], "usual": "add"}
+  },
+  "actions": {
+    "read": {"title": ["Read rows", "Прочитать строки"], "does": "sheets.read", "reads": true, "need": ["document"], "may": ["sheet", "where", "any", "range", "header", "first", "shown", "limit", "all"], "fields": {"all": {"usual": true}}},
+    "append": {"title": ["Add rows", "Добавить строки"], "does": "sheets.append", "need": ["document", "rows"], "may": ["sheet", "extra", "header", "raw"]},
+    "update": {"title": ["Change rows", "Изменить строки"], "does": "sheets.update", "again": true, "need": ["document", "rows"], "may": ["sheet", "by", "extra", "header", "first", "raw"]},
+    "upsert": {"title": ["Change rows or add them", "Изменить строки или добавить"], "does": "sheets.upsert", "need": ["document", "rows"], "may": ["sheet", "by", "extra", "header", "first", "raw"]},
+    "clear": {"title": ["Empty cells", "Очистить ячейки"], "does": "sheets.clear", "need": ["document"], "may": ["sheet", "range", "keep_header", "header", "from_row", "count"], "fields": {
+      "keep_header": {"title": ["Keep the row with the names", "Оставить строку с названиями"], "kind": "yesno"},
+      "from_row": {"title": ["From the row", "Начиная со строки"], "kind": "number"},
+      "count": {"title": ["How many rows", "Сколько строк"], "kind": "number"}}},
+    "delete": {"title": ["Delete rows or columns", "Удалить строки или столбцы"], "does": "sheets.delete", "need": ["document", "start"], "may": ["sheet", "what", "count"], "fields": {
+      "what": {"title": ["What", "Что"], "choices": ["rows", "columns"], "usual": "rows"},
+      "start": {"title": ["From", "Начиная с"], "help": ["the number of a row, or the letter of a column", "номер строки или буква столбца"]},
+      "count": {"title": ["How many", "Сколько"], "kind": "number", "usual": 1}}},
+    "add_sheet": {"title": ["Make a sheet", "Создать лист"], "request": "POST /v4/spreadsheets/{document}:batchUpdate", "need": ["document", "name"], "gives": "=$json.replies[0].addSheet.properties",
+      "json": {"requests": ["={addSheet: {properties: {title: name}}}"]}, "fields": {"name": {"title": ["Its name", "Название"]}}},
+    "remove_sheet": {"title": ["Delete a sheet", "Удалить лист"], "does": "sheets.drop", "need": ["document", "sheet"]},
+    "make": {"title": ["Make a table", "Создать таблицу"], "request": "POST /v4/spreadsheets", "need": ["name"], "may": ["sheets"],
+      "json": {"properties": {"title": "=name"}, "sheets": "=sheets ? sheets.map(s => ({properties: {title: s}})) : undefined"},
+      "fields": {"name": {"title": ["Its name", "Название"]}, "sheets": {"title": ["Its sheets", "Листы"], "kind": "list"}}},
+    "about": {"title": ["What sheets there are", "Какие листы есть"], "request": "GET /v4/spreadsheets/{document}", "need": ["document"], "query": {"fields": "spreadsheetId,spreadsheetUrl,properties.title,sheets.properties"},
+      "gives": "={id: $json.spreadsheetId, name: $json.properties.title, url: $json.spreadsheetUrl, sheets: $json.sheets.map(s => s.properties)}"}
+  }
+}

@@ -1002,7 +1002,10 @@ back new skills, lessons and prompt edits (`integrity.held`).
 | `GET /v1/health` | `{ok: true, version}`, with no token needed |
 | `GET /watch` | the page that shows runs as [graphs of operations](#the-graph-of-operations), with no token needed: it asks for one. `GET /` leads there |
 | `GET /v1/info` | the workspace, the project folder, the model and roles (`model.role_models`: the provider, model and parameters that serve each configured role, never a key), the permission mode, graph sizes and counts |
-| `GET /v1/tools` | `{mode, tools: [{name, risk, source, description, parameters, permission}]}`; `permission` is `allow`, `ask` or `deny` under the current policy |
+| `GET /v1/tools?source=` | `{mode, tools: [{name, risk, source, description, parameters, permission}], apps}`; `permission` is `allow`, `ask` or `deny` under the current policy. What steps of a process do in other services is only counted (`apps`: how many there are); `source=app` lists it |
+| `GET /v1/apps` | `{apps: [{name, title: [en, ru], about, of, actions: [{name, title}], signs_in, own?}], wrong}`: the services that steps of a process work with ([APPS.md](APPS.md)); `of`: what `neuronium connect` calls it; `wrong`: the workspace's own descriptions that cannot be used, and why |
+| `GET /v1/apps/{name}` | one of them whole: `ways` (how it is signed in to, and what is asked for that), `actions: [{name, title, risk, help?, fields: [{name, title, kind, help?, need?, choices?, usual?}]}]`. The tool of an action is `app__{app}__{action}`. 404 if unknown |
+| `GET /v1/connections` | `{connections: [{name, app, ready, missing, hosts?, problem?}]}`: what steps sign in with, and the variables that are still not set. Never a value of any. Connections are made in the server's terminal: `neuronium connect NAME` |
 | `GET /v1/harness?type=&all=false` | `{arms: [{id, task_type, config, pulls, reward, status, parent}]}` |
 | `GET /v1/evals` | `{suites: [{name, cases}]}` |
 | `POST /v1/evals/{suite}/run` | the suite's results: per-case checks and scores, and a mean score |

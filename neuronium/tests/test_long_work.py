@@ -2,6 +2,8 @@
 loop that runs until its budget, a long context given with the task."""
 from __future__ import annotations
 
+import time
+
 from neuronium import prompts
 from neuronium.models.base import ModelResponse
 from neuronium.tools.base import Tool, schema
@@ -260,6 +262,19 @@ def test_a_tool_call_the_budget_has_no_room_for_is_refused_in_words(make_engine)
     assert r.ok and r.text() == "Read a; b was not read." and _stop(e, r.run_id)["reason"] == "ops"
     results = [m.content for m in _calls(model, "loop")[-1].messages if m.role == "tool"]
     assert sorted(results) == ["ERROR: the run's budget of tool calls is spent; this call was not made", "alpha"]
+
+
+def test_the_last_place_of_a_budget_goes_to_the_call_that_was_named_first(make_engine, monkeypatch) -> None:
+    """Regression: calls that read run side by side, and which of them got the last place was up to the threads: the
+    model could be told that the first file was not read, and be given the second."""
+    both = {"tool_calls": [{"name": "fs_read", "arguments": {"path": "a.txt"}}, {"name": "fs_list", "arguments": {"path": "."}}]}
+    e, model = make_engine({"loop": [both, "Read a."], **DONE}, NO_EXPLORE)
+    (e.workspace.project_root / "a.txt").write_text("alpha")
+    asked = e.agent.blocked
+    monkeypatch.setattr(e.agent, "blocked", lambda name, ctx: (time.sleep(0.1) if name == "fs_read" else None) or asked(name, ctx))
+    assert e.run("Read a", mode="loop", harness={"max_total_ops": 1}).ok
+    first, second = [m.content for m in _calls(model, "loop")[-1].messages if m.role == "tool"]
+    assert first == "alpha" and "budget of tool calls is spent" in second
 
 
 def test_a_tool_loop_that_only_repeats_one_call_is_stopped_and_answers(make_engine) -> None:

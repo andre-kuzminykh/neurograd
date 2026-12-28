@@ -179,6 +179,7 @@ class Engine:
                 api_tools(cfg.get("apis") or {}, workspace.expand) + search_tools(cfg.get("search") or {}, workspace.secret) + \
                 agent_tools(cfg.get("agents") or {}, workspace.secret) + desktop_ops:
             self.tools.add(tool)
+        self.tools.add_loader(self._app_tools)
         self.mcp_clients: dict[str, McpClient] = {}
         self.mcp_errors: dict[str, str] = {}
         if cfg.get("mcp_servers"):
@@ -1268,6 +1269,13 @@ class Engine:
 
     def __exit__(self, *exc: Any) -> None:
         self.close()
+
+    def _app_tools(self, tools: ToolRegistry) -> None:
+        """What can be done in the services there are descriptions of (``apps``), for the steps of processes laid out by
+        hand. Read when tools are first asked for."""
+        from .apps import app_tools
+        for tool in app_tools(self.connections.apps, self.connections):
+            tools.add(tool)
 
     # == the engine's own tools ==========================================================================================
     def _engine_tools(self) -> list[Tool]:
