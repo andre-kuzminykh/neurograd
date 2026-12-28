@@ -74,6 +74,7 @@
     "t_http_request": ["Request to a service", "Запрос к сервису"],
     "t_fs_open": ["Take files of the project", "Взять файлы проекта"],
     "t_fs_save": ["Put a file into the project", "Сохранить файл в проект"],
+    "t_listen": ["Write down a recording", "Расшифровать запись"],
     "t_fail": ["Stop with a message", "Остановить с сообщением"],
     "t_rows.same": ["Pass on", "Пропустить дальше"],
     "t_rows.set": ["Set fields", "Задать поля"],

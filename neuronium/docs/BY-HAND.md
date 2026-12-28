@@ -13,6 +13,8 @@ neuronium process run orders --input rows=@examples/orders.json                 
 neuronium process propose orders --from changed.json                                # version 2, in shadow beside it
 ```
 
+A workflow made in n8n is brought over with the same commands: [N8N.md](N8N.md).
+
 ## The file
 
 ```json
@@ -54,7 +56,7 @@ lines. A step takes them with `$input`:
 | `"when": "$input"` | once for all of them, and not at all when none came |
 | `"gives": "rows"` | what a tool or a model gave is read as rows, those of every item in one list; another word: a record with it in the field of this name, or of this path (`message.content`) |
 | `"retries": 3, "pause": 2` | tried again, after 2 seconds, then 4, then 8 |
-| `"on_error": "pass"` | a row that fails goes on with the reason in its field `error`; without it, the step fails |
+| `"on_error": "pass"` | a row that fails goes on with the reason in its field `error`; a step that takes all its rows at once, as a program for all of them does, gives one row with the reason. Without it, the step fails |
 | `"once": true` | it takes the first row that came, and no other |
 | `"never_empty": true` | it gives one empty row where it has nothing to give, so that the steps after it run |
 | `"off": true` | the step is switched off: what came goes on as it is |
@@ -140,7 +142,7 @@ They work on all the rows that came at once and cost no model call. A field is n
 
 | Operation | What it does | Its settings |
 |---|---|---|
-| `start` | what the process was started with: the input `rows`, or one row with all inputs | `sample`, `zone` |
+| `start` | what the process was started with: the input `rows`, or one row with all inputs, or its task | `sample`: a row, or a list of them, that a process given nothing begins with; `zone` |
 | `rows.set` | writes fields into every row | `fields`; `keep`: `all`, `none` or the names kept; `drop`; `types`; `json`: the whole row as text |
 | `rows.keep` | keeps the rows for which a condition is true | `where` |
 | `rows.split` | sorts rows into exits | `exits`: `[{name, where}]`; `else`; `every`: to each exit that fits; `by`: a formula with the exit's name |
@@ -196,8 +198,9 @@ it as `$binary.invoice`: `{{= $binary.invoice.fileName }}`; a field that takes a
 ```
 
 The tool `fs_open` takes files of the project into the rows, `fs_save` puts one back (it writes: it asks, unless the
-permissions allow it). A program gets the bytes with `this.helpers.getBinaryDataBuffer(0, "invoice")` and gives a new file
-with `prepareBinaryData`. A text from outside that looks like a card opens nothing: only files that a step of a process gave
+permissions allow it), `listen` writes down what is said in a recording (`{"file": "{{= $binary.voice }}"}`), by the model of
+the settings that hears voice messages (`speech`). A program gets the bytes with
+`this.helpers.getBinaryDataBuffer(0, "invoice")` and gives a new file with `prepareBinaryData`. A text from outside that looks like a card opens nothing: only files that a step of a process gave
 can be opened, and by an employee only those of its own run.
 
 ## Requests to other services
@@ -272,7 +275,7 @@ tasks, nothing it remembers. So what one customer said does not reach another. N
 | `form` | the form of the answer, [below](#the-form-of-an-answer) |
 | `role` | which of the models in the settings (`roles`) answers |
 | `strategy` of an `llm` | `direct`, as it is unless you say, or `cot`, `tot`… to think first |
-| `tools` of an `agent` | all it may call: names of tools, and steps. Without the field: what it could call in a task given in words, but for the engine's memory. `ask_person` and `delegate` are names, too |
+| `tools` of an `agent` | all it may call: names of tools, and steps. `mcp__crm__*`: every tool of the server `crm`, which may be connected later. Without the field: what it could call in a task given in words, but for the engine's memory. `ask_person` and `delegate` are names, too |
 | `turns` of an `agent` | how many times over it may call them; unless you say, only the limits of the run stop it |
 | `check` of an `agent` | what its result must be; a second model looks, and sends it back once |
 | `mode` of an `agent` | `plan`: it lays out a graph of its own first, as with a task given in words |
@@ -288,10 +291,13 @@ asked, and a rule holds, for the tool behind the step, with what it is called wi
 A step that asks a model may say the form of the answer: a JSON Schema, or an example, `"form": {"subject": "", "urgent":
 true}`. The model is asked for it; code reads the answer, mends what can only mean one thing (a fence round it, `"3"` where a
 number is meant) and checks it. An answer in another form is sent back once, with what is wrong; a second one fails the step.
-The next step reads a record and not a text.
+The next step reads a record and not a text. A form may hold formulas, or be one: the kinds to choose from can stand in a
+table of yours.
 
 ## What it may cost, and when it fails
 
+* What a tool is not given and needs, or is given and does not take, a formula that cannot be read, a step that is not there:
+  all of it is said when the process is laid out, before anything runs.
 * A run of a process has limits of its own, larger than a task's: `processes.max_total_ops` (5000 calls of tools, models and
   helpers), `max_llm_calls` (500), `max_seconds` (3600), `max_foreach` (500 rows through a step that asks a model, an agent
   or a person), `max_rows` (5000 rows through a step that calls a tool). Operations on rows and programs count towards none

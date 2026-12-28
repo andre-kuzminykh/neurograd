@@ -7,8 +7,10 @@ on memory), reads its job as one JSON text and answers with one. It is stopped w
 The job: ``program``; ``each``: once for every row and not once for all; ``came``: the rows that came to the step;
 ``steps``: the rows of the earlier steps that the program may name, and for each of the rows that came which of them it is
 from (``paired``); ``files``: what is in the files of the rows that came, for a program that reads them; ``given``: the
-engine's own names; ``zone``; ``about``; ``kept``: what the program wrote down in its earlier runs. The answer: ``rows``, of every row it was run for one part when ``each``; ``of``: for each of them the rows
-it says it was made of; ``logs``; ``kept``; or ``error``.
+engine's own names; ``zone``; ``about``; ``kept``: what the program wrote down in its earlier runs; ``lets``: with
+``each``, a row that it fails on does not end it. The answer: ``rows``, of every row it was run for one part when ``each``;
+``failed``: the reasons by the numbers of such rows; ``of``: for each of the rows the ones it says it was made of;
+``logs``; ``kept``; or ``error``.
 
 A formula comes here only when its pattern may take for ever on its text (``patterns.Risky``): ``formula`` instead of
 ``program``, for the row number ``at``, ``lenient`` as in ``value``; the answer is ``value``.
@@ -135,10 +137,20 @@ def work(job: dict[str, Any]) -> dict[str, Any]:
             made = names(around, int(job.get("at") or 0), run, job.get("given") or {})
             return {"value": value(str(job["formula"]), made, run, lenient=bool(job.get("lenient")))}
         ready = Program(program(str(job.get("program") or "")))
-        each = bool(job.get("each"))
-        made = [once(ready, i, True) for i in range(len(job["came"]))] if each else once(ready, 0, False)
-        return {"rows": [unwrapped(m) for m in made] if each else unwrapped(made), "logs": logs[-LOGS:],
-                "of": None if each else made_of(made), "kept": result(kept)}
+        if not job.get("each"):
+            made = once(ready, 0, False)
+            return {"rows": unwrapped(made), "logs": logs[-LOGS:], "of": made_of(made), "kept": result(kept)}
+        out: list[Any] = []
+        failed: dict[int, str] = {}
+        for i in range(len(job["came"])):
+            try:
+                out.append(unwrapped(once(ready, i, True)))
+            except Thrown as exc:  # (one that ran out of its time or its room ends them all)
+                if not job.get("lets"):
+                    raise
+                failed[i] = str(exc) or "the program failed"
+                out.append(None)
+        return {"rows": out, "logs": logs[-LOGS:], "of": None, "kept": result(kept), "failed": failed}
     except (Thrown, Limit, ScriptError) as exc:
         return {"error": str(exc) or "the program failed", "logs": logs[-LOGS:]}
     except RecursionError:

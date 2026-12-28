@@ -1,4 +1,5 @@
-"""The project's files as values of a process: a step takes them into its rows, and another puts one back (NG-1703).
+"""The project's files as values of a process: a step takes them into its rows, and another puts one back (NG-1703);
+and what is said in a recording that a row carries.
 
 What is between them is a card (``attached``): the bytes of a file never stand in what a run keeps. Both keep to the folder
 that the other file tools keep to (``builtin.reach``).
@@ -12,6 +13,7 @@ from typing import Any
 
 from ..attached import is_card, keep, open_card
 from ..changes import changes_of
+from ..models import speech
 from ..util import as_text
 from .base import Tool, ToolCtx, ToolError, schema
 from .builtin import SKIP_DIRS, out_of_reach, reach
@@ -75,6 +77,20 @@ def fs_save(a: dict[str, Any], t: ToolCtx) -> dict[str, Any]:
     return {"path": path.relative_to(t.root.resolve()).as_posix(), "size": path.stat().st_size}
 
 
+def listen(a: dict[str, Any], t: ToolCtx) -> str:
+    """The words of a recording, by the speech model of the settings (``speech``), which hears voice messages as well."""
+    if not is_card(a.get("file")):
+        raise ToolError("\"file\" is to be a recording that the row carries: {{= $binary.voice }}")
+    if t.ctx is None:
+        raise ToolError("there is no run here to hear a recording in")
+    ws, card = t.ctx.engine.workspace, a["file"]
+    said = {**(ws.config.get("speech") or {}), **({"language": str(a["language"])} if a.get("language") else {})}
+    try:
+        return speech.transcribe(said, ws.secret, open_card(t, card), str(card.get("name") or "voice.ogg"))
+    except speech.SpeechError as exc:
+        raise ToolError(str(exc)) from None
+
+
 def _whole(path: Path, data: bytes) -> None:
     """The file is there whole or as it was, whatever stops the writing."""
     made, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name[:40]}.", suffix=".new")
@@ -105,4 +121,8 @@ def file_tools() -> list[Tool]:
                      "file": {"description": "the file that the row carries"}, "text": {"type": "string"},
                      "append": {"type": "boolean", "description": "add to the end of the file that is there"}}, ["path"]),
              fs_save, "write", meta={"by_hand": True}),
+        Tool("listen", "Write down what is said in a recording that a row carries (mp3, ogg, wav, m4a).",
+             schema({"file": {"description": "the recording that the row carries"},
+                     "language": {"type": "string", "description": "the language it is in (en, ru); else it is told by ear"}}, ["file"]),
+             listen, "read", meta={"by_hand": True, "timed": True}),
     ]

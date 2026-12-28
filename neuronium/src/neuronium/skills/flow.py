@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, NamedTuple
 from ..script.run import Run
 from ..script.values import error
 from ..script.world import names
-from ..util import as_text
+from ..util import as_text, clip
 from .expr import INPUT, MISSING, REF, lookup
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -31,6 +31,7 @@ AROUND = "$steps"  # the input of a group with what its steps read of the graph 
 RUN = "$run"  # and the one with the zone and the run it belongs to
 FAILED = "!"  # the exit of the rows a step could not work on: they go by its edge ``error``
 START = "start"  # the code operation a process begins with: what it was started with
+UNSAID = "$unsaid"  # the input that says that nobody gave a task: the words that stand for it are only a name
 STEPS, SECONDS = 400_000, 5.0  # what one formula may take
 ZONE = "zone"  # the setting, and the field of a start: the time zone formulas count in
 _JSON = re.compile(r"\s*(?:```(?:json)?\s*(?P<fenced>[\[{].*[\]}])\s*```|(?P<plain>[\[{].*[\]}]))\s*", re.S | re.I)
@@ -116,6 +117,11 @@ def with_error(row: Any, why: str) -> dict[str, Any]:
     return {**(row if isinstance(row, dict) else {"data": row}), "error": why}
 
 
+def some_failed(failed: int, of: int, why: str, what: str = "rows") -> str:
+    """What is said of a step that went on though some of its rows failed."""
+    return f"{failed} of {of} {what} failed: {clip(why, 160)}"
+
+
 def read(value: Any) -> Any:
     """A value as a formula reads it: a text that is JSON (a model's answer, what a tool returned) is what it says."""
     if isinstance(value, str) and (m := _JSON.fullmatch(value)):
@@ -180,6 +186,13 @@ class Flow:
         made = copy(self)
         made.items, made.offset = items, offset
         return made
+
+    @property
+    def lets(self) -> str:
+        """The way of a row that the step cannot work on: ``edge``: by its line ``error``; ``pass``: on, with the reason
+        (``Op.on_error``); "": none, and the step fails."""
+        op = self.graph.op(self.op)
+        return "edge" if self.graph.succs(self.op, ("error",)) else "pass" if op is not None and op.on_error == "pass" else ""
 
     # -- rows -----------------------------------------------------------------------------------------------------------
     def id_of(self, step: str) -> str | None:
@@ -360,7 +373,7 @@ class Plain:
     """What a formula reaches where no graph runs: the names it was given (a test, a tool's own text)."""
 
     about: dict[str, Any] = {}
-    op = ""
+    op = lets = ""
 
     def __init__(self, env: dict[str, Any]) -> None:
         self.env = env

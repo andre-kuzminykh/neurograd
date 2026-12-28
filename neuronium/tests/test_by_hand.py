@@ -246,3 +246,32 @@ def test_steps_laid_out_by_hand_do_not_become_a_version_of_another_skill(engine)
     engine.skills.add("digest", SkillGraph.from_plan([{"id": "s", "kind": "llm", "prompt": "Sum up"}]), description="d")
     with pytest.raises(ValueError, match="a skill named 'digest' is there already"):
         engine.processes.lay_out("digest", {"steps": [START]})
+
+
+def test_a_process_begun_without_a_word_begins_with_its_sample(make_engine, ws, capsys, tmp_path) -> None:
+    """Regression: its own name stood for the words nobody said, and went in as the first row in place of the sample."""
+    steps = [{**START, "args": {"sample": [{"id": 1}, {"id": 2}]}}, code("n", "rows.set", fields={"n": "{{= $json.id + 1 }}"})]
+    e, _ = make_engine({}, NO_EXPLORE)
+    by_hand(e, "count", steps)
+    assert e.processes.run("count", "")["result"]["output"] == [{"id": 1, "n": 2}, {"id": 2, "n": 3}]
+    assert e.processes.run("count", "", {"id": 7})["result"]["output"] == [{"id": 7, "n": 8}]
+    by_hand(e, "say", [{**START, "args": {"sample": [{"task": "nobody spoke"}]}}])
+    assert e.processes.run("say", "hello")["result"]["output"] == [{"task": "hello"}]  # words are what it begins with
+    assert e.processes.run("say", "")["result"]["output"] == [{"task": "nobody spoke"}]
+    flow = tmp_path / "count.json"
+    flow.write_text(json.dumps({"steps": steps}), encoding="utf-8")
+    assert main(["-w", str(ws), "-q", "flow", "run", str(flow)]) == 0
+    assert json.loads(capsys.readouterr().out) == [{"id": 1, "n": 2}, {"id": 2, "n": 3}]
+
+
+@pytest.mark.parametrize("args, why", [
+    ({"path": "a.txt", "texts": "x"}, "fs_save takes no texts; it takes path, file, text, append"), ({"text": "x"}, "fs_save is not given path")])
+def test_what_a_tool_does_not_take_is_said_when_the_process_is_laid_out(make_engine, args: dict[str, Any], why: str) -> None:
+    """Regression: a step that asked a tool for what it has not, or left out what it needs, was found out in the middle of
+    the first run, after the steps before it had done their work."""
+    e, _ = make_engine({}, NO_EXPLORE)
+    with pytest.raises(ValueError, match=re.escape(why)):
+        e.processes.lay_out("p", {"steps": [START, {"id": "save", "kind": "tool", "tool": "fs_save", "args": args, "after": "start"}]})
+    inside = {"id": "g", "kind": "skill", "graph": {"steps": [START, {"id": "save", "kind": "tool", "tool": "fs_save", "args": args, "after": "start"}]}, "after": "start"}
+    with pytest.raises(ValueError, match=re.escape(why)):
+        e.processes.lay_out("p", {"steps": [START, inside]})

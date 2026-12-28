@@ -46,6 +46,7 @@ ON_ERROR = ("stop", "pass")  # what a step that goes over a list does with an it
 RESERVED = {"task", "inputs", "item", "index", "iter", "prev", "error", "nodes", "output"}
 SPEC_KEYS = ("context", "tools", "role", "check", "mode", "turns")
 LOOP_CALLS = ("delegate", "ask_person", "steps")  # what an agent may be given beside tools: the calls of its own loop
+OF_SERVER = "mcp__"  # what the tools of a connected server are called by; it may be connected after a process names them
 # the settings of a step that make no sense in one an agent uses as a tool: it is made once, when the agent calls it
 _AS_A_TOOL = ("foreach", "when", "until", "again", "batch", "gives", "retries", "once", "off", "never_empty", "on_error")
 TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -178,7 +179,7 @@ class Op:
 
     def templates(self) -> list[Any]:
         args = {k: v for k, v in self.args.items() if k != "program"} if self.code == PROGRAM else self.args
-        return [self.prompt, self.task, args, self.inputs, self.foreach, self.system, self.pictures, self.talk,
+        return [self.prompt, self.task, args, self.inputs, self.foreach, self.system, self.pictures, self.talk, self.form,
                 *(self.meta.get(k) for k in ("context", "check", "about"))]
 
     def reads(self) -> tuple[set[str], set[str]]:
@@ -459,7 +460,8 @@ class SkillGraph:
                                     f"({inside.output}) does not have")
             elif not getattr(op, need):
                 problems.append(f"{op.id}: a {op.kind} operation needs '{need}'")
-            if op.kind == "tool" and tools is not None and op.tool and op.tool not in set(tools):
+            if op.kind == "tool" and tools is not None and op.tool and op.tool not in set(tools) and \
+                    not (self.by_hand and op.tool.startswith(OF_SERVER)):
                 problems.append(f"{op.id}: unknown tool {op.tool!r}")
             if op.kind == "skill" and skills is not None and op.skill and op.skill not in set(skills):
                 problems.append(f"{op.id}: unknown skill {op.skill!r}")
@@ -472,7 +474,7 @@ class SkillGraph:
             for tool in op.held():
                 problems += [f"{op.id}/{why}" for why in SkillGraph([tool], [], tool.id, by_hand=self.by_hand).validate(
                     tools=tools, skills=skills, code=code, can_delegate=can_delegate)]
-            if op.form is not None:
+            if op.form is not None and not (isinstance(op.form, str) and FORMULA in op.form):
                 try:
                     schema_of(op.form)
                 except FormError as exc:
@@ -619,7 +621,8 @@ def _bad_tools(op: Op, known: Iterable[str] | None) -> list[str]:
     if not isinstance(given, list):
         return [] if given is None or known is None else [f"its tools are to be a list, not {clip(as_text(given), 60)!r}"]
     out, seen = [], [str(t) for t in given if not isinstance(t, dict)]
-    out += [f"its tools name {t!r}, which is not there" for t in seen if known is not None and t not in {*known, *LOOP_CALLS}]
+    out += [f"its tools name {t!r}, which is not there" for t in seen
+            if known is not None and t not in {*known, *LOOP_CALLS} and not t.startswith(OF_SERVER)]
     for tool in op.held():
         if not TOOL_NAME.fullmatch(tool.id) or tool.id in LOOP_CALLS or tool.id.startswith("skill__"):
             out.append(f"a step it uses as a tool needs a name of letters, digits, _ and -, and not {tool.id!r}")

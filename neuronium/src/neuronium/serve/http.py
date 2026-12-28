@@ -328,12 +328,14 @@ class Api:
           "a simulator walks an app as a persona: {persona, as_of, app: {name, steps: [{id, text}]}}")
         r("GET", "/v1/processes", self.processes_list, "static processes, each pinned to a skill version")
         r("POST", "/v1/processes", self.processes_new,
-          "pin a skill as a process: {name, skill, skill_version?, description?, reason?}")
+          "a process: {name, plan: your steps or a workflow of n8n}, or a skill pinned: {name, skill, skill_version?}")
+        r("POST", "/v1/processes/check", self.processes_check,
+          "what steps, or a workflow of n8n, would be as a process, and what cannot be; nothing is kept: {plan}")
         r("GET", "/v1/processes/(?P<name>[^/]+)", self.processes_get, "a process with its versions and their rates")
         r("POST", "/v1/processes/(?P<name>[^/]+)/run", self.processes_run,
-          "run the active version (and the shadow one beside it): {task, inputs?}")
+          "run the active version (and the shadow one beside it): {task?, inputs?}")
         r("POST", "/v1/processes/(?P<name>[^/]+)/propose", self.processes_propose,
-          "a new version on a skill version, in shadow: {skill_version?, reason?, shadow?}")
+          "a new version, in shadow: {plan | skill_version?, reason?, shadow?}")
         r("POST", "/v1/processes/(?P<name>[^/]+)/heal", self.processes_heal,
           "a heal proposal: a newer skill version in shadow, or what is needed")
         r("GET", "/v1/processes/(?P<name>[^/]+)/drift", self.processes_drift,
@@ -1043,9 +1045,34 @@ class Api:
     def processes_list(self, **_: Any) -> Any:
         return {"processes": self.engine.processes.list()}
 
+    def processes_check(self, body: dict[str, Any], **_: Any) -> Any:
+        """What a plan, or a workflow of n8n, would be as a process: nothing is kept."""
+        ps = self.engine.processes
+        laid = ps.read(self._plan(body))
+        return {"plan": laid.plan, "graph": laid.graph.to_dict(), "problems": laid.problems, "ok": not laid.problems,
+                **({} if laid.brought is None else {"brought": ps.told_of(laid.brought)})}
+
+    def _plan(self, body: dict[str, Any]) -> Any:
+        plan = self._need(body, "plan")
+        if not isinstance(plan, (dict, list)):
+            raise HttpError(400, "plan is the steps ({steps: […]}) or a workflow of n8n, as JSON")
+        return plan
+
+    def _laid_out(self, name: str, body: dict[str, Any], **more: Any) -> dict[str, Any]:
+        plan = self._plan(body)
+        if problems := self.engine.processes.read(plan).problems:
+            raise HttpError(400, "the steps cannot be laid out: " + "; ".join(problems[:8]))
+        return self.engine.processes.lay_out(name, plan, description=str(body.get("description") or ""),
+                                             reason=str(body.get("reason") or ""), **more)
+
     def processes_new(self, body: dict[str, Any], **_: Any) -> Any:
         sv = body.get("skill_version")
         try:
+            if "plan" in body:
+                name = str(self._need(body, "name"))
+                if self.engine.processes.get(name) is not None:
+                    raise HttpError(409, f"process {name!r} exists; propose a new version instead")
+                return Response(201, self._laid_out(name, body))
             out = self.engine.processes.create(str(self._need(body, "name")), str(self._need(body, "skill")),
                                                skill_version=int(sv) if sv not in (None, "") else None,
                                                description=str(body.get("description") or ""),
@@ -1061,9 +1088,10 @@ class Api:
         inputs = body.get("inputs")
         if inputs is not None and not isinstance(inputs, dict):
             raise HttpError(400, "inputs is an object")
-        self.engine.processes.need(name)
+        ps = self.engine.processes
         try:
-            return self.engine.processes.run(name, str(self._need(body, "task")), inputs)
+            # one that a person laid out works on what it is given, and needs no words
+            return ps.run(name, str(body.get("task") or "" if ps.by_hand(name) else self._need(body, "task")), inputs)
         except MissingInputs as exc:  # the request's own fault, unlike a process with no active version
             raise HttpError(400, str(exc)) from exc
         except ValueError as exc:
@@ -1072,6 +1100,11 @@ class Api:
     def processes_propose(self, name: str, body: dict[str, Any], **_: Any) -> Any:
         sv = body.get("skill_version")
         try:
+            if "plan" in body:
+                had = {v["version"] for v in self.engine.processes.need(name)["versions"]}
+                made = self._laid_out(name, body, shadow=body.get("shadow") is not False)
+                return {**next(v for v in made["versions"] if v["version"] not in had),
+                        **({"brought": made["brought"]} if made.get("brought") else {})}
             return self.engine.processes.propose(name, int(sv) if sv not in (None, "") else None,
                                                  reason=str(body.get("reason") or ""),
                                                  shadow=body.get("shadow") is not False)

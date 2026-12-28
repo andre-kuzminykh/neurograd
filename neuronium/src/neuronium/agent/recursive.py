@@ -965,6 +965,8 @@ class Agent:
         e = self.engine
         if op.kind != "code" and not op.graph and not counted:  # (what costs nothing is not counted: a process has as
             ctx.budget.charge_op()                               # many as it needs)
+        if op.form is not None and op.kind in ("llm", "agent"):  # (a form may be counted)
+            op = dataclasses.replace(op, form=render(op.form, env))
         if op.kind in ("llm", "agent") and by_hand.laid_out(env):  # it is told what its person wrote, and no more
             return by_hand.asked(self, op, env, ctx)
         if op.kind == "llm":

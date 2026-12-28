@@ -676,15 +676,27 @@ hand as people do in automation tools ([BY-HAND.md](BY-HAND.md) is the whole of 
 * **a request to a service** is the tool `http_request` (`tools/http.py`), signed by a **connection** (`connections.py`):
   the names of the hosts a secret may go to, and what to add to a request, the secret itself from the environment. Its risk
   is by its method (`Tool.risk_for`). Declared APIs (`apis`) go the same way;
-* tools that stand only in what a person lays out (`meta["by_hand"]`: these three) are offered to no model, and count for
-  nothing in what one is shown, unless a step or a grant names them;
-* **a row that failed** goes by the edge `error` with its reason, or on with it (`on_error: pass`), or fails the op;
+* tools that stand only in what a person lays out (`meta["by_hand"]`: these three and `listen`, which writes down a recording)
+  are offered to no model, and count for nothing in what one is shown, unless a step or a grant names them. What such a step
+  gives its tool is checked when the process is laid out (`processes._misfits`);
+* **a row that failed** goes by the edge `error` with its reason, or on with it (`on_error: pass`), or fails the op. An op that
+  works on its rows one by one lets one of them go too (`rows.each`, `Flow.lets`); one that takes them all at once, and is to
+  go on, gives one row with the reason;
 * **a call that acts and got no answer** (`tools.base.Unsure`: a time limit, a line that broke, a gateway that gave up) is not
   made again by `retries`. The person is asked whether it was done, as after a stop
   ([Going on after a crash](#going-on-after-a-crash)); with nobody there it goes the way laid out for errors, and else the run
   ends `Unsettled`. One that was done and whose answer cannot be read (`Done`) fails with no second call;
 * an op on rows costs no model call and does not count towards `max_total_ops`. A skill whose steps a person laid out
   (`Skill.by_hand`) is not judged by a model unless it has a checklist (`verify.skipped`).
+
+### Workflows of n8n
+
+`n8n/`: `bring(data)` makes the plan of a graph of a workflow that n8n exports, with a report on every node ([N8N.md](N8N.md)).
+`canvas` reads the file and folds what goes round into groups (a graph has no way back); `lay` goes over the nodes in their
+order and joins the steps by the lines; `nodes`, `request` and `minds` say what each kind of node becomes (`@maker`); `texts`
+turns its expressions, conditions and types into ours. A node with no maker, or with settings that cannot be read, becomes a
+step that fails with its name (`CannotBe`). `Processes.read` and `lay_out` take such a file wherever they take a plan, so the
+command line and HTTP do too; its skill has the source `hand:n8n`. Nothing of n8n's code is in it.
 
 ### Templates and plan files
 
@@ -1472,8 +1484,9 @@ through `draft → shadow → active → retired` (or `rejected`):
   version replaced;
 * **drift** compares the success rate of the latest `processes.drift_window` runs with earlier ones (Newcombe's
   interval); an interval wholly below zero is drift;
-* **by hand**: `lay_out` makes the process, or its next version, from steps a person laid out in a file
-  (`process new NAME --from FILE`, `process propose NAME --from FILE`; [BY-HAND.md](BY-HAND.md)). A run has limits of its own
+* **by hand**: `lay_out` makes the process, or its next version, from steps a person laid out in a file, or from a workflow of
+  n8n (`process new NAME --from FILE`, `process propose NAME --from FILE`; [BY-HAND.md](BY-HAND.md), [N8N.md](N8N.md)). One
+  begun without a word begins with the sample of its first step (`flow.UNSAID`). A run has limits of its own
   (`processes.max_…`), the harness's where those are larger;
 * **heal** turns a newer version of the skill (the learner made one after feedback, through its own gate) into a
   draft in shadow, never one the process already had (a version rejected or rolled back stays out); with none, it lists the failed runs and says what is needed: a person's verdict on one.

@@ -1009,6 +1009,15 @@ def _data(menu: dict[str, Any], text: str) -> str:
     return next(d for t, d in menu["buttons"] if text in t)
 
 
+def test_what_only_processes_call_has_no_switch_of_its_own_in_a_chat(make_bot) -> None:
+    """A task given in words cannot call it. The switch of the web holds a request that a process sends as well."""
+    bot, _, _ = make_bot({}, telegram={"admins": [ME]})
+    groups = bot.groups()
+    assert "tool:listen" not in groups and {"http_request", "http_get"} <= set(groups["web"]) and "fs_open" in groups["files"]
+    bot.put_list("tools_off", ME, ["web"])
+    assert "http_request" in bot.tools_off(ME)
+
+
 def test_tools_are_switched_off_with_buttons_and_a_task_here_does_not_use_them(make_bot) -> None:
     """The owner, 18.12: "I pick the tools I connect as checkboxes in a list, and page left and right"."""
     read = {"tool_calls": [{"name": "http_get", "arguments": {"url": "https://example.com"}}]}

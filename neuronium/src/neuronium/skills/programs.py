@@ -66,11 +66,11 @@ def formula(text: str, env: dict[str, Any], *, lenient: bool = False) -> Any:
 
 def run(a: dict[str, Any], at: "At") -> dict[str, Any]:
     """The whole answer of a program: what it gave and what it said to the console."""
-    program, each = str(a.get("program") or ""), bool(a.get("each"))
+    program = str(a.get("program") or "")
     if not program.strip():
         raise ProgramError("the program is empty")
     try:
-        job = script_job(program, at, each=each)
+        job = {**script_job(program, at, each=bool(a.get("each"))), "lets": bool(at.flow.lets)}
         if _READS.search(program):
             job["files"] = _sent(job["came"], at)
         notes = Notes(at) if _NOTES.search(program) else None
@@ -134,18 +134,21 @@ def _kept(value: Any, at: "At") -> Any:
 
 
 def step(a: dict[str, Any], at: "At") -> Any:
+    from .rows import each
+
     answer, places = run(a, at), at.flow.places(at.flow.op)
     try:
         made = _kept(answer["rows"], at)
     except ToolError as exc:
         raise ProgramError(str(exc)) from None
     if a.get("each"):
-        out, origin = [], []
-        for i, row in enumerate(made):
-            for r in row if isinstance(row, list) else [] if row is None else [row]:
-                out.append(r)
-                origin.append([places[i]] if i < len(places) else [])
-        return Rows(out, origin if places else None)
+        why = {int(i): str(said) for i, said in (answer.get("failed") or {}).items()}
+
+        def of_row(i: int, _row: Any) -> list[Any]:
+            if i in why:
+                raise ProgramError(why[i])
+            return made[i] if isinstance(made[i], list) else [] if made[i] is None else [made[i]]
+        return each(at, at.flow.came(), places, of_row)
     if made is None:
         raise ProgramError("the program gave nothing: end it with return and the rows")
     if not isinstance(made, list):

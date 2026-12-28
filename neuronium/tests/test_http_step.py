@@ -14,6 +14,7 @@ from typing import Any, Iterator
 
 import pytest
 from test_by_hand import NO_EXPLORE
+from test_pictures import png
 
 from neuronium.connections import allowed, variable
 from neuronium.skills.ir import SkillGraph
@@ -55,6 +56,8 @@ class Service(BaseHTTPRequestHandler):
             self.reply(200, {"items": [n], "next": f"/linked?n={n + 1}" if n < 3 else None})
         elif path == "/file":
             self.reply(200, b"%PDF-1.4 bill", "application/pdf", Content_Disposition="attachment; filename*=UTF-8''%D1%81%D1%87%D1%91%D1%82.pdf")
+        elif path == "/png":
+            self.reply(200, png(40, 30), "image/png")
         elif path == "/packed":
             self.reply(200, gzip.compress(b'{"n": 1}'), Content_Encoding="gzip")
         elif path == "/words":
@@ -334,3 +337,24 @@ def test_an_address_is_written_as_addresses_are() -> None:
     assert address(" https://x.example/a b?q=я#c ", {"p": 1}) == "https://x.example/a%20b?q=%D1%8F&p=1#c"
     assert address("https://пример.рф/a", "x=1&y=") == "https://xn--e1afmkfd.xn--p1ai/a?x=1&y="
     assert address("https://x.example/%D1%8F?a=%20") == "https://x.example/%D1%8F?a=%20"
+
+
+def test_a_recording_is_written_down_by_the_model_that_hears_voice_messages(make_engine, monkeypatch) -> None:
+    from neuronium.models import speech
+
+    heard: list[tuple[str, bytes]] = []
+    monkeypatch.setattr(speech, "urllib_transport", lambda url, data, headers, timeout: heard.append((url, data)) or (200, b'{"text": "Good day"}'))
+    e, _ = make_engine({}, {**NO_EXPLORE, "speech": {"provider": "local", "base_url": "http://127.0.0.1:9/v1", "name": "ear"}})
+    (e.tools.root / "call.mp3").write_bytes(b"ID3 sound")
+    steps = [{"id": "take", "kind": "tool", "tool": "fs_open", "args": {"path": "call.mp3", "into": "voice"}, "gives": "rows"},
+             {"id": "hear", "kind": "tool", "tool": "listen", "args": {"file": "{{= $binary.voice }}", "language": "en"}, "foreach": "$input", "gives": "said", "after": "take"}]
+    e.processes.lay_out("hear", {"steps": steps})
+    out = e.processes.run("hear", "x")["result"]
+    assert out["ok"] and out["output"] == [{"said": "Good day"}], out["error"]
+    url, body = heard[0]
+    assert url == "http://127.0.0.1:9/v1/audio/transcriptions" and b"ID3 sound" in body and b'filename="call.mp3"' in body and b'name="language"\r\n\r\nen' in body
+    e.workspace.config["speech"]["provider"] = "none"
+    assert "speech to text is off: set speech.provider" in e.processes.run("hear", "x")["result"]["error"]
+    assert "listen" not in {t.name for t in e.tools.offered()}  # it stands only where a process is put together by hand
+    e.processes.lay_out("other", {"steps": [steps[0], {**steps[1], "args": {"file": "{{= $json.path }}"}}]})
+    assert '"file" is to be a recording that the row carries' in e.processes.run("other", "x")["result"]["error"]

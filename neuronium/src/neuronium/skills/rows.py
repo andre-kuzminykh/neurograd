@@ -22,9 +22,10 @@ from ..attached import is_card
 from ..script import Run, apart
 from ..script.dates import DateTime, moment
 from ..script.values import to_str
+from ..tools.base import ToolError
 from ..util import as_text, clip
 from .expr import FORMULA, INPUT, REF, StepError, render, truthy
-from .flow import SECONDS, STEPS, Place, Plain, Rows, read, rows, shown
+from .flow import SECONDS, STEPS, UNSAID, Exits, Place, Plain, Rows, read, rows, shown, some_failed, with_error
 from .remembered import MOST, who
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -33,6 +34,10 @@ if TYPE_CHECKING:  # pragma: no cover
 
 class RowsError(StepError):
     """An operation on rows cannot be done as it is written, or not on this row; the message says why."""
+
+
+# what an operation says of a row it cannot work on
+FAILS = (StepError, ToolError, KeyError, TypeError, ValueError, ZeroDivisionError, re.error)
 
 
 class At:
@@ -56,6 +61,30 @@ class At:
             return template
         here = self.flow if over is None or self.flow.items is over else self.flow.over(over)
         return render(template, {**self.env, "item": row, "index": index, "$": here})
+
+
+def each(at: At, came: list[Any], where: list[Place], make: Callable[[int, Any], Any]) -> Rows:
+    """What an operation makes of every row by itself: ``make(i, row)`` gives a row, or a list of them. A row it cannot
+    work on goes its own way when the step has one for it (``Flow.lets``), and is no failure of the others."""
+    out: list[Any] = []
+    origin: list[list[Place]] = []
+    aside: list[tuple[int, Any]] = []
+    failed: list[str] = []
+    for i, row in enumerate(came):
+        try:
+            made = make(i, row)
+        except FAILS as exc:
+            if not at.flow.lets:
+                raise
+            failed.append(str(exc))
+            if at.flow.lets == "edge":
+                aside.append((i, with_error(row, failed[-1])))
+                continue
+            made = with_error(row, failed[-1])
+        for r in made if isinstance(made, list) else [made]:
+            out.append(r)
+            origin.append([where[i]] if i < len(where) else [])
+    return Rows(out, origin if where else None, aside, some_failed(len(failed), len(came), failed[0]) if failed else "")
 
 
 def _to_fill(value: Any) -> bool:
@@ -323,15 +352,16 @@ def _matches(text: str, pattern: str, case: bool) -> bool:
 
 # -- the operations -----------------------------------------------------------------------------------------------------------
 def start(a: dict[str, Any], at: At) -> Any:
-    """What the process was started with: the rows it was given (``rows``), or one record with its inputs."""
+    """What the process was started with: the rows it was given (``rows``), or one record with its inputs, or its task.
+    One that was given nothing begins with the ``sample``: a record, or a list of them."""
     given = at.env.get("inputs") or {}
     if "rows" in given:
         return Rows(rows(given["rows"]))
     record = {k: v for k, v in given.items() if not k.startswith("$") and k != "task"}
-    if not record and at.env.get("task"):
+    if not record and at.env.get("task") and not given.get(UNSAID):
         said = read(at.env["task"])
         record = said if isinstance(said, dict) else {"task": at.env["task"]}
-    return [{**(a.get("sample") if isinstance(a.get("sample"), dict) and not record else {}), **record}]
+    return [record] if record or not isinstance(a.get("sample"), (dict, list)) else rows(copied(a["sample"]))
 
 
 def same(a: dict[str, Any], at: At) -> Any:
@@ -348,8 +378,8 @@ def fields(a: dict[str, Any], at: At) -> Any:
         wanted = [{"name": k, "value": v} for k, v in wanted.items()]
     types, keep, loose = a.get("types") or {}, a.get("keep", "all"), bool(a.get("loose"))
     whole = a.get("paths") is False  # a name with dots is one field
-    out = []
-    for i, was in enumerate(came):
+
+    def make(i: int, was: Any) -> dict[str, Any]:
         row = as_row(was)
         made = copied(row) if keep in ("all", True, None) else {}
         if isinstance(keep, (list, tuple)) or isinstance(keep, str) and keep not in ("all", "none"):
@@ -372,15 +402,14 @@ def fields(a: dict[str, Any], at: At) -> Any:
                 if not loose:
                     raise RowsError(f"row {i + 1}: {exc}") from None
             put(made, name, copied(value), whole=whole)
-        out.append(made)
-    return Rows(out, [[p] for p in where] if where else None)
+        return made
+    return each(at, came, where, make)
 
 
 def keep(a: dict[str, Any], at: At) -> Any:
     """The rows for which a condition is true."""
     came, where = at.rows(a.get("rows"))
-    kept = [i for i, r in enumerate(came) if _of_row(i, lambda i=i, r=r: holds(a.get("where"), at, r, i, came))]
-    return Rows([came[i] for i in kept], [[where[i]] for i in kept] if where else None)
+    return each(at, came, where, lambda i, r: [r] if _of_row(i, lambda: holds(a.get("where"), at, r, i, came)) else [])
 
 
 def _of_row(i: int, ask: Callable[[], bool]) -> bool:
@@ -407,25 +436,35 @@ def split(a: dict[str, Any], at: At) -> dict[str, Rows]:
     exits = [e if isinstance(e, dict) else {"name": e} for e in a.get("exits") or []]
     names_ = [str(e.get("name")) for e in exits]
     rest = str(a.get("else") or "")
-    out = {n: Rows([], [] if where else None) for n in [*names_, *([rest] if rest else [])]}
-    for i, r in enumerate(came):
+    out: dict[str, Any] = {n: Rows([], [] if where else None) for n in [*names_, *([rest] if rest else [])]}
+
+    def taken(i: int, r: Any) -> list[str]:
         if a.get("by") not in (None, ""):
             said = at.fill(a["by"], i, r, came)
             said = names_[said] if isinstance(said, int) and not isinstance(said, bool) and 0 <= said < len(names_) \
                 else to_str(said)
-            taken = [said] if said in names_ else []
-        else:
-            taken = []
-            for e in exits:
-                if _of_row(i, lambda e=e: holds(e.get("where"), at, r, i, came)):
-                    taken.append(str(e.get("name")))
-                    if not a.get("every"):
-                        break
-        for name in taken or ([rest] if rest else []):
+            return [said] if said in names_ else []
+        found = []
+        for e in exits:
+            if _of_row(i, lambda e=e: holds(e.get("where"), at, r, i, came)):
+                found.append(str(e.get("name")))
+                if not a.get("every"):
+                    break
+        return found
+    failed: list[tuple[int, Any]] = []
+    for i, r in enumerate(came):
+        try:
+            names = taken(i, r)
+        except FAILS as exc:
+            if not at.flow.lets:
+                raise
+            failed.append((i, with_error(r, str(exc))))
+            continue
+        for name in names or ([rest] if rest else []):
             out[name].append(r)
             if where:
-                out[name].origin.append([where[i]])  # type: ignore[union-attr]
-    return out
+                out[name].origin.append([where[i]])
+    return Exits(out, failed, some_failed(len(failed), len(came), failed[0][1]["error"])) if failed else out
 
 
 def sort(a: dict[str, Any], at: At) -> Any:
@@ -485,10 +524,10 @@ def spread(a: dict[str, Any], at: At) -> Any:
     came, where = at.rows(a.get("rows"))
     keep_ = a.get("keep", "none")
     into = listed(a.get("as"))
-    out, origin = [], []
-    for i, r in enumerate(came):
+
+    def make(i: int, r: Any) -> list[Any]:
         names_ = listed(at.fill(a.get("field"), i, r, came))
-        lists = []
+        lists, out = [], []
         for name in names_:
             value = r if name in ("data", "$json") and not isinstance(r, dict) else read(get(r, name))
             lists.append(value if isinstance(value, list) else list(value.values()) if isinstance(value, dict)
@@ -510,8 +549,8 @@ def spread(a: dict[str, Any], at: At) -> Any:
             for name in listed(keep_) if keep_ not in ("all", "none") else []:
                 put(made, name, copied(get(r, name)), whole=True)
             out.append(made)
-            origin.append([where[i]] if where else [])
-    return Rows(out, origin if where else None)
+        return out
+    return each(at, came, where, make)
 
 
 def gather(a: dict[str, Any], at: At) -> Any:

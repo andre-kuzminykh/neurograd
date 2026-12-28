@@ -17,6 +17,7 @@ does with a task it is given.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Any
 
 from .. import prompts
@@ -27,7 +28,7 @@ from ..script.world import is_card
 from ..skills.expr import StepError, render
 from ..skills.flow import Rows
 from ..skills.form import mended
-from ..skills.ir import Op
+from ..skills.ir import OF_SERVER, Op
 from ..skills.remembered import TALK, place, who
 from ..skills.runtime import OpError
 from ..tools.base import Tool, ToolCtx, ToolError
@@ -235,7 +236,7 @@ def tools_of(op: Op, env: dict[str, Any], ctx: "Ctx", agent: "Agent", task: str)
         memory = agent.memory_tools()
         return [t.name for t in agent.tools_for(task, ctx) if t.name not in memory] + ["steps"], ctx
     names, own = [], []
-    for name in (str(t) for t in given if not isinstance(t, dict)):
+    for name in (n for t in given if not isinstance(t, dict) for n in of_server(str(t), ctx)):
         if why := agent.blocked(name, ctx):
             ctx.emit("tool.denied", tool=name, reason=why)
         else:
@@ -246,6 +247,18 @@ def tools_of(op: Op, env: dict[str, Any], ctx: "Ctx", agent: "Agent", task: str)
         else:
             own.append(Own(tool, env, ctx).tool())
     return names + [t.name for t in own], replace(ctx, registry=RunTools(ctx.tools, own)) if own else ctx
+
+
+def of_server(name: str, ctx: "Ctx") -> list[str]:
+    """The tools a name stands for: itself, or those of a server (``mcp__crm__*``). A server may be connected after the
+    process was laid out; when the step is made its tools must be there, for an agent without them would answer as if it
+    had looked."""
+    if not name.startswith(OF_SERVER):
+        return [name]
+    found = [t.name for t in ctx.tools.list() if fnmatchcase(t.name, name)]
+    if not found:
+        raise OpError(f"there is no tool {name}: its server is not connected (mcp_servers in the settings)")
+    return found
 
 
 # -- the conversation it goes on with -----------------------------------------------------------------------------------

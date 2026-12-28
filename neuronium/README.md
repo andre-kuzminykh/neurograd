@@ -386,6 +386,14 @@ neuronium process run orders --input rows=@examples/orders.json    # 9 steps, 0 
 
 [docs/BY-HAND.md](docs/BY-HAND.md) has the steps, the formulas and the operations on rows.
 
+**Or brought over from n8n**: the file of a workflow becomes such a process, and a report says of every node whether it works,
+needs a connection, or is to be finished by hand ([docs/N8N.md](docs/N8N.md)).
+
+```bash
+neuronium flow show workflow.json                     # what it would be; nothing is kept
+neuronium process new orders --from workflow.json
+```
+
 ## How it learns
 
 1. **Every run is recorded.** The trace, its realized graph, the case (task, approach, outcome, score), the

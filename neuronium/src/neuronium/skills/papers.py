@@ -26,10 +26,9 @@ from ..tools.base import ToolCtx
 from ..tools.documents import decode_text, is_binary, kind_of, pdf_pages, read_document, sheets
 from ..util import as_text
 from .flow import Rows, read, rows
-from .rows import RowsError, as_row, copied, drop, get, listed, path_of, put
+from .rows import RowsError, as_row, copied, drop, each, get, listed, path_of, put
 
 if TYPE_CHECKING:  # pragma: no cover
-    from .flow import Place
     from .rows import At
 
 LONGEST = 5_000_000  # characters of a text that is turned into another, or taken apart
@@ -81,9 +80,8 @@ def read_file(a: dict[str, Any], at: "At") -> Any:
     their own (``into``: they go into that field as a list); a text goes into the field ``into`` ("text"). ``keep``: the
     fields of the old row that stay, ``all``, ``none`` or their names: all for a text, none for rows unless said."""
     came, where = at.rows(a.get("rows"))
-    out: list[Any] = []
-    origin: list[list["Place"]] = []
-    for i, r in enumerate(came):
+
+    def make(i: int, r: Any) -> list[Any]:
         def said(name: str, default: Any = None) -> Any:
             found = at.fill(a.get(name), i, r, came)
             return default if found in (None, "") else found
@@ -94,13 +92,14 @@ def read_file(a: dict[str, Any], at: "At") -> Any:
         old = _kept(r, a.get("keep") or ("none" if many else "all"), card)
         made = [as_row(v) for v in rows(value)] if many else [
             value if not into and isinstance(value, dict) else {into or ("data" if what == "base64" else "text"): value}]
+        out = []
         for row in made:
             new = dict(old)
             for name, v in row.items():
                 new = {**new, name: v} if into != name or not is_card(new.get(name)) else {**new, name + SECOND: new[name], name: v}
             out.append(new)
-            origin.append([where[i]] if where else [])
-    return Rows(out, origin if where else None)
+        return out
+    return each(at, came, where, make)
 
 
 def _what(card: dict[str, Any]) -> str:
@@ -202,8 +201,8 @@ def make_file(a: dict[str, Any], at: "At") -> Any:
         card = keep(_here(at), data, _called(first("name"), what), str(first("type", "")))
         old = _kept(came[0], a.get("keep"))
         return Rows([with_file(old, into, card)], [list(where)] if where else None)
-    out = []
-    for i, r in enumerate(came):
+
+    def make(i: int, r: Any) -> dict[str, Any]:
         def said(name: str, default: Any = None) -> Any:
             found = at.fill(a.get(name), i, r, came)
             return default if found in (None, "") else found
@@ -223,8 +222,8 @@ def make_file(a: dict[str, Any], at: "At") -> Any:
         else:
             data = as_text(value).encode("utf-8", "replace")
         card = keep(_here(at), data, name, kind)
-        out.append(with_file(_kept(r, a.get("keep") or "all"), into, card))
-    return Rows(out, [[p] for p in where] if where else None)
+        return with_file(_kept(r, a.get("keep") or "all"), into, card)
+    return each(at, came, where, make)
 
 
 def _by_look(data: bytes) -> str:
@@ -333,8 +332,8 @@ def pick(a: dict[str, Any], at: "At") -> Any:
     an attribute (``href``), ``all``: every one that is found as a list and not the first alone, ``without``: selectors of
     what is left out. ``keep``: the fields of the old row that stay (all unless said)."""
     came, where = at.rows(a.get("rows"))
-    out = []
-    for i, r in enumerate(came):
+
+    def make(i: int, r: Any) -> dict[str, Any]:
         top, new = page(_text(at, a, i, r, came)), _kept(r, a.get("keep") or "all")
         for t in a.get("take") or []:
             t = at.fill(t, i, r, came)
@@ -357,8 +356,8 @@ def pick(a: dict[str, Any], at: "At") -> Any:
                 return node.attrs.get(what)
             values = [v for v in map(value, found) if v is not None]
             put(new, t.get("name") or "data", values if t.get("all") in (True, "true") else values[0] if values else None)
-        out.append(new)
-    return Rows(out, [[p] for p in where] if where else None)
+        return new
+    return each(at, came, where, make)
 
 
 HOW: dict[str, Callable[[str, dict[str, Any]], Any]] = {
@@ -384,29 +383,24 @@ def convert(a: dict[str, Any], at: "At") -> Any:
         return Rows([{into or "table": made}], [list(where)] if where else None) if came else Rows([])
     if how not in HOW and how != "records to xml":
         raise RowsError(f"there is no way {how!r}: there are {', '.join([*HOW, 'records to xml', 'records to html'])}")
-    out, origin = [], []
-    for i, r in enumerate(came):
+
+    def make(i: int, r: Any) -> Any:
         old = _kept(r, a.get("keep") or "all")
         if how == "records to xml":
             value: Any = get(as_row(r), a["from"]) if a.get("from") else {k: v for k, v in as_row(r).items() if not is_card(v)}
-            made = [{**({} if not a.get("from") and "keep" not in a else old), into or "data": to_xml(value, attributes=str(
-                a.get("attributes") or "$"))}]
-        else:
-            text = _text(at, a, i, r, came)
-            try:
-                value = HOW[how](text, a)
-            except ValueError as exc:
-                raise RowsError(f"the text could not be turned ({how}): {exc}") from None
-            source = path_of(a.get("from")) if a.get("from") else []
-            if how.endswith("records") and not into:
-                if source and "keep" not in a:
-                    drop(old, a["from"])
-                made = [{**old, **as_row(v)} for v in rows(value)]
-            else:
-                put(old, into or a.get("from") or "data", value)
-                made = [old]
-        out += made
-        origin += [[where[i]] if where else [] for _ in made]
-    return Rows(out, origin if where else None)
+            return {**({} if not a.get("from") and "keep" not in a else old), into or "data": to_xml(value, attributes=str(
+                a.get("attributes") or "$"))}
+        text = _text(at, a, i, r, came)
+        try:
+            value = HOW[how](text, a)
+        except ValueError as exc:
+            raise RowsError(f"the text could not be turned ({how}): {exc}") from None
+        if how.endswith("records") and not into:
+            if a.get("from") and path_of(a["from"]) and "keep" not in a:
+                drop(old, a["from"])
+            return [{**old, **as_row(v)} for v in rows(value)]
+        put(old, into or a.get("from") or "data", value)
+        return old
+    return each(at, came, where, make)
 
 

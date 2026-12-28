@@ -7,6 +7,19 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **A workflow made in n8n becomes a process here** (`n8n/`, `docs/N8N.md`; NG-1703). `process new NAME --from FILE`, `flow show
+  FILE` and `POST /v1/processes` take the file that n8n exports: its nodes become steps, its lines their order, what goes
+  round becomes a group, its expressions and programs work as they are written; agents come with their memory, tools and the
+  form of their answer. A report says of every node whether it is ready, needs a connection, is to be finished by hand or was
+  left out, and in what it works otherwise than there; a node there is no step for stands in its place and stops the run when
+  it is reached. Services by their names (mail, tables, messengers) have no steps yet. `POST /v1/processes/check` says what
+  a plan or a workflow would be, and keeps nothing; `plan` makes a process, or its next version, over HTTP.
+* **One bad row no longer fails an operation over all of them** (`skills/rows.py`, `papers.py`, `programs.py`; NG-1702).
+  `on_error: "pass"` and a line `error` worked for steps made once for each row only. Now an operation that works on rows one
+  by one lets the bad one go its own way, and a step that takes them all at once gives one row with the reason. What a step
+  gives its tool is checked when the process is laid out; a process begun without a word begins with its sample and not with
+  its own name; the form of an answer may be counted for the row; an agent's tools may be named by a pattern (`mcp__crm__*`);
+  the tool `listen` writes down a recording. `process run --json` ends with 1 when the run failed, as `flow run` does.
 * **A step of a process laid out by hand asks a model with your words, and an agent in it uses your steps as tools**
   (`agent/by_hand.py`, `skills/ir.py`, `skills/remembered.py`, `prompts.py`; NG-1703). Such a step was told what the engine
   tells its own agent: that the request was the name of the process and is to be answered in its language, what else the

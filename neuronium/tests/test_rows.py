@@ -172,6 +172,46 @@ def test_a_row_that_failed_is_never_taken_for_a_result() -> None:
     assert out.states["bad"].output == ["2 closed today"] and out.output == ["1Paris", "3Paris"]
 
 
+MIXED = [{"id": 1, "city": "Paris", "a": '{"n": 1}', "l": [1]}, {"id": 2, "a": "{broken"}, {"id": 3, "city": "Rome", "a": '{"n": 3}', "l": [3, 4]}]
+
+
+@pytest.mark.parametrize("name, args, good", [
+    ("rows.set", {"fields": {"c": "{{= $json.city.length }}"}, "keep": ["id"]}, [{"id": 1, "c": 5}, {"id": 3, "c": 4}]),
+    ("rows.keep", {"where": "= $json.city.length > 4"}, [MIXED[0]]),
+    ("rows.split", {"exits": [{"name": "long", "where": "= $json.city.length > 4"}], "else": "short"}, {"long": [MIXED[0]], "short": [MIXED[2]]}),
+    ("rows.spread", {"field": "{{= 'city' in $json ? 'l' : $json.none.x }}", "keep": ["id"]}, [{"id": 1, "l": 1}, {"id": 3, "l": 3}, {"id": 3, "l": 4}]),
+    ("convert", {"how": "json to records", "from": "a", "keep": ["id"]}, [{"id": 1, "n": 1}, {"id": 3, "n": 3}]),
+    ("html.pick", {"text": "<p>{{= $json.city.length }}</p>", "take": [{"name": "p", "select": "p"}], "keep": ["id"]}, [{"id": 1, "p": "5"}, {"id": 3, "p": "4"}]),
+    ("script", {"program": "if (!$json.city) throw new Error('no city'); return {id: $json.id};", "each": True}, [{"id": 1}, {"id": 3}]),
+])
+def test_a_row_an_operation_cannot_work_on_is_no_failure_of_the_others(name: str, args: dict[str, Any], good: Any) -> None:
+    """Regression: only a step that is made for every row could let one of them go: an operation that takes them all at once
+    failed as a whole for one bad row, though it was told to let such rows pass, or had a line for them."""
+    step = code("x", name, **args)
+    assert go(START, step, rows=MIXED).status == "failed"  # nothing was said of such rows: it stops, and says at which
+    out = go(START, step, {"id": "bad", "kind": "code", "code": "rows.set", "args": {"fields": {"why": "{{= $json.error.length > 5 }}"}, "keep": ["id"]}, "on_error": "x"},
+             rows=MIXED, output="bad")
+    assert out.status == "ok" and out.output == [{"id": 2, "why": True}], out.error
+    assert out.states["x"].output == good and out.states["x"].note.startswith("1 of 3 rows failed: ")
+    if name == "rows.split":
+        return  # its rows leave by its exits: one that failed has a line of its own, or is only counted
+    out = go(START, {**step, "on_error": "pass"}, code("after", "rows.set", "x", fields={"was": "{{= $('start').item.json.id }}"}), rows=MIXED)
+    whole = [{**r, "was": r.get("id")} for r in good]
+    at = next((i for i, r in enumerate(good) if r["id"] > 2), len(good))
+    assert out.output == whole[:at] + [{**MIXED[1], "error": out.output[at]["error"], "was": 2}] + whole[at:]
+
+
+def test_a_step_that_failed_as_a_whole_goes_on_as_one_row_that_says_why() -> None:
+    """Regression: a program over all the rows, or a group made once, could not go on however it was told to."""
+    program = code("x", "script", program="throw new Error('no ' + $input.all().length)") | {"on_error": "pass"}
+    out = go(START, program, code("after", "rows.set", "x", fields={"first": "{{= $('start').first().json.id }}"}), rows=ORDERS)
+    assert out.status == "ok" and out.output == [{"error": out.output[0]["error"], "first": 1}] and "no 3" in out.output[0]["error"]
+    assert out.states["x"].note.startswith("it failed: ") and out.states["x"].status == "done"
+    out = go(START, {"id": "g", "kind": "skill", "graph": {"steps": [START, code("bad", "fail", message="closed")]}, "after": "start", "on_error": "pass"}, rows=ORDERS,
+             run=lambda op, env, ctx: (_ for _ in ()).throw(RowsError("closed")) if op.id == "g" else execute(op, env, ctx))
+    assert out.output == [{"error": "closed"}]
+
+
 def test_the_list_of_a_plan_goes_on_without_the_items_that_failed_and_says_so() -> None:
     step = {"id": "t", "kind": "tool", "tool": "t", "args": {}, "foreach": "{{list}}"}
     out = go(step, {"id": "e", "kind": "llm", "prompt": "{{t}}"}, list=[ORDERS[0], ORDERS[1]], run=picky)

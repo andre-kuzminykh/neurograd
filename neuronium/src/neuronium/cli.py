@@ -1034,12 +1034,13 @@ def cmd_skills(app: App) -> int:
     if what == "add":
         if len(a.args) != 1 or not a.name:
             raise SystemExit("neuronium: skills add FILE --name NAME [--description TEXT]")
-        graph = _load_flow(a.args[0])
-        problems = graph.validate(tools=e.tools.names(), skills=lib.names(), code=e.ops.names())
-        if problems:
-            _err("the graph is not valid:\n  " + "\n  ".join(problems))
+        laid = e.processes.read(_plan_file(a.args[0]))
+        if laid.brought is not None:
+            raise SystemExit(f"neuronium: a workflow of n8n becomes a process: neuronium process new {a.name} --from {a.args[0]}")
+        if laid.problems:
+            _err("the graph is not valid:\n  " + "\n  ".join(laid.problems))
             return 1
-        sk = lib.add(a.name, graph, description=a.description or a.name, status=a.status or "confirmed",
+        sk = lib.add(a.name, laid.graph, description=a.description or a.name, status=a.status or "confirmed",
                      source="person")
         _out(f"added {sk.name} v{sk.version} ({sk.status})")
         return 0
@@ -1139,32 +1140,28 @@ def _plan_file(path: str) -> Any:
         raise SystemExit(f"neuronium: {path}: {exc}") from None
 
 
-def _load_flow(path: str) -> Any:
-    from .skills.ir import SkillGraph
-
-    data = _plan_file(path)
-    graph = SkillGraph.from_plan(data) if isinstance(data, dict) and "steps" in data else SkillGraph.from_dict(data)
-    graph.by_hand = True  # it is run as it is written
-    return graph
-
-
 def cmd_flow(app: App) -> int:
-    """A static workflow: a graph file run as written (no planning)."""
+    """A static workflow: a graph file run as written (no planning), or a workflow of n8n, brought over first."""
+    from .skills.flow import UNSAID
     a = app.args
     e = app.open(trace=a.what == "run")
-    graph = _load_flow(a.file)
-    problems = graph.validate(tools=e.tools.names(), skills=e.skills.names(), code=e.ops.names())
+    laid = e.processes.read(_plan_file(a.file))
+    graph, problems, brought = laid.graph, laid.problems, laid.brought
     if a.what == "show":
         _out(graph.mermaid() if a.mermaid else graph.summary())
+        if brought is not None and not a.mermaid:
+            _out("\n" + brought.report(e.processes.connected()))
         if problems:
             _err("problems:\n  " + "\n  ".join(problems))
         return 1 if problems else 0
     if problems:
         _err("the graph is not valid:\n  " + "\n  ".join(problems))
         return 1
-    task = " ".join(a.task) or Path(a.file).stem
+    if brought is not None and not a.quiet:
+        _err(app.style.dim(f"brought over from n8n: {brought.line()} (what to do with them: neuronium flow show {a.file})"))
+    task = " ".join(a.task)
     started = time.time()
-    result = e.run(task, graph=graph, inputs=_pairs(a.input))
+    result = e.run(task or Path(a.file).stem, graph=graph, inputs={**_pairs(a.input), **({} if task else {UNSAID: True})})
     if a.json:
         _json(result.to_dict())
     else:
@@ -2359,8 +2356,13 @@ def cmd_process(app: App) -> int:
             raise SystemExit("neuronium: process new NAME --skill SKILL [--version N], or --from FILE: its steps")
         p = ps.lay_out(name, _plan_file(a.file), description=a.description or "", reason=a.reason or "") if a.file else \
             ps.create(name, a.skill, skill_version=a.version, description=a.description or "", reason=a.reason or "")
+        if a.json:
+            _json(p)
+            return 0
         _out(f"{name}: v1 active, pinned to {p['skill']} v{p['versions'][0]['skill_version']}; run it with "
-             f"`neuronium process run {name} TASK`")
+             f"`neuronium process run {name}{'' if ps.by_hand(name) else ' TASK'}`")
+        if p.get("brought"):
+            _out(p["brought"]["report"])
         return 0
     if what == "show":
         p = ps.need(name)
@@ -2379,7 +2381,7 @@ def cmd_process(app: App) -> int:
         out = ps.run(name, _task_text(a.args[1:]) if a.args[1:] else "", _pairs(a.input))
         if a.json:
             _json(out)
-            return 0
+            return 0 if out["result"]["ok"] else 1
         r = out["result"]
         if r["output"] is not None:
             _out(r["output"] if isinstance(r["output"], str) else json.dumps(r["output"], ensure_ascii=False))
@@ -2399,6 +2401,8 @@ def cmd_process(app: App) -> int:
             made = ps.lay_out(name, _plan_file(a.file), description=a.description or "", reason=a.reason or "",
                               shadow=not a.no_shadow)
             v = next(v for v in made["versions"] if v["version"] not in had)
+            if made.get("brought") and not a.json:
+                _out(made["brought"]["report"])
         else:
             v = ps.propose(name, a.version, reason=a.reason or "", shadow=not a.no_shadow)
         _out(f"{name} v{v['version']}: {v['status']} on {ps.need(name)['skill']} v{v['skill_version']}"
@@ -2676,7 +2680,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--apply", action="store_true", help="calibrate: store the recommended threshold")
     check_flags(sp)
 
-    sp = add("flow", cmd_flow, "a static workflow from a JSON graph file: show | run")
+    sp = add("flow", cmd_flow, "a static workflow from a file, your steps or a workflow of n8n: show | run")
     sp.add_argument("what", choices=["show", "run"])
     sp.add_argument("file")
     sp.add_argument("task", nargs="*")
@@ -2874,7 +2878,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("args", nargs="*")
     sp.add_argument("--skill", help="new: the skill the process runs")
     sp.add_argument("--from", dest="file", metavar="FILE",
-                    help="new/propose: the steps, laid out by hand in a file (docs/BY-HAND.md)")
+                    help="new/propose: the steps, laid out by hand in a file (docs/BY-HAND.md), or a workflow of n8n "
+                         "(docs/N8N.md)")
     sp.add_argument("--version", type=int, help="new/propose: the skill version (default: its current one)")
     sp.add_argument("--description")
     sp.add_argument("--input", action="append", metavar="KEY=VALUE", help="run: an input (KEY=@file reads a file)")

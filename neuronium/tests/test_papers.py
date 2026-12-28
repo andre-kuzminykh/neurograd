@@ -292,3 +292,20 @@ def test_files_of_the_project_come_into_the_rows_and_go_back(make_engine) -> Non
         opened({"path": "gone.txt"}, t)
     with pytest.raises(ToolError):
         opened({"path": "../*"}, t)
+
+
+def test_a_file_that_cannot_be_read_is_no_failure_of_the_others(make_engine) -> None:
+    """Regression: one broken file out of many failed the step though it was told to let such rows pass."""
+    e, _ = make_engine({}, NO_EXPLORE)
+    e.approver = lambda request: True
+    for name, text in (("a", '[{"n": 1}]'), ("b", "{broken"), ("c", '{"n": 3}')):
+        (e.tools.root / f"{name}.json").write_text(text)
+    by_hand(e, "read", [{"id": "take", "kind": "tool", "tool": "fs_open", "args": {"path": "*.json"}, "gives": "rows"},
+                        {**code("rows", "file.read", "take", keep=["path"]), "on_error": "pass"},
+                        {**code("made", "file.make", "rows", **{"as": "text", "text": "{{= $json.n.toFixed(1) }}", "keep": ["path"]}), "on_error": "pass"}])
+    out = e.processes.run("read", "x")["result"]
+    assert out["ok"], out["error"]
+    states = e.runs.graph(out["run_id"])["states"]
+    assert [(r["path"], r.get("n"), "error" in r) for r in json.loads(states["rows"]["output"])] == [("a.json", 1, False), ("b.json", None, True), ("c.json", 3, False)]
+    assert [(r["path"], "file" in r and "error" not in r) for r in out["output"]] == [("a.json", True), ("b.json", False), ("c.json", True)]
+    assert states["made"]["note"].startswith("1 of 3 rows failed: ")

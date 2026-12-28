@@ -45,7 +45,7 @@ from ..script.world import unwrapped
 from ..tools.base import ToolCtx
 from ..util import as_text, clip, extract_json, kept
 from .expr import ExprError, StepError, render, route, truthy
-from .flow import (INPUT, RUN, START, Exits, Flow, Place, Rows, at_home, bare, knowing, part, reply_of, rows,
+from .flow import (INPUT, RUN, START, Exits, Flow, Place, Rows, at_home, bare, knowing, part, reply_of, rows, some_failed,
                    with_error)
 from .ir import WAITS, Op, SkillGraph
 from .rows import put
@@ -702,8 +702,13 @@ class Runtime:
             elif op.foreach:
                 output, attempts = self._map(op, env, octx, workers, progress, was)
             else:
-                output, attempts = self._loop(op, env, octx, progress, was)
-                output = at_home(_given(op, output), flow.places(op.id))
+                try:
+                    output, attempts = self._loop(op, env, octx, progress, was)
+                    output = at_home(_given(op, output), flow.places(op.id))
+                except (OpError, StepError) as exc:
+                    if flow.lets != "pass":
+                        raise
+                    output, attempts = _failed_whole(op, str(exc), flow), max(attempts, 1)
             if op.never_empty:
                 output = _never_empty(op, output, flow)
             note = getattr(output, "note", "")
@@ -828,8 +833,7 @@ class Runtime:
                 origin[e] += [[mine[k] for k in o if k < len(mine)] for o in of] if of is not None else [
                     [mine[k]] if len(got) == len(mine) else list(mine) if len(mine) == 1 else [] for k in range(len(got))]
         if failed:
-            note = "; ".join(filter(None, [note, f"{len(failed)} of {len(items)} items failed: "
-                                           + clip(failed[min(failed)], 160)]))
+            note = "; ".join(filter(None, [note, some_failed(len(failed), len(items), failed[min(failed)], "items")]))
         answer = next((a for m in outputs if (a := getattr(m, "answer", None))), None)
         if len(items) * size < len(whole):  # what the list had beyond the limit
             out[""].append({"error": note.partition("; ")[0]})
@@ -934,6 +938,14 @@ def _passed_on(op: Op, flow: Flow) -> Any:
     """What a step that is switched off gives: the rows that came, by its first exit when it has exits."""
     came, exits = Rows(flow.came(), [[p] for p in flow.places(op.id)]), op.exits()
     return Exits({e: came if e == exits[0] else Rows([], []) for e in exits}) if exits else came
+
+
+def _failed_whole(op: Op, why: str, flow: Flow) -> Any:
+    """What a step gives that took all its rows at once, failed, and is to go on (``on_error``): one row with the reason, by
+    its first exit when it has exits."""
+    exits, note = op.exits(), f"it failed: {clip(why, 160)}"
+    row = Rows([{"error": why}], [list(flow.places(op.id))])
+    return Exits({e: row if e == exits[0] else Rows([], []) for e in exits}, None, note) if exits else Rows(row, row.origin, None, note)
 
 
 def _never_empty(op: Op, output: Any, flow: Flow) -> Any:

@@ -317,6 +317,36 @@ def test_what_a_model_is_to_fill_in_is_read_from_the_step() -> None:
     assert [a["name"] for a in op.held()[0].asks()] == ["x", "y"] and op.takes_rows()
 
 
+def test_the_form_of_an_answer_may_be_worked_out_for_the_row(make_engine) -> None:
+    """The kinds a letter is sorted into stand in a table of the person's, and not in the process."""
+    e, model = make_engine({"thought": lambda r: '{"kind": "toys"}'}, NO_EXPLORE)
+    step = {"id": "sort", "kind": "llm", "after": "start", "foreach": "$input", "prompt": "{{= $json.text }}",
+            "form": "{{= {type: 'object', properties: {kind: {type: 'string', enum: $json.kinds}}, required: ['kind']} }}"}
+    out = helped(e, step, [{"text": "A bear", "kinds": ["toys", "books"]}], name="sort")
+    assert out["ok"] and out["output"] == [{"kind": "toys"}], out["error"]
+    assert '"toys"' in told(model.calls[0]) and '"books"' in told(model.calls[0])
+    out = helped(e, step, [{"text": "A bear", "kinds": ["cars", "books"]}], name="sort")
+    assert not out["ok"] and 'must be one of "cars", "books"' in out["error"]
+
+
+def test_an_agent_is_given_the_tools_of_a_server_by_their_pattern(make_engine) -> None:
+    """The process may be laid out before the server is connected. When the step is made, an agent without the tools would
+    answer as if it had looked."""
+    e, model = make_engine({"loop": says([("mcp__crm__find", {"who": "Ann"})], "Found")}, NO_EXPLORE)
+    e.approver = lambda request: True
+    step = agent(tools=["mcp__crm__*", "calc"])
+    out = helped(e, step)
+    assert not out["ok"] and "there is no tool mcp__crm__*: its server is not connected (mcp_servers in the settings)" in out["error"] and not model.calls
+    for name in ("mcp__crm__find", "mcp__crm__add", "mcp__shop__find"):
+        e.tools.add(Tool(name, "x", schema({"who": "string"}), lambda a, _t: f"{a['who']} is here", "read", source="mcp"))
+    out = helped(e, step)
+    assert out["ok"] and out["output"] == ["Found"]
+    assert {t.name for t in loops(model)[0].tools} >= {"mcp__crm__find", "mcp__crm__add", "calc"} and "mcp__shop__find" not in {t.name for t in loops(model)[0].tools}
+    assert "Ann is here" in told(loops(model)[1])
+    with pytest.raises(ValueError, match="mcp_crm_find"):
+        e.processes.lay_out("p", {"steps": [START, agent(tools=["mcp_crm_find"])]})
+
+
 # == the conversation it goes on with ========================================================================================
 def test_a_conversation_goes_on_from_run_to_run_and_is_nobody_elses(make_engine) -> None:
     e, model = make_engine({"loop": lambda r: f"answer {len(loops(model))}", "thought": "noted"}, NO_EXPLORE)

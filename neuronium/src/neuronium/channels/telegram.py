@@ -1577,10 +1577,13 @@ class TelegramBot:
         self.store.put(f"{key}.{chat}", json.dumps(sorted(set(items)), ensure_ascii=False) if items else "")
 
     def groups(self) -> dict[str, list[str]]:
-        """The switches of /tools, in their order, each with the tools it covers."""
+        """The switches of /tools, in their order, each with the tools it covers. What stands only in processes put together
+        by hand has no switch of its own: a task given here cannot call it."""
         found: dict[str, list[str]] = {}
+        given = {tool_group(t) for t in self.engine.tools.offered()}
         for tool in self.engine.tools.list():
-            found.setdefault(tool_group(tool), []).append(tool.name)
+            if tool_group(tool) in given:
+                found.setdefault(tool_group(tool), []).append(tool.name)
         return {g: found[g] for g in [g for g in GROUPS if g in found] + sorted(g for g in found if g not in GROUPS)}
 
     def group_label(self, key: str) -> str:
