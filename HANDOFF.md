@@ -26,14 +26,15 @@ n8n's templates come over to us** (NEXT-AGENT.md, section 4).
 
 | Branch | State | What to do with it |
 |---|---|---|
-| **`claude/adoring-gates-yn7u27`** | **everything**: the branch below and the work after it | **start here** |
+| **`main`** | **everything**, since 2026-12-29: `claude/adoring-gates-yn7u27` was merged into it by the owner's word | **start here** |
+| `claude/resume-any-run` | an earlier attempt of 27.12 at the same two things (NG-704, NG-1501); `main` solves them its own way | take nothing from it |
 | `claude/gallant-fermi-h2wag7` | 18–27.12, with `claude/nifty-cori-e43hhk` merged in (`f9995e5`); all of it is in the branch above | push nothing to it |
 | `claude/nifty-cori-e43hhk` | the parallel session's branch (AI employees, own models); all of it is in the branch above | push nothing to it |
 | `main` (016b963) | everything up to PR #12; `install.sh` from the README still installs this | the target of a PR, when the owner says yes |
 | the other `claude/*` | merged, old, or the owner's open drafts (#8, #13, #14, #15) | leave them |
 
 ```bash
-git fetch origin claude/adoring-gates-yn7u27 && git checkout -B <your-branch> origin/claude/adoring-gates-yn7u27
+git fetch origin main && git checkout -B <your-branch> origin/main
 ```
 
 Push only to your own branch. **No PR without the owner's yes.** Another session of the owner's works on the product
