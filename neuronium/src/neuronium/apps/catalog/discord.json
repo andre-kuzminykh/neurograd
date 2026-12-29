@@ -1,0 +1,30 @@
+{
+  "app": "discord", "title": ["Discord", "Discord"],
+  "about": ["Messages and channels of a server", "Сообщения и каналы сервера"],
+  "docs": "https://discord.com/developers/docs/reference",
+  "hosts": ["discord.com"], "base": "https://discord.com/api/v10",
+  "ways": {"bot": {"title": ["The token of a bot", "Токен бота"], "help": ["At discord.com/developers/applications: New Application → Bot → Reset Token; then OAuth2 → URL Generator → bot, with the rights to see channels and to send messages, and open the address it makes.", "На discord.com/developers/applications: New Application → Bot → Reset Token; затем OAuth2 → URL Generator → bot, с правами видеть каналы и писать, и откройте полученный адрес."],
+    "ask": {"token": {"title": ["Token", "Токен"], "secret": true}}, "headers": {"Authorization": "Bot {token}"}}},
+  "check": "GET /users/@me", "who": "=$json.username",
+  "hints": {"HTTP 403": "give the bot the right to see this channel and to write in it"},
+  "fields": {
+    "server": {"title": ["Server", "Сервер"], "help": ["its id or the address of a channel", "его id или адрес канала"], "cut": "/channels/(\\d+)"},
+    "channel": {"title": ["Channel", "Канал"], "help": ["its id or address", "его id или адрес"], "cut": "/channels/\\d+/(\\d+)"},
+    "message": {"title": ["Message", "Сообщение"], "help": ["its id", "его id"]},
+    "person": {"title": ["Person", "Человек"], "help": ["the id", "его id"]}
+  },
+  "actions": {
+    "send": {"title": ["Send a message", "Отправить сообщение"], "does": "discord.send", "need": ["channel"], "may": ["text", "embeds", "files", "answers", "aloud"], "fields": {
+      "text": {"title": ["Text", "Текст"], "kind": "long"}, "embeds": {"title": ["Cards", "Карточки"], "help": ["[{\"title\": \"…\", \"description\": \"…\"}]", "[{\"title\": \"…\", \"description\": \"…\"}]"], "kind": "list"},
+      "files": {"title": ["Files", "Файлы"], "kind": "any"}, "answers": {"title": ["In answer to", "В ответ на"], "help": ["the id of the message", "id сообщения"]}, "aloud": {"title": ["Said aloud", "Вслух"], "kind": "yesno"}}},
+    "messages": {"title": ["The messages of a channel", "Сообщения канала"], "request": "GET /channels/{channel}/messages", "need": ["channel"], "rows": "=$json", "pages": {"query": {"before": "=$json.at(-1).id"}}, "size": ["limit", 100]},
+    "get": {"title": ["Take a message", "Взять сообщение"], "request": "GET /channels/{channel}/messages/{message}", "need": ["channel", "message"]},
+    "remove": {"title": ["Delete a message", "Удалить сообщение"], "request": "DELETE /channels/{channel}/messages/{message}", "again": true, "need": ["channel", "message"], "gives": "={id: message, deleted: true}"},
+    "react": {"title": ["Put a reaction", "Поставить реакцию"], "request": "PUT /channels/{channel}/messages/{message}/reactions/{emoji}/@me", "again": true, "need": ["channel", "message", "emoji"], "gives": "={id: message, emoji: emoji}", "fields": {"emoji": {"title": ["Reaction", "Реакция"], "help": ["👍, or name:id", "👍 или имя:id"]}}},
+    "make_channel": {"title": ["Make a channel", "Создать канал"], "request": "POST /guilds/{server}/channels", "need": ["server", "name"], "may": ["topic", "inside"], "fields": {"name": {"title": ["Its name", "Название"]}, "topic": {"title": ["What it is about", "О чём он"]}, "inside": {"title": ["In the category", "В категории"], "help": ["its id", "её id"], "to": "parent_id"}}},
+    "channels": {"title": ["What channels there are", "Какие каналы есть"], "request": "GET /guilds/{server}/channels", "need": ["server"]},
+    "people": {"title": ["Who is there", "Кто там есть"], "request": "GET /guilds/{server}/members", "need": ["server"], "rows": "=$json", "size": ["limit", 1000], "pages": {"query": {"after": "=$json.at(-1).user.id"}}},
+    "give_role": {"title": ["Give a role", "Дать роль"], "request": "PUT /guilds/{server}/members/{person}/roles/{role}", "again": true, "need": ["server", "person", "role"], "gives": "={person: person, role: role}", "fields": {"role": {"title": ["Role", "Роль"], "help": ["its id", "её id"]}}},
+    "take_role": {"title": ["Take a role away", "Забрать роль"], "request": "DELETE /guilds/{server}/members/{person}/roles/{role}", "again": true, "need": ["server", "person", "role"], "gives": "={person: person, role: role}", "fields": {"role": {"title": ["Role", "Роль"], "help": ["its id", "её id"]}}}
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "app": "github", "title": ["GitHub", "GitHub"],
+  "about": ["Files, issues, pull requests, releases", "Файлы, задачи, запросы на слияние, выпуски"],
+  "docs": "https://docs.github.com/rest",
+  "hosts": ["api.github.com"], "base": "https://api.github.com", "headers": {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
+  "ways": {"token": {"title": ["A personal access token", "Личный токен"], "help": ["At github.com/settings/personal-access-tokens, for the repositories it may see: Contents, Issues, Pull requests.", "На github.com/settings/personal-access-tokens, для нужных репозиториев: Contents, Issues, Pull requests."],
+    "ask": {"token": {"title": ["Token", "Токен"], "secret": true}}, "headers": {"Authorization": "Bearer {token}"}}},
+  "check": "GET /user", "who": "=$json.login",
+  "hints": {"HTTP 404": "is the name of the repository right, and may the token see it?", "HTTP 403": "give the token the right to this in the repository"},
+  "pages": {"next": "link"}, "size": ["per_page", 100],
+  "fields": {
+    "repository": {"title": ["Repository", "Репозиторий"], "help": ["owner/name, or its address", "владелец/имя или его адрес"], "cut": "github\\.com/([^/]+/[^/?#]+?)(?:\\.git)?(?:[/?#]|$)"},
+    "number": {"title": ["Number", "Номер"], "help": ["of the issue or the pull request", "задачи или запроса на слияние"]},
+    "path": {"title": ["File", "Файл"], "help": ["docs/plan.md", "docs/plan.md"]},
+    "branch": {"title": ["Branch", "Ветка"], "help": ["empty: the main one", "пусто: основная"]},
+    "message": {"title": ["What has changed", "Что изменилось"]},
+    "title": {"title": ["Title", "Заголовок"]},
+    "text": {"title": ["Text", "Текст"], "help": ["Markdown", "Markdown"], "kind": "long", "to": "body"},
+    "labels": {"title": ["Labels", "Метки"], "kind": "list"},
+    "people": {"title": ["Whose it is", "Исполнители"], "help": ["their logins", "их логины"], "kind": "list", "to": "assignees"},
+    "state": {"title": ["Which", "Какие"], "choices": ["open", "closed", "all"], "usual": "open"}
+  },
+  "actions": {
+    "read": {"title": ["Read a file", "Прочитать файл"], "does": "github.read", "reads": true, "need": ["repository", "path"], "may": ["branch", "as_text", "into"], "fields": {"as_text": {"title": ["As text", "Как текст"], "kind": "yesno", "usual": true}}},
+    "write": {"title": ["Write a file", "Записать файл"], "does": "github.write", "again": true, "need": ["repository", "path"], "may": ["text", "file", "message", "branch", "only_new"], "fields": {
+      "text": {"title": ["Its text", "Его текст"], "help": "", "to": ""}, "file": {"title": ["Or a file", "Или файл"], "kind": "file"}, "only_new": {"title": ["Only when there is none", "Только если его нет"], "kind": "yesno"}}},
+    "remove": {"title": ["Delete a file", "Удалить файл"], "does": "github.remove", "need": ["repository", "path"], "may": ["message", "branch"]},
+    "files": {"title": ["What is in a folder", "Что в папке"], "request": "GET /repos/{repository}/contents/{path}", "need": ["repository"], "may": ["path", "branch"], "query": {"ref": "=branch"}, "fields": {"path": {"title": ["Folder", "Папка"], "help": ["empty: the root", "пусто: корень"]}}},
+    "make_issue": {"title": ["Open an issue", "Открыть задачу"], "request": "POST /repos/{repository}/issues", "need": ["repository", "title"], "may": ["text", "labels", "people"]},
+    "change_issue": {"title": ["Change an issue", "Изменить задачу"], "request": "PATCH /repos/{repository}/issues/{number}", "again": true, "need": ["repository", "number"], "may": ["title", "text", "state", "labels", "people"], "fields": {"state": {"choices": ["open", "closed"], "usual": null}}},
+    "get_issue": {"title": ["Take an issue", "Взять задачу"], "request": "GET /repos/{repository}/issues/{number}", "need": ["repository", "number"]},
+    "issues": {"title": ["Find issues", "Найти задачи"], "request": "GET /repos/{repository}/issues", "need": ["repository"], "may": ["state", "labels", "person", "since"], "rows": "=$json", "query": {"labels": "=labels ? labels.join(',') : undefined", "since": "=$time(since)"}, "fields": {
+      "person": {"title": ["Whose", "Чьи"], "to": "assignee"}, "since": {"title": ["Changed after", "Изменены после"], "kind": "date"}}},
+    "comment": {"title": ["Write a comment", "Написать комментарий"], "request": "POST /repos/{repository}/issues/{number}/comments", "need": ["repository", "number", "text"]},
+    "comments": {"title": ["The comments of an issue", "Комментарии задачи"], "request": "GET /repos/{repository}/issues/{number}/comments", "need": ["repository", "number"], "rows": "=$json"},
+    "pulls": {"title": ["Find pull requests", "Найти запросы на слияние"], "request": "GET /repos/{repository}/pulls", "need": ["repository"], "may": ["state", "branch"], "rows": "=$json", "fields": {"branch": {"title": ["Into the branch", "В ветку"], "help": "", "to": "base"}}},
+    "get_pull": {"title": ["Take a pull request", "Взять запрос на слияние"], "request": "GET /repos/{repository}/pulls/{number}", "need": ["repository", "number"]},
+    "changed": {"title": ["What a pull request changes", "Что меняет запрос на слияние"], "request": "GET /repos/{repository}/pulls/{number}/files", "need": ["repository", "number"], "rows": "=$json"},
+    "make_pull": {"title": ["Open a pull request", "Открыть запрос на слияние"], "request": "POST /repos/{repository}/pulls", "need": ["repository", "title", "from", "into_branch"], "may": ["text", "draft"], "fields": {
+      "from": {"title": ["From the branch", "Из ветки"], "to": "head"}, "into_branch": {"title": ["Into the branch", "В ветку"], "to": "base"}, "draft": {"title": ["A draft", "Черновик"], "kind": "yesno"}}},
+    "review": {"title": ["Review a pull request", "Оставить отзыв на запрос"], "request": "POST /repos/{repository}/pulls/{number}/reviews", "need": ["repository", "number"], "may": ["text", "verdict"], "fields": {"verdict": {"title": ["Verdict", "Решение"], "choices": ["COMMENT", "APPROVE", "REQUEST_CHANGES"], "usual": "COMMENT", "to": "event"}}},
+    "releases": {"title": ["The releases", "Выпуски"], "request": "GET /repos/{repository}/releases", "need": ["repository"], "rows": "=$json"},
+    "make_release": {"title": ["Make a release", "Сделать выпуск"], "request": "POST /repos/{repository}/releases", "need": ["repository", "tag"], "may": ["name", "text", "draft"], "fields": {"tag": {"title": ["Tag", "Метка версии"], "to": "tag_name"}, "name": {"title": ["Name", "Название"]}, "draft": {"title": ["A draft", "Черновик"], "kind": "yesno"}}},
+    "commits": {"title": ["The latest changes", "Последние изменения"], "request": "GET /repos/{repository}/commits", "need": ["repository"], "may": ["branch", "path", "since"], "rows": "=$json", "query": {"since": "=$time(since)"}, "fields": {"branch": {"to": "sha"}, "path": {"to": "path"}, "since": {"title": ["After", "После"], "kind": "date"}}},
+    "repository": {"title": ["What is known of a repository", "Сведения о репозитории"], "request": "GET /repos/{repository}", "need": ["repository"]},
+    "repositories": {"title": ["The repositories of an owner", "Репозитории владельца"], "request": "GET /users/{owner}/repos", "need": ["owner"], "rows": "=$json", "fields": {"owner": {"title": ["Owner", "Владелец"]}}},
+    "start": {"title": ["Start a workflow", "Запустить действие (Actions)"], "request": "POST /repos/{repository}/actions/workflows/{workflow}/dispatches", "need": ["repository", "workflow", "branch"], "may": ["inputs"], "gives": "={started: true}", "fields": {
+      "workflow": {"title": ["Its file", "Его файл"], "help": ["build.yml", "build.yml"]}, "branch": {"to": "ref", "help": ""}, "inputs": {"title": ["What it is given", "Что передать"], "kind": "record"}}}
+  }
+}

@@ -1048,6 +1048,8 @@ class Office:
                     stopping=self.stopping, buttons=[[(words.say(at.lang, "b.stop"), f"co:s:{run_id}")]])
         if heard:
             live.before.append(f"🎤 {self.mask(clip(heard, 200))}")
+        if resume:  # its steps stand in the status as they were left
+            live.past(engine.events.of_tree(resume))
         going = Going(run_id, at.who.id, eid, engine, live, time.monotonic())
         with self.lock:
             self.going[at.place] = going
@@ -1093,7 +1095,8 @@ class Office:
                 done = live.summary()
                 shown = (["…"] if len(done) > MAX_SUMMARY else []) + done[-MAX_SUMMARY:]
                 answer = self.say(at.lang, "stopped", done="\n".join(shown)) if done else self.say(at.lang, "stopped.nothing")
-                buttons = [[*([(words.say(at.lang, "b.continue"), f"co:p:{run_id}")] if engine.resumable(run_id) else []),
+                buttons = [[*([(words.say(at.lang, "b.continue"), f"co:p:{run_id}")]
+                               if engine.resumable(run_id, begun=True) else []),
                             (words.say(at.lang, "b.again"), f"co:r:{run_id}")]]
             several = shared or len(self.open_to(at.who)) > 1
             self.answer(at.place, answer, n, rows=buttons, head=self.title(e, at.lang) if several and not self.employee

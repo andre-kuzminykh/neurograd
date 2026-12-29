@@ -1,0 +1,29 @@
+{
+  "app": "wordpress", "title": ["WordPress", "WordPress"],
+  "about": ["Posts and pages of a site", "Записи и страницы сайта"],
+  "docs": "https://developer.wordpress.org/rest-api/reference",
+  "hosts": ["{site}"], "base": "{site}/wp-json/wp/v2",
+  "ways": {"password": {"title": ["A name and an application password", "Имя и пароль приложения"], "help": ["On the site: Users → Profile → Application passwords. It is not the password you sign in with.", "На сайте: Пользователи → Профиль → Пароли приложений. Это не тот пароль, которым вы входите."],
+    "ask": {"site": {"title": ["Address of the site", "Адрес сайта"], "help": ["https://example.com", "https://example.com"], "kind": "site"}, "user": {"title": ["User name", "Имя пользователя"]}, "password": {"title": ["Application password", "Пароль приложения"], "secret": true}}, "basic": ["{user}", "{password}"]}},
+  "check": "GET /users/me", "who": "=$json.name",
+  "pages": {"query": {"page": "=$json.length ? $page + 1 : ''"}}, "size": ["per_page", 100],
+  "fields": {
+    "id": {"title": ["Which one", "Какая"], "help": ["its number", "её номер"]}, "title": {"title": ["Title", "Заголовок"]}, "text": {"title": ["Text", "Текст"], "help": ["HTML", "HTML"], "kind": "long", "to": "content"},
+    "status": {"title": ["State", "Состояние"], "choices": ["draft", "publish", "pending", "private", "future"]}, "slug": {"title": ["End of its address", "Конец адреса"]}, "excerpt": {"title": ["In short", "Кратко"]},
+    "categories": {"title": ["Categories", "Рубрики"], "help": ["their numbers", "их номера"], "kind": "list"}, "tags": {"title": ["Tags", "Метки"], "help": ["their numbers", "их номера"], "kind": "list"},
+    "author": {"title": ["Author", "Автор"], "help": ["the number", "номер"]}, "picture": {"title": ["Main picture", "Главная картинка"], "help": ["the number that \"Add a file\" gave", "номер, который дало «Загрузить файл»"], "to": "featured_media"},
+    "date": {"title": ["Comes out at", "Опубликовать"], "kind": "date", "make": "=$time(value)"}, "query": {"title": ["The words", "Слова"], "to": "search"}
+  },
+  "actions": {
+    "make": {"title": ["Make a post", "Создать запись"], "request": "POST /posts", "need": ["title"], "may": ["text", "status", "slug", "excerpt", "categories", "tags", "author", "picture", "date"], "fields": {"status": {"usual": "draft"}}},
+    "change": {"title": ["Change a post", "Изменить запись"], "request": "POST /posts/{id}", "again": true, "need": ["id"], "may": ["title", "text", "status", "slug", "excerpt", "categories", "tags", "author", "picture", "date"]},
+    "get": {"title": ["Take a post", "Взять запись"], "request": "GET /posts/{id}", "need": ["id"]},
+    "find": {"title": ["Find posts", "Найти записи"], "request": "GET /posts", "may": ["query", "status", "after", "categories"], "rows": "=$json", "query": {"after": "=$time(after)", "categories": "=categories ? categories.join(',') : undefined"}, "fields": {"after": {"title": ["Came out after", "Вышли после"], "kind": "date"}}},
+    "remove": {"title": ["Move a post to the bin", "Убрать запись в корзину"], "request": "DELETE /posts/{id}", "again": true, "need": ["id"]},
+    "make_page": {"title": ["Make a page", "Создать страницу"], "request": "POST /pages", "need": ["title"], "may": ["text", "status", "slug", "picture"], "fields": {"status": {"usual": "draft"}}},
+    "change_page": {"title": ["Change a page", "Изменить страницу"], "request": "POST /pages/{id}", "again": true, "need": ["id"], "may": ["title", "text", "status", "slug", "picture"]},
+    "upload": {"title": ["Add a file", "Загрузить файл"], "request": "POST /media", "need": ["file"], "may": ["name"], "file": "=file", "headers": {"Content-Disposition": "=`attachment; filename=\"${encodeURIComponent(name || file.name || 'file')}\"`"}, "fields": {"file": {"title": ["File", "Файл"], "kind": "file"}, "name": {"title": ["Its name", "Его имя"]}}},
+    "categories": {"title": ["What categories there are", "Какие есть рубрики"], "request": "GET /categories", "may": ["query"], "rows": "=$json"},
+    "tags": {"title": ["What tags there are", "Какие есть метки"], "request": "GET /tags", "may": ["query"], "rows": "=$json"}
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "app": "facebook", "title": ["Facebook and Instagram", "Facebook и Instagram"],
+  "about": ["Posts of a page and of a business account", "Публикации страницы и бизнес-аккаунта"],
+  "docs": "https://developers.facebook.com/docs/graph-api",
+  "hosts": ["graph.facebook.com", "graph-video.facebook.com"], "base": "https://graph.facebook.com/v23.0",
+  "ways": {"token": {"title": ["The token of a page or of a system user", "Токен страницы или системного пользователя"], "help": ["At developers.facebook.com/tools/explorer, with pages_manage_posts, pages_read_engagement, instagram_basic, instagram_content_publish; one that lasts is made for a system user in Business settings.", "На developers.facebook.com/tools/explorer, с правами pages_manage_posts, pages_read_engagement, instagram_basic, instagram_content_publish; постоянный делают для системного пользователя в Business settings."],
+    "ask": {"token": {"title": ["Token", "Токен"], "secret": true}}, "headers": {"Authorization": "Bearer {token}"}}},
+  "check": "GET /me", "who": "=$json.name",
+  "fields": {
+    "page": {"title": ["Page", "Страница"], "help": ["its id", "её id"]}, "account": {"title": ["Instagram account", "Аккаунт Instagram"], "help": ["the id of the business account", "id бизнес-аккаунта"]},
+    "text": {"title": ["Text", "Текст"], "kind": "long"}, "picture": {"title": ["Picture", "Картинка"], "help": ["its address on the internet", "её адрес в интернете"]}
+  },
+  "actions": {
+    "post": {"title": ["Post on a page", "Опубликовать на странице"], "request": "POST /{page}/feed", "need": ["page", "text"], "may": ["link"], "json": {"message": "=text"}, "fields": {"link": {"title": ["A link", "Ссылка"]}}},
+    "photo": {"title": ["Post a picture on a page", "Опубликовать картинку на странице"], "request": "POST /{page}/photos", "need": ["page", "picture"], "may": ["text"], "json": {"url": "=picture", "message": "=text"}},
+    "posts": {"title": ["The posts of a page", "Публикации страницы"], "request": "GET /{page}/posts", "need": ["page"], "query": {"fields": "id,message,created_time,permalink_url"}, "rows": "=$json.data", "pages": {"next": "=$json.paging?.next"}, "size": ["limit", 100]},
+    "instagram": {"title": ["Prepare a post for Instagram", "Подготовить публикацию в Instagram"], "request": "POST /{account}/media", "need": ["account"], "may": ["picture", "video", "text", "kind"], "json": {"image_url": "=picture", "video_url": "=video", "caption": "=text", "media_type": "=kind || (video ? 'REELS' : undefined)"}, "fields": {
+      "video": {"title": ["Or a video", "Или видео"], "help": ["its address on the internet", "его адрес в интернете"]}, "kind": {"title": ["As what", "В виде"], "choices": ["IMAGE", "REELS", "STORIES", "CAROUSEL"]}}},
+    "instagram_state": {"title": ["Is the prepared post ready", "Готова ли публикация"], "request": "GET /{prepared}", "need": ["prepared"], "query": {"fields": "status_code,status"}, "fields": {"prepared": {"title": ["The prepared post", "Подготовленная публикация"], "help": ["the id that \"Prepare\" gave", "id, который дала «Подготовить»"]}}},
+    "instagram_publish": {"title": ["Publish the prepared post", "Опубликовать подготовленное"], "request": "POST /{account}/media_publish", "need": ["account", "prepared"], "json": {"creation_id": "=prepared"}, "fields": {"prepared": {"title": ["The prepared post", "Подготовленная публикация"], "help": ["the id that \"Prepare\" gave", "id, который дала «Подготовить»"]}}}
+  }
+}

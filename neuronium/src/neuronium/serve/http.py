@@ -227,8 +227,8 @@ class Api:
           "delete a finished run with everything kept of it: its events, conversation, graphs and what it left in memory")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/cancel", self.run_cancel, "stop a running tree")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/resume", self.run_resume,
-          "go on with a run of the tool loop that stopped (its process died, it failed or was cancelled): {wait?, tools?, "
-          "model?}")
+          "go on with a run that stopped (its process died, it failed or was cancelled) from what it had done: {wait?, "
+          "tools?, model?}")
         r("GET", "/v1/runs/(?P<rid>[^/]+)/checklist", self.run_checklist, "the run's checklist and item verdicts")
         r("POST", "/v1/runs/(?P<rid>[^/]+)/checklist", self.run_check,
           "judge the result by items: {items?, verdicts?: {item: yes|no}, generate?}")
@@ -272,7 +272,10 @@ class Api:
         r("POST", "/v1/playbook", self.playbook_add, "{section, text}")
         r("POST", "/v1/playbook/(?P<pid>[^/]+)", self.playbook_status, "{status: active|retired}")
         r("GET", "/v1/harness", self.harness_list, "harness variants: ?type=&all=")
-        r("GET", "/v1/tools", self.tools_list, "tools with their risk and permission")
+        r("GET", "/v1/tools", self.tools_list, "tools with their risk and permission: ?source=")
+        r("GET", "/v1/apps", self.apps_list, "the services that steps of a process can work with")
+        r("GET", "/v1/apps/(?P<name>[^/]+)", self.apps_get, "one of them: how it is signed in to, what can be done there, field by field")
+        r("GET", "/v1/connections", self.connections_list, "what steps sign in to services with, and what each still lacks; never a value")
         r("GET", "/v1/evals", self.evals_list, "eval suites")
         r("POST", "/v1/evals/(?P<suite>[^/]+)/run", self.evals_run, "run a suite")
         r("POST", "/v1/bench", self.bench_run,
@@ -328,12 +331,14 @@ class Api:
           "a simulator walks an app as a persona: {persona, as_of, app: {name, steps: [{id, text}]}}")
         r("GET", "/v1/processes", self.processes_list, "static processes, each pinned to a skill version")
         r("POST", "/v1/processes", self.processes_new,
-          "pin a skill as a process: {name, skill, skill_version?, description?, reason?}")
+          "a process: {name, plan: your steps or a workflow of n8n}, or a skill pinned: {name, skill, skill_version?}")
+        r("POST", "/v1/processes/check", self.processes_check,
+          "what steps, or a workflow of n8n, would be as a process, and what cannot be; nothing is kept: {plan}")
         r("GET", "/v1/processes/(?P<name>[^/]+)", self.processes_get, "a process with its versions and their rates")
         r("POST", "/v1/processes/(?P<name>[^/]+)/run", self.processes_run,
-          "run the active version (and the shadow one beside it): {task, inputs?}")
+          "run the active version (and the shadow one beside it): {task?, inputs?}")
         r("POST", "/v1/processes/(?P<name>[^/]+)/propose", self.processes_propose,
-          "a new version on a skill version, in shadow: {skill_version?, reason?, shadow?}")
+          "a new version, in shadow: {plan | skill_version?, reason?, shadow?}")
         r("POST", "/v1/processes/(?P<name>[^/]+)/heal", self.processes_heal,
           "a heal proposal: a newer skill version in shadow, or what is needed")
         r("GET", "/v1/processes/(?P<name>[^/]+)/drift", self.processes_drift,
@@ -577,8 +582,10 @@ class Api:
         e = self.engine
         run = self._run(rid)
         run["harness"] = loads(run.get("harness"), {}) if isinstance(run.get("harness"), str) else run.get("harness")
-        children = e.runs.children(run["id"])
+        children, listed = e.runs.children(run["id"]), e.events.of_run(run["id"], ("loop.steps",))
         return {"run": run, "graph": e.runs.graph(run["id"]), "children": children,
+                # the list of steps the tool loop works by, as it now stands (NG-704)
+                "steps": {k: listed[-1]["data"].get(k) for k in ("n", "of", "steps")} if listed else None,
                 "feedback": e.feedbacks.of_run(run["id"]), "running": run["id"] in e.live,
                 "approvals": e.store.query("SELECT * FROM approvals WHERE run_id IN (SELECT id FROM runs WHERE "
                                            "root_id=?) AND status='pending'", [run.get("root_id") or run["id"]])}
@@ -1041,9 +1048,34 @@ class Api:
     def processes_list(self, **_: Any) -> Any:
         return {"processes": self.engine.processes.list()}
 
+    def processes_check(self, body: dict[str, Any], **_: Any) -> Any:
+        """What a plan, or a workflow of n8n, would be as a process: nothing is kept."""
+        ps = self.engine.processes
+        laid = ps.read(self._plan(body))
+        return {"plan": laid.plan, "graph": laid.graph.to_dict(), "problems": laid.problems, "ok": not laid.problems,
+                **({} if laid.brought is None else {"brought": ps.told_of(laid.brought)})}
+
+    def _plan(self, body: dict[str, Any]) -> Any:
+        plan = self._need(body, "plan")
+        if not isinstance(plan, (dict, list)):
+            raise HttpError(400, "plan is the steps ({steps: […]}) or a workflow of n8n, as JSON")
+        return plan
+
+    def _laid_out(self, name: str, body: dict[str, Any], **more: Any) -> dict[str, Any]:
+        plan = self._plan(body)
+        if problems := self.engine.processes.read(plan).problems:
+            raise HttpError(400, "the steps cannot be laid out: " + "; ".join(problems[:8]))
+        return self.engine.processes.lay_out(name, plan, description=str(body.get("description") or ""),
+                                             reason=str(body.get("reason") or ""), **more)
+
     def processes_new(self, body: dict[str, Any], **_: Any) -> Any:
         sv = body.get("skill_version")
         try:
+            if "plan" in body:
+                name = str(self._need(body, "name"))
+                if self.engine.processes.get(name) is not None:
+                    raise HttpError(409, f"process {name!r} exists; propose a new version instead")
+                return Response(201, self._laid_out(name, body))
             out = self.engine.processes.create(str(self._need(body, "name")), str(self._need(body, "skill")),
                                                skill_version=int(sv) if sv not in (None, "") else None,
                                                description=str(body.get("description") or ""),
@@ -1059,9 +1091,10 @@ class Api:
         inputs = body.get("inputs")
         if inputs is not None and not isinstance(inputs, dict):
             raise HttpError(400, "inputs is an object")
-        self.engine.processes.need(name)
+        ps = self.engine.processes
         try:
-            return self.engine.processes.run(name, str(self._need(body, "task")), inputs)
+            # one that a person laid out works on what it is given, and needs no words
+            return ps.run(name, str(body.get("task") or "" if ps.by_hand(name) else self._need(body, "task")), inputs)
         except MissingInputs as exc:  # the request's own fault, unlike a process with no active version
             raise HttpError(400, str(exc)) from exc
         except ValueError as exc:
@@ -1070,6 +1103,11 @@ class Api:
     def processes_propose(self, name: str, body: dict[str, Any], **_: Any) -> Any:
         sv = body.get("skill_version")
         try:
+            if "plan" in body:
+                had = {v["version"] for v in self.engine.processes.need(name)["versions"]}
+                made = self._laid_out(name, body, shadow=body.get("shadow") is not False)
+                return {**next(v for v in made["versions"] if v["version"] not in had),
+                        **({"brought": made["brought"]} if made.get("brought") else {})}
             return self.engine.processes.propose(name, int(sv) if sv not in (None, "") else None,
                                                  reason=str(body.get("reason") or ""),
                                                  shadow=body.get("shadow") is not False)
@@ -1121,12 +1159,27 @@ class Api:
         return {"arms": self.engine.harness.arms(query.get("type") or None,
                                                  status=None if self._flag(query, "all") else "active")}
 
-    def tools_list(self, **_: Any) -> Any:
-        e = self.engine
-        return {"mode": e.tools.policy.mode,
+    def tools_list(self, query: dict[str, str], **_: Any) -> Any:
+        """What steps of a process do in other services is only counted, unless it is asked for (``?source=app``)."""
+        e, source = self.engine, query.get("source") or None
+        return {"mode": e.tools.policy.mode, "apps": len(e.tools.list("app")),
                 "tools": [{"name": t.name, "risk": t.risk, "source": t.source, "description": t.description,
                            "parameters": t.parameters, "permission": e.tools.policy.check(t.name, t.risk, {})}
-                          for t in e.tools.list()]}
+                          for t in e.tools.list(source) if source or t.source != "app"]}
+
+    def apps_list(self, **_: Any) -> Any:
+        apps = self.engine.connections.apps
+        return {"apps": [{**{k: v for k, v in a.to_dict().items() if k != "ways"}, "actions": [{"name": x.name, "title": list(x.title)} for x in a.actions.values()],
+                          "signs_in": bool(a.ways)} for a in apps.values()], "wrong": apps.wrong}
+
+    def apps_get(self, name: str, **_: Any) -> Any:
+        apps = self.engine.connections.apps
+        if name not in apps:
+            raise HttpError(404, f"no app {name!r}")
+        return apps[name].to_dict()
+
+    def connections_list(self, **_: Any) -> Any:
+        return {"connections": self.engine.connections.listed()}
 
     def evals_list(self, **_: Any) -> Any:
         return {"suites": [{"name": s, "cases": len(self.engine.evals.load(s))} for s in self.engine.evals.suites()]}

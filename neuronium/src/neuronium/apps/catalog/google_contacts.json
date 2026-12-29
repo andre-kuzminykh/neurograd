@@ -1,0 +1,21 @@
+{
+  "app": "google_contacts", "title": ["Google Contacts", "Google Контакты"], "about": ["The people of an address book: find, take, add", "Люди из адресной книги: найти, взять, добавить"], "family": "google",
+  "docs": "https://developers.google.com/people/api/rest",
+  "hosts": ["people.googleapis.com"], "base": "https://people.googleapis.com/v1",
+  "ways": ["google"], "scopes": ["https://www.googleapis.com/auth/contacts"],
+  "check": "GET https://openidconnect.googleapis.com/v1/userinfo", "who": "=$json.email",
+  "fields": {
+    "person": {"title": ["Contact", "Контакт"], "help": ["people/c123", "people/c123"], "cut": "^people/(.+)$"},
+    "what": {"title": ["What to give back", "Что вернуть"], "help": ["the names of Google's fields", "имена полей Google"], "usual": "names,emailAddresses,phoneNumbers,organizations,addresses,birthdays,biographies,urls"}
+  },
+  "actions": {
+    "list": {"title": ["All contacts", "Все контакты"], "request": "GET /people/me/connections", "may": ["what"], "query": {"personFields": "=what"}, "rows": "=$json.connections", "pages": {"query": {"pageToken": "=$json.nextPageToken"}}, "size": ["pageSize", 1000]},
+    "find": {"title": ["Find contacts", "Найти контакты"], "request": "GET /people:searchContacts", "need": ["query"], "may": ["what"], "query": {"readMask": "=what", "pageSize": 30}, "gives": "=($json.results || []).map(r => r.person)", "fields": {"query": {"title": ["Name, address or telephone", "Имя, адрес или телефон"]}}},
+    "get": {"title": ["Take a contact", "Взять контакт"], "request": "GET /people/{person}", "need": ["person"], "may": ["what"], "query": {"personFields": "=what"}},
+    "make": {"title": ["Add a contact", "Добавить контакт"], "request": "POST /people:createContact", "may": ["first", "last", "email", "phone", "company", "post", "notes"],
+      "json": {"names": "=first || last ? [{givenName: first, familyName: last}] : undefined", "emailAddresses": "=email ? [{value: email}] : undefined", "phoneNumbers": "=phone ? [{value: phone}] : undefined",
+               "organizations": "=company || post ? [{name: company, title: post}] : undefined", "biographies": "=notes ? [{value: notes}] : undefined"},
+      "fields": {"first": {"title": ["First name", "Имя"]}, "last": {"title": ["Last name", "Фамилия"]}, "email": {"title": ["Email", "Почта"]}, "phone": {"title": ["Telephone", "Телефон"]},
+                 "company": {"title": ["Company", "Компания"]}, "post": {"title": ["Post", "Должность"]}, "notes": {"title": ["Notes", "Заметка"]}}}
+  }
+}

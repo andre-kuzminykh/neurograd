@@ -1,0 +1,16 @@
+{
+  "app": "linkedin", "title": ["LinkedIn", "LinkedIn"],
+  "about": ["Posts of a person or a company", "Публикации человека или компании"],
+  "docs": "https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api",
+  "hosts": ["api.linkedin.com", "www.linkedin.com"], "base": "https://api.linkedin.com/rest", "headers": {"LinkedIn-Version": "202604", "X-Restli-Protocol-Version": "2.0.0"},
+  "ways": {"token": {"title": ["An access token", "Токен доступа"], "help": ["At linkedin.com/developers: an app with \"Share on LinkedIn\" and \"Sign in\", then Docs and tools → OAuth token generator, with openid, profile, w_member_social. It lasts 60 days: then make a new one.", "На linkedin.com/developers: приложение с «Share on LinkedIn» и «Sign in», затем Docs and tools → OAuth token generator, с правами openid, profile, w_member_social. Он живёт 60 дней: потом нужен новый."],
+    "ask": {"token": {"title": ["Token", "Токен"], "secret": true}}, "headers": {"Authorization": "Bearer {token}"}}},
+  "check": "GET https://api.linkedin.com/v2/userinfo", "who": "=$json.name",
+  "hints": {"HTTP 401": "the token has ended (it lasts 60 days): make a new one and run neuronium connect", "HTTP 426": "LinkedIn no longer takes this version of its interface: tell the makers of Neuronium"},
+  "actions": {
+    "post": {"title": ["Publish a post", "Опубликовать запись"], "does": "linkedin.post", "need": ["text"], "may": ["picture", "link", "title", "about", "person", "company", "visible"], "fields": {
+      "text": {"title": ["Text", "Текст"], "kind": "long"}, "picture": {"title": ["Picture", "Картинка"], "help": ["{{= $binary.photo }}", "{{= $binary.photo }}"], "kind": "file"}, "link": {"title": ["An article", "Статья"], "help": ["its address", "её адрес"]},
+      "title": {"title": ["Its title", "Заголовок"]}, "about": {"title": ["Words about it", "Описание"]}, "person": {"title": ["As the person", "От человека"], "help": ["the id; empty: whose token it is", "id; пусто: владелец токена"]},
+      "company": {"title": ["Or as the company", "Или от компании"], "help": ["the number in the address of its page", "номер из адреса её страницы"]}, "visible": {"title": ["Who sees it", "Кто видит"], "choices": ["PUBLIC", "CONNECTIONS", "LOGGED_IN"], "usual": "PUBLIC"}}}
+  }
+}

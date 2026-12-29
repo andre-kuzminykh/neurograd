@@ -7,6 +7,105 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Added
 
+* **39 services have steps of their own, and are connected by one command** (`apps/`, `connect.py`, `docs/APPS.md`; NG-1608).
+  Google Sheets, Gmail, Drive, Docs and Calendar, Outlook, any mailbox, Telegram, WhatsApp, Slack, Discord, Notion, Airtable,
+  Supabase, PostgreSQL, MySQL, SQLite, Redis, HubSpot, Jira, GitHub and others: a process could only send them raw requests.
+  Each is a file of JSON that says what can be done there, field by field, in two languages; one of your own goes into
+  `.neuronium/apps/`. `neuronium connect NAME` asks what the service needs, a sign-in through a browser included, keeps the
+  secrets apart and checks them; `neuronium apps [NAME]` lists what there is; `GET /v1/apps`, `GET /v1/connections` too.
+  The workspace has tables of its own (`tables`), with no service at all. Databases were tried on real servers, the rest on
+  doubles: no action has been asked of a live account yet.
+* **`{{$input}}` in a field of a step is all the rows that came to it**: ten rows go to a sheet in one request.
+* **A workflow made in n8n becomes a process here** (`n8n/`, `docs/N8N.md`; NG-1703). `process new NAME --from FILE`, `flow show
+  FILE` and `POST /v1/processes` take the file that n8n exports: its nodes become steps, its lines their order, what goes
+  round becomes a group, its expressions and programs work as they are written; agents come with their memory, tools and the
+  form of their answer. A report says of every node whether it is ready, needs a connection, is to be finished by hand or was
+  left out, and in what it works otherwise than there; a node there is no step for stands in its place and stops the run when
+  it is reached. Services by their names (mail, tables, messengers) have no steps yet. `POST /v1/processes/check` says what
+  a plan or a workflow would be, and keeps nothing; `plan` makes a process, or its next version, over HTTP.
+* **One bad row no longer fails an operation over all of them** (`skills/rows.py`, `papers.py`, `programs.py`; NG-1702).
+  `on_error: "pass"` and a line `error` worked for steps made once for each row only. Now an operation that works on rows one
+  by one lets the bad one go its own way, and a step that takes them all at once gives one row with the reason. What a step
+  gives its tool is checked when the process is laid out; a process begun without a word begins with its sample and not with
+  its own name; the form of an answer may be counted for the row; an agent's tools may be named by a pattern (`mcp__crm__*`);
+  the tool `listen` writes down a recording. `process run --json` ends with 1 when the run failed, as `flow run` does.
+* **A step of a process laid out by hand asks a model with your words, and an agent in it uses your steps as tools**
+  (`agent/by_hand.py`, `skills/ir.py`, `skills/remembered.py`, `prompts.py`; NG-1703). Such a step was told what the engine
+  tells its own agent: that the request was the name of the process and is to be answered in its language, what else the
+  engine can do, lessons and similar tasks of earlier runs, with the words of other customers among them; and an agent's
+  answer was judged by one or two more model calls. Now it is told what its person wrote (`system`, `prompt` or `task`), and
+  costs the calls it makes. An agent works in the tool loop with exactly the `tools` it is given: names of tools, and steps:
+  a request with all but the number filled in, a program, a group, a question to a person, another agent; the model fills in
+  what stands there as `$fromAI('number', 'what it is')`. `talk` goes on with a conversation from run to run, by a key;
+  `pictures` shows the pictures a row carries; `turns`, `check`, `mode` and `role` say how it works. After a stop an agent
+  goes on inside the tool it was in. What asks whether a graph acts or reads the world now sees the steps inside its steps:
+  a skill proposed by an agent could hide a tool that writes in a group.
+* **Files pass between the steps of a process** (`attached.py`, `markup.py`, `skills/papers.py`, `tools/files.py`; NG-1703).
+  A row could hold a text or a number, so a bill, a table or a picture stopped at the step that got it. Now a row carries a
+  file as a card, formulas and programs read it (`$binary.bill`), `file.read` gives the rows of a table or the text of a
+  document, `file.make` makes a CSV, a workbook, a page or a letter, `fs_open` and `fs_save` take files of the project and
+  put them back. `html.pick` takes parts of a page by selectors, `convert` turns pages into Markdown, XML into records and
+  back. Old files with Russian letters are read as they were written. A card made up by a text from outside opens nothing.
+* **A process answers whoever began it, and remembers what it had** (`skills/rows.py`, `skills/remembered.py`; NG-1703).
+  The step `answer` says what the run gives, while the steps after it go on: one row or all, JSON, a text, a page, a file, an
+  address. `rows.new` lets through the rows that no earlier run had, or only what is newer than all before, so that a process
+  run every hour does each thing once; programs keep notes from run to run (`$getWorkflowStaticData`). A step may begin its
+  items at a pace (`pace`), put its result into a field inside another (`"gives": "message.content"`), handle the failures of
+  several steps and let its own pass; a graph keeps what a person wrote beside the steps (`notes`).
+* **One step for any service, and connections that sign it** (`tools/http.py`, `connections.py`; NG-1608, a part).
+  `http_request` sends what a person laid out (a query, JSON, a form, parts with files), reads a list page after page, gives
+  JSON as data and anything else as a file, and waits when the service asks for it. A connection stands in the settings under
+  a name, its secrets in the environment: they go to its own hosts only, and are in no step, no trace and no error. A
+  tool's risk may now depend on its arguments (`Tool.risk_for`): a request that reads is not asked about as one that writes.
+  New event: `tool.waits`.
+* **Steps inside a step** (`skills/flow.py`, `skills/runtime.py`, `agent/recursive.py`; NG-1703). A graph has no way back, so
+  several steps could be repeated only as a skill of their own, which read nothing of the graph around it. A step may now
+  hold a graph (`"graph": {"steps": [...]}`): it is run for every row or for so many at a time (`foreach`, `batch`), or the
+  rows that leave it by one exit go round again until they are done (`again`, `max_iter`). The steps inside read those
+  around them by their names, a row keeps where it is from through the walls of the group, and after a stop the run goes on
+  from the part, or the time round, it was at. `rows.leave` gives a group several exits. A step can be switched off
+  (`off`), take only the first row (`once`), or never give nothing (`never_empty`). A step laid out in a file with
+  `"on_error": "pass"` was refused; a list from a branch that was not taken was the text "{{step}}"; both are mended.
+* **A process can be put together by hand from operations** (`skills/flow.py`, `rows.py`, `programs.py`, `form.py`,
+  `docs/BY-HAND.md`; NG-1702). A graph passed one value from step to step, so a list had to be taken apart and put together
+  by every step. Now what passes is read as rows: a step runs for each (`"foreach": "$input"`), a condition sorts them into
+  exits (`"after": "sort.big"`), and seventeen operations set, keep, split, sort, join and count them with no model call. A
+  row knows which row of an earlier step it came from, after a stop too. A row that fails goes by the edge `error` or on with
+  its reason, a step is tried again after a growing `pause`, takes rows in batches, and a list longer than a step may take is
+  an error and no longer cut in silence. A step that asks a model may name the form of its answer: code reads, mends and
+  checks it, and asks once more. `process new NAME --from FILE` and `process propose NAME --from FILE` take such steps; a
+  run has limits of its own (`processes.max_…`) and costs the model calls its steps make, no more: nothing plans it, and
+  no model judges it without a checklist. The database is schema 5. New events: `output.reformed`; `op.end` has a `note`.
+* **Formulas and programs in the steps of a process** (`script/`; NG-1701): `{{= $json.price * $json.count }}` in any text,
+  `= $json.total > 100` as a condition, and the operation `script` over all rows. It is the everyday part of JavaScript with
+  its dates, patterns and helper functions, read and run by an interpreter of our own that reaches nothing but what it is
+  given: no file, no network, no Python. It is held to a number of steps, to time and to memory; a program, and a pattern
+  that may search for ever, run in a process of their own. Its results were compared with a widely used JavaScript engine
+  and evaluator: 11,794 of 11,813 formulas give the same; the tests keep 268 cases of our own.
+* **A run whose process died goes on from the step it had come to, whichever way it worked** (`progress.py`,
+  `skills/runtime.py`, `engine.py`, `agent/recursive.py`, `store.py`; NG-1501). Only the tool loop could be gone on with;
+  a plan, a skill or a process began again and did twice what it had done. Now the state of every operation, and of every
+  item of a list, is written as it changes, and the graph's shape with every rebuild. `neuronium resume`,
+  `POST /v1/runs/{id}/resume` and ▶️ in a chat go on with any run that stopped: what was done stays done and is read by
+  what comes after, a list goes on from its item, sub-agents, skills and processes inside a step go on as the runs they
+  were, a step repeated until it is right keeps its count, and what is left of the time and the calls is what was left.
+  A call that only reads is made again. **An action that began and never answered** is neither repeated nor called done:
+  a person is asked whether it was done, in a plan, in a process and in the tool loop alike; where nobody answers, a
+  graph stops there, and the loop is told that nobody knows. The page draws one graph that goes on, says how long it had
+  stood and does not count that as work. The database is schema 4: an older one is backed up and migrated when it is
+  opened. New events: `graph.resumed`, `op.unfinished`; `run.resumed` says what the run goes on from (`kept`).
+* **The tool loop works by a list of steps, and what is ahead is seen before it begins** (`agent/steps.py`,
+  `agent/loop.py`, `opgraph.py`, `web/`, `channels/common.py`; NG-704). A plan shows its steps; the tool loop decided one
+  turn at a time, so only what it had done was seen, and in a long task its model lost parts of it. With the `steps` call
+  its model keeps the list: what is done, what it does now, what is ahead, and why the list changed. The page draws every
+  step as a chapter with what was done for it, "Step 2 of 5", with those ahead after it; a changed list is a rebuild with
+  its reason, and a dropped step stays where it stood, struck through. The status in Telegram and Slack says "Step 3 of
+  7" and lists the steps, the terminal names the one it is at, `GET /v1/runs/{id}` has the list. The list outlives a
+  summary of the history and a crash. It is read as it was meant (JSON as text, plain lines, other words for the
+  states), a step that was done stays done, and two worked on at once are refused. Sent with a tool's call, it costs no
+  request. It is offered where a list can help: to a long task from the start, to any other from its third turn. Offered
+  always, it made a small local model write a needless list before 3 of 12 short tasks, a request each; by this rule
+  before none, as with the list off. `harness.steps` false leaves it out.
 * **The page of the graphs in a new look, with a second view: files** (`web/`, `docs/WATCH-UI.md`; NG-1405). The graph of
   operations is read as a text: chapters for the preparation, the work, the check and every rebuild, named by its reason;
   a light runs round what works and along the way it came. *Files* shows the project's folder as a living map: what the
@@ -692,6 +791,20 @@ until 1.0, minor versions may change the HTTP API and the storage schema, and ev
 
 ### Fixed
 
+* **The last places of a budget go to the calls that were named first** (`agent/loop.py`). Of two files read side by side with
+  room for one, which was read was up to chance.
+* **An action whose answer was lost is not made twice** (`skills/runtime.py`, `tools/base.py`, `tools/http.py`). A step with
+  `retries` sent an order again when the service had not answered in time, though it may have taken the first one. Now
+  such a call is a question to a person, and the steps after it wait for the word.
+* **A step that failed beside the way to the result fails the process** (`skills/runtime.py`). The letters were not sent, and
+  the process said that all was well, for the step it ends with was done. A step that takes the failures of several others
+  now waits for all of them: it ran at the first one, and the rows of the others were lost without a word.
+* **The key of a declared API goes to its own service only** (`tools/http_api.py`). When the service sent the request on to
+  another host, the header with the key went there too.
+* **A process whose steps cost nothing stops when a person stops it** (`skills/runtime.py`): only counted steps looked.
+* **On the page, work after a person's words stands in the frame named after them** (`web/graph.js`): the tool loop's
+  turns went back into the frame *Work* above it. And a summary of the history made in the middle of the work stood in
+  *Preparation*, at the beginning; now it stands where the work was.
 * **The runs of a process are in the page's list** (`web/graph.js`): one could be opened by its id only.
 * **The check knows which files the work saw and did not open** (`agent/recursive.py`, `prompts.py`; NG-1406). Asked to
   read all the notes, a small model listed three, read two and made up what the third says, and the check passed it with

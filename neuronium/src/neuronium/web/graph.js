@@ -32,13 +32,16 @@ function many(n, what) {
   const [en, ru] = COUNTS[what], d = n % 10, h = n % 100
   return num(n) + '\u00a0' + (RU ? ru[d === 1 && h !== 11 ? 0 : d >= 2 && d <= 4 && (h < 12 || h > 14) ? 1 : 2] : en[n === 1 ? 0 : 1])
 }
-function span(ms) {  // how long: "0,8 с", "12 с", "3:07"
+function span(ms) {  // how long: "0,8 с", "12 с", "3:07", "9:12:05"
   if (ms < 0 || ms == null || isNaN(ms)) return ''
   const s = ms / 1000, unit = RU ? ' с' : ' s'
   if (s < 10) return s.toFixed(1).replace('.', RU ? ',' : '.') + unit
   return s < 100 ? Math.round(s) + unit : clock(ms)
 }
-const clock = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }
+const clock = ms => {
+  const s = Math.max(0, Math.floor(ms / 1000)), two = x => String(x % 60).padStart(2, '0'), m = Math.floor(s / 60), h = Math.floor(m / 60)
+  return `${h ? h + ':' + two(m) : m}:${two(s)}`
+}
 const cut = (text, n) => { text = String(text ?? '').replace(/\s+/g, ' ').trim(); return text.length > n ? text.slice(0, n - 1) + '…' : text }
 
 // == icons ===========================================================================================================
@@ -101,6 +104,8 @@ let patches = [], full = new Scene(), view = new Scene()
 const isStage = n => n.code && !(n.kind === 'human' && n.op)
 const toolOf = n => n.does || (n.kind === 'tool' ? n.name : '')
 const hueOf = n => HUES[n.kind] || 'system'
+const placeOf = n => n.gone ? t('c_step') : `${t('c_step')} ${n.no} ${t('of')} ${n.of}`  // of a step of the list the tool loop works by
+const stateOf = n => n.code === 'step' && n.status === 'skipped' && n.why ? t(n.why) : t(n.status)
 function iconOf(n) {
   if (n.status === 'asking' && n.ask?.kind === 'question') return 'ask'
   if (n.code && CODE_ICONS[n.code]) return CODE_ICONS[n.code]
@@ -120,6 +125,7 @@ function told(n) {  // {name, kind, more, bad} for a card, a line of the story a
   else if (isStage(n)) {
     name = t(n.kind === 'way' && n.code === 'method' ? 'c_method_way' : 'c_' + n.code)
     if (n.code === 'words') { kind = name; name = n.name }
+    else if (n.code === 'step') { kind = placeOf(n); name = n.name }
     else if (n.code === 'turn') { name = n.out ? cut(n.out, 110) : name }
     else if (n.code === 'recall') more = [n.lessons && many(n.lessons, 'lesson'), n.cases && many(n.cases, 'case'), n.skills?.length && many(n.skills.length, 'skill')].filter(Boolean).join(' · ')
     else if (n.kind === 'plan' && n.steps) more = many(n.steps, 'step')
@@ -128,7 +134,7 @@ function told(n) {  // {name, kind, more, bad} for a card, a line of the story a
     else if (n.kind === 'check') more = (n.issues || [])[0] || ''
     else if (n.name) more = n.name
     else if (n.kind === 'way') more = n.out
-    if (n.why && n.kind !== 'check' && !(n.kind === 'way' && n.name)) more = tr(n.why)
+    if (n.why && n.kind !== 'check' && !(n.kind === 'way' && n.name)) more = n.code === 'step' && n.status !== 'skipped' ? '' : tr(n.why)
   } else {
     if (!named) name = known('t_' + tool) ? t('t_' + tool) : tool || t(n.kind)
     else if (tool) kind = known('t_' + tool) ? t('t_' + tool) : tool
@@ -153,7 +159,7 @@ const shown = n => ghosts || !(n.gone && n.t0 == null)
 
 // == cards ===========================================================================================================
 const signs = n => JSON.stringify([RU, n.status, n.gone, n.name, n.out, n.what, n.why, n.ticks, n.items?.length, n.thoughts?.length, n.tries, n.rounds,
-  n.score, n.ask?.approval, n.steps, n.lessons, n.cases, n.chosen, n.verdict, connected])
+  n.score, n.note, n.ask?.approval, n.steps, n.lessons, n.cases, n.chosen, n.verdict, n.no, n.of, n.t1 === n.t0, connected])
 
 function mind(shape, width, height, big) {  // a reasoning graph: its thoughts in the order they came from each other
   const at = new Map(shape.map(s => [s.id, s])), deep = new Map()
@@ -180,6 +186,8 @@ function brief(n, say) {  // the second line of a card, where the name alone doe
   if (n.gone) return t('gone')
   if (n.status === 'asking') return t('asking')
   if (n.verdict) return t('v_' + n.verdict)
+  if (n.note) return n.note
+  if (n.code === 'step') return n.t0 == null || n.t0 === n.t1 ? [placeOf(n), n.status === 'skipped' && n.why && t(n.why)].filter(Boolean).join(' · ') : ''  // one with work in it stands in a frame that says it
   if (n.code === 'recall' || n.kind === 'plan' && n.steps && n.code !== 'repair') return n.kind === 'plan' ? many(n.steps, 'step') : say.more
   if (n.kind === 'check') return n.score != null ? `${t('score')} ${num(n.score)}` : ''
   if (n.kind === 'answer') return say.kind
@@ -198,7 +206,7 @@ function card(n) {
   c.sign = sign; c.h = 0; c.status = n.status
   const say = told(n), sub = cut(brief(n, say), 60)
   c.el.className = `op ${hueOf(n)} is-${n.status}${n.gone ? ' gone' : ''}${n.kind === 'answer' ? ' end' : ''}${n.chosen ? ' chosen' : ''}${n.id === picked ? ' picked' : ''}${c.fresh ? ' fresh' : ''}${c.added || ended ? ' just' : ''}`
-  c.el.setAttribute('aria-label', `${say.name}. ${t(n.status)}`)
+  c.el.setAttribute('aria-label', `${say.name}. ${stateOf(n)}`)
   c.took = el('span', 'took')
   const parts = [el('span', 'mark', icon(iconOf(n))), el('div', 'says', el('b', 'name', cut(say.name, 84)), sub ? el('i', 'sub', sub) : ''), c.took]
   if (n.tries > 1 || n.rounds > 1) parts.push(el('span', 'over', n.tries > 1 ? '×' + n.tries : '↻' + n.rounds))
@@ -238,11 +246,12 @@ function asker(n) {  // a person's yes or answer, on the card at the right
 }
 
 // == where everything goes ===========================================================================================
-/* The work is read as a text. Its chapters (preparation, work, the check, every rebuild with the steps it added) stand one
-   after another in rows; in a chapter the steps stand in columns by the longest way from its start. Only what stands
-   before a node decides its place, so a graph that grows leaves what is already there where it was. */
+/* The work is read as a text. Its chapters (preparation, work, the check, every rebuild with the steps it added; of the
+   tool loop's list, each step with what was done for it) stand one after another in rows; in a chapter the steps stand in
+   columns by the longest way from its start. Only what stands before a node decides its place, so a graph that grows
+   leaves what is already there where it was. */
 const GAP = {along: 56, beside: 26, row: 40, next: 42, side: 26, head: 46, foot: 28, lane: 8}
-const PREP = new Set(['recall', 'search', 'queries', 'method', 'fits', 'plan', 'compact', 'rules'])
+const PREP = new Set(['recall', 'search', 'queries', 'method', 'fits', 'plan', 'rules'])
 // a sub-agent's graph folds into its step once it is done, in a graph that is large; a press opens it again
 const foldedNow = n => folded.get(n.id) ?? (cards.size > 26 && !['running', 'asking', 'failed'].includes(n.status))
 
@@ -272,12 +281,14 @@ function chapters(nodes) {  // [{key, name, nodes}] in the order they began
     if (!['person', 'check', 'part', 'replan', 'loop', 'method', 'deeper'].includes(c.kind)) { for (const id of c.add) instead.set(id, c.at); continue }
     const key = 'x' + c.n, plan = view.nodes.get(c.at)
     names.set(key, t('x_' + c.kind).split(':')[0])
-    if (!c.add.length) { open.push([c.t, key]); continue }
-    for (const id of c.add) of.set(id, key)
+    if (!c.add.length || c.at === c.add[0]) open.push([c.t, key])  // what the tool loop does from here on: after a check, after a person's words
+    if (!c.add.length) continue
+    for (const id of c.add) if (!view.nodes.get(id)?.step) of.set(id, key)  // (what a step of the list took in stays in it)
     if (plan?.kind === 'plan' && !of.has(c.at) && c.kind !== 'loop') { of.set(c.at, key); for (const id of into.get(c.at) || []) if (view.nodes.get(id).code === 'words') of.set(id, key) }
   }
   const find = (n, deep = 0) => {
     if (!n || deep > 40) return 'work'
+    if (n.code === 'step' || n.step) return n.step || n.id
     if (of.has(n.id)) return of.get(n.id)
     const before = (into.get(n.id) || []).map(id => view.nodes.get(id))
     let key = 'work'
@@ -289,14 +300,24 @@ function chapters(nodes) {  // [{key, name, nodes}] in the order they began
     else if (n.code === 'reword' || n.code === 'links') key = 'finish'
     else if (n.code === 'repair') key = find(before[0], deep + 1)
     else if (instead.has(n.id)) key = find(view.nodes.get(instead.get(n.id)), deep + 1)
-    else if (n.code === 'turn') key = open.findLast(([at]) => at <= (n.t0 ?? 0) + 1)?.[1] || 'work'
+    else if (n.code === 'compact' && before.some(b => b?.kind === 'task' || PREP.has(b?.code))) key = 'prep'  // of the talk before, not of this work
+    else if (n.code === 'turn' || n.code === 'compact') key = open.findLast(([at]) => at <= (n.t0 ?? 0) + 1)?.[1] || 'work'
     else if (before.some(b => b?.code === 'turn')) key = find(before.find(b => b?.code === 'turn'), deep + 1)
     of.set(n.id, key)
     return key
   }
-  const out = new Map()
+  const out = new Map(), stepOf = p => { const n = view.nodes.get(p.key); return n?.code === 'step' ? n : null }
   for (const n of nodes) { const key = find(n); out.has(key) ? out.get(key).nodes.push(n) : out.set(key, {key, name: names.get(key) || '', nodes: [n]}) }
-  return [...out.values()]
+  const all = [...out.values()], steps = all.filter(stepOf)
+  if (!steps.length) return all
+  // a list of steps: each stands where its work began, those still ahead after the one the work is at, one that was
+  // dropped before it began after the step it hung on
+  const began = p => stepOf(p)?.t0 ?? Math.min(...p.nodes.map(n => n.t0 ?? Infinity)), ahead = steps.filter(p => stepOf(p).t0 == null)
+  for (const p of steps) p.name = placeOf(stepOf(p))
+  const row = all.filter(p => !ahead.includes(p)).sort((a, b) => began(a) - began(b) || 0)
+  row.splice(row.findLastIndex(stepOf) + 1, 0, ...ahead.filter(p => !stepOf(p).gone).sort((a, b) => stepOf(a).no - stepOf(b).no))
+  for (const p of ahead.filter(p => stepOf(p).gone).reverse()) row.splice(row.findIndex(q => q.nodes.some(n => into.get(p.key)?.includes(n.id))) + 1 || row.length, 0, p)
+  return row
 }
 
 /* The steps of a chapter, or of a sub-agent's run: {w, h, nodes: [{id, x, y, w, h}], wires: [{id, via}], lanes, rows, enter, leave}.
@@ -547,10 +568,13 @@ function comesFrom(id) {
   const n = view.nodes.get(id), up = view.runs.get(n.run)?.in
   return up && cards.get(up)?.x != null ? cards.get(up) : null
 }
+// what runs, without what only waits for what is inside it: a step for its sub-agents, one of the list for its work
+const innermost = on => on.filter(n => !on.some(m => m !== n && (view.runs.get(m.run)?.in === n.id || m.step === n.id)))
 function cameBy() {  // the wires the work has just come by: into what runs now, from the last of what it comes after
   const out = new Set(), list = [...view.edges.values()], pairs = new Set(list.map(e => e.src + '>' + e.dst))
-  for (const n of view.nodes.values()) if (n.status === 'running') {
-    const into = list.filter(e => e.dst === n.id && ['done', 'failed'].includes(view.nodes.get(e.src)?.status))
+  const on = [...view.nodes.values()].filter(n => n.status === 'running'), came = n => n && (['done', 'failed'].includes(n.status) || n.code === 'step')
+  for (const n of on) if (n.code !== 'step' || !on.some(m => m.step === n.id)) {
+    const into = list.filter(e => e.dst === n.id && came(view.nodes.get(e.src)))
     for (const e of into) if (!into.some(f => f !== e && pairs.has(e.src + '>' + f.src))) out.add(e.id)
   }
   return out
@@ -648,9 +672,8 @@ function aim() {
   const f = free(), lr = across(), fit = Math.min(f.w / plan.w, f.h / plan.h)
   const whole = z => { cam.tz = z; cam.tx = f.x + (f.w - plan.w * z) / 2; cam.ty = f.y + Math.max(0, (f.h - plan.h * z) / 2) }
   if (cam.mode === 'all' && (lr || fit >= .4) || fit >= .8) return whole(Math.min(fit, 1))
-  const hot = plan.nodes.filter(p => { const n = view.nodes.get(p.id); return n.status === 'running' || n.status === 'asking' })
-  const look = hot.filter(p => !hot.some(q => q !== p && view.runs.get(view.nodes.get(q.id).run)?.in === p.id))
-  const at = look.length ? look : plan.nodes.slice(-1)
+  const hot = new Set(innermost(plan.nodes.map(p => view.nodes.get(p.id)).filter(n => n.status === 'running' || n.status === 'asking')).map(n => n.id))
+  const at = hot.size ? plan.nodes.filter(p => hot.has(p.id)) : plan.nodes.slice(-1)
   const box = {x: Math.min(...at.map(p => p.x)), y: Math.min(...at.map(p => p.y)), r: Math.max(...at.map(p => p.x + Math.min(p.w, 260))), b: Math.max(...at.map(p => p.y + Math.min(p.h, 160)))}
   // on a phone the whole of a long graph is a thread: it is shown as wide as the screen, at its last steps
   const z = !lr ? cam.mode === 'all' ? .4 : Math.max(.62, Math.min(1, f.w / plan.w)) : Math.max(.7, Math.min(.95, f.w / plan.w, f.h / (box.b - box.y + 120)))
@@ -748,10 +771,7 @@ function goOn(dt) {
 }
 
 // == on top, below and beside ========================================================================================
-function hotNow() {  // what runs now, without the steps that only wait for their sub-agents
-  const on = [...view.nodes.values()].filter(n => ['running', 'asking'].includes(n.status))
-  return on.filter(n => !on.some(m => m !== n && view.runs.get(m.run)?.in === n.id))
-}
+const hotNow = () => innermost([...view.nodes.values()].filter(n => ['running', 'asking'].includes(n.status)))
 function top() {
   const root = view.root(), nodes = [...view.nodes.values()]
   $('task').textContent = root ? cut(root.task, 160) : t('untitled')
@@ -760,22 +780,25 @@ function top() {
   state.hidden = !root; state.className = 'chip ' + status
   state.replaceChildren(el('i'), el('span', 'wide', t(known(status) ? status : 'failed') + ' ·'), el('span', '', clock(root?.t1 ?? now.t)))
   const calls = nodes.reduce((s, n) => s + (n.calls || 0), 0), tokens = nodes.reduce((s, n) => s + (n.tin || 0) + (n.tout || 0), 0)
-  const facts = [[nodes.filter(n => n.op && !n.gone).length, 'step'], [view.runs.size - 1, 'agent'], [calls, 'call'], [tokens, 'token'], [view.files.size, 'file'], [view.changes.length, 'rebuild']]
+  const listed = nodes.filter(n => n.code === 'step' && !n.gone && n.why !== 'later').length  // where there is a list, its steps are the steps
+  const facts = [[listed, 'step'], [nodes.filter(n => n.op && !n.gone).length, listed ? 'action' : 'step'], [view.runs.size - 1, 'agent'], [calls, 'call'], [tokens, 'token'], [view.files.size, 'file'], [view.changes.filter(c => c.kind !== 'resumed').length, 'rebuild']]
   $('facts').textContent = facts.filter(([n]) => n > 0).map(([n, what]) => many(n, what)).join(' · ')
   const hot = hotNow(), doing = $('doing')
   doing.hidden = !hot.length || !!picked
-  const text = hot.slice(0, 3).map(n => cut(told(n).name, 60)).join(' · ')
+  const at = nodes.find(n => n.code === 'step' && n.status === 'running' && n.run === 'r1' && !hot.includes(n))
+  const text = [...(at ? [placeOf(at)] : []), ...hot.slice(0, 3).map(n => cut(told(n).name, 60))].join(' · ')
   if (doing.textContent !== text) doing.textContent = text
 }
 let bannerTimer = 0
 function banner(c) {
   const box = $('banner'), added = c.add.length, less = c.drop.length
-  box.replaceChildren(el('b', '', t('x_' + c.kind), added ? el('em', 'plus', '+' + added) : '', less ? el('em', 'less', '−' + less) : ''), c.why ? el('p', '', tr(cut(c.why, 170))) : '')
+  box.replaceChildren(el('b', '', t('x_' + c.kind), added ? el('em', 'plus', '+' + added) : '', less ? el('em', 'less', '−' + less) : ''), whyOf(c, 170) ? el('p', '', whyOf(c, 170)) : '')
   box.hidden = true; void box.offsetWidth; box.hidden = false
   clearTimeout(bannerTimer); bannerTimer = setTimeout(() => { box.hidden = true }, 5200)
 }
 
-const lineOf = c => ({t: c.t, icon: 'repair', hue: 'warn', title: t('x_' + c.kind), text: tr(c.why), node: c.add[0] || c.at, plus: c.add.length, less: c.drop.length})
+const whyOf = (c, n) => c.stood >= 1000 ? `${t('stood')} ${span(c.stood)}` : tr(n ? cut(c.why, n) : c.why)
+const lineOf = c => ({t: c.t, icon: 'repair', hue: 'warn', title: t('x_' + c.kind), text: whyOf(c), node: c.add[0] || c.at, plus: c.add.length, less: c.drop.length})
 function moments() {  // what a person would tell of how the work went
   const out = [], root = [...full.nodes.values()].filter(n => n.run === 'r1')
   for (const n of root) {
@@ -783,6 +806,7 @@ function moments() {  // what a person would tell of how the work went
     if (n.t0 == null) continue
     if (n.kind === 'task') out.push({...item, title: t('task'), text: n.name, t: 0})
     else if (n.code === 'plan' && n.status !== 'running') out.push({...item, text: n.steps ? many(n.steps, 'step') : n.error})
+    else if (n.code === 'step') { if (n.t1 != null && !n.gone) out.push({...item, text: [say.kind, n.status !== 'done' && (say.more || stateOf(n))].filter(Boolean).join(' · '), hue: n.status === 'done' ? 'good' : 'bad'}) }
     else if (n.code === 'check' && n.status !== 'running') out.push({...item, title: `${say.name}${n.score != null ? ': ' + num(n.score) : ''}`, text: (n.issues || []).join('; '), hue: n.status === 'done' ? 'good' : 'bad'})
     else if (n.kind === 'learn' && n.status === 'done') out.push({...item, text: say.more})
     else if (n.kind === 'way' && n.t1 != null) out.push({...item, title: say.name + (n.verdict ? ': ' + t('v_' + n.verdict) : ''), text: [n.name || n.out, n.why].filter(Boolean).join(' — ')})
@@ -797,7 +821,7 @@ function moments() {  // what a person would tell of how the work went
 }
 let told_ = '', opened = false
 function story() {
-  const box = $('story'), end = view.nodes.get('r1.answer'), list = moments(), root = full.root()
+  const box = $('story'), end = [...view.nodes.values()].findLast(n => n.kind === 'answer' && !n.gone), list = moments(), root = full.root()
   const sign = JSON.stringify([RU, list, end, connected, now.live])
   if (sign !== told_) {
     told_ = sign
@@ -846,7 +870,7 @@ function one() {  // everything about one operation
   oneSign = sign
   const open = new Set([...box.querySelectorAll('details[open]')].map(d => d.dataset.n))
   const back = el('button', 'back', icon('left'), t('back')); back.onclick = () => pick('')
-  const who = el('p', 'who', icon(iconOf(n)), [...new Set([say.kind, n.gone ? t('gone') : t(n.status)])].join(' · ')); who.style.setProperty('--hue', `var(--${hueOf(n)})`)
+  const who = el('p', 'who', icon(iconOf(n)), [...new Set([say.kind, n.gone ? t('gone') : stateOf(n)])].join(' · ')); who.style.setProperty('--hue', `var(--${hueOf(n)})`)
   const dl = el('dl'), fact = (key, v) => { if (v != null && v !== '' && v !== 0) dl.append(el('dt', '', t(key)), el('dd', '', String(v))) }
   if (n.kind !== 'task') fact('took', n.t1 != null && n.t0 != null && n.t1 - n.t0 >= 50 ? `${span(n.t1 - n.t0)} · ${clock(n.t0)}` : n.t0 != null ? clock(n.t0) : '')
   fact('model', n.model); fact('calls', n.calls ? num(n.calls) : ''); fact('tokens', n.tin || n.tout ? `${num(n.tin)} → ${num(n.tout)}` : ''); fact('tries', n.tries > 1 ? n.tries : ''); fact('rounds', n.rounds > 1 ? n.rounds : '')
@@ -856,6 +880,7 @@ function one() {  // everything about one operation
   if (n.ask) parts.push(asker(n))
   if (n.error) parts.push(el('p', 'why', tr(n.error)))
   if (n.why) parts.push(el('p', 'why calm', tr(n.why)))
+  if (n.note) parts.push(el('p', 'why calm', n.note))
   if (n.issues?.length) add('issues', el('ul', '', ...n.issues.map(i => el('li', '', i))))
   add('takes', ...from.slice(0, 8).map(m => { const b = el('button', 'row', icon(iconOf(m)), el('span', '', told(m).name)); b.onclick = () => { pick(m.id); show(m.id) }; return b }))
   add('todo', n.kind === 'task' || n.code || n.ask || !n.what ? '' : el('div', 'block', n.what))
@@ -1106,7 +1131,7 @@ function hands() {
 function hint(e) {
   const box = $('hint'), mark = e.target.closest('#marks button'), n = full.nodes.get(e.target.dataset?.id)
   box.hidden = !(mark || n)
-  if (mark) { const c = full.changes[+mark.dataset.n]; box.textContent = `${t('x_' + c.kind)}${c.why ? ': ' + tr(cut(c.why, 140)) : ''}` }
+  if (mark) { const c = full.changes[+mark.dataset.n]; box.textContent = [t('x_' + c.kind), whyOf(c, 140)].filter(Boolean).join(': ') }
   else if (n) box.textContent = `${cut(told(n).name, 90)} · ${span((n.t1 ?? now.t) - n.t0)}`
   if (!box.hidden) { const w = box.offsetWidth; box.style.left = Math.min(innerWidth - w - 8, Math.max(8, e.clientX - w / 2)) + 'px'; box.style.top = $('time').getBoundingClientRect().top - box.offsetHeight - 6 + 'px' }
 }

@@ -1,0 +1,48 @@
+{
+  "app": "gmail", "title": ["Gmail", "Gmail"], "family": "google",
+  "about": ["Letters of a Google mailbox", "Письма почтового ящика Google"],
+  "docs": "https://developers.google.com/gmail/api/reference/rest",
+  "hosts": ["gmail.googleapis.com"], "base": "https://gmail.googleapis.com",
+  "ways": ["google", "google_service"], "scopes": ["https://www.googleapis.com/auth/gmail.modify"],
+  "check": "GET /gmail/v1/users/me/profile", "who": "=$json.emailAddress",
+  "hints": {"HTTP 403": "switch the Gmail interface on in the project of the connection, and allow letters when signing in"},
+  "fields": {
+    "to": {"title": ["To", "Кому"], "help": ["several: with commas", "несколько: через запятую"], "kind": "any"},
+    "subject": {"title": ["Subject", "Тема"]},
+    "text": {"title": ["Text", "Текст"], "kind": "long"},
+    "html": {"title": ["The same as HTML", "То же в HTML"], "kind": "long"},
+    "cc": {"title": ["Copy to", "Копия"], "kind": "any"},
+    "bcc": {"title": ["Hidden copy to", "Скрытая копия"], "kind": "any"},
+    "reply_to": {"title": ["Answers go to", "Отвечать на адрес"]},
+    "files": {"title": ["Files", "Файлы"], "help": ["{{= $binary.invoice }}, or several of them", "{{= $binary.invoice }} или несколько"], "kind": "any"},
+    "sender": {"title": ["The sender's name", "Имя отправителя"]},
+    "message": {"title": ["Letter", "Письмо"], "help": ["its id", "его id"]},
+    "thread": {"title": ["Conversation", "Переписка"], "help": ["its id", "её id"]},
+    "labels": {"title": ["Labels", "Метки"], "help": ["their ids: INBOX, UNREAD, STARRED, Label_12", "их id: INBOX, UNREAD, STARRED, Label_12"], "kind": "list"},
+    "full": {"title": ["The whole letter", "Письмо целиком"], "help": ["its text and headers, not only the beginning", "текст и заголовки, а не только начало"], "kind": "yesno"}
+  },
+  "actions": {
+    "send": {"title": ["Send a letter", "Отправить письмо"], "does": "gmail.send", "need": ["to"], "may": ["subject", "text", "html", "cc", "bcc", "reply_to", "files", "sender", "thread"]},
+    "reply": {"title": ["Answer a letter", "Ответить на письмо"], "does": "gmail.reply", "need": ["message"], "may": ["text", "html", "everyone", "cc", "bcc", "files", "sender"], "fields": {
+      "everyone": {"title": ["To everyone in it", "Всем участникам"], "kind": "yesno"}}},
+    "draft": {"title": ["Write a draft", "Создать черновик"], "does": "gmail.draft", "may": ["to", "subject", "text", "html", "cc", "bcc", "reply_to", "files", "sender", "thread"]},
+    "get": {"title": ["Take a letter", "Взять письмо"], "does": "gmail.get", "reads": true, "need": ["message"], "may": ["full", "files"], "fields": {
+      "full": {"usual": true}, "files": {"title": ["Its files into", "Файлы в поля"], "help": ["how the fields begin: attachment_; empty: without files", "начало названий полей: attachment_; пусто: без файлов"], "kind": "text"}}},
+    "list": {"title": ["Find letters", "Найти письма"], "does": "gmail.list", "reads": true, "may": ["query", "sender", "after", "before", "unread", "labels", "spam", "full", "files", "limit", "all"], "fields": {
+      "files": {"title": ["Their files into", "Файлы в поля"], "help": ["for whole letters: how the fields begin (attachment_)", "для писем целиком: начало названий полей (attachment_)"], "kind": "text"},
+      "query": {"title": ["Search", "Поиск"], "help": ["as in Gmail itself: subject:invoice has:attachment", "как в самом Gmail: subject:счёт has:attachment"]},
+      "sender": {"title": ["From", "От кого"]},
+      "after": {"title": ["Came after", "Пришли после"], "kind": "date"}, "before": {"title": ["Came before", "Пришли до"], "kind": "date"},
+      "unread": {"title": ["Unread", "Непрочитанные"], "kind": "yesno"}, "spam": {"title": ["Spam and deleted ones too", "И спам, и удалённые"], "kind": "yesno"}}},
+    "thread": {"title": ["Take a whole conversation", "Взять всю переписку"], "does": "gmail.thread", "reads": true, "need": ["thread"], "may": ["full"]},
+    "label": {"title": ["Add labels", "Поставить метки"], "request": "POST /gmail/v1/users/me/messages/{message}/modify", "again": true, "need": ["message", "labels"], "json": {"addLabelIds": "=labels"}},
+    "unlabel": {"title": ["Remove labels", "Снять метки"], "request": "POST /gmail/v1/users/me/messages/{message}/modify", "again": true, "need": ["message", "labels"], "json": {"removeLabelIds": "=labels"}},
+    "read": {"title": ["Mark as read", "Отметить прочитанным"], "request": "POST /gmail/v1/users/me/messages/{message}/modify", "again": true, "need": ["message"], "json": {"removeLabelIds": ["UNREAD"]}},
+    "unread": {"title": ["Mark as unread", "Отметить непрочитанным"], "request": "POST /gmail/v1/users/me/messages/{message}/modify", "again": true, "need": ["message"], "json": {"addLabelIds": ["UNREAD"]}},
+    "label_thread": {"title": ["Add labels to a conversation", "Метки на всю переписку"], "request": "POST /gmail/v1/users/me/threads/{thread}/modify", "again": true, "need": ["thread", "labels"], "json": {"addLabelIds": "=labels"}},
+    "unlabel_thread": {"title": ["Remove labels from a conversation", "Снять метки с переписки"], "request": "POST /gmail/v1/users/me/threads/{thread}/modify", "again": true, "need": ["thread", "labels"], "json": {"removeLabelIds": "=labels"}},
+    "trash": {"title": ["Move to the bin", "Убрать в корзину"], "request": "POST /gmail/v1/users/me/messages/{message}/trash", "again": true, "need": ["message"]},
+    "labels": {"title": ["What labels there are", "Какие метки есть"], "request": "GET /gmail/v1/users/me/labels", "gives": "=$json.labels"},
+    "make_label": {"title": ["Make a label", "Создать метку"], "request": "POST /gmail/v1/users/me/labels", "need": ["name"], "fields": {"name": {"title": ["Its name", "Название"]}}}
+  }
+}

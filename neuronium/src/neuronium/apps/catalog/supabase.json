@@ -1,0 +1,23 @@
+{
+  "app": "supabase", "title": ["Supabase", "Supabase"],
+  "about": ["Rows of a database over its interface", "Строки базы данных через её интерфейс"],
+  "docs": "https://docs.postgrest.org/en/stable/references/api/tables_views.html",
+  "hosts": ["{site}"], "base": "{site}/rest/v1",
+  "ways": {"key": {"title": ["The project's address and key", "Адрес и ключ проекта"], "help": ["Project settings → API keys: the secret one (service role), kept to yourself.", "Project settings → API keys: секретный (service role), никому его не показывайте."],
+    "ask": {"site": {"title": ["Address of the project", "Адрес проекта"], "help": ["https://….supabase.co", "https://….supabase.co"], "kind": "site"}, "key": {"title": ["Key", "Ключ"], "secret": true}}, "headers": {"apikey": "{key}", "Authorization": "Bearer {key}"}}},
+  "check": "GET /", "who": "=$json.info?.title",
+  "fields": {
+    "table": {"title": ["Table", "Таблица"]}, "rows": {"title": ["Rows", "Строки"], "help": ["one record or a list: {\"name\": \"Ann\"}", "запись или список: {\"name\": \"Анна\"}"], "kind": "any"},
+    "where": {"title": ["Only where", "Только где"], "help": ["{\"status\": \"new\"}, or [{\"column\": \"total\", \"is\": \">\", \"value\": 100}]", "{\"status\": \"new\"} или [{\"column\": \"total\", \"is\": \">\", \"value\": 100}]"], "kind": "any"},
+    "any": {"title": ["Any of the conditions is enough", "Достаточно любого условия"], "kind": "yesno"}, "filter": {"title": ["Or a filter as Supabase takes it", "Или фильтр самого Supabase"], "help": ["total=gt.100&status=eq.new", "total=gt.100&status=eq.new"]},
+    "columns": {"title": ["Only the columns", "Только столбцы"], "kind": "list"}, "order": {"title": ["In the order of the column", "По порядку столбца"]}, "down": {"title": ["The largest first", "Сначала большие"], "kind": "yesno"}
+  },
+  "actions": {
+    "find": {"title": ["Find rows", "Найти строки"], "does": "rest.find", "reads": true, "need": ["table"], "may": ["where", "any", "filter", "columns", "order", "down", "limit", "all"]},
+    "add": {"title": ["Add rows", "Добавить строки"], "does": "rest.add", "need": ["table", "rows"]},
+    "put": {"title": ["Change rows or add them", "Изменить строки или добавить"], "does": "rest.put", "again": true, "need": ["table", "rows"], "may": ["by"], "fields": {"by": {"title": ["Find by the columns", "Искать по столбцам"], "help": ["empty: the primary key", "пусто: первичный ключ"], "kind": "list"}}},
+    "change": {"title": ["Change rows", "Изменить строки"], "does": "rest.change", "again": true, "need": ["table", "row"], "may": ["where", "any", "filter"], "fields": {"row": {"title": ["What is written", "Что записать"], "kind": "record"}}},
+    "remove": {"title": ["Delete rows", "Удалить строки"], "does": "rest.remove", "again": true, "need": ["table"], "may": ["where", "any", "filter"]},
+    "call": {"title": ["Call a function of the database", "Вызвать функцию базы"], "request": "POST /rpc/{name}", "need": ["name"], "may": ["values"], "json": "=values || {}", "fields": {"name": {"title": ["Its name", "Название"]}, "values": {"title": ["What it is given", "Что передать"], "kind": "record"}}}
+  }
+}

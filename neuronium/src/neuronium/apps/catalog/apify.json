@@ -1,0 +1,21 @@
+{
+  "app": "apify", "title": ["Apify", "Apify"],
+  "about": ["Ready programs that collect data from sites", "Готовые программы, собирающие данные с сайтов"],
+  "docs": "https://docs.apify.com/api/v2",
+  "hosts": ["api.apify.com"], "base": "https://api.apify.com",
+  "ways": {"token": {"title": ["The API token", "Токен API"], "help": ["console.apify.com → Settings → API & Integrations.", "console.apify.com → Settings → API & Integrations."], "ask": {"token": {"title": ["Token", "Токен"], "secret": true}}, "headers": {"Authorization": "Bearer {token}"}}},
+  "check": "GET /v2/users/me", "who": "=$json.data.username",
+  "fields": {
+    "actor": {"title": ["Program", "Программа"], "help": ["its name owner/name, its id, or its address", "её имя владелец/имя, id или адрес"], "cut": "apify\\.com/([\\w.-]+/[\\w.-]+)|/actors/(\\w+)"},
+    "input": {"title": ["What it is to do", "Задание"], "help": ["as its page says", "как сказано на её странице"], "kind": "record"}, "memory": {"title": ["Memory, MB", "Память, МБ"], "kind": "number"},
+    "seconds": {"title": ["Stop it after, seconds", "Остановить через, секунд"], "kind": "number"}, "dollars": {"title": ["Spend at most, dollars", "Потратить не больше, долларов"], "kind": "number"}, "build": {"title": ["Its version", "Её версия"]},
+    "dataset": {"title": ["What a run found", "Что нашёл запуск"], "help": ["the id of the dataset", "id набора (dataset)"]}
+  },
+  "actions": {
+    "run": {"title": ["Run a program and take what it found", "Запустить программу и взять найденное"], "does": "apify.run", "need": ["actor"], "may": ["input", "limit", "all", "memory", "seconds", "dollars", "build", "task", "only_run", "go_on", "wait"], "fields": {
+      "all": {"usual": true}, "task": {"title": ["It is a saved task", "Это сохранённое задание"], "kind": "yesno"}, "only_run": {"title": ["Give the run, not what it found", "Вернуть сведения о запуске, а не найденное"], "kind": "yesno"},
+      "go_on": {"title": ["Do not wait for its end", "Не ждать конца"], "kind": "yesno"}, "wait": {"title": ["Wait at most, seconds", "Ждать не больше, секунд"], "kind": "number"}}},
+    "items": {"title": ["What a run found", "Что нашёл запуск"], "request": "GET /v2/datasets/{dataset}/items", "need": ["dataset"], "rows": "=$json", "pages": {"query": {"offset": "=$count"}}, "size": ["limit", 1000]},
+    "get": {"title": ["What is known of a run", "Сведения о запуске"], "request": "GET /v2/actor-runs/{run}", "need": ["run"], "gives": "=$json.data", "fields": {"run": {"title": ["Run", "Запуск"], "help": ["its id", "его id"]}}}
+  }
+}

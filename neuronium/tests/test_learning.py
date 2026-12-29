@@ -288,6 +288,9 @@ def test_a_baseline_that_reads_the_world_is_never_reused(make_engine) -> None:
     e.skills.add("looker", reads, description="Look something up")
     calls = SkillGraph([Op("s1", "skill", name="call", skill="looker", inputs={"task": "{{task}}"})], [], "s1")
     assert e.evals.stamp(calls, "") is None  # through a skill it calls
+    group = SkillGraph.from_plan({"steps": [{"id": "g", "kind": "skill", "graph": {"steps": [
+        {"id": "a", "kind": "tool", "tool": "calc", "args": {"expression": "1+1"}}]}}]})
+    assert e.evals.stamp(group, "") is None  # Regression: in a group it was not seen
 
 
 def test_an_edited_version_documents_its_edit_and_the_gate_judges_it_so(make_engine) -> None:

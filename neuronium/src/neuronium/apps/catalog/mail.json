@@ -1,0 +1,28 @@
+{
+  "app": "mail", "title": ["A mailbox", "Почтовый ящик"],
+  "about": ["Letters of any provider (SMTP and IMAP)", "Письма любого почтового сервиса (SMTP и IMAP)"],
+  "check": "mail.check", "who": "=$json.who",
+  "ways": {"box": {"title": ["An address and a password", "Адрес и пароль"], "help": [
+      "Most providers want a password made for programs: Yandex (id.yandex.ru → Security → App passwords), Mail.ru (Security → Passwords for external apps), Google (myaccount.google.com/apppasswords), iCloud (account.apple.com). The servers of well-known providers are found by the address.",
+      "Почти всем нужен пароль для приложений: Яндекс (id.yandex.ru → Безопасность → Пароли приложений), Mail.ru (Безопасность → Пароли для внешних приложений), Google (myaccount.google.com/apppasswords), iCloud (account.apple.com). Серверы известных сервисов находятся по адресу сами."],
+    "ask": {"user": {"title": ["Address", "Адрес"]}, "password": {"title": ["Password", "Пароль"], "secret": true}, "from": {"title": ["The sender", "Отправитель"], "help": ["Shop <order@shop.example>; empty: the address", "Магазин <order@shop.example>; пусто: сам адрес"], "need": false},
+      "host": {"title": ["Server for sending (SMTP)", "Сервер отправки (SMTP)"], "help": ["empty: found by the address", "пусто: по адресу"], "need": false}, "port": {"title": ["Its port", "Его порт"], "need": false},
+      "imap": {"title": ["Server for reading (IMAP)", "Сервер чтения (IMAP)"], "help": ["empty: found by the address", "пусто: по адресу"], "need": false}, "imap_port": {"title": ["Its port", "Его порт"], "need": false},
+      "security": {"title": ["Security", "Защита"], "help": ["ssl, starttls or none; empty: by the port", "ssl, starttls или none; пусто: по порту"], "need": false}}}},
+  "fields": {
+    "to": {"title": ["To", "Кому"], "help": ["several: with commas", "несколько: через запятую"], "kind": "any"}, "subject": {"title": ["Subject", "Тема"]}, "text": {"title": ["Text", "Текст"], "kind": "long"}, "html": {"title": ["The same as HTML", "То же в HTML"], "kind": "long"},
+    "cc": {"title": ["Copy to", "Копия"], "kind": "any"}, "bcc": {"title": ["Hidden copy to", "Скрытая копия"], "kind": "any"}, "reply_to": {"title": ["Answers go to", "Отвечать на адрес"]}, "files": {"title": ["Files", "Файлы"], "help": ["{{= $binary.invoice }}, or several of them", "{{= $binary.invoice }} или несколько"], "kind": "any"},
+    "sender": {"title": ["The sender's name", "Имя отправителя"]}, "folder": {"title": ["Folder", "Папка"], "usual": "INBOX"}, "letter": {"title": ["Letters", "Письма"], "help": ["their uid", "их uid"], "kind": "any"}
+  },
+  "actions": {
+    "send": {"title": ["Send a letter", "Отправить письмо"], "does": "mail.send", "need": ["to"], "may": ["subject", "text", "html", "cc", "bcc", "reply_to", "files", "sender", "from", "answers", "references"], "fields": {
+      "from": {"title": ["From the address", "С адреса"], "help": ["empty: as the connection says", "пусто: как в подключении"]},
+      "answers": {"title": ["In answer to", "В ответ на"], "help": ["message_id of the letter", "message_id письма"]}, "references": {"title": ["In the conversation of", "В переписке"]}}},
+    "list": {"title": ["Find letters", "Найти письма"], "does": "mail.list", "reads": true, "may": ["folder", "unread", "from", "to", "subject", "query", "after", "before", "above", "files", "mark", "limit", "all"], "fields": {
+      "unread": {"title": ["Unread", "Непрочитанные"], "kind": "yesno"}, "from": {"title": ["From", "От кого"]}, "to": {"help": "", "kind": "text"}, "query": {"title": ["The words", "Слова"]}, "above": {"title": ["After the letter", "После письма"], "help": ["its uid", "его uid"], "kind": "number"}, "after": {"title": ["Came after", "Пришли после"], "kind": "date"}, "before": {"title": ["Came before", "Пришли до"], "kind": "date"},
+      "files": {"title": ["Its files into", "Файлы в поля"], "help": ["how the fields begin: attachment_; empty: without files", "начало названий полей: attachment_; пусто: без файлов"], "kind": "text"}, "mark": {"title": ["Mark them as read", "Отметить прочитанными"], "kind": "yesno"}}},
+    "mark": {"title": ["Mark letters", "Отметить письма"], "does": "mail.mark", "again": true, "need": ["letter"], "may": ["as", "folder"], "fields": {"as": {"title": ["As", "Как"], "choices": ["read", "unread", "star", "unstar"], "usual": "read"}}},
+    "move": {"title": ["Move letters", "Переместить письма"], "does": "mail.move", "need": ["letter", "into_folder"], "may": ["folder"], "fields": {"into_folder": {"title": ["Into the folder", "В папку"]}}},
+    "folders": {"title": ["What folders there are", "Какие есть папки"], "does": "mail.folders", "reads": true}
+  }
+}

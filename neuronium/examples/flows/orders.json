@@ -1,0 +1,25 @@
+{
+  "name": "orders",
+  "description": "The orders of a day: the big ones and the rest, each city's sales, and a line about each",
+  "steps": [
+    {"id": "start", "kind": "code", "code": "start"},
+    {"id": "lines", "kind": "code", "code": "rows.spread", "name": "A row for every line of an order",
+     "args": {"field": "lines", "keep": "id, city"}, "after": "start"},
+    {"id": "sums", "kind": "code", "code": "rows.set", "name": "What each line costs",
+     "args": {"fields": {"sum": "{{= $json.lines.price * $json.lines.count }}"}, "drop": "lines"}, "after": "lines"},
+    {"id": "orders", "kind": "code", "code": "rows.group", "name": "What each order comes to",
+     "args": {"by": ["id", "city"], "count": [{"how": "sum", "field": "sum", "as": "total"}]}, "after": "sums"},
+    {"id": "sort", "kind": "code", "code": "rows.split", "name": "Big or not",
+     "args": {"exits": [{"name": "big", "where": "= $json.total >= 100"}], "else": "small"}, "after": "orders"},
+    {"id": "big", "kind": "code", "code": "rows.set", "name": "A line about a big order",
+     "args": {"fields": {"said": "Call {{= $json.city }}: order {{= $json.id }} for {{= $json.total.toFixed(2) }}"}, "keep": "id, total"},
+     "after": "sort.big"},
+    {"id": "small", "kind": "code", "code": "rows.set", "name": "A line about the rest",
+     "args": {"fields": {"said": "Pack order {{= $json.id }}"}, "keep": "id, total"}, "after": "sort.small"},
+    {"id": "all", "kind": "code", "code": "rows.merge", "name": "All of them", "args": {"inputs": ["{{big}}", "{{small}}"]},
+     "after": ["big", "small"]},
+    {"id": "report", "kind": "code", "code": "script", "name": "The report", "after": "all",
+     "args": {"program": "const lines = $input.all().map(i => '- ' + i.json.said)\nconst sales = $('What each order comes to').all().reduce((s, i) => s + i.json.total, 0)\nreturn {orders: lines.length, sales, text: lines.join('\\n')}"}}
+  ],
+  "output": "report"
+}

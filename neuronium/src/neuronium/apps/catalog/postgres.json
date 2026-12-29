@@ -1,0 +1,23 @@
+{
+  "app": "postgres", "title": ["PostgreSQL", "PostgreSQL"],
+  "about": ["Rows of a database", "Строки базы данных"],
+  "check": "sql.check", "who": "=$json.who",
+  "ways": {"password": {"title": ["A name and a password", "Имя и пароль"], "help": ["Needs its driver: pip install 'neuronium[postgres]'", "Нужен драйвер: pip install 'neuronium[postgres]'"], "ask": {
+    "host": {"title": ["Server", "Сервер"], "usual": "localhost"}, "port": {"title": ["Port", "Порт"], "usual": "5432", "need": false}, "database": {"title": ["Database", "База"], "usual": "postgres"},
+    "user": {"title": ["User", "Пользователь"]}, "password": {"title": ["Password", "Пароль"], "secret": true}, "ssl": {"title": ["SSL", "SSL"], "help": ["require, disable; empty: as the server likes", "require, disable; пусто: как удобно серверу"], "need": false}}}},
+  "fields": {
+    "table": {"title": ["Table", "Таблица"], "help": ["orders, or shop.orders", "orders или shop.orders"]}, "rows": {"title": ["Rows", "Строки"], "help": ["one record or a list: {\"name\": \"Ann\"}", "запись или список: {\"name\": \"Анна\"}"], "kind": "any"},
+    "where": {"title": ["Only where", "Только где"], "help": ["{\"status\": \"new\"}, or [{\"column\": \"total\", \"is\": \">\", \"value\": 100}]", "{\"status\": \"new\"} или [{\"column\": \"total\", \"is\": \">\", \"value\": 100}]"], "kind": "any"},
+    "any": {"title": ["Any of the conditions is enough", "Достаточно любого условия"], "kind": "yesno"}, "columns": {"title": ["Only the columns", "Только столбцы"], "kind": "list"},
+    "order": {"title": ["In the order of the column", "По порядку столбца"]}, "down": {"title": ["The largest first", "Сначала большие"], "kind": "yesno"}, "every": {"title": ["Every row", "Все строки"], "kind": "yesno"}
+  },
+  "actions": {
+    "query": {"title": ["Ask in SQL", "Запрос на SQL"], "help": ["values go apart: $1, $2 in the text", "значения идут отдельно: $1, $2 в тексте"], "does": "sql.query", "need": ["query"], "may": ["values"], "fields": {
+      "query": {"title": ["SQL", "SQL"], "kind": "long"}, "values": {"title": ["What stands for $1, $2", "Что встанет на место $1, $2"], "kind": "any"}}},
+    "find": {"title": ["Find rows", "Найти строки"], "does": "sql.find", "reads": true, "need": ["table"], "may": ["where", "any", "columns", "order", "down", "limit", "all"]},
+    "add": {"title": ["Add rows", "Добавить строки"], "does": "sql.add", "need": ["table", "rows"], "may": ["skip"], "fields": {"skip": {"title": ["Pass over what is there already", "Пропускать то, что уже есть"], "kind": "yesno"}}},
+    "put": {"title": ["Change rows or add them", "Изменить строки или добавить"], "does": "sql.put", "again": true, "need": ["table", "rows", "by"], "fields": {"by": {"title": ["Find by the columns", "Искать по столбцам"], "help": ["the table is to have a unique index on them", "на них в таблице нужен уникальный индекс"], "kind": "list"}}},
+    "change": {"title": ["Change rows", "Изменить строки"], "does": "sql.change", "again": true, "need": ["table", "where", "row"], "may": ["any"], "fields": {"row": {"title": ["What is written", "Что записать"], "kind": "record"}}},
+    "remove": {"title": ["Delete rows", "Удалить строки"], "does": "sql.remove", "again": true, "need": ["table"], "may": ["where", "any", "every"]}
+  }
+}

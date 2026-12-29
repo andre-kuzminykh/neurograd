@@ -36,7 +36,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_total_ops": 60, "max_llm_calls": 80, "max_seconds": 900, "max_total_tokens": 0, "max_replans": 1,
         "max_edits": 3, "max_turns": 0, "parallel": 4, "tool_top_k": 12, "tool_show_all": 24,
         "use_memory": True, "use_cases": True, "use_playbook": True, "skill_threshold": 0.55, "context_tokens": 0,
-        "max_foreach": 20, "refine": True,
+        # items of a list one step works on: max_foreach where each costs a model call, max_rows where it is a call of
+        # a tool or code
+        "max_foreach": 20, "max_rows": 1000, "refine": True,
         # a task longer than one plan is planned in parts of at most max_ops steps, max_windows parts at most
         # (the budget above still caps the whole run); an answer cut off at the output limit is continued
         # max_continues times (text) or asked once more with twice the limit, up to max_tokens_cap (JSON);
@@ -98,8 +100,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # and deleted, by any tool, and the lines the file tools changed; the folder is walked before the run's
         # first call that may change it, and again at its end
         "changes": True,
-        # the tool loop writes its conversation before each request to its model, and each call that may act before
-        # it runs (the transcript), so a run whose process died can go on (`neuronium resume`)
+        # the tool loop's model may keep a list of the steps it works by (the ``steps`` call): what is done, what it
+        # does now, what is ahead; the page, a messenger's status and the API show it. It is offered where a list can
+        # help: to a long task from the start, to any other from its third turn
+        "steps": True,
+        # a run writes what it does as it does it: the tool loop its conversation before each request to its model, a
+        # plan, a skill or a process the state of each operation, and each call that may act before it is made, so that
+        # one whose process died can go on (`neuronium resume`)
         "transcript": True,
     },
     "ingest": {"extract": "auto", "chunk_chars": 1200, "overlap": 150, "max_llm_chunks": 200,
@@ -111,12 +118,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # in the variable dsn_env names); min_similarity: the floor of a vector hit (the embedder's own when unset)
     "passages": {"backend": "sqlite", "path": "passages.db", "dsn_env": "NEURONIUM_PG_DSN", "min_similarity": None},
     "trace": {"full": True, "max_chars": 20000},
+    # the files that the steps of a run pass on (docs/BY-HAND.md) are removed after so many days (0: never)
+    "files": {"keep_days": 30},
     # a run of the tool loop whose process died is "interrupted" when `neuronium serve` starts; auto: the server
     # continues it, once, and again only after a continuation that finished a turn, max_auto times at most
     "resume": {"auto": False, "max_auto": 3},
     "permissions": {"mode": "ask", "allow": [], "deny": []},
     "mcp_servers": {},
     "apis": {},
+    # how the steps of a process sign in to other services: a name of yours → {"hosts": ["api.shop.example"],
+    # "headers": {"X-Key": "${SHOP_KEY}"}} (also "query", "basic": [user, password]). ${NAME} is read from the
+    # environment or secrets.env; a secret goes to the connection's own hosts only (``connections.py``)
+    "connections": {},
     # subscriptions to the agent's events, in order: [{"name", "use": "module:attr", "options", "required"}]
     # (agent/hooks.py): code between the model and the tools that may refuse, ask, rewrite or shorten
     "loop_hooks": [],
@@ -172,8 +185,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "plugins": {},
     # the security suite: injection probes in the gates (a model is needed to measure them)
     "security": {"probe_skill_edits": True, "max_probes": 8},
-    # static processes: shadow pairs needed before approval, the window that drift compares, repairs at run time
-    "processes": {"min_shadow": 5, "drift_window": 10, "repair": False},
+    # static processes: shadow pairs needed before approval, the window that drift compares, repairs at run time; and
+    # what one run of a process may spend, for it works on more than a task does: the harness's own limit of the same
+    # name stands where it is larger
+    "processes": {"min_shadow": 5, "drift_window": 10, "repair": False, "max_total_ops": 5000, "max_llm_calls": 500,
+                  "max_seconds": 3600, "max_foreach": 500, "max_rows": 5000},
     # typed business records: an ER schema file ("demo" for the bundled one), the evidence gate's grounding
     # floor, and the precision below which an answer check is advice instead of a verdict
     "records": {"schema": "", "k": 8, "min_grounded": 0.8, "noisy_at": 0.7},
@@ -208,8 +224,9 @@ class Workspace:
         self.home = Path(home)
         self.project_root = Path(project_root)
         self.env = dict(os.environ if env is None else env)
-        for name, value in read_env_file(self.home / SECRETS_FILE).items():
-            self.env.setdefault(name, value)  # a variable set in the environment wins over the file
+        self._outer = frozenset(self.env)  # a variable set in the environment wins over the file
+        self._seen = self._marks() if config is None else None
+        self.env.update({k: v for k, v in read_env_file(self.home / SECRETS_FILE).items() if k not in self._outer})
         file_cfg = {}
         cfg_path = self.home / "config.json"
         if config is None and cfg_path.exists():
@@ -223,6 +240,28 @@ class Workspace:
             value = env_value(self.env, var).strip()
             if value:
                 self.config[section][key] = value
+
+    def _marks(self) -> tuple[int, ...]:
+        """When the settings and the secrets were last written."""
+        def at(name: str) -> int:
+            try:
+                return (self.home / name).stat().st_mtime_ns
+            except OSError:
+                return 0
+        return at("config.json"), at(SECRETS_FILE)
+
+    def reread(self) -> None:
+        """Takes in the connections and the secrets that another command wrote meanwhile: ``neuronium connect`` beside a
+        server that runs. The other settings are read when a program starts; a config given in code is left alone."""
+        if self._seen is None or self._seen == (now := self._marks()):
+            return
+        try:
+            made = json.loads((self.home / "config.json").read_text(encoding="utf-8")) if now[0] else {}
+        except (OSError, ValueError):  # it is being written: the next call sees it whole
+            return
+        self._seen = now
+        self.config["connections"] = self.file_config["connections"] = dict(made.get("connections") or {}) if isinstance(made, dict) else {}
+        self.env.update({k: v for k, v in read_env_file(self.home / SECRETS_FILE).items() if k not in self._outer})
 
     # -- locations -------------------------------------------------------------------------------
     @property
@@ -306,6 +345,19 @@ class Workspace:
             ignore.write_text("\n".join([*lines, SECRETS_FILE]) + "\n", encoding="utf-8")
         self.env[name] = value
         return path
+
+    def forget_secret(self, name: str) -> bool:
+        """Takes a key out of ``secrets.env``; whether it was there."""
+        path = self.home / SECRETS_FILE
+        kept = read_env_file(path)
+        if kept.pop(name, None) is None:
+            return False
+        lines = [line for line in path.read_text(encoding="utf-8").splitlines()
+                 if line.strip().removeprefix("export ").split("=", 1)[0].strip() != name]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        if name not in self._outer:
+            self.env.pop(name, None)
+        return True
 
     # -- config editing ------------------------------------------------------------------------------
     def get(self, dotted: str, default: Any = None) -> Any:

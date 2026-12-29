@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Callable
 
 from .. import prompts
-from ..models.base import Declined
+from ..models.base import Declined, Image
 from ..util import clip
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -75,16 +75,18 @@ class Reasoner:
     def __init__(self) -> None:
         self.declined: set[str] = set()  # models that are not asked for their reasoning again
 
-    def solve(self, problem: str, ctx: "Ctx", strategy: str = "cot", k: int = 3, *, system: str | None = None
-              ) -> tuple[str, dict[str, Any]]:
-        strategy = strategy if strategy in STRATEGIES else "cot"
+    def solve(self, problem: str, ctx: "Ctx", strategy: str = "cot", k: int = 3, *, system: str | None = None,
+              images: list[Image] | None = None) -> tuple[str, dict[str, Any]]:
+        """``images``: the pictures the problem is about; it is answered in one call then, which is shown them."""
+        strategy = "direct" if images else strategy if strategy in STRATEGIES else "cot"
         model = ctx.engine.router.for_purpose("thought." + strategy, ctx.preset).name
         if ctx.offline("thought.direct") or model in self.declined:
             strategy = "direct"
         k = max(1, min(int(k or 3), 8))
         g = ThoughtGraph(strategy, problem)
         try:
-            answer = getattr(self, "_" + strategy)(problem, ctx, g, k, system)
+            answer = self._direct(problem, ctx, g, k, system, images) if images else \
+                getattr(self, "_" + strategy)(problem, ctx, g, k, system)
         except Declined as exc:
             if strategy == "direct":
                 raise
@@ -102,8 +104,9 @@ class Reasoner:
         return answer, g.to_dict()
 
     # -- strategies -----------------------------------------------------------------------------------------
-    def _direct(self, problem: str, ctx: "Ctx", g: ThoughtGraph, k: int, system: str | None) -> str:
-        text = ctx.text("thought.direct", system, problem)
+    def _direct(self, problem: str, ctx: "Ctx", g: ThoughtGraph, k: int, system: str | None,
+                images: list[Image] | None = None) -> str:
+        text = ctx.text("thought.direct", system, problem, **({"images": images} if images else {}))
         g.add("answer", text)
         return text.strip()
 

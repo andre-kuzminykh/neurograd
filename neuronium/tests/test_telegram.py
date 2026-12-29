@@ -213,6 +213,26 @@ def test_a_task_shows_what_it_does_and_the_status_goes_once_the_answer_is_there(
     assert bot.store.get(f"status.{ME}") == ""
 
 
+def test_the_status_of_a_task_says_at_which_step_of_its_list_it_is(make_bot) -> None:
+    """NG-704: a task done by the tool loop shows what is ahead of it too, from the list its model keeps."""
+    def turn(*states: str) -> Any:
+        rows = [{"state": s, "what": w} for s, w in zip(states, ("List the files", "Count them", "Write it down"))]
+
+        def answer(_req: Any) -> dict[str, Any]:
+            time.sleep(0.15)  # long enough for the status to be edited
+            return {"tool_calls": [{"name": "steps", "arguments": {"steps": rows}}, {"name": "fs_list", "arguments": {}}]}
+        return answer
+    script = {"loop": [turn("now", "next", "next"), turn("done", "now", "next"), turn("done", "done", "now"),
+                       lambda _req: time.sleep(0.15) or "Three files."], "verify": {"pass": True, "score": 0.9, "issues": []}}
+    bot, fake, model = make_bot(script, telegram={"engine": "loop"})
+    feed(bot, message("count the files and write it down"))
+    edits = [p["text"] for p in fake.sent("editMessageText", status=True)]
+    assert any("Step 2 of 3" in t and "✅ 1. List the files" in t and "▶️ 2. Count them" in t and "▫️ 3. Write it down" in t
+               for t in edits), edits
+    assert any("Step 3 of 3" in t for t in edits)
+    assert fake.texts()[0].startswith("Three files.") and len([c for c in model.calls if c.purpose == "loop"]) == 4
+
+
 def _shape(*names: str) -> dict[str, Any]:
     ops = [{"id": f"s{n}", "kind": "agent", "name": name} for n, name in enumerate(names, 1)]
     return {"ops": ops, "edges": [], "output": ops[-1]["id"]}
@@ -987,6 +1007,15 @@ def _menu(fake: FakeTelegram) -> dict[str, Any]:
 
 def _data(menu: dict[str, Any], text: str) -> str:
     return next(d for t, d in menu["buttons"] if text in t)
+
+
+def test_what_only_processes_call_has_no_switch_of_its_own_in_a_chat(make_bot) -> None:
+    """A task given in words cannot call it. The switch of the web holds a request that a process sends as well."""
+    bot, _, _ = make_bot({}, telegram={"admins": [ME]})
+    groups = bot.groups()
+    assert "tool:listen" not in groups and {"http_request", "http_get"} <= set(groups["web"]) and "fs_open" in groups["files"]
+    bot.put_list("tools_off", ME, ["web"])
+    assert "http_request" in bot.tools_off(ME)
 
 
 def test_tools_are_switched_off_with_buttons_and_a_task_here_does_not_use_them(make_bot) -> None:

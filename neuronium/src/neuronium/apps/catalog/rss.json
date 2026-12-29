@@ -1,0 +1,8 @@
+{
+  "app": "rss", "title": ["News of a site (RSS)", "Новости сайта (RSS)"],
+  "about": ["The entries of a feed", "Записи ленты"],
+  "actions": {
+    "read": {"title": ["Read a feed", "Прочитать ленту"], "does": "rss.read", "reads": true, "need": ["url"], "may": ["more", "limit", "all"], "fields": {
+      "url": {"title": ["Address of the feed", "Адрес ленты"]}, "more": {"title": ["Other tags as well", "Ещё и такие теги"], "help": ["media:thumbnail", "media:thumbnail"], "kind": "list"}, "all": {"usual": true}}}
+  }
+}

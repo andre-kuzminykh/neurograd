@@ -1,0 +1,41 @@
+{
+  "app": "telegram", "title": ["Telegram", "Telegram"],
+  "about": ["Messages of a bot, with files and buttons", "Сообщения бота, с файлами и кнопками"],
+  "docs": "https://core.telegram.org/bots/api",
+  "hosts": ["api.telegram.org"], "base": "https://api.telegram.org/bot{token}",
+  "ways": {"bot": {"title": ["The token of a bot", "Токен бота"], "help": ["Write /newbot to @BotFather: he gives the token. The bot writes only to those who wrote to it first, and to groups it was added to.", "Напишите /newbot боту @BotFather: он даст токен. Бот пишет только тем, кто написал ему первым, и в группы, куда его добавили."],
+    "ask": {"token": {"title": ["Token", "Токен"], "secret": true}}}},
+  "check": "GET /getMe", "who": "='@' + $json.result.username",
+  "fault": "=$json.ok === false ? $json.description : ''",
+  "hints": {"chat not found": "the bot writes only to those who wrote to it first (/start), and to groups it was added to", "bot was blocked": "this person has stopped the bot", "message is too long": "a caption has 1024 letters at most"},
+  "fields": {
+    "chat": {"title": ["Chat", "Чат"], "help": ["its number, or @name of a channel", "его номер или @имя канала"], "to": "chat_id"},
+    "text": {"title": ["Text", "Текст"], "kind": "long"},
+    "look": {"title": ["The marks in the text", "Разметка в тексте"], "help": ["markdown: what models write; telegram_…: as Telegram itself has it", "markdown: так пишут модели; telegram_…: как у самого Telegram"], "choices": ["markdown", "plain", "telegram_html", "telegram_markdown", "telegram_markdown_v2"], "usual": "markdown"},
+    "buttons": {"title": ["Buttons", "Кнопки"], "help": ["[[\"Yes\", \"No\"], [{\"text\": \"Open\", \"url\": \"https://…\"}]]", "[[\"Да\", \"Нет\"], [{\"text\": \"Открыть\", \"url\": \"https://…\"}]]"], "kind": "any"},
+    "answers": {"title": ["In answer to", "В ответ на"], "help": ["the number of the message", "номер сообщения"]},
+    "topic": {"title": ["Topic of the group", "Тема группы"], "help": ["its number", "её номер"]},
+    "silent": {"title": ["Without a sound", "Без звука"], "kind": "yesno"},
+    "message": {"title": ["Message", "Сообщение"], "help": ["its number", "его номер"], "to": "message_id"}
+  },
+  "actions": {
+    "send": {"title": ["Send a message", "Отправить сообщение"], "does": "telegram.send", "need": ["chat", "text"], "may": ["look", "buttons", "answers", "topic", "silent", "no_preview"], "fields": {"no_preview": {"title": ["Without a picture of the link", "Без картинки ссылки"], "kind": "yesno"}}},
+    "file": {"title": ["Send a file or a picture", "Отправить файл или картинку"], "does": "telegram.file", "need": ["chat", "file"], "may": ["kind", "text", "look", "name", "buttons", "answers", "topic", "silent"], "fields": {
+      "file": {"title": ["File", "Файл"], "help": ["{{= $binary.photo }}, an address, or the number of a file of Telegram", "{{= $binary.photo }}, адрес или номер файла Telegram"], "kind": "any"}, "kind": {"title": ["As what", "В виде"], "choices": ["photo", "document", "video", "audio", "voice", "animation", "sticker"]},
+      "text": {"title": ["Words under it", "Подпись"]}, "name": {"title": ["The file's name", "Имя файла"]}}},
+    "get": {"title": ["Take a file that was sent", "Взять присланный файл"], "does": "telegram.get", "reads": true, "need": ["file"], "may": ["name", "into", "only_about"], "fields": {
+      "file": {"title": ["File", "Файл"], "help": ["its number (file_id)", "его номер (file_id)"]}, "name": {"title": ["Call it", "Назвать"]}, "only_about": {"title": ["Only what is known of it", "Только сведения"], "kind": "yesno"}}},
+    "change": {"title": ["Change a message", "Изменить сообщение"], "request": "POST /editMessageText", "again": true, "need": ["chat", "message", "text"], "may": ["buttons", "marks"], "json": {"reply_markup": "=!buttons ? undefined : Array.isArray(buttons) ? {inline_keyboard: buttons} : buttons"}, "fields": {
+      "marks": {"title": ["The marks in the text", "Разметка в тексте"], "choices": ["HTML", "Markdown", "MarkdownV2"], "to": "parse_mode"}}},
+    "remove": {"title": ["Delete a message", "Удалить сообщение"], "request": "POST /deleteMessage", "again": true, "need": ["chat", "message"]},
+    "pin": {"title": ["Pin a message", "Закрепить сообщение"], "request": "POST /pinChatMessage", "again": true, "need": ["chat", "message"], "may": ["silent"], "fields": {"silent": {"to": "disable_notification"}}},
+    "typing": {"title": ["Show that the bot is busy", "Показать, что бот занят"], "request": "POST /sendChatAction", "again": true, "need": ["chat"], "may": ["action", "topic"], "fields": {
+      "action": {"title": ["With what", "Чем"], "choices": ["typing", "upload_photo", "record_video", "upload_video", "record_voice", "upload_voice", "record_audio", "upload_audio", "upload_document", "find_location", "record_video_note", "upload_video_note"], "usual": "typing"}, "topic": {"to": "message_thread_id"}}},
+    "answer_button": {"title": ["Answer a press of a button", "Ответить на нажатие кнопки"], "request": "POST /answerCallbackQuery", "again": true, "need": ["press"], "may": ["text", "loud"], "fields": {
+      "press": {"title": ["The press", "Нажатие"], "help": ["callback_query.id", "callback_query.id"], "to": "callback_query_id"}, "text": {"title": ["What to show", "Что показать"], "kind": "text"}, "loud": {"title": ["In a window", "В окне"], "kind": "yesno", "to": "show_alert"}}},
+    "chat": {"title": ["What is known of a chat", "Сведения о чате"], "request": "POST /getChat", "reads": true, "need": ["chat"]},
+    "member": {"title": ["Is a person in the chat", "Есть ли человек в чате"], "request": "POST /getChatMember", "reads": true, "need": ["chat", "person"], "fields": {"person": {"title": ["Person", "Человек"], "help": ["their number", "его номер"], "to": "user_id"}}},
+    "group": {"title": ["Send several pictures together", "Отправить несколько картинок вместе"], "request": "POST /sendMediaGroup", "need": ["chat", "media"], "may": ["topic", "silent"], "fields": {
+      "media": {"title": ["Pictures", "Картинки"], "help": ["[{\"type\": \"photo\", \"media\": \"https://…\", \"caption\": \"…\"}]", "[{\"type\": \"photo\", \"media\": \"https://…\", \"caption\": \"…\"}]"], "kind": "list"}, "topic": {"to": "message_thread_id"}, "silent": {"to": "disable_notification"}}}
+  }
+}

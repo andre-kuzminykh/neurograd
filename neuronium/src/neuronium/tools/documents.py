@@ -25,7 +25,7 @@ import re
 import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Callable, Iterator
 from xml.etree import ElementTree as ET
 
 from .base import ToolError
@@ -72,15 +72,23 @@ def is_binary(head: bytes) -> bool:
     return bool(head) and control / len(head) > 0.1
 
 
-def decode_text(data: bytes) -> str:
-    """UTF-8 (a BOM is dropped), or UTF-16 with a BOM; else Windows-1252, the usual encoding of a CSV exported
-    without UTF-8 (a byte that has no character there becomes U+FFFD)."""
+def decode_text(data: bytes, encoding: str = "") -> str:
+    """``encoding`` when it is given; else UTF-8 (a BOM is dropped), or UTF-16 with a BOM; else the encoding of Windows, the
+    usual one of a CSV exported without UTF-8: 1251 where the letters outside ASCII stand in whole words, as Cyrillic does,
+    1252 where they stand alone, as the accents of the West do (a byte that has no character there becomes U+FFFD)."""
+    if encoding:
+        try:
+            return data.decode(encoding, errors="replace")
+        except LookupError:
+            raise ToolError(f"there is no encoding {encoding!r}") from None
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         return data.decode("utf-16", errors="replace")
     try:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
-        return data.decode("cp1252", errors="replace")
+        high = re.findall(rb"[\x80-\xff]+", data[:1_000_000])
+        words = sum(len(run) for run in high if len(run) > 2)
+        return data.decode("cp1251" if words * 2 > sum(map(len, high)) else "cp1252", errors="replace")
 
 
 def read_document(path: Path) -> str | None:
@@ -203,12 +211,49 @@ def is_date_format(code: str) -> bool:
     return bool(re.search(r"[dmyhsDMYHS]", bare)) and bare.strip().lower() != "general"
 
 
-def _sheet_rows(root: ET.Element, shared: list[str], dates: set[int], date1904: bool
-                ) -> tuple[list[list[str]], int]:
-    rows: list[list[str]] = []
+def sheets(path: Path, name: str = "") -> dict[str, list[list[Any]]]:
+    """The rows of a workbook's sheets, by their names (of one alone, by its name): numbers as numbers, dates as text
+    ("2026-12-01"), the values of formulas as they were last counted. Empty rows are left out."""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            names = set(zf.namelist())
+            if "xl/workbook.xml" not in names:
+                raise ToolError(f"{path.name} is no workbook (.xlsx)")
+            book = _xml(zf, "xl/workbook.xml")
+            pr = book.find(M + "workbookPr")
+            date1904 = pr is not None and pr.get("date1904") in ("1", "true")
+            targets = _targets(zf, "xl/_rels/workbook.xml.rels", "xl") if "xl/_rels/workbook.xml.rels" in names else {}
+            shared = _shared_strings(zf) if "xl/sharedStrings.xml" in names else []
+            dates = _date_styles(zf) if "xl/styles.xml" in names else set()
+            there = {s.get("name") or f"Sheet{i}": targets.get(s.get(RID) or "", f"xl/worksheets/sheet{i}.xml")
+                     for i, s in enumerate(book.findall(f"{M}sheets/{M}sheet"), 1)}
+            if name and name not in there:
+                raise ToolError(f"the workbook has no sheet {name!r}: it has {', '.join(there)}")
+            return {n: [r for r in _sheet_rows(_xml(zf, part), shared, dates, date1904, _cell_value)[0] if any(
+                v not in ("", None) for v in r)] for n, part in there.items() if part in names and name in ("", n)}
+    except (zipfile.BadZipFile, ET.ParseError, KeyError, ValueError) as exc:
+        raise ToolError(f"{path.name}: a damaged workbook ({exc})") from exc
+
+
+def _cell_value(c: ET.Element, shared: list[str], dates: set[int], date1904: bool) -> Any:
+    text, kind = _cell_text(c, shared, dates, date1904), c.get("t") or "n"
+    if kind == "b":
+        return text == "TRUE"
+    if kind != "n" or int(c.get("s") or 0) in dates:
+        return text
+    try:
+        return int(text) if re.fullmatch(r"-?\d{1,15}", text) else float(text) if text else ""
+    except ValueError:
+        return text
+
+
+def _sheet_rows(root: ET.Element, shared: list[str], dates: set[int], date1904: bool,
+                value: Callable[..., Any] | None = None) -> tuple[list[list[Any]], int]:
+    """``value``: how a cell is read; without it as text, with the empty rows between the others."""
+    rows: list[list[Any]] = []
     formulas = 0
     for row in root.iter(M + "row"):
-        cells: dict[int, str] = {}
+        cells: dict[int, Any] = {}
         for c in row.findall(M + "c"):
             col = _column(c.get("r") or "")
             if col is None:
@@ -217,15 +262,15 @@ def _sheet_rows(root: ET.Element, shared: list[str], dates: set[int], date1904: 
                 continue
             if c.find(M + "f") is not None:
                 formulas += 1
-            cells[col] = _cell_text(c, shared, dates, date1904)
+            cells[col] = (value or _cell_text)(c, shared, dates, date1904)
         number = int(row.get("r") or len(rows) + 1)
-        gap = number - 1 - len(rows)
+        gap = number - 1 - len(rows) if value is None else 0
         if gap > MAX_GAP:  # a run of empty rows, as one line rather than thousands
             rows.append([f"… rows {len(rows) + 1}–{number - 1} are empty"])
         else:
             rows.extend([] for _ in range(max(0, gap)))
         rows.append([cells.get(i, "") for i in range(max(cells) + 1)] if cells else [])
-    while rows and not any(rows[-1]):
+    while rows and all(v in ("", None) for v in rows[-1]):
         rows.pop()
     return rows, formulas
 
@@ -353,6 +398,11 @@ def _page(number: int, text: str | None) -> str:
 
 
 def _pdf(path: Path) -> str:
+    return _render(_page(i, text) for i, text in enumerate(pdf_pages(path), 1))
+
+
+def pdf_pages(path: Path) -> list[str]:
+    """The text of each page of a PDF; "" for one that has none."""
     try:
         import pdfplumber  # type: ignore[import-not-found]
     except ImportError:
@@ -360,7 +410,7 @@ def _pdf(path: Path) -> str:
     if pdfplumber is not None:
         try:
             with pdfplumber.open(str(path)) as pdf:
-                return _render(_page(i, page.extract_text()) for i, page in enumerate(pdf.pages, 1))
+                return [page.extract_text() or "" for page in pdf.pages]
         except Exception as exc:  # the library's own error types; reported as the file's
             raise ToolError(f"{path.name}: the PDF could not be read ({exc})") from exc
     try:
@@ -370,6 +420,6 @@ def _pdf(path: Path) -> str:
                         "and neither is installed; the python tool may have another way to open it") from None
     try:
         reader = PdfReader(str(path))
-        return _render(_page(i, page.extract_text()) for i, page in enumerate(reader.pages, 1))
+        return [page.extract_text() or "" for page in reader.pages]
     except Exception as exc:  # pypdf raises many types for a damaged file
         raise ToolError(f"{path.name}: the PDF could not be read ({exc})") from exc

@@ -47,7 +47,11 @@ src/neuronium/
   channels/        Telegram and Slack: office.py is the company in any messenger, telegram.py the owner's own agent
   agent/           recursive agent (plan mode) and tool loop
   skills/          IR, runtime, expressions, code ops, library, and rag.py: agentic GraphRAG over the skill
-                   graph (search, typed io, composition check, calibration)
+                   graph (search, typed io, composition check, calibration); flow.py, rows.py, programs.py, form.py:
+                   the rows that pass between steps laid out by hand, and the operations on them (docs/BY-HAND.md)
+  script/          the language of formulas and programs in steps: an interpreter that reaches only what it is given
+  apps/            services as data (docs/APPS.md): catalog/*.json, one runner (__init__.py), signing in (sign.py), and the
+                   functions for what a description cannot say; connect.py: `neuronium connect`, connections.py
   reason/          reasoning graphs inside llm ops
   data/            data graph, ingestion, search, agentic GraphRAG
   records/         typed records: schema (ER), bi-temporal store, alarms, records RAG as of a date
@@ -64,6 +68,7 @@ src/neuronium/
   experiments.py   slow metrics from people's verdicts over days; a winner only when the interval says so
   processes.py     static processes: a pinned skill version, shadow runs, approval, rollback, drift, heal
   security.py      injection probes, the integrity scan, the yardstick guard
+  progress.py      the state of every operation, written as it changes: what a run that stopped goes on from
   opgraph.py       a run's events as one graph of operations; files.py: the files and pages a call is about, the folder
   web/             the page of both graphs (docs/WATCH-UI.md), one file without a library; its words in two languages
   store.py events.py runctx.py workspace.py prompts.py util.py
@@ -72,7 +77,7 @@ tests/             one file per area; conftest.py has the fixtures, scripts.py s
   suite.sh         the whole suite in parallel parts
   e2e/             user journeys through the real surfaces (CLI, HTTP API, MCP server) as subprocesses,
                    against fake_llm.py: an OpenAI- and Anthropic-compatible scripted model on 127.0.0.1
-docs/              ARCHITECTURE, API, RESEARCH; COMPANY and OWN-MODELS (AI employees), TELEGRAM-UX
+docs/              ARCHITECTURE, API, RESEARCH; BY-HAND (a process laid out step by step), APPS (the services it works with); COMPANY and OWN-MODELS (AI employees), TELEGRAM-UX
 examples/          flows, an eval suite and a config (all checked by tests/test_cli.py); an invented company with its
                    handbook (tests/test_cli_company.py) and the Slack app's manifest (tests/test_slack.py)
 ```

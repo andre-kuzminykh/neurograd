@@ -1,0 +1,52 @@
+{
+  "app": "google_drive", "title": ["Google Drive", "Google Диск"], "family": "google",
+  "about": ["Files and folders", "Файлы и папки"],
+  "docs": "https://developers.google.com/drive/api/reference/rest/v3",
+  "hosts": ["www.googleapis.com"], "base": "https://www.googleapis.com",
+  "ways": ["google", "google_service"], "scopes": ["https://www.googleapis.com/auth/drive"],
+  "check": "GET https://openidconnect.googleapis.com/v1/userinfo", "who": "=$json.email",
+  "hints": {"HTTP 403": "give the account that signs in access to the file or the folder, and switch the Drive interface on in its project", "HTTP 404": "is the address right, and may this account see the file?"},
+  "fields": {
+    "file": {"title": ["File", "Файл"], "help": ["its address or id", "его адрес или id"], "cut": "/d/([\\w-]+)|[?&]id=([\\w-]+)|/folders/([\\w-]+)"},
+    "folder": {"title": ["Folder", "Папка"], "help": ["its address or id; empty: My Drive", "её адрес или id; пусто: Мой диск"], "cut": "/folders/([\\w-]+)|[?&]id=([\\w-]+)"},
+    "name": {"title": ["Name", "Название"]},
+    "text": {"title": ["Text", "Текст"], "kind": "long"}
+  },
+  "actions": {
+    "upload": {"title": ["Put a file there", "Загрузить файл"], "does": "drive.upload", "may": ["file", "text", "name", "folder", "target", "convert", "type", "about", "returns"], "fields": {
+      "file": {"title": ["File", "Файл"], "help": ["{{= $binary.invoice }}", "{{= $binary.invoice }}"], "kind": "file", "cut": ""},
+      "text": {"title": ["Or a text", "Или текст"]},
+      "target": {"title": ["In the place of", "Вместо файла"], "help": ["the address of a file that is there: its content is changed", "адрес файла, который уже есть: меняется его содержимое"], "cut": "/d/([\\w-]+)|[?&]id=([\\w-]+)"},
+      "convert": {"title": ["Turn it into a document of Google", "Превратить в документ Google"], "kind": "yesno"},
+      "type": {"title": ["What kind of file it is", "Вид файла"], "help": ["text/plain, text/csv…", "text/plain, text/csv…"]},
+      "about": {"title": ["Words about it", "Описание"]},
+      "returns": {"title": ["What to give back", "Что вернуть"], "help": ["the names of Google's fields; empty: all", "имена полей Google; пусто: все"]}}},
+    "download": {"title": ["Take a file", "Скачать файл"], "does": "drive.download", "reads": true, "need": ["file"], "may": ["as", "name", "into"], "fields": {
+      "as": {"title": ["A document of Google as", "Документ Google в виде"], "help": ["application/pdf, text/csv, text/plain…; empty: Word, Excel, PowerPoint", "application/pdf, text/csv, text/plain…; пусто: Word, Excel, PowerPoint"]}}},
+    "list": {"title": ["Find files", "Найти файлы"], "request": "GET /drive/v3/files", "may": ["query", "folder", "what", "asked", "deleted", "order"], "rows": "=$json.files", "pages": {"query": {"pageToken": "=$json.nextPageToken"}}, "size": ["pageSize", 1000],
+      "query": {"includeItemsFromAllDrives": true, "supportsAllDrives": true, "fields": "nextPageToken,files(id,name,mimeType,size,parents,webViewLink,createdTime,modifiedTime,md5Checksum,description,owners(displayName,emailAddress))", "orderBy": "=order",
+        "q": "=[query ? `name contains '${query.replaceAll('\\\\', '\\\\\\\\').replaceAll(\"'\", \"\\\\'\")}'` : '', folder ? `'${folder}' in parents` : '', what == 'files' ? \"mimeType != 'application/vnd.google-apps.folder'\" : what == 'folders' ? \"mimeType = 'application/vnd.google-apps.folder'\" : '', deleted ? '' : 'trashed = false', asked ? `(${asked})` : ''].filter(Boolean).join(' and ') || undefined"},
+      "fields": {
+        "query": {"title": ["The name has", "В названии есть"]},
+        "what": {"title": ["What", "Что"], "choices": ["all", "files", "folders"], "usual": "all"},
+        "asked": {"title": ["Or as Drive is asked", "Или запрос самого Диска"], "help": ["modifiedTime > '2026-01-01T00:00:00'", "modifiedTime > '2026-01-01T00:00:00'"]},
+        "deleted": {"title": ["Deleted ones too", "И удалённые"], "kind": "yesno"},
+        "order": {"title": ["In the order of", "По порядку"], "help": ["modifiedTime desc", "modifiedTime desc"]}}},
+    "get": {"title": ["What is known of a file", "Сведения о файле"], "request": "GET /drive/v3/files/{file}", "need": ["file"], "query": {"supportsAllDrives": true, "fields": "*"}},
+    "make_folder": {"title": ["Make a folder", "Создать папку"], "request": "POST /drive/v3/files", "need": ["name"], "may": ["folder"], "query": {"supportsAllDrives": true, "fields": "*"},
+      "json": {"name": "=name", "mimeType": "application/vnd.google-apps.folder", "parents": "=folder ? [folder] : undefined"}},
+    "copy": {"title": ["Copy a file", "Скопировать файл"], "request": "POST /drive/v3/files/{file}/copy", "need": ["file"], "may": ["name", "folder"], "query": {"supportsAllDrives": true, "fields": "*"},
+      "json": {"name": "=name", "parents": "=folder ? [folder] : undefined"}},
+    "move": {"title": ["Move a file", "Переместить файл"], "does": "drive.move", "again": true, "need": ["file", "folder"]},
+    "change": {"title": ["Rename a file, or describe it", "Переименовать или описать файл"], "request": "PATCH /drive/v3/files/{file}", "again": true, "need": ["file"], "may": ["name", "about", "deleted"], "query": {"supportsAllDrives": true, "fields": "*"},
+      "json": {"name": "=name", "description": "=about", "trashed": "=deleted"}, "fields": {
+        "about": {"title": ["Words about it", "Описание"]}, "deleted": {"title": ["In the bin", "В корзине"], "kind": "yesno"}}},
+    "delete": {"title": ["Delete a file for good", "Удалить файл навсегда"], "request": "DELETE /drive/v3/files/{file}", "again": true, "need": ["file"], "query": {"supportsAllDrives": true}, "gives": "={id: file, deleted: true}"},
+    "share": {"title": ["Give access", "Дать доступ"], "request": "POST /drive/v3/files/{file}/permissions", "need": ["file"], "may": ["role", "to", "person", "domain", "tell", "words"], "query": {"supportsAllDrives": true, "sendNotificationEmail": "=to == 'user' || to == 'group' ? !!tell : undefined", "emailMessage": "=words"},
+      "json": {"role": "=role", "type": "=to", "emailAddress": "=person", "domain": "=domain"}, "fields": {
+        "role": {"title": ["To do what", "Что можно"], "choices": ["reader", "commenter", "writer", "fileOrganizer", "organizer"], "usual": "reader"},
+        "to": {"title": ["To whom", "Кому"], "choices": ["anyone", "user", "group", "domain"], "usual": "anyone"},
+        "person": {"title": ["The person's address", "Адрес человека"]}, "domain": {"title": ["The company's domain", "Домен компании"]},
+        "tell": {"title": ["Tell them by a letter", "Сообщить письмом"], "kind": "yesno"}, "words": {"title": ["Words in the letter", "Слова в письме"]}}}
+  }
+}

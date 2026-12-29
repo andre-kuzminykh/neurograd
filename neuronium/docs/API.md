@@ -76,7 +76,7 @@ neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS i
 | `toolset` | `all` \| `caller` | `all` (default): your tools beside the engine's; `caller`: yours only, and nothing of the engine's own: no files, commands, skills, memory or project instructions |
 | `instructions` | string | your product's instructions: who the agent is to the person, its rules and limits (60,000 characters at most). They go into the system message of every kind of call, and its sub-agents work by them too |
 | `model` | string or object | the name of a model in the config's `models`, or `{"by": "caller", …}` for one whose calls you answer (below) |
-| `record` | bool, default `true` | `false`: nothing is learned from the run (no case, skill, statistics or episode in memory) and it keeps no conversation to continue it with |
+| `record` | bool, default `true` | `false`: nothing is learned from the run (no case, skill, statistics or episode in memory) and a run that uses tools keeps no conversation to continue it with |
 
 `wait: true` returns 200 with the result:
 
@@ -88,7 +88,7 @@ neuronium serve --host 0.0.0.0 --allow-remote     # only with a token; put TLS i
 
 * `status` is `ok`, `failed` or `cancelled`. A run in the list (`GET /v1/runs`) may also be `running`, or
   `interrupted`: its process died while it ran, and the server found it when it started (`POST /v1/runs/{id}/resume`
-  goes on with it).
+  goes on with it, whichever way it worked).
 * `score` is the verifier's score in [0, 1]; it is `null` offline or when verification is off.
 * `mode` is `skill`, `direct` (answered in one call by the fast path), `plan` or `loop`.
 * `created_skill` names a provisional skill crystallized from this run.
@@ -160,7 +160,7 @@ Read the call, make it, and post the answer to the same address:
 | Route | Returns |
 |---|---|
 | `GET /v1/runs?limit=20&all=false&kind=agent` | `{runs: [...]}` — root runs by default (`all=true` includes sub-runs). `kind` is one of `agent`, `ask`, `ingest`, `learn`, `think`, `skill`, `eval` … |
-| `GET /v1/runs/{id}` | `{run, graph, children, feedback, running, approvals}` — the run with its realized graph, its direct sub-runs, its feedback, whether it is live, and its pending approvals |
+| `GET /v1/runs/{id}` | `{run, graph, steps, children, feedback, running, approvals}` — the run with its realized graph, its direct sub-runs, its feedback, whether it is live, and its pending approvals. `steps` is the list the tool loop works by, as it now stands: `{n, of, steps: [{id, what, state}]}`, `state` one of `next`, `now`, `done`, `dropped`, and "step `n` of `of`" the one it is at; `null` for a run that keeps no list |
 | `GET /v1/runs/{id}/events?after=0&limit=2000` | `{events: [...], last}` — the events of the whole run tree after an event id |
 | `GET /v1/runs/{id}/stream?after=0` | Server-Sent Events of the run tree (below) |
 | `GET /v1/runs/{id}/graph` | `{graph, states, mermaid}` — the realized graph: ops, edges, per-op status, output, error and attempts |
@@ -171,7 +171,7 @@ Read the call, make it, and post the answer to the same address:
 | `POST /v1/runs/{id}/say` | what the person adds while the run goes on: `{"text": "…"}` → `{run_id, n}`. Each part of the run reads it before its next step, and the result is checked against the task with it. 409 when the run is not running |
 | `POST /v1/runs/{id}/forget` | deletes a run that is over, with everything kept of its tree (events, conversation, graphs, verdicts, feedback, its case and its episode in memory) → `{run_id, runs, forgotten: true}`. A skill or a lesson learned from it stays. 409 while it runs |
 | `POST /v1/runs/{id}/cancel` | `{run_id, cancelling: true}`. Stops the whole tree at its next model call or operation, and the run ends `cancelled`. Returns 409 if the run is not running. Optional body: `{"reason": "…"}` |
-| `POST /v1/runs/{id}/resume` | The result of the run, as `POST /v1/runs` gives it. Goes on with a run of the tool loop that stopped: one `interrupted` (its process died), still `running` under a process that is gone, `failed` or `cancelled`. Its conversation is read back from the run's transcript; each call of its last turn without a result gets one (the result written when it finished; a call that only reads, made again; `TOOL_OUTCOME_UNKNOWN` for a call that acts and started but did not finish; `TOOL_NOT_STARTED` for one never begun), and the loop goes on under the same run id with the settings it ran with and a new budget. Returns 409 for a run that is still running, finished `ok`, a sub-run, or kept no conversation (a plan, a skill, a shadow run, a run from before the transcript). Body: `{"wait": false}` returns 202 with `{run_id, status: "running", stream}`, as `POST /v1/runs` does. A run that worked with its caller's `tools` or `model` needs them again in the body, and the server never continues it by itself |
+| `POST /v1/runs/{id}/resume` | The result of the run, as `POST /v1/runs` gives it. Goes on with a run that stopped: one `interrupted` (its process died), still `running` under a process that is gone, `failed` or `cancelled`. It goes on under the same run id, with the settings it ran with, from what it kept (`run.resumed` says which, `kept`). `graph`: a plan, a skill, a process: what was done is not done again, a list goes on from the item it had come to, and so do the sub-runs inside its steps. `conversation`: the tool loop: its messages are read back and every call of its last turn gets a result (the one written when it finished; a call that only reads, made again; `TOOL_NOT_STARTED` for one never begun). `request`: it had begun neither, and begins again. **An action that began and never answered** is not repeated: a question asks whether it was done (`question.asked`, answered as any question is), and with nobody to answer the tool loop reads `TOOL_OUTCOME_UNKNOWN`, while a graph stops there. A run whose process died has what was left of its budget, one that failed or was cancelled a new one. Returns 409 for a run that is still running, finished `ok`, a sub-run, or kept nothing (a shadow run, a run with `harness.transcript` off, a run from before this version). Body: `{"wait": false}` returns 202 with `{run_id, status: "running", stream}`, as `POST /v1/runs` does. A run that worked with its caller's `tools` or `model` needs them again in the body, and the server never continues it by itself |
 
 An event looks like this:
 
@@ -331,11 +331,11 @@ patches in order has the graph at that moment; one that stops earlier has it as 
 | | |
 |---|---|
 | `run` | `{id, run, kind, task, depth, up, in, status, …}`: a run of the tree; `in` is the node it is drawn inside |
-| `node` | what is new about an operation, merged by `id`: `run`, `kind` (`task`, `plan`, `llm`, `think`, `tool`, `code`, `agent`, `skill`, `human`, `check`, `recall`, `way`, `learn`, `answer`), `code` (the stage, for one no step of the plan made), `name`, `does` (the tool), `what`, `status` (`waiting`, `running`, `asking`, `done`, `failed`, `skipped`), `t0`, `t1`, `out`, `error`, `score`, `issues`, `model`, `calls`, `tin`, `tout`, `tries`, `items` and `ticks`, `thoughts`, `ask` (a question that waits, with its `approval`), `gone` (dropped from the graph) |
+| `node` | what is new about an operation, merged by `id`: `run`, `kind` (`task`, `plan`, `llm`, `think`, `tool`, `code`, `agent`, `skill`, `human`, `check`, `recall`, `way`, `learn`, `answer`), `code` (the stage, for one no step of the plan made), `name`, `does` (the tool), `what`, `status` (`waiting`, `running`, `asking`, `done`, `failed`, `skipped`), `t0`, `t1`, `out`, `error`, `score`, `issues`, `model`, `calls`, `tin`, `tout`, `tries`, `items` and `ticks`, `thoughts`, `ask` (a question that waits, with its `approval`), `gone` (dropped from the graph). A step of the list the tool loop works by is a `plan` node with the code `step`, `no` and `of` ("step 2 of 5"); what is done for it carries its id in `step` |
 | `edge` | `{id, src, dst, kind, label}`: `flow`, `data`, `repair`, `again`, `words`, `error`, `fallback`, `aside` |
 | `cut` | the id of an edge that is no more |
 | `line` | one more line of a node's log: `{node, code, text, …}` |
-| `change` | the graph was rebuilt: `{n, run, kind, why, add, drop, at}`; `kind` is `part`, `person`, `check`, `retry`, `replace`, `replan`, `loop`, `method`, `deeper`, `search`, `fallback`, `resumed` or `together` |
+| `change` | the graph was rebuilt: `{n, run, kind, why, add, drop, at}`; `kind` is `part`, `person`, `check`, `retry`, `replace`, `replan`, `loop`, `steps` (the tool loop's list of steps changed), `method`, `deeper`, `search`, `fallback`, `resumed` or `together`; `resumed` (the run went on after it had stopped) says how long it `stood`, in milliseconds, which is no time of the work |
 | `file` | a file of the project or a page of the web a step went through, merged by `id` (its path from the project's folder, or its address): `kind` (`file`, `page`); how many times it was `found` (by a search), `read`, `wrote`, `sent` or `missed` (the call failed); `now`, what a call is doing with it at this moment; `by` and `at`, the node that touched it last and when; `change`, `added`, `removed`, what the run changed in it |
 
 To go on after a lost connection, pass the largest `e` you have as `after`.
@@ -445,7 +445,7 @@ Its instructions, model and tools are its own: a request that names them gets 40
 |---|---|
 | `GET /v1/employees/{id}/runs?limit=50` | `{runs: […]}`: the caller's. With the right `runs`, everybody's (`?person=`), and looking is written in the record |
 | `GET /v1/employees/{id}/runs/{run}` | `{run_id, person, status, task, output, score, tokens, running, feedback, approvals, …}` |
-| `GET /v1/employees/{id}/runs/{run}/stream` | what it is doing, as [Server-Sent Events](#streaming-server-sent-events). A caller without `workspace` gets the steps and the names of the tools, and never a prompt, the employee's instructions or what a tool returned |
+| `GET /v1/employees/{id}/runs/{run}/stream` | what it is doing, as [Server-Sent Events](#streaming-server-sent-events). A caller without `workspace` gets the steps (a plan's, or those of the tool loop's list: `loop.steps`) and the names of the tools, and never a prompt, the employee's instructions, what a tool returned or why a list changed |
 | `POST /v1/employees/{id}/runs/{run}/say` | `{text}`: words to a task that runs, from the person who gave it |
 | `POST /v1/employees/{id}/runs/{run}/cancel` | stops it |
 | `POST /v1/employees/{id}/runs/{run}/feedback` | `{rating, comment?, correction?, language?}` → `{noted, proposal}`. `proposal` is a wish the person's remarks point to together: ask them, and `POST /v1/me/proposals/{id}` |
@@ -905,10 +905,11 @@ proposing, putting in shadow, approving, rejecting and rolling back are journale
 | Route | |
 |---|---|
 | `GET /v1/processes` | `{processes: [...]}`, by name |
-| `POST /v1/processes` | `{name, skill, skill_version?, description?, reason?}` pins a skill version (the current one by default) as version 1, active → 201 with the process. 404 for an unknown skill, 409 if the name exists |
+| `POST /v1/processes` | `{name, skill, skill_version?, description?, reason?}` pins a skill version (the current one by default) as version 1, active → 201 with the process. 404 for an unknown skill, 409 if the name exists. With `plan` in place of `skill`: the steps a person laid out ([BY-HAND.md](BY-HAND.md#the-file)), or a workflow of n8n as it is exported there ([N8N.md](N8N.md)); the answer then has `brought`: what became of each node. 400 says what of the steps cannot be |
+| `POST /v1/processes/check` | `{plan}`: what these steps, or a workflow of n8n, would be as a process → `{plan, graph, problems, ok, brought?}`. Nothing is kept and nothing is run |
 | `GET /v1/processes/{name}` | the process with its versions and their rates. 404 if unknown |
-| `POST /v1/processes/{name}/run` | `{task, inputs?}` runs the active version, and the shadow version beside it (below). 400 when `inputs` lacks one the active version's skill reads (before either version runs, so neither is charged); 409 without an active version |
-| `POST /v1/processes/{name}/propose` | `{skill_version?, reason?, shadow?: true}` adds a draft version on a skill version (the skill's current one by default), in shadow at once unless `shadow` is `false` → the version. 409 if that skill version is already a draft, the shadow or the active version |
+| `POST /v1/processes/{name}/run` | `{task, inputs?}` runs the active version, and the shadow version beside it (below). A process whose steps a person laid out needs no `task`: it works on its inputs (`{"inputs": {"rows": […]}}`), or on the sample of its first step. 400 when `inputs` lacks one the active version's skill reads (before either version runs, so neither is charged); 409 without an active version |
+| `POST /v1/processes/{name}/propose` | `{skill_version?, reason?, shadow?: true}` adds a draft version on a skill version (the skill's current one by default), in shadow at once unless `shadow` is `false` → the version. With `plan` in place of `skill_version`: these steps, or this workflow of n8n, are the next version. 409 if that skill version is already a draft, the shadow or the active version |
 | `POST /v1/processes/{name}/versions/{version}/shadow` | `{reason?}` runs a draft in shadow from now on; the earlier shadow version goes back to draft → the version. 409 unless it is a draft or already the shadow |
 | `GET /v1/processes/{name}/versions/{version}/compare` | the version's shadow runs against the active runs they were paired with (below). 404 for an unknown version |
 | `POST /v1/processes/{name}/versions/{version}/approve` | `{force?, reason?}` makes it active and retires the active one → the process. Without `force` it must be the shadow version and ready by the comparison (409 otherwise, with the reason); with `force` a draft or the shadow version is promoted as it is. Any other version is 409 |
@@ -1001,7 +1002,10 @@ back new skills, lessons and prompt edits (`integrity.held`).
 | `GET /v1/health` | `{ok: true, version}`, with no token needed |
 | `GET /watch` | the page that shows runs as [graphs of operations](#the-graph-of-operations), with no token needed: it asks for one. `GET /` leads there |
 | `GET /v1/info` | the workspace, the project folder, the model and roles (`model.role_models`: the provider, model and parameters that serve each configured role, never a key), the permission mode, graph sizes and counts |
-| `GET /v1/tools` | `{mode, tools: [{name, risk, source, description, parameters, permission}]}`; `permission` is `allow`, `ask` or `deny` under the current policy |
+| `GET /v1/tools?source=` | `{mode, tools: [{name, risk, source, description, parameters, permission}], apps}`; `permission` is `allow`, `ask` or `deny` under the current policy. What steps of a process do in other services is only counted (`apps`: how many there are); `source=app` lists it |
+| `GET /v1/apps` | `{apps: [{name, title: [en, ru], about, of, actions: [{name, title}], signs_in, own?}], wrong}`: the services that steps of a process work with ([APPS.md](APPS.md)); `of`: what `neuronium connect` calls it; `wrong`: the workspace's own descriptions that cannot be used, and why |
+| `GET /v1/apps/{name}` | one of them whole: `ways` (how it is signed in to, and what is asked for that), `actions: [{name, title, risk, help?, fields: [{name, title, kind, help?, need?, choices?, usual?}]}]`. The tool of an action is `app__{app}__{action}`. 404 if unknown |
+| `GET /v1/connections` | `{connections: [{name, app, ready, missing, hosts?, problem?}]}`: what steps sign in with, and the variables that are still not set. Never a value of any. Connections are made in the server's terminal: `neuronium connect NAME` |
 | `GET /v1/harness?type=&all=false` | `{arms: [{id, task_type, config, pulls, reward, status, parent}]}` |
 | `GET /v1/evals` | `{suites: [{name, cases}]}` |
 | `POST /v1/evals/{suite}/run` | the suite's results: per-case checks and scores, and a mean score |

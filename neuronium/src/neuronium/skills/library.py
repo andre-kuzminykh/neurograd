@@ -58,7 +58,14 @@ class Skill:
         return base * (0.8 if model and runs else 1.0)
 
     def skill_graph(self) -> SkillGraph:
-        return SkillGraph.from_dict(self.graph)
+        graph = SkillGraph.from_dict(self.graph)
+        graph.by_hand = graph.by_hand or self.by_hand  # (a version made from one laid out by hand has it from there)
+        return graph
+
+    @property
+    def by_hand(self) -> bool:
+        """Whether a person laid out its steps (put together on the page, or brought from another tool)."""
+        return self.source.split(":")[0] == "hand"
 
     def trust(self, target: float = 0.8) -> dict[str, Any]:
         """What its record says (``untested``, ``unproven``, ``proven``, ``failing``), from the bounds."""
@@ -224,7 +231,8 @@ class SkillLibrary:
         record (runs, successes, status) starts afresh: an edited method earns its trust again. Without the
         examples, an edit could leave the skill matching only its own description, so the next similar task
         would plan from scratch and crystallize a duplicate."""
-        g = graph.to_dict() if isinstance(graph, SkillGraph) else SkillGraph.from_dict(graph).to_dict()
+        graph = graph if isinstance(graph, SkillGraph) else SkillGraph.from_dict(graph)
+        g = graph.to_dict()
         row = self.store.one("SELECT MAX(version) AS v FROM skills WHERE name=?", [name])
         version = int((row or {}).get("v") or 0) + 1
         stats = {"runs": 0, "ok": 0, "fail": 0, "streak_fail": 0, "by_model": {}, **(meta or {})}
@@ -238,9 +246,9 @@ class SkillLibrary:
                           "current) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
                           [name, version, clip(description, 500), status, json.dumps(g, ensure_ascii=False), doc,
                            json.dumps(stats, ensure_ascii=False), source, now()])
-        for op in g.get("ops") or []:
-            if op.get("kind") == "skill" and op.get("skill"):
-                self.link(name, op["skill"], "uses")
+        for op in graph.every():
+            if op.kind == "skill" and op.skill:
+                self.link(name, op.skill, "uses")
         if derived_from:
             self.link(name, derived_from, "derived_from")
         if refines and version > 1:

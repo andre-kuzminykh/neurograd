@@ -11,8 +11,9 @@ operations, what is done, five stages of what to build, each item with what "don
 what it leaves out: branches, commands, facts of the code, history.
 
 **In one line:** the engine is whole and on one branch; a task is a live graph of operations in the browser, in the
-terminal and in Telegram, beside a living map of the files it reads. What is left first: **the owner's word on the
-page, then the gaps beside other harnesses** (a list of steps in the tool loop, a sandbox).
+terminal and in Telegram, beside a living map of the files it reads; whatever way it works, a run that was cut short goes
+on from its step. What is first now is the owner's word of 27.12: **a process is also assembled by hand, as in n8n, and
+n8n's templates come over to us** (NEXT-AGENT.md, section 4).
 
 ### A. Repositories and branches
 
@@ -25,13 +26,14 @@ page, then the gaps beside other harnesses** (a list of steps in the tool loop, 
 
 | Branch | State | What to do with it |
 |---|---|---|
-| **`claude/gallant-fermi-h2wag7`** | **everything**: 18–27.12, with `claude/nifty-cori-e43hhk` merged in (`f9995e5`) | **start here** |
+| **`claude/adoring-gates-yn7u27`** | **everything**: the branch below and the work after it | **start here** |
+| `claude/gallant-fermi-h2wag7` | 18–27.12, with `claude/nifty-cori-e43hhk` merged in (`f9995e5`); all of it is in the branch above | push nothing to it |
 | `claude/nifty-cori-e43hhk` | the parallel session's branch (AI employees, own models); all of it is in the branch above | push nothing to it |
 | `main` (016b963) | everything up to PR #12; `install.sh` from the README still installs this | the target of a PR, when the owner says yes |
 | the other `claude/*` | merged, old, or the owner's open drafts (#8, #13, #14, #15) | leave them |
 
 ```bash
-git fetch origin claude/gallant-fermi-h2wag7 && git checkout -B <your-branch> origin/claude/gallant-fermi-h2wag7
+git fetch origin claude/adoring-gates-yn7u27 && git checkout -B <your-branch> origin/claude/adoring-gates-yn7u27
 ```
 
 Push only to your own branch. **No PR without the owner's yes.** Another session of the owner's works on the product
@@ -51,6 +53,8 @@ written there, not checked, not committed). That is its work: do not touch it.
 | `3a73393` | A list written out in `foreach` is gone over item by item | `skills/ir.py`, `skills/runtime.py` |
 | `1a58d2a` | **NG-1405** the page in the look the owner chose, with a second view: the graph of files, the tree, a file as a paper | `web/`, `docs/WATCH-UI.md`, `tests/page/` |
 | `76efbd7` | **NG-1404** every call says which files and pages it reads, writes, sends or found; `GET /v1/files` gives the project's folder as a graph | `files.py`, `opgraph.py`, `tools/base.py` |
+| `176845f` | **NG-704** the tool loop works by a list of steps; what is ahead is seen before it begins | `agent/steps.py`, `agent/loop.py`, `opgraph.py`, `web/`, `channels/common.py` |
+| after it | **NG-1501** the state of every operation is written as it changes, and any run that stopped goes on from its step; an action of unknown outcome is a person's question. Tests that kill real processes: `tests/stopped.py` (the works), `tests/test_progress.py`, `tests/e2e/test_e2e_cli.py` | `progress.py`, `skills/runtime.py`, `engine.py`, `agent/`, `store.py` |
 
 Checked here, on the last commit of 27.12: the engine's suite with e2e, integration, Syntropy, Pygmalion, and the changed
 parts on Python 3.10; the branch installs from scratch with `install.sh` in 6 s. The page was looked at in a browser: live and as a recording,
@@ -68,7 +72,8 @@ company, a real Telegram or Slack with 🕸.
 
 ### C. What to do next, in order
 
-1. **The page (NG-1405) is built: let the owner look at it,** then mend what they name. Their words: tasks are seen as a
+1. **The owner's word of 27.12 comes first:** assembling a process by hand and n8n's templates; see NEXT-AGENT.md.
+   **The page (NG-1405) is built: let the owner look at it,** then mend what they name. Their words: tasks are seen as a
    graph of operations, everything is a graph, it is rebuilt on the way, and this must be the most striking thing the
    engine has. The design with its numbers and what is not done: [neuronium/docs/WATCH-UI.md](neuronium/docs/WATCH-UI.md).
    To see it with no model and no network (a run as a file; the page live; pictures by a browser):
@@ -86,8 +91,10 @@ company, a real Telegram or Slack with 🕸.
    a plan's `code` step with Python in it could become a call of the `python` tool, when it is allowed, instead of a
    refused plan; a file tool given a list could go over it; an answer that only says "it is in the file" could be judged
    together with that file.
-3. **Then the plan of [NEXT-AGENT.md](NEXT-AGENT.md), section 4, in its order:** the list of steps, results of operations saved
-   as they come, long waits, going back to a step; the harness beside Claude Code and Codex; the business layer; the proof.
+   More pages with something on them: `python tests/page/steps.py run.html` (the tool loop's list of steps) and
+   `python tests/page/stopped.py run.html` (a plan whose process dies and which goes on).
+3. **Then the plan of [NEXT-AGENT.md](NEXT-AGENT.md), section 4, in its order:** long waits, going back to a step; the harness
+   beside Claude Code and Codex; the business layer; the proof.
 4. **The owner's live test in Telegram** (commands in E): write while a task runs (➕ ⏭ 🔄); ⏹ then ▶️; 👎, say what is
    missing, 🔀; and 🕸. Then read `neuronium trace last --events`.
 5. **Measure** *Other ways* and `harness.check_rounds` on tasks whose right result code can check, before saying they

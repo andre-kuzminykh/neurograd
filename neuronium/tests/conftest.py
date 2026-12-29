@@ -92,6 +92,7 @@ class FakeCtx:
         self.events: list[tuple[str | None, str, dict[str, Any]]] = []
         self.depth = 0  # a top run: it reads what the person adds as it runs (nothing, unless a test says it)
         self.budget = Budget()
+        self.run_id, self.skills = "run_fake", ()
 
     def h(self, key: str, default: Any = None) -> Any:
         return self.harness.get(key, default)
@@ -100,10 +101,14 @@ class FakeCtx:
         self.events.append((self.node, type, data))
 
     wishes: tuple[str, ...] = ()  # nobody's: the runtime alone
+    item, again, acting = -1, "", None
 
     def with_node(self, node: str | None, *, final: bool = True) -> "FakeCtx":
+        return self.at(node=node)
+
+    def at(self, **place: Any) -> "FakeCtx":
         c = copy.copy(self)
-        c.node = node
+        c.__dict__.update(place)
         return c
 
     def types(self) -> list[str]:

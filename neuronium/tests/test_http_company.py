@@ -320,6 +320,22 @@ def test_the_stream_says_what_it_does_and_keeps_the_employees_instructions(make_
     until(lambda: out["run_id"] not in api.jobs)
 
 
+def test_the_stream_names_the_steps_and_never_what_changed_them(make_api) -> None:
+    """NG-704: why a list changed is the model's own words, and may quote what a tool gave back."""
+    steps = {"name": "steps", "arguments": {"steps": [{"state": "now", "what": "Read the terms"}, {"state": "next", "what": "Say them"}]}}
+    changed = {"name": "steps", "arguments": {"why": "It says INNER TERMS", "steps": [
+        {"state": "now", "what": "Ask for the new ones"}, {"state": "next", "what": "Say them"}]}}
+    read = {"name": "fs_list", "arguments": {}}
+    api, c, _ = make_api({"loop": [{"tool_calls": [steps, read]}, {"tool_calls": [changed, read]}, "Done."]})
+    hers = token_of(c, person(c))
+    employee(c)
+    out = call(api, "POST", "/v1/employees/suppliers/runs", {"task": "Read", "wait": False}, token=hers)[1]
+    text = b"".join(api.dispatch("GET", out["stream"], b"", {"Authorization": f"Bearer {hers}"}).stream).decode()
+    assert "event: loop.steps" in text and '"name": "Read the terms", "state": "now"' in text
+    assert "Ask for the new ones" in text and "INNER TERMS" not in text and '"n": 1, "of": 2' in text
+    until(lambda: out["run_id"] not in api.jobs)
+
+
 @pytest.mark.parametrize("path", ["/v1/employees/suppliers/runs", "/v1/runs"])
 def test_a_server_that_stops_in_the_middle_of_a_run_says_nothing_of_it(make_api, monkeypatch, path) -> None:
     here, go, said = threading.Event(), threading.Event(), []

@@ -1,0 +1,28 @@
+{
+  "app": "whatsapp", "title": ["WhatsApp Business", "WhatsApp Business"],
+  "about": ["Messages of a company's number", "Сообщения с номера компании"],
+  "docs": "https://developers.facebook.com/docs/whatsapp/cloud-api",
+  "hosts": ["graph.facebook.com", "lookaside.fbsbx.com"], "base": "https://graph.facebook.com/v23.0",
+  "ways": {"token": {"title": ["The token of a system user", "Токен системного пользователя"], "help": ["At developers.facebook.com: an app with WhatsApp; a lasting token is made in Business settings → Users → System users (whatsapp_business_messaging).", "На developers.facebook.com: приложение с WhatsApp; постоянный токен делают в Business settings → Users → System users (whatsapp_business_messaging)."],
+    "ask": {"token": {"title": ["Token", "Токен"], "secret": true}}, "headers": {"Authorization": "Bearer {token}"}}},
+  "check": "GET /me", "who": "=$json.name",
+  "hints": {"131047": "more than 24 hours passed since the person wrote: only a template that was approved goes now", "131030": "the number is not among those the test number may write to", "132001": "there is no such template in this language"},
+  "fields": {
+    "from": {"title": ["From the number", "С номера"], "help": ["the id of the number (Phone number ID)", "id номера (Phone number ID)"]},
+    "to": {"title": ["To", "Кому"], "help": ["the telephone with the country's code", "телефон с кодом страны"], "make": "=value.replace(/\\D/g, '')"},
+    "text": {"title": ["Text", "Текст"], "kind": "long"}
+  },
+  "actions": {
+    "send": {"title": ["Send a message", "Отправить сообщение"], "request": "POST /{from}/messages", "need": ["from", "to", "text"], "may": ["answers", "links"], "json": {"messaging_product": "whatsapp", "recipient_type": "individual", "type": "text", "text": {"body": "=text", "preview_url": "=links"}, "context": "=answers ? {message_id: answers} : undefined"}, "fields": {
+      "answers": {"title": ["In answer to", "В ответ на"], "help": ["the id of the message (wamid…)", "id сообщения (wamid…)"]}, "links": {"title": ["Show what links lead to", "Показывать, куда ведут ссылки"], "kind": "yesno"}}},
+    "template": {"title": ["Send a template", "Отправить шаблон"], "help": ["the first message to a person, and any after 24 hours of silence", "первое сообщение человеку и любое после 24 часов молчания"], "request": "POST /{from}/messages", "need": ["from", "to", "name"], "may": ["language", "values", "parts"],
+      "json": {"messaging_product": "whatsapp", "recipient_type": "individual", "type": "template", "template": {"name": "=name", "language": {"code": "=language"}, "components": "=parts || (values ? [{type: 'body', parameters: values.map(v => ({type: 'text', text: String(v)}))}] : undefined)"}}, "fields": {
+        "name": {"title": ["Its name", "Его название"]}, "language": {"title": ["Its language", "Его язык"], "usual": "en_US"}, "values": {"title": ["What stands for {{1}}, {{2}}…", "Что встанет на место {{1}}, {{2}}…"], "kind": "list"},
+        "parts": {"title": ["Or its parts as WhatsApp takes them", "Или части в виде самого WhatsApp"], "kind": "list"}}},
+    "file": {"title": ["Send a file or a picture", "Отправить файл или картинку"], "does": "whatsapp.file", "need": ["from", "to", "file"], "may": ["kind", "text", "name"], "fields": {
+      "file": {"title": ["File", "Файл"], "help": ["{{= $binary.photo }}, or an address", "{{= $binary.photo }} или адрес"], "kind": "any"}, "kind": {"title": ["As what", "В виде"], "choices": ["image", "document", "video", "audio", "sticker"]}, "text": {"title": ["Words under it", "Подпись"]}, "name": {"title": ["The file's name", "Имя файла"]}}},
+    "get": {"title": ["Take a file that was sent", "Взять присланный файл"], "does": "whatsapp.get", "reads": true, "need": ["file"], "may": ["into", "only_about"], "fields": {"file": {"title": ["File", "Файл"], "help": ["its id", "его id"]}, "only_about": {"title": ["Only what is known of it", "Только сведения"], "kind": "yesno"}}},
+    "read": {"title": ["Mark as read", "Отметить прочитанным"], "request": "POST /{from}/messages", "again": true, "need": ["from", "message"], "may": ["typing"], "json": {"messaging_product": "whatsapp", "status": "read", "message_id": "=message", "typing_indicator": "=typing ? {type: 'text'} : undefined"}, "fields": {
+      "message": {"title": ["Message", "Сообщение"], "help": ["its id (wamid…)", "его id (wamid…)"]}, "typing": {"title": ["Show that an answer is being written", "Показать, что ответ пишется"], "kind": "yesno"}}}
+  }
+}

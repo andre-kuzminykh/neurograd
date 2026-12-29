@@ -146,7 +146,7 @@ neuronium ingest docs/               # files and folders into the data graph
 neuronium ask "What does the data graph store?"     # answers with [n] citations
 neuronium watch                      # the work as a live graph, in a browser
 neuronium trace --mermaid            # the run tree and its realized graphs
-neuronium resume                     # go on with the last run of the tool loop if its process died mid-task
+neuronium resume                     # go on with the last run that stopped, from the step it had come to
 ```
 
 The answer goes to stdout and the trace to stderr, so `neuronium run -q "…" > answer.md` works in scripts.
@@ -374,6 +374,26 @@ neuronium process rollback weekly-digest
 
 A shadow version never delivers its output, never calls a tool that would change anything and never counts in
 the skill's record. Every change of a process is a journal entry.
+
+**Or put together by hand**, step by step, as in an automation tool: rows of data pass between the steps, a formula
+(`{{= $json.price * $json.count }}`) or a short program works on each, and a model is asked only where a step says so. An
+agent among the steps works with the tools and the steps you give it, and goes on with each customer's conversation.
+
+```bash
+neuronium process new orders --from examples/flows/orders.json
+neuronium process run orders --input rows=@examples/orders.json    # 9 steps, 0 model calls
+```
+
+[docs/BY-HAND.md](docs/BY-HAND.md) has the steps, the formulas and the operations on rows. 39 services have steps of their
+own: Google Sheets, Gmail, Telegram, Slack, Notion, PostgreSQL and more ([docs/APPS.md](docs/APPS.md)).
+
+**Or brought over from n8n**: the file of a workflow becomes such a process, and a report says of every node whether it works,
+needs a connection, or is to be finished by hand ([docs/N8N.md](docs/N8N.md)).
+
+```bash
+neuronium flow show workflow.json                     # what it would be; nothing is kept
+neuronium process new orders --from workflow.json
+```
 
 ## How it learns
 

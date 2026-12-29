@@ -17,6 +17,7 @@ import re
 import sys
 import time
 import traceback
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
@@ -26,13 +27,15 @@ from .agent.recursive import Agent, Result
 from .bench import Bench
 from .caller import MAX_INSTRUCTIONS, Call, CallerModel, CallerTools, Exchange, check_model
 from .changes import Changes
+from .attached import forget_files
 from .checklist import Checker, Checklist, better, issues_of, journal_form, meets, regressed, render
+from .connections import Connections
 from .data import DataGraph, GraphRAG, Ingestor, Search
 from .data.graph import TEXT_TYPES
 from .data.search import hidden
 from .data.passages import Passages, open_passages
 from .desktop.adapter import STOP_FILE, desktop_tools
-from .events import Budget, BudgetExceeded, Events, Listener, Runs
+from .events import Budget, BudgetExceeded, Events, Listener, Runs, Unsettled
 from .experiments import Experiments
 from .journal import Journal
 from .learn.evals import Evals
@@ -48,6 +51,7 @@ from .agent.hooks import LoopHooks
 from .agent.questions import Asked, Questions
 from .plugins import Plugins
 from .processes import Processes
+from .progress import kept_of
 from .security import Security, scan
 from .reason.thoughts import Reasoner
 from .records import Alarms, Records, RecordsRAG, Schema
@@ -59,12 +63,14 @@ from .skills.ops import CodeOps
 from .store import Store, loads
 from .tools.base import Tool, ToolCtx, ToolError, ToolRegistry, remove_spill, schema
 from .tools.builtin import builtin_tools
+from .tools.files import file_tools
+from .tools.http import http_tool
 from .tools.http_api import api_tools
 from .tools.agents import agent_tools
 from .tools.search import search_tools
 from .tools.mcp import McpClient, mcp_loader
 from .tools.policy import Policy
-from .transcript import ResumeRefused, Transcript, lease_until, owner, owner_alive, sweep
+from .transcript import ASKED, ResumeRefused, carry, lease_until, owner, owner_alive, sweep
 from .util import as_text, clip, head_tail
 from .workspace import DIRNAME, Workspace
 
@@ -74,9 +80,17 @@ Approver = Callable[[dict[str, Any]], Any]
 # files, no memory, no skills (its caller gives what it should know, with the task)
 CALLER_ONLY: dict[str, Any] = {"environment": False, "instructions": [], "changes": False, "use_memory": False}
 # what the store keeps of a run, by its id: ``Engine.forget`` deletes it
-RUN_TABLES = ("events", "transcript", "tool_calls", "graphs", "thoughts", "feedback", "cases", "approvals", "run_checks",
-              "arm_pulls")
+RUN_TABLES = ("events", "transcript", "tool_calls", "graphs", "op_states", "thoughts", "feedback", "cases", "approvals",
+              "run_checks", "arm_pulls", "process_talks")
 MEMORY_TOOLS = ["memory_search", "memory_ask", "records_ask", "records_find", "records_get"]
+
+
+def _moment(ts: Any) -> float | None:
+    """The second an event's time names; None for one that cannot be read."""
+    try:
+        return datetime.fromisoformat(str(ts)).timestamp()
+    except ValueError:
+        return None
 
 
 def caller_model(run_id: str) -> str:
@@ -160,10 +174,12 @@ class Engine:
         desk_cfg = dict(cfg.get("desktop") or {})
         desk_cfg["stop_file"] = desk_cfg.get("stop_file") or str(workspace.home / STOP_FILE)
         self.desktop, desktop_ops = desktop_tools(desk_cfg, identity=cfg.get("identity"))
-        for tool in builtin_tools() + self._engine_tools() + api_tools(cfg.get("apis") or {}, workspace.expand) + \
-                search_tools(cfg.get("search") or {}, workspace.secret) + \
+        self.connections = Connections(workspace)
+        for tool in builtin_tools() + file_tools() + [http_tool(self.connections)] + self._engine_tools() + \
+                api_tools(cfg.get("apis") or {}, workspace.expand) + search_tools(cfg.get("search") or {}, workspace.secret) + \
                 agent_tools(cfg.get("agents") or {}, workspace.secret) + desktop_ops:
             self.tools.add(tool)
+        self.tools.add_loader(self._app_tools)
         self.mcp_clients: dict[str, McpClient] = {}
         self.mcp_errors: dict[str, str] = {}
         if cfg.get("mcp_servers"):
@@ -190,7 +206,9 @@ class Engine:
     def open_run(self, task: str, *, kind: str = "agent", parent: Ctx | None = None, depth: int | None = None,
                  task_type: str | None = None, skill: str | None = None, harness: dict[str, Any] | None = None,
                  arm: str | None = None, record: bool | None = None, run_id: str | None = None,
-                 budget: Budget | None = None) -> Ctx:
+                 budget: Budget | None = None, again: Mapping[str, Any] | None = None) -> Ctx:
+        """A new run, of the tree of ``parent`` when there is one. ``again``: the row of a sub-run that goes on with its
+        parent after a stop (NG-1501), in place of a new one."""
         if parent is not None:
             depth = parent.depth if depth is None else depth
             task_type = task_type or (self.runs.get(parent.run_id) or {}).get("task_type") or "general"
@@ -207,17 +225,25 @@ class Engine:
             record = True if record is None else record
         # a root run names its process and the time by which its budget ends: a run still "running" with neither
         # alive is one whose process died (transcript.sweep)
-        rid = self.runs.start(task, kind=kind, parent_id=parent.run_id if parent else None, depth=depth,
-                              task_type=task_type or "general", skill=skill, arm=arm, run_id=run_id,
-                              harness={k: v for k, v in (harness or {}).items() if not k.startswith("_")},
-                              **({} if parent is not None else {"owner": owner(),
-                                                                 "lease_until": lease_until(budget.max_seconds)}))
+        if again is not None:
+            rid = str(again["id"])
+            self.runs.set(rid, status="running", error=None, ended=None)
+            self.events.emit(rid, "run.resumed", was=again["status"], kept=self.kept_by(again), kind=kind, skill=skill,
+                             task=clip(task, 400), depth=depth, parent=parent.run_id if parent else None)
+        else:
+            rid = self.runs.start(task, kind=kind, parent_id=parent.run_id if parent else None, depth=depth,
+                                  task_type=task_type or "general", skill=skill, arm=arm, run_id=run_id,
+                                  harness={k: v for k, v in (harness or {}).items() if not k.startswith("_")},
+                                  **({} if parent is not None else {"owner": owner(),
+                                                                     "lease_until": lease_until(budget.max_seconds)}))
         ctx = Ctx(self, rid, depth, budget, harness or {}, record=bool(record))
         if parent is not None:
             ctx.changes = parent.changes  # one summary of the folder's changes for the whole tree
             ctx.registry = parent.registry  # and one view of the tools (NG-1201)
-            parent.emit("child.start", child=rid, kind=kind, task=clip(task, 200),
-                        **({"read_only": True} if ctx.harness.get("_read_only") else {}))
+            if again is None:
+                parent.emit("child.start", child=rid, kind=kind, task=clip(task, 200),
+                            **({"read_only": True} if ctx.harness.get("_read_only") else {}),
+                            **({"item": parent.item} if parent.item >= 0 else {}))
         else:
             self.live[rid] = budget
         return ctx
@@ -278,13 +304,44 @@ class Engine:
         budget = self.live.get((run.get("root_id") or run["id"]) if run else "")
         return set(budget.heard) if budget is not None else set()
 
-    def resumable(self, run_ref: str) -> bool:
-        """Whether ``resume`` can go on with a run: a top run of the tool loop that stopped and kept its
-        conversation."""
+    def resumable(self, run_ref: str, *, begun: bool = False) -> bool:
+        """Whether ``resume`` can go on with a run: a top run that stopped and kept what it needs to go on. ``begun``: and
+        had done something, so that to go on is not to do it all again."""
         run = self.runs.resolve(run_ref)
         if run is None or run.get("parent_id") or run["status"] in ("ok", "running"):
             return False
-        return self.store.one("SELECT 1 AS x FROM transcript WHERE run_id=? LIMIT 1", [run["id"]]) is not None
+        return self.kept_by(run) not in (("", "request") if begun else ("",))
+
+    def kept_by(self, run: Mapping[str, Any]) -> str:
+        """What a run that stopped has to go on from: the ``conversation`` of its tool loop, what its ``graph`` had come
+        to (NG-1501), the ``request`` it had not begun on; "" when it kept nothing (a shadow run, a run with
+        ``harness.transcript`` off or from before all this)."""
+        if self.store.one("SELECT 1 AS x FROM transcript WHERE run_id=? LIMIT 1", [run["id"]]):
+            return "conversation"
+        if kept_of(self.store, str(run["id"])):
+            return "graph"
+        return "request" if ASKED in (loads(run.get("carried"), {}) or {}) else ""
+
+    def spent(self, run_id: str) -> dict[str, float]:
+        """What a run's tree has used so far: model calls and tokens by its rows, operations by its trace, and the
+        seconds it worked, without the time it stood between a stop and a continuation."""
+        used = self.store.one("SELECT SUM(calls) AS calls, SUM(tokens) AS tokens FROM runs WHERE root_id=?",
+                              [run_id]) or {}
+        ops = self.store.one("SELECT COUNT(*) AS n FROM events e JOIN runs r ON r.id=e.run_id WHERE r.root_id=? AND "
+                             "e.type IN ('op.end', 'op.item', 'loop.called')", [run_id]) or {}
+        seconds, began, last = 0.0, None, None
+        for ev in self.store.query("SELECT e.ts, e.type FROM events e JOIN runs r ON r.id=e.run_id WHERE r.root_id=? AND "
+                                   "e.type != 'run.interrupted' ORDER BY e.id", [run_id]):
+            at = _moment(ev["ts"])
+            if at is None:
+                continue
+            if began is None or ev["type"] == "run.resumed":
+                seconds += (last - began) if began is not None and last is not None else 0.0
+                began = at
+            last = at
+        return {"llm_calls": int(used.get("calls") or 0), "tokens": int(used.get("tokens") or 0),
+                "ops": int(ops.get("n") or 0),
+                "seconds": seconds + ((last - began) if began is not None and last is not None else 0.0)}
 
     def run(self, task: str, *, skill: str | None = None, inputs: dict[str, Any] | None = None,
             graph: SkillGraph | None = None, harness: dict[str, Any] | None = None, mode: str | None = None,
@@ -311,8 +368,8 @@ class Engine:
         if toolset == "caller":
             harness = {**CALLER_ONLY, **(harness or {})}
             alone = own.names if own else []
-            harness.update({"_tools": alone + (["delegate"] if int(harness.get("max_depth", self.workspace.config[
-                "harness"].get("max_depth", 1)) or 0) > 0 and alone else []),
+            harness.update({"_tools": alone + (["steps"] if alone else []) + (["delegate"] if int(harness.get(
+                "max_depth", self.workspace.config["harness"].get("max_depth", 1)) or 0) > 0 and alone else []),
                 "_tools_off": sorted({*(harness.get("_tools_off") or []), *MEMORY_TOOLS} - set(alone)),
                 "_skills_off": self.skills.names()})
         if instructions:
@@ -337,6 +394,9 @@ class Engine:
             merged["_checklist"] = Checklist.coerce(checklist, source="person").to_dict()["items"]
         ctx = self.open_run(task, kind=kind, task_type=task_type, harness=merged, arm=arm, record=record, run_id=run_id)
         self._bring(ctx, own, model, exchange)
+        if record and not merged.get("_shadow") and merged.get("transcript", True):  # what a continuation needs
+            carry(self.store, ctx.run_id, ctx.harness, {"inputs": inputs, "skill": skill, "mode": mode,
+                                                        "graph": graph.to_dict() if graph is not None else None})
         if trial is not None:
             self.experiments.record(trial[0], ctx.run_id, trial[1])
             ctx.emit("experiment.assigned", experiment=trial[0], arm=trial[1])
@@ -389,6 +449,7 @@ class Engine:
         for rid in ids:
             self.graph.delete_notes(f"run:{rid}")
             remove_spill(self.tools.root, rid)
+        forget_files(self.tools.root, root)
         return {"run_id": root, "runs": len(ids), "forgotten": True}
 
     # -- what a run's caller brings (NG-1201…1206) --------------------------------------------------------------
@@ -431,7 +492,8 @@ class Engine:
         try:
             result = work()
         except BudgetExceeded as exc:
-            ctx.emit("budget.exceeded", error=str(exc), **ctx.budget.snapshot())
+            if not isinstance(exc, Unsettled):
+                ctx.emit("budget.exceeded", error=str(exc), **ctx.budget.snapshot())
             result = Result(ctx.run_id, "cancelled" if ctx.budget.cancelled else "failed", task_type=task_type,
                             error=str(exc))
         except Exception as exc:  # a crash is recorded with its traceback and reported, never swallowed silently
@@ -443,14 +505,17 @@ class Engine:
 
     def resume(self, run_ref: str, *, auto: bool = False, tools: Any = None, call: Call | None = None,
                model: Any = None) -> Result:
-        """Goes on with a run of the tool loop that stopped before it finished (NG-504): one whose process died
-        (``interrupted``, or still ``running`` with its owner gone), or one that failed or was cancelled. Its
-        conversation is read back from the transcript, the calls of its last turn get their answers
-        (``ToolLoop._close_tail``), and the loop goes on under the same run id, with the settings it ran with
-        and a new budget of the workspace's size; the result is checked and recorded as a run's is. Raises
-        ``LookupError`` for no such run and ``ResumeRefused`` for one that is running, finished, a sub-run, or
-        kept no conversation (a plan, a skill, a shadow run, a run from before the transcript). A run whose caller
-        brought its tools or its model needs them again (``tools``, ``call``, ``model``)."""
+        """Goes on with a run that stopped before it finished: one whose process died (``interrupted``, or still
+        ``running`` with its owner gone), or one that failed or was cancelled, under the same run id and with the
+        settings it ran with; the result is checked and recorded as a run's is. **The tool loop** (NG-504): its
+        conversation is read back from the transcript, and the calls of its last turn get their answers
+        (``ToolLoop._close_tail``). **A plan, a skill, a process, a given graph** (NG-1501): what was done stays done,
+        what was under way is gone on with, with the sub-agents and skills inside, and a call that acts and never
+        answered is asked about (``Agent.unfinished``); in a run that failed, what failed is tried again. **A run that
+        had begun neither** starts again as it was asked for. One whose process died goes on with what it had left of
+        its budget (``_left_of``); another has a new one. Raises ``LookupError`` for no such run and ``ResumeRefused``
+        for one that is running, finished, a sub-run, or kept nothing (a shadow run, a run from before all this). A run
+        whose caller brought its tools or its model needs them again (``tools``, ``call``, ``model``)."""
         return self.continuation(run_ref, auto=auto, tools=tools, call=call, model=model)()
 
     def continuation(self, run_ref: str, *, auto: bool = False, tools: Any = None, call: Call | None = None,
@@ -473,12 +538,12 @@ class Engine:
             raise ResumeRefused(f"run {rid} finished: there is nothing to go on with")
         if run["status"] == "running":
             raise ResumeRefused(f"run {rid} is still running")
-        transcript, messages = Transcript.load(self.store, rid, hide=self.tools.sensitive)
-        if not messages:
-            raise ResumeRefused(f"run {rid} kept no conversation to go on from: only a run of the tool loop can be "
-                                "continued (not a plan, a skill, a shadow run or a run from before the transcript)")
+        if not self.kept_by(run):
+            raise ResumeRefused(f"run {rid} kept nothing to go on from: a shadow run, one with harness.transcript off, "
+                                "or one from before runs kept what they had come to")
         run = self.runs.get(rid) or run
         carried = loads(run.get("carried"), {}) or {}
+        request = carried.pop(ASKED, None) if isinstance(carried, dict) else None
         harness = {**self.workspace.config["harness"], **(run.get("harness") or {}),
                    **(carried if isinstance(carried, dict) else {})}
         exchange = Exchange()
@@ -491,6 +556,8 @@ class Engine:
         budget = Budget(max_llm_calls=int(harness.get("max_llm_calls", 80)),
                         max_ops=int(harness.get("max_total_ops", 60)), max_seconds=float(harness.get("max_seconds", 900)),
                         max_tokens=int(harness.get("max_total_tokens", 0) or 0))
+        if run["status"] == "interrupted":
+            self._left_of(budget, self.spent(rid))
         resumes = int(run.get("resumes") or 0) + 1
         taken = self.store.execute(
             "UPDATE runs SET status='running', error=NULL, ended=NULL, owner=?, lease_until=?, resumes=?, settled=0 "
@@ -500,12 +567,29 @@ class Engine:
         ctx = Ctx(self, rid, 0, budget, harness, record=True)
         self.live[rid] = budget
         self._bring(ctx, own, model, exchange)
-        ctx.emit("run.resumed", resumes=resumes, auto=auto, was=run["status"], messages=len(messages))
+        transcript, messages, going = self.agent.left(run, ctx)
+        ctx.emit("run.resumed", was=run["status"], kept=self.kept_by(run), kind=run["kind"], task=clip(run["task"], 400),
+                 depth=0, resumes=resumes, auto=auto, messages=len(messages))
         if harness.get("changes", True):
             ctx.changes = Changes(self.tools.root, person=str(harness.get("_person") or ""))
         task_type = run.get("task_type") or "general"
-        return lambda: self._conclude(ctx, task_type, lambda: self.agent.resume(run["task"], ctx, transcript,
-                                                                                messages))
+
+        def work() -> Result:
+            result = self._conclude(ctx, task_type, lambda: self.agent.resume(run["task"], ctx, transcript, messages)
+                                    if messages else self.agent.go_on(run["task"], ctx, going, request or {}))
+            if harness.get("_process"):  # a static process counts its runs, and this one's end is the one that counts
+                self.processes.ended(str(harness["_process"]), result)
+            return result
+        return work
+
+    @staticmethod
+    def _left_of(budget: Budget, spent: Mapping[str, float]) -> None:
+        """What a run whose process died may still spend: its budget less what it had used, and never less than a quarter
+        of it, so that it can come to an end; of its tokens, a limit somebody set, exactly what is left."""
+        budget.llm_calls = int(min(spent["llm_calls"], budget.max_llm_calls * 3 // 4))
+        budget.ops = int(min(spent["ops"], budget.max_ops * 3 // 4))
+        budget.started -= min(float(spent["seconds"]), budget.max_seconds * 3 / 4)
+        budget.tokens = int(spent["tokens"])
 
     def recover(self, *, auto: bool | None = None) -> dict[str, list[Any]]:
         """At a server's start (NG-504): marks ``interrupted`` the runs whose process died while they ran
@@ -527,8 +611,8 @@ class Engine:
                 why = "its last continuation stopped before it finished a turn"
             elif resumes >= limit:
                 why = f"it was continued {resumes} times (resume.max_auto)"
-            elif not self.store.one("SELECT 1 AS x FROM transcript WHERE run_id=? LIMIT 1", [rid]):
-                why = "it kept no conversation to go on from"
+            elif not self.kept_by(run):
+                why = "it kept nothing to go on from"
             elif (loads(run.get("carried"), {}) or {}).get("_caller"):
                 why = "its caller brought its tools or its model: only the caller can continue it"
             if why:
@@ -1186,6 +1270,13 @@ class Engine:
     def __exit__(self, *exc: Any) -> None:
         self.close()
 
+    def _app_tools(self, tools: ToolRegistry) -> None:
+        """What can be done in the services there are descriptions of (``apps``), for the steps of processes laid out by
+        hand. Read when tools are first asked for."""
+        from .apps import app_tools
+        for tool in app_tools(self.connections.apps, self.connections):
+            tools.add(tool)
+
     # == the engine's own tools ==========================================================================================
     def _engine_tools(self) -> list[Tool]:
         def within(t: ToolCtx) -> str | None:  # the folder a chat chose: its documents are the ones searched
@@ -1310,12 +1401,14 @@ class Engine:
             if not isinstance(raw, dict):
                 raise ToolError("give the graph as a plan: {\"steps\": [...], \"output\": \"s1\"}")
             graph = SkillGraph.from_plan(raw) if "steps" in raw else SkillGraph.from_dict(raw)
+            graph.by_hand = False  # (only a person's own is)
             problems = graph.validate(tools=self.tools.names(), skills=self.skills.names(), code=self.ops.names())
             problems += self.skill_rag.composition(graph)
             if problems:
                 raise ToolError("the graph is not valid: " + "; ".join(problems[:6]))
-            risky = sorted({op.tool for op in graph.ops if op.kind == "tool"
-                            and (self.tools.get(op.tool) is None or self.tools.get(op.tool).risk not in ("read", "internal"))})
+            called = {op.tool for op in graph.every() if op.kind == "tool"}
+            risky = sorted(n for n in called if self.tools.get(n) is None
+                           or self.tools.get(n).risk not in ("read", "internal"))
             if risky:
                 raise ToolError(f"a proposed skill may only use read-only tools, not {', '.join(risky)}; "
                                 "a person adds such skills with `neuronium skills add`")

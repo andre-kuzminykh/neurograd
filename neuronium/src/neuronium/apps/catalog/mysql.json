@@ -1,0 +1,8 @@
+{
+  "app": "mysql", "title": ["MySQL", "MySQL"], "same": "postgres",
+  "about": ["Rows of a database (MariaDB too)", "Строки базы данных (и MariaDB)"],
+  "check": "sql.check", "who": "=$json.who",
+  "ways": {"password": {"title": ["A name and a password", "Имя и пароль"], "help": ["Needs its driver: pip install 'neuronium[mysql]'", "Нужен драйвер: pip install 'neuronium[mysql]'"], "ask": {
+    "host": {"title": ["Server", "Сервер"], "usual": "localhost"}, "port": {"title": ["Port", "Порт"], "usual": "3306", "need": false}, "database": {"title": ["Database", "База"]},
+    "user": {"title": ["User", "Пользователь"]}, "password": {"title": ["Password", "Пароль"], "secret": true}, "ssl": {"title": ["SSL", "SSL"], "help": ["require, disable; empty: without", "require, disable; пусто: без него"], "need": false}}}}
+}

@@ -1,0 +1,22 @@
+{
+  "app": "tables", "title": ["Own tables", "Свои таблицы"], "inside": true,
+  "about": ["Rows kept in the workspace itself: no service, no key", "Строки хранятся в самом рабочем пространстве: без сервисов и ключей"],
+  "fields": {
+    "table": {"title": ["Table", "Таблица"], "help": ["its name", "её название"]}, "rows": {"title": ["Rows", "Строки"], "help": ["one record or a list: {\"name\": \"Ann\"}", "запись или список: {\"имя\": \"Анна\"}"], "kind": "any"},
+    "row": {"title": ["What is written", "Что записать"], "kind": "record"},
+    "where": {"title": ["Only where", "Только где"], "help": ["{\"status\": \"new\"}, or [{\"column\": \"total\", \"is\": \">\", \"value\": 100}]", "{\"status\": \"new\"} или [{\"column\": \"total\", \"is\": \">\", \"value\": 100}]"], "kind": "any"},
+    "any": {"title": ["Any of the conditions is enough", "Достаточно любого условия"], "kind": "yesno"}, "order": {"title": ["In the order of the column", "По порядку столбца"]}, "down": {"title": ["The largest first", "Сначала большие"], "kind": "yesno"}
+  },
+  "actions": {
+    "find": {"title": ["Find rows", "Найти строки"], "does": "tables.find", "reads": true, "need": ["table"], "may": ["where", "any", "order", "down", "limit", "all"]},
+    "add": {"title": ["Add rows", "Добавить строки"], "help": ["a table that is not there is made", "если таблицы нет, она создаётся"], "does": "tables.add", "need": ["table", "rows"]},
+    "change": {"title": ["Change rows", "Изменить строки"], "does": "tables.change", "again": true, "need": ["table", "where", "row"], "may": ["any"]},
+    "put": {"title": ["Change rows or add one", "Изменить строки или добавить"], "does": "tables.put", "again": true, "need": ["table", "where", "row"], "may": ["any"]},
+    "remove": {"title": ["Delete rows", "Удалить строки"], "does": "tables.remove", "again": true, "need": ["table"], "may": ["where", "any", "every"], "fields": {"every": {"title": ["Every row", "Все строки"], "kind": "yesno"}}},
+    "has": {"title": ["Go on if there is such a row", "Идти дальше, если такая строка есть"], "does": "tables.has", "reads": true, "need": ["table", "where"], "may": ["any", "not_there", "row"], "fields": {
+      "not_there": {"title": ["Or if there is none", "Или если такой нет"], "kind": "yesno"}, "row": {"title": ["What goes on", "Что идёт дальше"], "usual": null}}},
+    "make": {"title": ["Make a table", "Создать таблицу"], "does": "tables.make", "again": true, "need": ["table"], "may": ["columns"], "fields": {"columns": {"title": ["Its columns", "Столбцы"], "help": ["{\"name\": \"text\", \"total\": \"number\", \"paid\": \"yesno\", \"when\": \"date\"}", "{\"имя\": \"text\", \"сумма\": \"number\", \"оплачен\": \"yesno\", \"когда\": \"date\"}"], "kind": "any"}}},
+    "drop": {"title": ["Delete a table", "Удалить таблицу"], "does": "tables.drop", "need": ["table"]},
+    "list": {"title": ["What tables there are", "Какие есть таблицы"], "does": "tables.list", "reads": true}
+  }
+}

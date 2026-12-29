@@ -1,0 +1,14 @@
+{
+  "app": "discord_webhook", "title": ["Discord, by a webhook", "Discord через вебхук"],
+  "about": ["Messages into one channel, without a bot", "Сообщения в один канал, без бота"],
+  "docs": "https://discord.com/developers/docs/resources/webhook",
+  "hosts": ["discord.com", "discordapp.com"], "base": "{address}",
+  "ways": {"address": {"title": ["The address of a webhook", "Адрес вебхука"], "help": ["In the channel: Edit channel → Integrations → Webhooks → Copy URL.", "В канале: Настройки канала → Интеграции → Вебхуки → Копировать URL."],
+    "ask": {"address": {"title": ["Address", "Адрес"], "secret": true}}}},
+  "check": "GET ", "who": "=$json.name",
+  "actions": {
+    "send": {"title": ["Send a message", "Отправить сообщение"], "does": "discord.send", "may": ["text", "embeds", "files", "name", "picture", "aloud"], "fields": {
+      "text": {"title": ["Text", "Текст"], "kind": "long"}, "embeds": {"title": ["Cards", "Карточки"], "help": ["[{\"title\": \"…\", \"description\": \"…\"}]", "[{\"title\": \"…\", \"description\": \"…\"}]"], "kind": "list"},
+      "files": {"title": ["Files", "Файлы"], "kind": "any"}, "name": {"title": ["As whom", "От имени"]}, "picture": {"title": ["With the picture", "С картинкой"], "help": ["its address", "её адрес"]}, "aloud": {"title": ["Said aloud", "Вслух"], "kind": "yesno"}}}
+  }
+}

@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -266,6 +267,25 @@ def test_printer_says_when_a_plan_changes_while_it_runs() -> None:
     assert "plan: an empty object came back" in out
 
 
+def test_printer_says_at_which_step_of_its_list_the_work_is() -> None:
+    buf = io.StringIO()
+    p = Printer(buf, style=Style(buf, color=False))
+
+    def say(*states: str, **more: Any) -> str:
+        names = ("Find the news", "Read them", "Write the summary", "Check the dates")
+        buf.seek(0)
+        buf.truncate()
+        p({"type": "loop.steps", "run_id": "r1", "data": {"steps": [
+            {"id": f"step{n}", "what": what, "state": s} for n, (what, s) in enumerate(zip(names, states), 1)], **more}})
+        return buf.getvalue()
+    assert "step 1 of 3: Find the news  then: Read them, Write the summary" in say("now", "next", "next", n=1, of=3)
+    assert say("done", "now", "next", n=2, of=3).strip().endswith("step 2 of 3: Read them")  # what is ahead is said once
+    out = say("done", "now", "dropped", "next", n=2, of=3, add=["step4"], drop=["step3"], why="The dates differ")
+    assert "steps changed: + Check the dates, − Write the summary — The dates differ" in out and "then: Check the dates" in out
+    assert say("done", "done", "done", n=3, of=3) == ""
+    assert "steps not marked done: Write the summary" in say("done", "done", "next", n=2, of=3, over=True)
+
+
 def test_learning_lines_name_the_step_and_count_the_gradients(engine) -> None:
     """Regression: the printer read fields the backward pass never wrote, so every `feedback` and `accept` printed
     "diagnosis: step s1 — null" and "None textual gradient(s)"."""
@@ -295,6 +315,34 @@ def test_prompter_answers() -> None:
     silent = Prompter(interactive=False)
     assert silent({"kind": "tool"}) is False and silent({"kind": "question"}) is None
     assert Prompter(yes=True, interactive=False)({"kind": "tool"}) is True
+
+
+def test_printer_says_how_a_run_goes_on() -> None:
+    """NG-1501: where the work goes on from, a sub-agent's under its parent, and what became of an action cut short."""
+    buf = io.StringIO()
+    p = Printer(buf, style=Style(buf, color=False))
+
+    def tell(t: str, run: str = "run_1", node: str | None = None, **d) -> None:
+        p({"type": t, "run_id": run, "node": node, "data": d})
+    tell("run.resumed", was="interrupted", kept="graph", kind="agent", task="Stamp the forms")
+    tell("graph.resumed", ops=5, done=2, begun=["s3"])
+    tell("op.unfinished", node="s3", tool="mail", said="answered")
+    tell("op.unfinished", node="s3", tool="mail", said="done")
+    tell("op.unfinished", node="s3", tool="mail", said="again")
+    tell("op.unfinished", node="s3", tool="mail", said="stop")
+    tell("op.unfinished", node="s3", tool="mail", said="nobody")
+    tell("run.resumed", "run_2", was="interrupted", kept="conversation", kind="agent", task="Floor two", parent="run_1")
+    tell("loop.resumed", "run_2", messages=6, restored=1, sub_runs=0, again=2, unknown=0, not_started=0)
+    tell("run.resumed", "run_3", was="interrupted", kept="", kind="skill", skill="stamping", task="x", parent="run_1")
+    lines = buf.getvalue().splitlines()
+    assert "Stamp the forms" in lines[0] and not lines[0].startswith(" ")
+    assert "going on: 2 of 5 op(s) were done · under way when it stopped: s3" in lines[1]
+    assert [part in line for part, line in zip(("asking again", "mail was done before the stop", "is done now",
+                                                "a person stopped here", "nobody said whether mail was done"), lines[2:7])] == [
+        True] * 5
+    assert lines[7].startswith("  ") and "agent: Floor two" in lines[7]
+    assert "going on from 6 message(s) · of its last calls 1 had ended, 2 made again" in lines[8]
+    assert "stamping: x" in lines[9] and "from the beginning" in lines[10]
 
 
 def test_resume_goes_on_with_a_run_whose_process_died(ws, capsys) -> None:

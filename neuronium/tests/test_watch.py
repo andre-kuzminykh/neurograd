@@ -17,9 +17,9 @@ from neuronium import opgraph
 from neuronium.cli import main
 from neuronium.cli_watch import _open, _ours, _screen, language
 from neuronium.learn.ways import VERDICTS
-from neuronium.opgraph import STAGES, OpGraph, Reader
+from neuronium.opgraph import SETTLED, STAGES, OpGraph, Reader
 from neuronium.serve.http import Api, build_server, operations
-from neuronium.web import outline, page, recording, words
+from neuronium.web import facts, outline, page, recording, words
 
 from scripts import LIST_SCRIPT, NO_EXPLORE  # noqa: E402
 
@@ -64,6 +64,7 @@ def test_every_code_of_the_graph_is_said_in_both_languages() -> None:
     codes |= {"x_" + c for c in re.findall(r'self\._change\(\s*flow, "(\w+)"', source)}
     codes |= set(re.findall(r'self\._line\([^"\n]*"(\w+)"', source)) - {"skill"}
     codes |= {"waiting", "running", "asking", "done", "failed", "skipped", "ok", "cancelled", "interrupted"}
+    codes |= {*SETTLED.values(), "unsettled", "stood"}
     codes |= {f"v_{v}" for v in (*VERDICTS, "merged")} | {f"d_{d}" for d in ("adopt", "merge", "keep", "open")}
     codes |= {"task", "answer", "llm", "think", "tool", "code", "agent", "skill", "human", "plan", "check", "recall",
               "learn", "way"}
@@ -71,6 +72,102 @@ def test_every_code_of_the_graph_is_said_in_both_languages() -> None:
     assert all(len(pair) == 2 and all(pair) for pair in known.values())
     for en, ru in words()["counts"].values():
         assert len(en) == 2 and len(ru) == 3
+
+
+def chapters(patches: list[dict[str, Any]], tmp_path: Path) -> list[tuple[str, list[str]]]:
+    """The chapters the page puts the work into, by its own script: (the name, the operations), in the order they stand."""
+    text = (Path(opgraph.__file__).parent / "web" / "graph.js").read_text(encoding="utf-8")
+
+    def part(start: str, end: str) -> str:
+        at = text.index(start)
+        return text[at:text.index(end, at)]
+    script = "\n".join((
+        "const WORDS = " + json.dumps(words()["words"]) + ", t = code => WORDS[code] ? WORDS[code][0] : String(code)",
+        part("class Scene {", "let patches = []"), part("const placeOf", "\n"), part("const PREP", "\n"),
+        part("function chapters(nodes)", "\n/*"), "const view = new Scene()",
+        f"for (const p of {json.dumps(patches)}) view.take(p)",
+        "const own = [...view.nodes.values()].filter(n => n.run === 'r1')",
+        "console.log(JSON.stringify(chapters(own).map(c => [c.name, c.nodes.map(n => n.id)])))"))
+    (tmp_path / "chapters.js").write_text(script, encoding="utf-8")
+    done = subprocess.run(["node", str(tmp_path / "chapters.js")], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    return [(name, [i.split(".", 1)[1] for i in ids]) for name, ids in json.loads(done.stdout)]
+
+
+def look(*at: str, steps: "list[str] | None" = None) -> dict[str, Any]:
+    """A turn that looks at places, with the list of steps it goes by."""
+    rows = [{"state": s, "what": what} for s, _, what in (i.partition(" ") for i in steps or [])]
+    return {"tool_calls": [*([{"name": "steps", "arguments": {"steps": rows}}] if steps else []),
+                           *({"name": "look", "arguments": {"at": a}} for a in at)]}
+
+
+QUIET = {"learn": {"explore": False, "auto_skills": False}}
+
+
+def looks(e: Any, words_at: str = "") -> None:
+    """The tool ``look``; at ``words_at`` a person adds something to the task."""
+    from neuronium.tools.base import Tool, schema
+
+    def fn(args: dict[str, Any], _t: Any) -> str:
+        if args["at"] == words_at:
+            e.steer(e.runs.list()[0]["id"], "Count the attic too")
+        return "3 jars " * 60
+    e.tools.add(Tool("look", "Look at a place.", schema({"at": "string"}), fn, "read"))
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="no node here to run the script with")
+def test_the_page_puts_what_is_done_for_a_step_into_the_chapter_of_that_step(make_engine, tmp_path: Path) -> None:
+    """NG-704: a list of steps is the chapters of the work; those still ahead stand after the one the work is at, one
+    that was dropped where it hung."""
+    e, _ = make_engine({"loop": [look("hall", steps=["now Hall", "next Cellar", "next Attic", "next Say"]),
+                                 look("roof", "yard", steps=["done Hall", "now Roof", "next Attic", "next Say"]),
+                                 look("attic", steps=["done Hall", "done Roof", "now Attic", "next Say"]), "Nine jars."],
+                        "verify": {"pass": True, "score": 1.0, "issues": []}}, QUIET)
+    looks(e)
+    events = e.events.of_tree(e.run("Count the jars", mode="loop", harness={"check_rounds": 0}).run_id)
+    half = next(i for i, ev in enumerate(events) if ev["type"] == "loop.called" and ev["node"] == "t2")
+    assert chapters(OpGraph().take_all(events[:half]), tmp_path) == [
+        ("", ["task"]), ("Work", ["turn"]), ("Step 1 of 4", ["step1", "t1", "turn~2"]), ("Step", ["step2"]),
+        ("Step 2 of 4", ["step5", "t2", "t3"]), ("Step 3 of 4", ["step3"]), ("Step 4 of 4", ["step4"])]
+    assert chapters(OpGraph().take_all(events), tmp_path)[2:] == [
+        ("Step 1 of 4", ["step1", "t1", "turn~2"]), ("Step", ["step2"]),
+        ("Step 2 of 4", ["step5", "t2", "t3", "turn~3"]), ("Step 3 of 4", ["step3", "t4", "turn~4"]),
+        ("Step 4 of 4", ["step4"]), ("", ["check"]), ("", ["answer"])]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="no node here to run the script with")
+def test_what_the_tool_loop_does_after_a_persons_words_stands_after_them(make_engine, tmp_path: Path) -> None:
+    """Regression: the turns after a person's words went back into the chapter before them, so the page showed the answer
+    above the words it answers, and the way to it ran back up. And a summary of the history made in the middle of the
+    work stood in its preparation."""
+    e, _ = make_engine({"loop": [look("hall"), look("cellar"), look("attic"), look("roof"), "Nine jars."],
+                        "compact": "Jars were counted.", "verify": {"pass": True, "score": 1.0, "issues": []}}, QUIET)
+    looks(e, "cellar")
+    r = e.run("Count the jars", mode="loop", harness={"context_tokens": 420, "check_rounds": 0})
+    kinds = [ev["type"] for ev in e.events.of_run(r.run_id)]
+    assert "loop.compacted" in kinds and "person.heard" in kinds
+    graph = OpGraph()
+    got = chapters(graph.take_all(e.events.of_tree(r.run_id)), tmp_path)
+    assert [name for name, _ in got] == ["", "Work", "Rebuilt after your words", "", ""]
+    assert got[1][1][:2] == ["turn", "t1"] and graph.nodes["r1.t3"]["code"] == "words"
+    assert got[2][1][0] == "t3" and {"t4", "t5"} <= set(got[2][1]) and any(i.startswith("compact") for i in got[2][1])
+
+
+def test_the_outline_puts_what_is_done_for_a_step_under_that_step(make_engine) -> None:
+    e, _ = make_engine({"loop": [look("hall", steps=["now Hall", "next Cellar", "next Say"]),
+                                 look("roof", steps=["done Hall", "now Roof", "next Say"]), "Nine jars."],
+                        "verify": {"pass": True, "score": 1.0, "issues": []}}, QUIET)
+    looks(e)
+    reader = Reader(e, e.run("Count the jars", mode="loop").run_id)
+    reader.news()
+    lines = outline(reader.graph)
+    assert [line for line in lines if not line.startswith("  ")] == [
+        "✓ Task: Count the jars", "✓ What to do next", "✓ Step 1 of 3: Hall",
+        "⟳ The list of steps changed: + Roof · − Cellar  +1 −1", "✓ Step 2 of 3: Roof", "– Step 3 of 3: Say (not marked done)",
+        "✓ Check of the answer  1", "✓ Answer: Nine jars.  1"]
+    under = lines[lines.index("✓ Step 1 of 3: Hall") + 1]
+    assert under.startswith("  ✓ look")
+    assert facts(reader.graph).startswith("3 steps · 2 actions · ") and facts(reader.graph, "ru").startswith("3 шага · 2 действия · ")
 
 
 def test_nothing_a_run_says_gets_out_of_a_recording() -> None:

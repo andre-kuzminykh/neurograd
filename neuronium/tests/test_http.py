@@ -202,6 +202,25 @@ def test_what_a_run_changed_in_the_folder_over_the_api(make_engine) -> None:
     assert call(api, "GET", "/v1/runs/run_nope/changes")[0] == 404
 
 
+def test_the_steps_a_run_works_by_are_in_its_view(make_engine) -> None:
+    """NG-704: the list the tool loop's model keeps, as it now stands; null for a run that keeps none."""
+    def steps(*items: tuple[str, str]) -> dict[str, Any]:
+        return {"name": "steps", "arguments": {"steps": [{"state": s, "what": w} for s, w in items]}}
+    look = {"name": "fs_list", "arguments": {}}
+    e, _ = make_engine({"loop": [{"tool_calls": [steps(("now", "List the files"), ("next", "Count them"), ("next", "Say it")), look]},
+                                 {"tool_calls": [steps(("done", "List the files"), ("now", "Count them"), ("next", "Say it")), look]},
+                                 "None."],
+                        "verify": {"pass": True, "score": 1.0, "issues": []}}, {"learn": {"explore": False}})
+    api = Api(e, token=TOKEN, approval_timeout=5)
+    run = call(api, "POST", "/v1/runs", {"task": "Count the files", "mode": "loop"})[1]
+    got = call(api, "GET", f"/v1/runs/{run['run_id']}")[1]["steps"]
+    assert (got["n"], got["of"]) == (2, 3) and got["steps"] == [
+        {"id": "step1", "what": "List the files", "state": "done"}, {"id": "step2", "what": "Count them", "state": "done"},
+        {"id": "step3", "what": "Say it", "state": "next"}]  # the model answered before it marked the last one
+    run = call(api, "POST", "/v1/runs", {"task": "Say hello", "mode": "loop"})[1]
+    assert call(api, "GET", f"/v1/runs/{run['run_id']}")[1]["steps"] is None
+
+
 def test_invalid_graph_is_refused(api) -> None:
     graph = {"steps": [{"id": "x", "kind": "tool", "tool": "no_such_tool"}], "output": "x"}
     status, body, _ = call(api, "POST", "/v1/runs", {"task": "t", "graph": graph})

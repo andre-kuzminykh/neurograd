@@ -13,7 +13,10 @@ write into tables it does not understand. A file from before versions has the fi
 Version 2 keeps what a run needs to go on after its process died (NG-501…504): the tool loop's conversation
 (``transcript``), the calls that act (``tool_calls``) and, in ``runs``, who runs it (``owner``, ``lease_until``) and
 how its continuations went (``resumes``, ``settled``, ``carried``). Version 3 keeps the pictures a message of that
-conversation carries (``transcript.images``, NG-905).
+conversation carries (``transcript.images``, NG-905). Version 4 keeps what a graph has come to as it runs (NG-1501): the
+state and the whole result of each operation and of each item of its list (``op_states``), and what the runtime counts
+(``graphs.going``). Version 5 keeps, beside a result, what its rows were made of and which of them failed
+(``op_states.about``, NG-1702).
 """
 from __future__ import annotations
 
@@ -23,7 +26,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-SCHEMA_VERSION = 3  # the shape this code writes; raise it together with a migration in MIGRATIONS
+SCHEMA_VERSION = 5  # the shape this code writes; raise it together with a migration in MIGRATIONS
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -44,7 +47,11 @@ CREATE TABLE IF NOT EXISTS tool_calls (
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, ts TEXT, type TEXT, node TEXT, data TEXT);
 CREATE INDEX IF NOT EXISTS events_run ON events(run_id);
-CREATE TABLE IF NOT EXISTS graphs (run_id TEXT PRIMARY KEY, graph TEXT);
+CREATE TABLE IF NOT EXISTS graphs (run_id TEXT PRIMARY KEY, graph TEXT, going TEXT);
+CREATE TABLE IF NOT EXISTS op_states (
+    run_id TEXT, op TEXT, item INTEGER DEFAULT -1, status TEXT, output TEXT, error TEXT, attempts INTEGER DEFAULT 0,
+    iter INTEGER DEFAULT 0, seconds REAL DEFAULT 0, note TEXT, started TEXT, ended TEXT, about TEXT,
+    PRIMARY KEY (run_id, op, item));
 CREATE TABLE IF NOT EXISTS thoughts (id TEXT PRIMARY KEY, run_id TEXT, node TEXT, graph TEXT);
 CREATE TABLE IF NOT EXISTS feedback (
     id TEXT PRIMARY KEY, run_id TEXT, node TEXT, rating REAL, comment TEXT, correction TEXT,
@@ -109,7 +116,17 @@ def _to_v3(store: "Store") -> None:
     store.ensure_columns("transcript", {"images": "TEXT"})
 
 
-MIGRATIONS: dict[int, Callable[["Store"], None]] = {1: _to_v2, 2: _to_v3}
+def _to_v4(store: "Store") -> None:
+    """Version 4: what the runtime counts of a graph that is under way (NG-1501; ``op_states`` comes with the schema)."""
+    store.ensure_columns("graphs", {"going": "TEXT"})
+
+
+def _to_v5(store: "Store") -> None:
+    """Version 5: what is known of the rows of a result (NG-1702)."""
+    store.ensure_columns("op_states", {"about": "TEXT"})
+
+
+MIGRATIONS: dict[int, Callable[["Store"], None]] = {1: _to_v2, 2: _to_v3, 3: _to_v4, 4: _to_v5}
 
 
 class SchemaTooNew(ValueError):

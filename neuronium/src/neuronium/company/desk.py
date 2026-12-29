@@ -188,6 +188,8 @@ class Desk(Preferences):
         ws.config["model"], ws.config["permissions"] = copy.deepcopy(cfg["model"]), copy.deepcopy(cfg["permissions"])
         engine = Engine(workspace=ws, model=main.router.override, models=main.router.fixed)
         engine.loop_hooks = main.loop_hooks  # the workspace's subscriptions watch an employee's tools too
+        # connections are the workspace's: a right to sign in that a service changes is kept where everybody reads it
+        engine.connections.share(main.connections)
         # the company's rules decide each call (the gate); the policy keeps what the workspace itself forbids
         engine.tools.policy = Policy("read-only" if cfg["permissions"]["mode"] == "read-only" else "auto", (),
                                      cfg["permissions"]["deny"])
@@ -324,7 +326,8 @@ class Desk(Preferences):
         found = self.engine_of(e.id).tools.get(tool)
         if found is None:
             return Decision("deny", "tool_not_given", detail=tool)
-        return decide(who, e, Action("tool", tool, found.risk, dict(args or {}), who.id if who else ""), roles=self.roles(),
+        risk = found.risk_of(dict(args or {}))
+        return decide(who, e, Action("tool", tool, risk, dict(args or {}), who.id if who else ""), roles=self.roles(),
                       used=used, people=self.who_may_allow())
 
     def begin(self, who: Person | None, ref: str, *, surface: str = "", chat: str = "", scope: str = "",
@@ -399,8 +402,11 @@ class Desk(Preferences):
         if run is None:
             return
         carried = loads(run.get("carried"), {}) or {}
+        # what it spent before its process died is counted as it goes on (``Engine.spent``), and is in the day's sum too
+        spent = engine.spent(run_id)["tokens"] if run["status"] in ("running", "interrupted") else 0
+        cap = settings["max_total_tokens"]
         engine.runs.set(run_id, carried={**carried, **{k: v for k, v in settings.items() if k in CARRIED}},
-                        harness={**(run.get("harness") or {}), "max_total_tokens": settings["max_total_tokens"]})
+                        harness={**(run.get("harness") or {}), "max_total_tokens": cap + int(spent) if cap else cap})
         self.db.execute("UPDATE approvals SET status='withdrawn', answered=? WHERE run_id=? AND status='waiting'",
                         [now(), run_id])
 
@@ -427,9 +433,10 @@ class Desk(Preferences):
         if e.id == OWN:
             return out
         teaches = e.learns and role is not None and "teach" in role.rights
-        off = [t.name for t in engine.tools.list()
-               if not offered(e, t.name) or (e.mode == "read-only" and t.risk not in SAFE)
-               or (t.name == "skill_propose" and not teaches)]
+        # (one whose risk is by its arguments is judged at each call, and so are the hundreds of an app's: ``gate``)
+        off = [t.name for t in engine.tools.list() if t.source != "app" and (
+               not offered(e, t.name) or (e.mode == "read-only" and t.risk not in SAFE and t.risk_for is None)
+               or (t.name == "skill_propose" and not teaches))]
         out.update({"_person": work.scope, "_learns": teaches, "_permission_mode": e.mode,
                     "_instructions": prompts.employee(e.name, e.does, e.instructions),
                     "_tools_off": sorted({*off, *(out.get("_tools_off") or ())}),
@@ -467,7 +474,7 @@ class Desk(Preferences):
         if work is None and engine is self.engine:
             return None
         if work is None:
-            work = self._teaching.get(id(engine)) if tool.risk in SAFE else None
+            work = self._teaching.get(id(engine)) if tool.risk_of(args) in SAFE else None
             if work is None:
                 return Gate("deny", "unknown", why="nobody asked for this run")
         d = self.judge(work, tool, args)
@@ -486,8 +493,9 @@ class Desk(Preferences):
             return Decision("deny", "no_right", detail="teach")  # a skill is for everybody who asks this employee
         limited = who is not None and limits_of(who, role).get("tokens_per_day", 0)
         used = self.used_today(who.id) if who is not None and limited else {}
-        d = decide(who, e, Action("tool", tool.name, tool.risk, dict(args), work.person), roles=roles, used=used,
-                   people=self.who_may_allow() if tool.risk not in SAFE else ())
+        risk = tool.risk_of(dict(args))
+        d = decide(who, e, Action("tool", tool.name, risk, dict(args), work.person), roles=roles, used=used,
+                   people=self.who_may_allow() if risk not in SAFE else ())
         budget = work.engine.live.get(work.run_id)
         if limited and budget is not None:  # another run of the same person may have spent since this one began
             budget.max_tokens = budget.tokens + max(1, limited - used["tokens"])

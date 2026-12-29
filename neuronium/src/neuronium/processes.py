@@ -27,14 +27,18 @@ changes without a journal entry; nothing is promoted without a person, unless th
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from .skills.ir import MissingInputs
+from .skills.flow import UNSAID
+from .skills.ir import MissingInputs, SkillGraph
+from .skills.remembered import Remembered
 from .stats import sign_test, two_proportions, wilson
 from .util import clip, new_id, now
 
 if TYPE_CHECKING:  # pragma: no cover
     from .engine import Engine
+    from .n8n import Brought
 
 TABLES = """
 CREATE TABLE IF NOT EXISTS processes (name TEXT PRIMARY KEY, skill TEXT, description TEXT, created TEXT, updated TEXT);
@@ -47,12 +51,42 @@ CREATE TABLE IF NOT EXISTS process_runs (
 CREATE INDEX IF NOT EXISTS process_runs_name ON process_runs(name, version);
 """
 STATUSES = ("draft", "shadow", "active", "retired", "rejected")
+HAND = "hand"  # the source of a skill whose steps a person laid out (``Skill.by_hand``)
+LIMITS = ("max_total_ops", "max_llm_calls", "max_seconds", "max_foreach", "max_rows")  # what a run may spend
+
+
+@dataclass
+class Laid:
+    """The steps a person gives, read: the ``graph``, the ``problems`` that keep it from being laid out, and what became of
+    the nodes when it was a workflow of another tool."""
+
+    plan: Any
+    graph: SkillGraph
+    problems: list[str] = field(default_factory=list)
+    brought: "Brought | None" = None
+
+
+def _misfits(graph: SkillGraph, tools: Any) -> list[str]:
+    """What the steps call their tools with that those do not take, and what they need and are not given: said when a process
+    is laid out, and not in the middle of its first run."""
+    out = []
+    for op in graph.every():
+        tool = tools.get(op.tool) if op.kind == "tool" else None
+        takes = ((tool.parameters or {}).get("properties") or {}) if tool is not None else {}
+        if not takes or not isinstance(op.args, dict):
+            continue
+        lacks = [k for k in tool.parameters.get("required") or [] if k not in op.args]
+        extra = [k for k in op.args if k not in takes] if tool.source in ("builtin", "app") else []
+        out += [f"{op.label()}: {tool.name} is not given {', '.join(lacks)}"] if lacks else []
+        out += [f"{op.label()}: {tool.name} takes no {', '.join(extra)}; it takes {', '.join(takes)}"] if extra else []
+    return out
 
 
 class Processes:
     def __init__(self, engine: "Engine") -> None:
         self.engine = engine
         engine.store.db.executescript(TABLES)
+        self.remembered = Remembered(engine.store)  # from run to run: the rows that were had, what programs wrote down
 
     @property
     def cfg(self) -> dict[str, Any]:
@@ -73,6 +107,12 @@ class Processes:
         if proc is None:
             raise KeyError(f"no process {name!r}")
         return proc
+
+    def by_hand(self, name: str) -> bool:
+        """Whether a person laid out the steps of its active version."""
+        proc = self.need(name)
+        sk = self.engine.skills.get(proc["skill"], self.version(name, proc["active"])["skill_version"]) if proc["active"] else None
+        return sk is not None and sk.by_hand
 
     def list(self) -> list[dict[str, Any]]:
         return [self.get(r["name"]) for r in self.engine.store.query("SELECT name FROM processes ORDER BY name")]  # type: ignore[misc]
@@ -121,6 +161,53 @@ class Processes:
         self.engine.journal.write("decide", "process", name, version=1,
                                   reason=reason or f"a process pinned to {sk.name} v{sk.version}")
         return self.need(name)
+
+    def read(self, plan: Any) -> Laid:
+        """The steps a person gives: as a plan file has them (docs/BY-HAND.md), or a workflow of n8n, which is brought over
+        (docs/N8N.md). Nothing is kept, and nothing is run."""
+        from . import n8n
+
+        brought = n8n.bring(plan) if n8n.is_workflow(plan) else None
+        plan = plan if brought is None else brought.plan
+        graph, e = SkillGraph.from_plan(plan), self.engine
+        graph.by_hand = True
+        return Laid(plan, graph, graph.doubts + graph.validate(tools=[t.name for t in e.tools.list()], code=e.ops.names(),
+                                                               skills=[s.name for s in e.skills.list()]) + _misfits(graph, e.tools), brought)
+
+    def lay_out(self, name: str, plan: Any, *, description: str = "", source: str = "", reason: str = "",
+                shadow: bool = True) -> dict[str, Any]:
+        """A process whose steps a person laid out (``read``). A name that is new makes the process, with version 1 active;
+        one that is there gets these steps as its next version, in shadow beside the active one unless ``shadow`` is False.
+        ``ValueError`` says what of the steps cannot be. ``brought``: what became of the nodes of a workflow of n8n."""
+        name, e = str(name).strip(), self.engine
+        laid = self.read(plan)
+        plan, graph, brought = laid.plan, laid.graph, laid.brought
+        if laid.problems:
+            raise ValueError(f"{name}: " + "; ".join(laid.problems[:8]))
+        source = source or (HAND if brought is None else f"{HAND}:n8n")
+        reason = reason or ("laid out by hand" if brought is None else f"brought over from n8n: {brought.line()}")
+        proc = self.get(name) if name else None
+        skill = proc["skill"] if proc else name
+        said = description or str((plan.get("description") if isinstance(plan, dict) else "") or "") or (
+            brought.name if brought is not None else "")
+        if proc is None and e.skills.get(skill) is not None:
+            raise ValueError(f"a skill named {skill!r} is there already; name the process otherwise")
+        kept = e.skills.get(skill)
+        sk = e.skills.add(skill, graph, description=said or (kept.description if kept else name), source=source)
+        if proc is None:
+            self.create(name, skill, skill_version=sk.version, description=said, reason=reason)
+        else:
+            self.propose(name, sk.version, reason=reason, shadow=shadow)
+        return {**self.need(name), **({} if brought is None else {"brought": self.told_of(brought)})}
+
+    def told_of(self, brought: "Brought") -> dict[str, Any]:
+        """What became of the nodes of a workflow that was brought over, as data and as a text to read (``report``)."""
+        return {**brought.to_dict(plan=False), "report": brought.report(self.connected())}
+
+    def connected(self) -> list[str]:
+        """The names of the services that the settings know how to reach: connections and servers of tools."""
+        config = self.engine.workspace.config
+        return [*(config.get("connections") or {}), *(config.get("mcp_servers") or {})]
 
     def propose(self, name: str, skill_version: int | None = None, *, origin: str = "person", reason: str = "",
                 shadow: bool = True) -> dict[str, Any]:
@@ -206,8 +293,12 @@ class Processes:
     # -- running -------------------------------------------------------------------------------------------------
     def run(self, name: str, task: str, inputs: dict[str, Any] | None = None) -> dict[str, Any]:
         """Run the active version; the shadow version, if any, runs on the same task and inputs next to it. A call
-        without an input the active version reads is refused (``MissingInputs``) before either version runs."""
+        without an input the active version reads is refused (``MissingInputs``) before either version runs. One that
+        works on what it is given, or on what its first step gets, needs no words: its name is its task."""
         proc = self.need(name)
+        task = str(task or "").strip()
+        if not task:
+            task, inputs = proc["name"], {**(inputs or {}), UNSAID: True}
         if proc["active"] is None:
             raise ValueError(f"{name} has no active version")
         active = self.version(name, proc["active"])
@@ -226,19 +317,37 @@ class Processes:
     def _run(self, proc: dict[str, Any], v: dict[str, Any], task: str, inputs: dict[str, Any] | None, *, role: str,
              pair: str | None = None) -> dict[str, Any]:
         harness: dict[str, Any] = {"_skill_version": v["skill_version"], "_process": f"{proc['name']}@{v['version']}"}
+        harness.update(self.limits())
         if not self.cfg.get("repair", False):  # static: the pinned graph runs as it is; a failure fails
             harness.update({"max_edits": 0, "max_replans": 0})
         if role == "shadow":
-            harness.update({"_shadow": True, "_unseen": task})  # (nor is it shown what the active version answered)
+            # (nor is it shown what the active version answered; what the process remembers it finds as that one did)
+            harness.update({"_shadow": True, "_unseen": task, "_beside": pair})
         result = self.engine.run(task, skill=proc["skill"], inputs=inputs, harness=harness, kind="process",
                                  record=role == "active")
-        ok = result.passed
-        self.engine.store.insert("process_runs", {
-            "id": new_id("pr"), "name": proc["name"], "version": v["version"], "role": role, "run_id": result.run_id,
-            "pair": pair, "ok": int(ok), "score": result.score, "error": clip(result.error or "", 300) or None,
-            "ts": now()})
-        return {"run_id": result.run_id, "status": result.status, "ok": ok, "score": result.score,
+        self._ran(proc["name"], v["version"], role, result, pair)
+        return {"run_id": result.run_id, "status": result.status, "ok": result.passed, "score": result.score,
                 "output": result.output, "error": result.error or None}
+
+    def limits(self) -> dict[str, float]:
+        """What one run of a process may spend: its own limits (``processes.max_…``), or the harness's where larger."""
+        harness = self.engine.workspace.config["harness"]
+        return {k: max(self.cfg[k], harness.get(k) or 0) for k in LIMITS if self.cfg.get(k)}
+
+    def _ran(self, name: str, version: int, role: str, result: Any, pair: str | None = None) -> None:
+        self.engine.store.insert("process_runs", {
+            "id": new_id("pr"), "name": name, "version": version, "role": role, "run_id": result.run_id, "pair": pair,
+            "ok": int(result.passed), "score": result.score, "error": clip(result.error or "", 300) or None, "ts": now()})
+
+    def ended(self, process: str, result: Any) -> None:
+        """A run of a process (``name@version``) that had stopped went on and ended (``Engine.resume``): it counts once,
+        by this end."""
+        name, _, version = process.rpartition("@")
+        changed = self.engine.store.execute(
+            "UPDATE process_runs SET ok=?, score=?, error=?, ts=? WHERE run_id=?",
+            [int(result.passed), result.score, clip(result.error or "", 300) or None, now(), result.run_id])
+        if not changed.rowcount:
+            self._ran(name, int(version), "active", result)
 
     # -- measuring -----------------------------------------------------------------------------------------------
     def compare(self, name: str, version: int) -> dict[str, Any]:

@@ -1,0 +1,33 @@
+{
+  "app": "airtable", "title": ["Airtable", "Airtable"],
+  "about": ["Records of a base", "Записи базы"],
+  "docs": "https://airtable.com/developers/web/api/introduction",
+  "hosts": ["api.airtable.com"], "base": "https://api.airtable.com/v0",
+  "ways": {"token": {"title": ["A personal access token", "Личный токен"], "help": ["At airtable.com/create/tokens, with the scopes data.records:read, data.records:write, schema.bases:read, and the bases it may see.", "На airtable.com/create/tokens, с правами data.records:read, data.records:write, schema.bases:read и с нужными базами."],
+    "ask": {"token": {"title": ["Token", "Токен"], "secret": true}}, "headers": {"Authorization": "Bearer {token}"}}},
+  "check": "GET /meta/whoami", "who": "=$json.email || $json.id",
+  "hints": {"HTTP 403": "give the token this base and the scopes data.records:read and data.records:write", "HTTP 404": "is the address of the table right, and may the token see it?"},
+  "fields": {
+    "base": {"title": ["Base", "База"], "help": ["its address or id (app…)", "её адрес или id (app…)"], "cut": "(app\\w{14})"},
+    "table": {"title": ["Table", "Таблица"], "help": ["its name, address or id (tbl…)", "её название, адрес или id (tbl…)"], "cut": "airtable\\.com/.*(tbl\\w{14})"},
+    "record": {"title": ["Record", "Запись"], "help": ["its id (rec…)", "её id (rec…)"]},
+    "row": {"title": ["Fields", "Поля"], "help": ["{\"Name\": \"Ann\"}", "{\"Имя\": \"Анна\"}"], "kind": "record"},
+    "full": {"title": ["As Airtable has it", "Как отдаёт сам Airtable"], "help": ["the fields apart, in \"fields\"", "поля отдельно, в \"fields\""], "kind": "yesno"}
+  },
+  "actions": {
+    "find": {"title": ["Find records", "Найти записи"], "request": "GET /{base}/{table}", "need": ["base", "table"], "may": ["formula", "view", "columns", "order", "down", "full"], "pages": {"query": {"offset": "=$json.offset"}}, "size": ["pageSize", 100],
+      "rows": "=$json.records.map(r => full ? r : ({id: r.id, createdTime: r.createdTime, ...r.fields}))",
+      "query": {"filterByFormula": "=formula", "view": "=view", "fields[]": "=columns", "sort[0][field]": "=order", "sort[0][direction]": "=order ? (down ? 'desc' : 'asc') : undefined"}, "fields": {
+        "formula": {"title": ["Only where", "Только где"], "help": ["a formula of Airtable: {Status} = 'new'", "формула Airtable: {Статус} = 'новый'"]}, "view": {"title": ["As in the view", "Как в представлении"]},
+        "columns": {"title": ["Only the fields", "Только поля"], "kind": "list"}, "order": {"title": ["In the order of the field", "По порядку поля"]}, "down": {"title": ["The largest first", "Сначала большие"], "kind": "yesno"}}},
+    "get": {"title": ["Take a record", "Взять запись"], "request": "GET /{base}/{table}/{record}", "need": ["base", "table", "record"], "may": ["full"], "gives": "=full ? $json : {id: $json.id, createdTime: $json.createdTime, ...$json.fields}"},
+    "add": {"title": ["Add a record", "Добавить запись"], "request": "POST /{base}/{table}", "need": ["base", "table", "row"], "may": ["full"], "json": {"fields": "=row", "typecast": true}, "gives": "=full ? $json : {id: $json.id, createdTime: $json.createdTime, ...$json.fields}"},
+    "change": {"title": ["Change a record", "Изменить запись"], "request": "PATCH /{base}/{table}/{record}", "again": true, "need": ["base", "table", "record", "row"], "may": ["full"], "json": {"fields": "=row", "typecast": true}, "gives": "=full ? $json : {id: $json.id, createdTime: $json.createdTime, ...$json.fields}"},
+    "put": {"title": ["Change a record or add it", "Изменить запись или добавить"], "request": "PATCH /{base}/{table}", "again": true, "need": ["base", "table", "row", "by"], "may": ["full"],
+      "json": {"performUpsert": {"fieldsToMergeOn": "=by"}, "records": ["={fields: row}"], "typecast": true}, "gives": "=$json.records.map(r => full ? r : ({id: r.id, createdTime: r.createdTime, ...r.fields}))[0]", "fields": {
+        "by": {"title": ["Find it by the fields", "Искать по полям"], "help": ["up to three", "не больше трёх"], "kind": "list"}}},
+    "remove": {"title": ["Delete a record", "Удалить запись"], "request": "DELETE /{base}/{table}/{record}", "again": true, "need": ["base", "table", "record"]},
+    "tables": {"title": ["What tables there are", "Какие таблицы есть"], "request": "GET /meta/bases/{base}/tables", "need": ["base"], "gives": "=$json.tables"},
+    "bases": {"title": ["What bases there are", "Какие базы есть"], "request": "GET /meta/bases", "rows": "=$json.bases", "pages": {"query": {"offset": "=$json.offset"}}}
+  }
+}

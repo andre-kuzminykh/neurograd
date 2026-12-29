@@ -1,0 +1,35 @@
+{
+  "google": {
+    "title": ["Through a browser", "Через браузер"],
+    "help": [
+      "Once, at console.cloud.google.com: make a project, switch on the interfaces you need (Sheets, Gmail, Drive…), fill in the consent screen and publish it (while it is in testing, a sign-in ends after 7 days), then Credentials → Create → OAuth client ID → Desktop app. Its ID and secret go here.",
+      "Один раз на console.cloud.google.com: создайте проект, включите нужные интерфейсы (Sheets, Gmail, Drive…), заполните экран согласия и опубликуйте его (пока он в режиме проверки, вход кончается через 7 дней), затем Credentials → Create → OAuth client ID → Desktop app. Его ID и секрет вводятся здесь."],
+    "ask": {
+      "client_id": {"title": ["Client ID", "ID клиента"]},
+      "client_secret": {"title": ["Client secret", "Секрет клиента"], "secret": true}},
+    "headers": {"Authorization": "Bearer {access}"},
+    "oauth2": {"authorize": "https://accounts.google.com/o/oauth2/v2/auth", "token": "https://oauth2.googleapis.com/token",
+               "scopes": ["openid", "email"], "more": {"access_type": "offline", "prompt": "consent"}}},
+  "google_service": {
+    "title": ["By a service account", "Сервисным аккаунтом"],
+    "help": [
+      "At console.cloud.google.com: IAM → Service accounts → Keys → Add key → JSON. Then share the table or the folder with the address of the account, as with a person. For letters and calendars of a company its administrator allows the account to act on behalf of people.",
+      "На console.cloud.google.com: IAM → Service accounts → Keys → Add key → JSON. Затем дайте адресу этого аккаунта доступ к таблице или папке, как человеку. Для писем и календарей компании администратор разрешает аккаунту действовать от имени людей."],
+    "ask": {
+      "key": {"title": ["The key file (JSON)", "Файл ключа (JSON)"], "help": ["the path to the file that Google gave", "путь к файлу, который дал Google"]},
+      "as": {"title": ["On behalf of", "От чьего имени"], "help": ["the address of a person of the company, where it is allowed", "адрес сотрудника компании, если это разрешено"], "need": false}},
+    "headers": {"Authorization": "Bearer {access}"},
+    "oauth2": {"grant": "service", "token": "https://oauth2.googleapis.com/token"}},
+  "microsoft": {
+    "title": ["Through a browser", "Через браузер"],
+    "help": [
+      "Once, at entra.microsoft.com: App registrations → New registration, any account type you need; Authentication → Add a platform → Mobile and desktop → http://localhost; Certificates & secrets → New client secret. The application ID and the secret go here.",
+      "Один раз на entra.microsoft.com: App registrations → New registration, нужный вид учётных записей; Authentication → Add a platform → Mobile and desktop → http://localhost; Certificates & secrets → New client secret. ID приложения и секрет вводятся здесь."],
+    "ask": {
+      "client_id": {"title": ["Application (client) ID", "ID приложения"]},
+      "client_secret": {"title": ["Client secret", "Секрет клиента"], "secret": true},
+      "tenant": {"title": ["Directory", "Каталог"], "help": ["common for any account, or the ID of your company's directory", "common для любых учётных записей или ID каталога компании"], "usual": "common", "need": false}},
+    "headers": {"Authorization": "Bearer {access}"},
+    "oauth2": {"authorize": "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize", "token": "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token", "back": "http://localhost:8719",
+               "scopes": ["offline_access", "User.Read"]}}
+}

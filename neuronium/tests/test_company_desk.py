@@ -11,6 +11,7 @@ import pytest
 from neuronium.company import Company, Refused
 from neuronium.company.access import Person
 from neuronium.company.desk import OWN, Answered
+from neuronium.skills.ir import SkillGraph
 
 from company import employee, last, person
 
@@ -734,3 +735,20 @@ def test_the_own_agent_is_an_employee_of_whoever_has_the_workspace(make_company)
     with pytest.raises(Refused):
         c.run(admin, OWN, "write")
     assert c.engine.run("write").status == "ok"  # and what nobody of the company began is not the company's to judge
+
+
+def test_what_is_done_in_a_service_is_judged_for_an_employee_too(make_company) -> None:
+    """The actions of apps stand in no list that an employee is told of: each call of one is judged all the same."""
+    c, _, _ = make_company({"loop": acting("app__tables__add", table="orders", rows=[{"n": 1}])})
+    employee(c, tools=["calc"], mode="auto")
+    work, engine = c.begin(c.me, "suppliers"), c.engine_of("suppliers")
+    assert c.judge(work, engine.tools.get("app__tables__add"), {"table": "orders"}).reason == "tool_not_given"
+    c.live.clear()
+    c.run(c.me, "suppliers", "add it")  # a model that names it by itself
+    steps = SkillGraph.from_plan({"steps": [{"id": "add", "kind": "tool", "tool": "app__tables__add", "args": {"table": "orders", "rows": [{"n": 1}]}}], "output": "add"})
+    got = c.run(c.me, "suppliers", "add it", graph=steps)  # a process that has it among its steps
+    assert got.status != "ok" and last(c)["reason"] == "tool_not_given"
+    assert engine.store.one("SELECT 1 AS n FROM sqlite_master WHERE name='own_rows'") is None
+    c.change_employee(c.me, "suppliers", {"tools": ["app__tables__*"]})
+    assert c.run(c.me, "suppliers", "add it", graph=steps).status == "ok"
+    assert c.engine_of("suppliers").store.one("SELECT row FROM own_rows")["row"] == '{"n": 1}'

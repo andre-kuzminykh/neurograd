@@ -88,6 +88,11 @@ def _one_line(value: Any, limit: int = 120) -> str:
     return clip(" ".join(str(text).split()), limit)
 
 
+# what became of the calls of the turn a run of the tool loop stopped in (``loop.resumed``)
+LAST_CALLS = {"restored": "had ended", "sub_runs": "gone on with", "again": "made again", "confirmed": "done, a person said",
+              "unknown": "with an unknown outcome", "not_started": "never begun"}
+
+
 class Printer:
     """A live, indented tree of what a run is doing (an event listener; thread-safe)."""
 
@@ -115,7 +120,7 @@ class Printer:
     def show(self, ev: dict[str, Any]) -> None:
         t, d, rid, node = ev["type"], ev.get("data") or {}, ev.get("run_id"), ev.get("node")
         s, g = self.style, self.style.g
-        if t == "run.start":
+        if t in ("run.start", "run.resumed"):  # (a run that goes on is not begun again: its first event was long ago)
             parent = d.get("parent")
             level = self.indent.get(parent, -1) + 1 if parent else 0
             self.indent[rid] = level
@@ -125,6 +130,8 @@ class Printer:
                            level)
             elif d.get("kind") in ("agent", "eval", "think", "ask", "records", "process"):
                 self.write(s.bold(f"{g('run')} {_one_line(d.get('task'), 110)}") + s.dim(f"  [{rid}]"), level)
+            if t == "run.resumed" and d.get("kept") in ("", "request"):
+                self.write(s.dim(f"{g('dot')} it had done nothing that was kept: from the beginning"), level + 1)
             return
         level = self.indent.get(rid, 0) + 1
         if t in self.QUIET_TYPES and self.verbose < 1:
@@ -188,6 +195,24 @@ class Printer:
         elif t in ("plan.sent_back", "loop.sent_back"):
             self.write(s.yellow(f"{g('repair')} the check sends the work back ({d.get('n')} of {d.get('of')}): "
                                 f"{_one_line('; '.join(map(str, d.get('issues') or [])), 110)}"), level)
+        elif t == "loop.steps":
+            self.steps(d, level)
+        elif t == "graph.resumed":
+            begun = f" · under way when it stopped: {', '.join(map(str, d['begun']))}" if d.get("begun") else ""
+            self.write(s.dim(f"{g('dot')} going on: {d.get('done')} of {d.get('ops')} op(s) were done{begun}"), level)
+        elif t == "loop.resumed":
+            said = [f"{d[k]} {what}" for k, what in LAST_CALLS.items() if d.get(k)]
+            self.write(s.dim(f"{g('dot')} going on from {d.get('messages')} message(s)"
+                             + (f" · of its last calls {', '.join(said)}" if said else "")), level)
+        elif t == "op.unfinished":
+            tool = d.get("tool")
+            self.write({
+                "done": s.green(f"{g('ok')} {at}") + s.dim(f"{tool} was done before the stop: a person said so"),
+                "again": s.yellow(f"{g('repair')} {at}{tool} had not been done: it is done now"),
+                "stop": s.red(f"{g('fail')} {at}a person stopped here: {tool} is left as it was"),
+                "answered": s.dim(f"{g('dot')} {at}the answer was not clear: asking again")}.get(
+                    str(d.get("said")), s.yellow(f"{g('warn')} {at}nobody said whether {tool} was done: it is not done "
+                                                 f"again")), level)
         elif t == "person.heard":
             self.write(s.cyan(f"{g('add')} you: {_one_line(d.get('text'), 110)}"), level)
         elif t == "plan.extend_failed":
@@ -210,6 +235,9 @@ class Printer:
         elif t == "output.empty":
             self.write(s.yellow(f"{g('repair')} {d.get('purpose')}: an empty object came back, asking again without "
                                 f"JSON mode"), level)
+        elif t == "output.reformed":
+            self.write(s.yellow(f"{g('repair')} {at}not in the form asked for, asking again: "
+                                f"{_one_line('; '.join(d.get('faults') or []), 120)}"), level)
         elif t == "output.continued":
             self.write(s.dim(f"{g('repair')} {d.get('purpose')}: continued {d.get('continues')}× past the "
                              f"output limit"), level)
@@ -224,6 +252,8 @@ class Printer:
             if d.get("status") == "done":
                 preview = f": {_one_line(d.get('preview'), 90)}" if d.get("preview") else ""
                 self.write(s.green(f"{g('ok')} {at}") + s.dim(f"{d.get('kind')} {d.get('seconds', 0)}s{preview}"), level)
+                if d.get("note"):  # what of it was left out, or went wrong
+                    self.write(s.yellow(f"{g('warn')} {at}{_one_line(d['note'], 160)}"), level)
             else:
                 self.write(s.red(f"{g('fail')} {at}{d.get('kind')}: {_one_line(d.get('error'))}"), level)
         elif t in ("op.retry", "op.iterate"):
@@ -325,6 +355,26 @@ class Printer:
             self.write(s.dim(f"  {g('back')} {d.get('tokens', '')} tok {_one_line(d.get('text') or '', 80)}"), level)
         elif self.verbose >= 2:
             self.write(s.dim(f"{g('dot')} {at}{t} {_one_line(d, 140)}"), level)
+
+    def steps(self, d: dict[str, Any], level: int) -> None:
+        """The list of steps the tool loop works by: the one it is at and, when the list is new or changed, those ahead."""
+        s, g = self.style, self.style.g
+        items = {i.get("id"): i for i in d.get("steps") or [] if isinstance(i, dict)}
+        ahead = [_one_line(i.get("what"), 40) for i in items.values() if i.get("state") == "next"]
+        if d.get("add") or d.get("drop"):
+            came = [f"{sign} {_one_line((items.get(i) or {}).get('what'), 40)}"
+                    for sign, ids in (("+", d.get("add") or []), ("−", d.get("drop") or [])) for i in ids]
+            self.write(s.yellow(f"{g('repair')} steps changed: {', '.join(came)}")
+                       + s.dim(f" — {_one_line(d['why'], 90)}" if d.get("why") else ""), level)
+        if d.get("over"):
+            left = [_one_line(i.get("what"), 40) for i in items.values() if i.get("state") in ("now", "next")]
+            self.write(s.dim(f"{g('dot')} steps not marked done: {', '.join(left)}"), level)
+            return
+        now = next((i for i in items.values() if i.get("state") == "now"), None)
+        if now is not None:
+            new = d.get("add") or d.get("drop") or not any(i.get("state") != "next" for i in items.values() if i is not now)
+            self.write(s.bold(f"{g('dot')} step {d.get('n')} of {d.get('of')}: {_one_line(now.get('what'), 90)}")
+                       + s.dim(f"  then: {', '.join(ahead)}" if new and ahead else ""), level)
 
 
 class Prompter:
@@ -579,7 +629,8 @@ def cmd_run(app: App) -> int:
 
 
 def cmd_resume(app: App) -> int:
-    """Goes on with a run of the tool loop that stopped (NG-504): its process died, it failed or was cancelled."""
+    """Goes on with a run that stopped (NG-504, NG-1501): its process died, it failed or was cancelled. What it had done
+    is not done again."""
     from .transcript import ResumeRefused
 
     a = app.args
@@ -983,12 +1034,13 @@ def cmd_skills(app: App) -> int:
     if what == "add":
         if len(a.args) != 1 or not a.name:
             raise SystemExit("neuronium: skills add FILE --name NAME [--description TEXT]")
-        graph = _load_flow(a.args[0])
-        problems = graph.validate(tools=e.tools.names(), skills=lib.names(), code=e.ops.names())
-        if problems:
-            _err("the graph is not valid:\n  " + "\n  ".join(problems))
+        laid = e.processes.read(_plan_file(a.args[0]))
+        if laid.brought is not None:
+            raise SystemExit(f"neuronium: a workflow of n8n becomes a process: neuronium process new {a.name} --from {a.args[0]}")
+        if laid.problems:
+            _err("the graph is not valid:\n  " + "\n  ".join(laid.problems))
             return 1
-        sk = lib.add(a.name, graph, description=a.description or a.name, status=a.status or "confirmed",
+        sk = lib.add(a.name, laid.graph, description=a.description or a.name, status=a.status or "confirmed",
                      source="person")
         _out(f"added {sk.name} v{sk.version} ({sk.status})")
         return 0
@@ -1081,32 +1133,35 @@ def cmd_skills(app: App) -> int:
     raise SystemExit(f"neuronium: unknown skills command {what!r}")
 
 
-def _load_flow(path: str) -> Any:
-    from .skills.ir import SkillGraph
-
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
-    if isinstance(data, dict) and "steps" in data:
-        return SkillGraph.from_plan(data)
-    return SkillGraph.from_dict(data)
+def _plan_file(path: str) -> Any:
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"neuronium: {path}: {exc}") from None
 
 
 def cmd_flow(app: App) -> int:
-    """A static workflow: a graph file run as written (no planning)."""
+    """A static workflow: a graph file run as written (no planning), or a workflow of n8n, brought over first."""
+    from .skills.flow import UNSAID
     a = app.args
     e = app.open(trace=a.what == "run")
-    graph = _load_flow(a.file)
-    problems = graph.validate(tools=e.tools.names(), skills=e.skills.names(), code=e.ops.names())
+    laid = e.processes.read(_plan_file(a.file))
+    graph, problems, brought = laid.graph, laid.problems, laid.brought
     if a.what == "show":
         _out(graph.mermaid() if a.mermaid else graph.summary())
+        if brought is not None and not a.mermaid:
+            _out("\n" + brought.report(e.processes.connected()))
         if problems:
             _err("problems:\n  " + "\n  ".join(problems))
         return 1 if problems else 0
     if problems:
         _err("the graph is not valid:\n  " + "\n  ".join(problems))
         return 1
-    task = " ".join(a.task) or Path(a.file).stem
+    if brought is not None and not a.quiet:
+        _err(app.style.dim(f"brought over from n8n: {brought.line()} (what to do with them: neuronium flow show {a.file})"))
+    task = " ".join(a.task)
     started = time.time()
-    result = e.run(task, graph=graph, inputs=_pairs(a.input))
+    result = e.run(task or Path(a.file).stem, graph=graph, inputs={**_pairs(a.input), **({} if task else {UNSAID: True})})
     if a.json:
         _json(result.to_dict())
     else:
@@ -1782,7 +1837,7 @@ def cmd_doctor(app: App) -> int:
 def cmd_tools(app: App) -> int:
     a = app.args
     e = app.open(trace=False)
-    tools = e.tools.list(a.source)
+    tools = [t for t in e.tools.list(a.source) if a.source or t.source != "app"]
     if a.json:
         _json([{"name": t.name, "risk": t.risk, "source": t.source, "description": t.description,
                 "parameters": t.parameters} for t in tools])
@@ -1790,6 +1845,8 @@ def cmd_tools(app: App) -> int:
     for t in tools:
         decision = e.tools.policy.check(t.name, t.risk, {})
         _out(f"{t.name:32} {t.risk:8} {t.source:14} {decision:5}  {clip(t.description, 70)}")
+    if not a.source and (more := len(e.tools.list("app"))):
+        _out(f"\n{more} more are what steps of a process can do in other services: neuronium apps")
     return 0
 
 
@@ -2267,13 +2324,74 @@ def cmd_plugins(app: App) -> int:
     raise SystemExit(f"neuronium: unknown plugins command {what!r}")
 
 
+def cmd_connect(app: App) -> int:
+    """`connect`: what is connected; `connect NAME`: signs in to a service, by questions; `--check`, `--remove`."""
+    from .connect import Connect
+    from .tools.base import ToolError
+    from .workspace import Workspace
+
+    a = app.args
+    c = Connect(Workspace.find(None, a.workspace), lang=a.lang or "")
+    try:
+        if a.check:
+            return max((c.check(n) for n in ([a.name] if a.name else sorted(c.all.all()))), default=0)
+        if not a.name:
+            if a.json:
+                _json(c.all.listed())
+                return 0
+            return c.show()
+        return c.remove(a.name) if a.remove else c.make(a.name, app=a.app or "", how=a.how or "")
+    except ToolError as exc:
+        _err(f"neuronium: {exc}")
+        return 1
+    except KeyboardInterrupt:
+        _err("\nstopped")
+        return 130
+
+
+def cmd_apps(app: App) -> int:
+    """`apps`: the services that steps of a process can work with; `apps NAME`: what can be done there, field by field."""
+    from .connect import language
+    from .connections import Connections
+    from .workspace import Workspace
+
+    a = app.args
+    workspace = Workspace.find(None, a.workspace)
+    made = Connections(workspace)
+    apps, ru = made.apps, (a.lang or language(workspace.env)) == "ru"
+    if a.name and not apps.house(a.name):
+        raise KeyError(f"no app {a.name!r}: neuronium apps lists them")
+    if a.json:
+        _json([x.to_dict() for x in apps.house(a.name)] if a.name else [{k: v for k, v in x.to_dict().items() if k not in ("ways", "actions")} | {
+            "actions": list(x.actions)} for x in apps.values()])
+        return 0
+    for file, why in apps.wrong.items():
+        _err(f"{file}: {why}")
+    if not a.name:
+        used = {str(c.get("app")) for c in made.all().values()}
+        for x in apps.values():
+            _out(f"{'*' if {x.name, x.family} & used or not x.ways else ' '} {x.name:17} {x.title[ru]}: {x.about[ru]}")
+        _out("\n* подключено или не требует входа; подключить: neuronium connect ИМЯ; что умеет: neuronium apps ИМЯ" if ru else
+             "\n* connected, or needs no signing in; to connect: neuronium connect NAME; what it can do: neuronium apps NAME")
+        return 0
+    for x in apps.house(a.name):
+        _out(app.style.bold(f"{x.title[ru]}: {x.about[ru]}"))
+        for act in x.actions.values():
+            _out(f"  app__{x.name}__{act.name}  {act.title[ru]}" + (f" ({act.help[ru]})" if act.help[ru] else ""))
+            for f in act.fields.values():
+                more = [f.help[ru], ", ".join(map(str, f.choices)), f"= {f.usual}" if f.usual is not None else ""]
+                _out(app.style.dim(f"      {f.name + ('*' if f.need else ''):14} {f.title[ru]}" + "".join(f"; {m}" for m in more if m)))
+    return 0
+
+
 PROCESS_ACTIONS = ["list", "new", "show", "run", "propose", "shadow", "approve", "reject", "rollback", "heal",
                    "drift", "compare"]
 
 
 def cmd_process(app: App) -> int:
-    """Static processes: new NAME --skill S | list | show NAME | run NAME TASK… | propose NAME | shadow NAME V |
-    compare NAME V | approve NAME V | reject NAME V | rollback NAME | heal NAME | drift NAME."""
+    """Static processes: new NAME --skill S (or --from FILE: its steps laid out by hand) | list | show NAME |
+    run NAME [TASK…] | propose NAME | shadow NAME V | compare NAME V | approve NAME V | reject NAME V | rollback NAME |
+    heal NAME | drift NAME."""
     a = app.args
     what = a.what or "list"
     e = app.open(trace=what == "run" and not a.quiet and not a.json)
@@ -2296,11 +2414,17 @@ def cmd_process(app: App) -> int:
         raise SystemExit(f"neuronium: process {what} needs a name")
     name = a.args[0]
     if what == "new":
-        if not a.skill:
-            raise SystemExit("neuronium: process new NAME --skill SKILL [--version N]")
-        p = ps.create(name, a.skill, skill_version=a.version, description=a.description or "", reason=a.reason or "")
+        if not a.skill and not a.file:
+            raise SystemExit("neuronium: process new NAME --skill SKILL [--version N], or --from FILE: its steps")
+        p = ps.lay_out(name, _plan_file(a.file), description=a.description or "", reason=a.reason or "") if a.file else \
+            ps.create(name, a.skill, skill_version=a.version, description=a.description or "", reason=a.reason or "")
+        if a.json:
+            _json(p)
+            return 0
         _out(f"{name}: v1 active, pinned to {p['skill']} v{p['versions'][0]['skill_version']}; run it with "
-             f"`neuronium process run {name} TASK`")
+             f"`neuronium process run {name}{'' if ps.by_hand(name) else ' TASK'}`")
+        if p.get("brought"):
+            _out(p["brought"]["report"])
         return 0
     if what == "show":
         p = ps.need(name)
@@ -2316,10 +2440,10 @@ def cmd_process(app: App) -> int:
             _out("  " + ps.compare(name, p["shadow"])["verdict"])
         return 0
     if what == "run":
-        out = ps.run(name, _task_text(a.args[1:]), _pairs(a.input))
+        out = ps.run(name, _task_text(a.args[1:]) if a.args[1:] else "", _pairs(a.input))
         if a.json:
             _json(out)
-            return 0
+            return 0 if out["result"]["ok"] else 1
         r = out["result"]
         if r["output"] is not None:
             _out(r["output"] if isinstance(r["output"], str) else json.dumps(r["output"], ensure_ascii=False))
@@ -2334,7 +2458,15 @@ def cmd_process(app: App) -> int:
                 _err(app.style.dim(f"  shadow v{out['shadow_version']}: {sh['status']}, {same}  [{sh['run_id']}]"))
         return 0 if r["ok"] else 1
     if what == "propose":
-        v = ps.propose(name, a.version, reason=a.reason or "", shadow=not a.no_shadow)
+        if a.file:
+            had = {v["version"] for v in ps.need(name)["versions"]}
+            made = ps.lay_out(name, _plan_file(a.file), description=a.description or "", reason=a.reason or "",
+                              shadow=not a.no_shadow)
+            v = next(v for v in made["versions"] if v["version"] not in had)
+            if made.get("brought") and not a.json:
+                _out(made["brought"]["report"])
+        else:
+            v = ps.propose(name, a.version, reason=a.reason or "", shadow=not a.no_shadow)
         _out(f"{name} v{v['version']}: {v['status']} on {ps.need(name)['skill']} v{v['skill_version']}"
              + ("; it runs next to the active version from now on" if v["status"] == "shadow" else ""))
         return 0
@@ -2551,8 +2683,8 @@ def build_parser() -> argparse.ArgumentParser:
     check_flags(sp)
     run_flags(sp)
 
-    sp = add("resume", cmd_resume, "go on with a run of the tool loop that stopped (its process died, it failed "
-                                   "or was cancelled)")
+    sp = add("resume", cmd_resume, "go on with a run that stopped (its process died, it failed or was cancelled): what "
+                                   "it had done is not done again")
     sp.add_argument("run", nargs="?", default="last")
     sp.add_argument("-y", "--yes", action="store_true", help="approve every tool call (careful)")
 
@@ -2610,7 +2742,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--apply", action="store_true", help="calibrate: store the recommended threshold")
     check_flags(sp)
 
-    sp = add("flow", cmd_flow, "a static workflow from a JSON graph file: show | run")
+    sp = add("flow", cmd_flow, "a static workflow from a file, your steps or a workflow of n8n: show | run")
     sp.add_argument("what", choices=["show", "run"])
     sp.add_argument("file")
     sp.add_argument("task", nargs="*")
@@ -2801,12 +2933,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--as-of", dest="as_of", metavar="DATE", help="predict/simulate: the persona as of this date")
     sp.add_argument("--reason")
 
-    sp = add("process", cmd_process, "static processes pinned to a skill version: new NAME --skill S | list | show "
-                                     "NAME | run NAME TASK | propose | shadow | compare | approve | reject | "
-                                     "rollback | heal | drift")
+    sp = add("process", cmd_process, "static processes pinned to a skill version: new NAME --skill S (or --from FILE) "
+                                     "| list | show NAME | run NAME [TASK] | propose | shadow | compare | approve | "
+                                     "reject | rollback | heal | drift")
     sp.add_argument("what", nargs="?", choices=PROCESS_ACTIONS)
     sp.add_argument("args", nargs="*")
     sp.add_argument("--skill", help="new: the skill the process runs")
+    sp.add_argument("--from", dest="file", metavar="FILE",
+                    help="new/propose: the steps, laid out by hand in a file (docs/BY-HAND.md), or a workflow of n8n "
+                         "(docs/N8N.md)")
     sp.add_argument("--version", type=int, help="new/propose: the skill version (default: its current one)")
     sp.add_argument("--description")
     sp.add_argument("--input", action="append", metavar="KEY=VALUE", help="run: an input (KEY=@file reads a file)")
@@ -2814,6 +2949,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--force", action="store_true", help="approve without enough shadow pairs (journaled)")
     sp.add_argument("--window", type=int, help="drift: compare the last N runs with the earlier ones")
     sp.add_argument("--reason")
+
+    sp = add("connect", cmd_connect, "sign in to a service for the steps of processes: connect NAME (telegram, google, a "
+                                     "name of yours); without a name: what is connected")
+    sp.add_argument("name", nargs="?", help="an app (neuronium apps), or a name of yours for a connection")
+    sp.add_argument("--app", help="the app, when the connection is called otherwise")
+    sp.add_argument("--how", help="the way to sign in, when there are several")
+    sp.add_argument("--check", action="store_true", help="ask the service whether it takes the connection (all of them without a name)")
+    sp.add_argument("--remove", action="store_true", help="remove the connection and its secrets")
+    sp.add_argument("--lang", choices=["en", "ru"], help="the language of the questions (default: the terminal's)")
+
+    sp = add("apps", cmd_apps, "the services that steps of processes can work with; apps NAME: what can be done there")
+    sp.add_argument("name", nargs="?")
+    sp.add_argument("--lang", choices=["en", "ru"])
 
     sp = add("security", cmd_security, "the security suite: probe (injection attack success rate) | scan TEXT | list")
     sp.add_argument("what", nargs="?", choices=["probe", "scan", "list"])

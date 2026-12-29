@@ -42,7 +42,9 @@ outline 2 px, 3 px away; *picked*: a violet one. `×3` above the card: tried thr
 (memory, search, method, plan) → *work* → *check* → a new frame for every rebuild that added steps, named by its reason
 (*the plan's next part*, *sent back by the check*, *rebuilt after your words*) with its plan and the steps it added →
 *other ways* → the answer; *learning* last. The task and the answer have no frame, nor has a chapter of one step. A
-repair stays in the frame of its step. A sub-agent's work is a frame inside, under the card of its step, folded by a
+repair stays in the frame of its step. Where the tool loop works by a list of steps, each step is a chapter with what was
+done for it, *Step 2 of 5*; those ahead stand after the one that works, one card each, joined in their order, and one
+dropped from the list stays where it stood, struck through. What sums up the history stands where the work was. A sub-agent's work is a frame inside, under the card of its step, folded by a
 press. A frame: edge 1 px, radius 18, ground heading 3 %, name 12 px/600 at 14/10; insides 26 at the sides, 48 above, 34
 below.
 
@@ -100,6 +102,10 @@ the step that waits, thoughts as a graph, words added to the work, 👍 👎 �
 languages, the token's door, one file without a library or a request to another host (`tests/test_watch.py` holds it to
 that).
 
+**A run that was gone on with** after it had stopped is one graph: what was done stays as it stood, what was under way is
+ahead again, and a chapter "Continued after an interruption" says how long nothing was done. That time is not counted: the
+clock of the page stands with the work. An action cut short is asked about in its own node.
+
 ## State
 
 | Part | State |
@@ -109,5 +115,6 @@ that).
 | The view of files: map, tree, paper (`web/files.js`) | done |
 | A throw of the camera that goes on and slows down; the light along the line that leads back; a file changed on the page itself | not done |
 
-Scripts to see it: `tests/page/` (a scripted engine that takes a minute and shows everything the graph can show, live or
-as a file; pictures of the page by a browser, and `live.js`, which gives a task, allows a step, opens files).
+Scripts to see it: `tests/page/` (`demo.py`: a scripted engine that takes a minute and shows everything the graph can show,
+live or as a file; `steps.py`: the tool loop with its list; `stopped.py`: a plan whose process dies and which goes on;
+pictures of the page by a browser, and `live.js`, which gives a task, allows a step, opens files).

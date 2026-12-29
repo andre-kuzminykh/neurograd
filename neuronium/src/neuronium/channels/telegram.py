@@ -1389,7 +1389,7 @@ class TelegramBot:
                 shown = (["…"] if len(done) > MAX_SUMMARY else []) + done[-MAX_SUMMARY:]
                 answer = self.t("stopped_done", done="\n".join(shown)) if done else self.t("stopped_nothing")
                 buttons = [[*([{"text": self.t("b_continue"), "callback_data": f"r:{run_id}:p"}]
-                              if self.engine.resumable(run_id) else []),
+                              if self.engine.resumable(run_id, begun=True) else []),
                             {"text": self.t("b_retry"), "callback_data": f"r:{run_id}:r"}]]
             if resume:  # the continued run's answer takes the place of the stopped one in the conversation
                 self.store.x("DELETE FROM history WHERE chat_id=? AND run_id=?", (chat, run_id))
@@ -1577,10 +1577,13 @@ class TelegramBot:
         self.store.put(f"{key}.{chat}", json.dumps(sorted(set(items)), ensure_ascii=False) if items else "")
 
     def groups(self) -> dict[str, list[str]]:
-        """The switches of /tools, in their order, each with the tools it covers."""
+        """The switches of /tools, in their order, each with the tools it covers. What stands only in processes put together
+        by hand has no switch of its own: a task given here cannot call it."""
         found: dict[str, list[str]] = {}
+        given = {tool_group(t) for t in self.engine.tools.offered()}
         for tool in self.engine.tools.list():
-            found.setdefault(tool_group(tool), []).append(tool.name)
+            if tool_group(tool) in given:
+                found.setdefault(tool_group(tool), []).append(tool.name)
         return {g: found[g] for g in [g for g in GROUPS if g in found] + sorted(g for g in found if g not in GROUPS)}
 
     def group_label(self, key: str) -> str:

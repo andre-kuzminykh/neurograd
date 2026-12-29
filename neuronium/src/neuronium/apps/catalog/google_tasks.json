@@ -1,0 +1,24 @@
+{
+  "app": "google_tasks", "title": ["Google Tasks", "Google Задачи"], "about": ["Lists of things to do and what stands in them", "Списки дел и сами дела"], "family": "google",
+  "docs": "https://developers.google.com/tasks/reference/rest",
+  "hosts": ["tasks.googleapis.com"], "base": "https://tasks.googleapis.com/tasks/v1",
+  "ways": ["google"], "scopes": ["https://www.googleapis.com/auth/tasks"],
+  "check": "GET https://openidconnect.googleapis.com/v1/userinfo", "who": "=$json.email",
+  "fields": {
+    "list": {"title": ["List", "Список"], "help": ["its id; empty: the main one", "его id; пусто: основной"], "usual": "@default"},
+    "task": {"title": ["Task", "Задача"], "help": ["its id", "её id"]},
+    "title": {"title": ["What to do", "Что сделать"]},
+    "notes": {"title": ["Details", "Подробности"], "kind": "long"},
+    "due": {"title": ["Until", "Срок"], "help": ["a day: Google keeps no time", "день: времени Google не хранит"], "kind": "date", "make": "=$day(value) + 'T00:00:00.000Z'"},
+    "done": {"title": ["Done", "Сделана"], "kind": "yesno", "to": "status", "make": "=value ? 'completed' : 'needsAction'"}
+  },
+  "actions": {
+    "make": {"title": ["Add a task", "Добавить задачу"], "request": "POST /lists/{list}/tasks", "need": ["title"], "may": ["list", "notes", "due", "done"]},
+    "change": {"title": ["Change a task", "Изменить задачу"], "request": "PATCH /lists/{list}/tasks/{task}", "again": true, "need": ["task"], "may": ["list", "title", "notes", "due", "done"]},
+    "get": {"title": ["Take a task", "Взять задачу"], "request": "GET /lists/{list}/tasks/{task}", "need": ["task"], "may": ["list"]},
+    "remove": {"title": ["Delete a task", "Удалить задачу"], "request": "DELETE /lists/{list}/tasks/{task}", "again": true, "need": ["task"], "may": ["list"], "gives": "={id: task, deleted: true}"},
+    "list": {"title": ["The tasks of a list", "Задачи списка"], "request": "GET /lists/{list}/tasks", "may": ["list", "finished"], "rows": "=$json.items", "pages": {"query": {"pageToken": "=$json.nextPageToken"}}, "size": ["maxResults", 100],
+      "query": {"showCompleted": "=!!finished", "showHidden": "=!!finished"}, "fields": {"finished": {"title": ["Finished ones too", "И сделанные"], "kind": "yesno"}}},
+    "lists": {"title": ["What lists there are", "Какие списки есть"], "request": "GET /users/@me/lists", "rows": "=$json.items", "pages": {"query": {"pageToken": "=$json.nextPageToken"}}, "size": ["maxResults", 100]}
+  }
+}
